@@ -1,0 +1,86 @@
+# syntax=docker/dockerfile:1
+
+# Nexus nx-hub — single-container image for a modest VPS (Coolify-friendly).
+#
+# The whole platform ships as ONE binary: the SvelteKit web panel is built to
+# static assets and embedded into the Go binary via go:embed, and SQLite is the
+# only datastore. No Redis, no external DB, no sidecars.
+#
+# Build context must be the repo root:   docker build -t nexus:latest .
+
+# ---------------------------------------------------------------------------
+# Stage 1 — build the SvelteKit web panel to static assets (adapter-static).
+# Output lands in /web/build and is copied into the Go embed dir in stage 2.
+# ---------------------------------------------------------------------------
+FROM node:20-bookworm-slim AS web
+WORKDIR /web
+
+# Manifests first for layer caching. There is no committed lockfile yet, so
+# fall back to `npm install` when `npm ci` has nothing to work from.
+COPY web-panel/package.json web-panel/package-lock.json* ./
+RUN npm ci --no-audit --no-fund 2>/dev/null || npm install --no-audit --no-fund
+
+# Then the sources, and build. `npm run build` -> vite build -> ./build.
+COPY web-panel/ ./
+RUN npm run build
+
+# ---------------------------------------------------------------------------
+# Stage 2 — build the nx-hub Go binary with CGO on (required by go-sqlite3),
+# embedding the web assets produced in stage 1.
+# bookworm toolchain so the resulting glibc dynamic links match the slim
+# runtime image below.
+# ---------------------------------------------------------------------------
+FROM golang:1.23-bookworm AS build
+WORKDIR /src/engine-go
+
+# Module graph first so dependency download caches independently of source.
+# (No go.sum committed yet; `go mod download` resolves and records it.)
+COPY engine-go/go.mod engine-go/go.sum* ./
+RUN go mod download
+
+# Engine sources.
+COPY engine-go/ ./
+
+# Drop the built web panel into the //go:embed all:webdist directory so the
+# binary serves the SPA from the same origin. The dir already holds a
+# placeholder; these files add index.html + assets that webHandler() mounts.
+COPY --from=web /web/build/ ./internal/httpapi/webdist/
+
+# CGO on for github.com/mattn/go-sqlite3. Trim paths and strip symbols to keep
+# the binary small. -tags sqlite_fts5 is REQUIRED: the vault schema uses FTS5.
+ENV CGO_ENABLED=1 GOOS=linux
+RUN go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o /out/nx-hub ./cmd/nx-hub
+
+# ---------------------------------------------------------------------------
+# Stage 3 — slim runtime. Just the binary + CA certs (outbound TLS to LLM
+# providers). Runs as a non-root user; /data is the only writable state.
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Non-root runtime user; owns the data volume.
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin nx \
+    && mkdir -p /data && chown nx:nx /data
+
+COPY --from=build /out/nx-hub /usr/local/bin/nx-hub
+
+USER nx
+WORKDIR /data
+
+# Defaults mirror the binary's own fallbacks; override via env / .env.
+ENV NX_ADDR=:8642 \
+    NX_DATA_DIR=/data
+
+EXPOSE 8642
+VOLUME ["/data"]
+
+# TCP-level liveness probe (no curl in the slim image; bash is present).
+# sqlite-vec is optional: the hub runs without it (vec0 index is skipped). To
+# enable vector search, mount a loadable build and set SQLITE_VEC_PATH, e.g.
+# SQLITE_VEC_PATH=/data/ext/vec0.so (see docker-compose.yml).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3     CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8642' || exit 1
+
+ENTRYPOINT ["/usr/local/bin/nx-hub"]

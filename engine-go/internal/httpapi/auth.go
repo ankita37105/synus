@@ -1,0 +1,237 @@
+package httpapi
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// sessionTTL is how long an issued session token stays valid.
+const sessionTTL = 30 * 24 * time.Hour
+
+var (
+	errBadToken     = errors.New("invalid session token")
+	errExpiredToken = errors.New("session token expired")
+)
+
+// Token scopes. A "u" token is a normal user session; a "w" token is minted by
+// POST /api/worker/login and is only honoured on /api/worker/* routes, so a
+// leaked/stolen worker token cannot drive the user-facing API (keys, billing,
+// chat, ...). The scope is inside the signed payload and cannot be altered.
+const (
+	scopeUser   = "u"
+	scopeWorker = "w"
+)
+
+// validUserID bounds the user ids a token may carry. User ids flow into
+// per-user vault filenames, so anything outside this charset is rejected at
+// verification time as defence in depth against path traversal.
+var validUserID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// hashPassword returns a bcrypt hash suitable for storage in users.pw_hash.
+func hashPassword(plain string) (string, error) {
+	h, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(h), nil
+}
+
+// checkPassword reports whether plain matches the stored bcrypt hash.
+func checkPassword(hash, plain string) bool {
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
+}
+
+// tokenSigner issues and verifies stateless, HMAC-signed session tokens.
+// A token is "<payload>.<sig>" where payload is base64url("<userID>|<expiryUnix>|<scope>")
+// and sig is base64url(HMAC-SHA256(secret, payload)). No server-side session
+// store is needed, which keeps the single-VPS footprint small.
+type tokenSigner struct {
+	secret []byte
+}
+
+// newTokenSigner returns a signer. If secret is empty a random 32-byte secret
+// is generated so tokens are still unforgeable within a single process
+// lifetime; supply a stable secret via Deps.TokenSecret to survive restarts.
+func newTokenSigner(secret []byte) *tokenSigner {
+	if len(secret) == 0 {
+		secret = make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			// A failing CSPRNG must NOT degrade to a predictable/zero signing
+			// key (that would make every session token forgeable). Fail the
+			// boot instead — the operator should supply a stable Deps.TokenSecret.
+			panic(fmt.Sprintf("httpapi: cannot generate session signing secret: %v", err))
+		}
+	}
+	return &tokenSigner{secret: secret}
+}
+
+func (s *tokenSigner) sign(payload string) string {
+	m := hmac.New(sha256.New, s.secret)
+	m.Write([]byte(payload))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+// issue mints a user-scoped ("u") token for userID valid for sessionTTL.
+func (s *tokenSigner) issue(userID string) string {
+	return s.issueScoped(userID, scopeUser)
+}
+
+// issueScoped mints a signed token for userID with the given scope.
+func (s *tokenSigner) issueScoped(userID, scope string) string {
+	exp := time.Now().Add(sessionTTL).Unix()
+	raw := userID + "|" + strconv.FormatInt(exp, 10) + "|" + scope
+	payload := base64.RawURLEncoding.EncodeToString([]byte(raw))
+	return payload + "." + s.sign(payload)
+}
+
+// verify validates a token's signature and expiry and returns the userID.
+// It accepts any scope; callers that care about scope use verifyScoped.
+func (s *tokenSigner) verify(token string) (string, error) {
+	userID, _, err := s.verifyScoped(token)
+	return userID, err
+}
+
+// verifyScoped validates a token's signature, expiry, userID charset and scope
+// and returns the userID and scope. Tokens without a known scope (including
+// legacy two-field tokens) are rejected.
+func (s *tokenSigner) verifyScoped(token string) (string, string, error) {
+	payload, sig, ok := strings.Cut(token, ".")
+	if !ok || payload == "" || sig == "" {
+		return "", "", errBadToken
+	}
+	expect := s.sign(payload)
+	if subtle.ConstantTimeCompare([]byte(sig), []byte(expect)) != 1 {
+		return "", "", errBadToken
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return "", "", errBadToken
+	}
+	parts := strings.Split(string(raw), "|")
+	if len(parts) != 3 {
+		return "", "", errBadToken
+	}
+	userID, expStr, scope := parts[0], parts[1], parts[2]
+	if !validUserID.MatchString(userID) {
+		return "", "", errBadToken
+	}
+	if scope != scopeUser && scope != scopeWorker {
+		return "", "", errBadToken
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil {
+		return "", "", errBadToken
+	}
+	if time.Now().Unix() >= exp {
+		return "", "", errExpiredToken
+	}
+	return userID, scope, nil
+}
+
+// ---- login rate limiting ----
+
+const (
+	loginMaxAttempts = 10
+	loginWindow      = 15 * time.Minute
+	loginMaxKeys     = 10000
+)
+
+type rateEntry struct {
+	count int
+	start time.Time
+}
+
+// rateLimiter is a small, bounded, in-memory fixed-window limiter used to slow
+// password / worker-token brute force. Keys are e.g. "ip:<addr>" and
+// "acct:<email>". The map never exceeds maxKeys entries: expired windows are
+// pruned first and, if still full, an arbitrary entry is evicted.
+type rateLimiter struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	maxKeys int
+	now     func() time.Time
+	m       map[string]*rateEntry
+}
+
+func newRateLimiter(limit int, window time.Duration, maxKeys int) *rateLimiter {
+	return &rateLimiter{
+		limit: limit, window: window, maxKeys: maxKeys,
+		now: time.Now, m: make(map[string]*rateEntry),
+	}
+}
+
+// allow records one attempt against every key and reports whether all keys are
+// still within the limit. Every key is charged even if one is already over, so
+// rotating one dimension (e.g. the account) does not reset the other.
+func (l *rateLimiter) allow(keys ...string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	ok := true
+	for _, k := range keys {
+		e := l.m[k]
+		if e == nil || now.Sub(e.start) >= l.window {
+			if e == nil && len(l.m) >= l.maxKeys {
+				l.evictLocked(now)
+			}
+			e = &rateEntry{start: now}
+			l.m[k] = e
+		}
+		e.count++
+		if e.count > l.limit {
+			ok = false
+		}
+	}
+	return ok
+}
+
+func (l *rateLimiter) evictLocked(now time.Time) {
+	for k, e := range l.m {
+		if now.Sub(e.start) >= l.window {
+			delete(l.m, k)
+		}
+	}
+	for k := range l.m {
+		if len(l.m) < l.maxKeys {
+			return
+		}
+		delete(l.m, k)
+	}
+}
+
+func (l *rateLimiter) size() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.m)
+}
+
+// bearerToken extracts a token from an "Authorization: Bearer <t>" header value.
+func bearerToken(authHeader string) (string, bool) {
+	const prefix = "Bearer "
+	if len(authHeader) <= len(prefix) || !strings.EqualFold(authHeader[:len(prefix)], prefix) {
+		return "", false
+	}
+	return strings.TrimSpace(authHeader[len(prefix):]), true
+}
+
+// randomID returns a short URL-safe random identifier for rows and events.
+func randomID(prefix string) string {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
+	}
+	return prefix + "_" + base64.RawURLEncoding.EncodeToString(b)
+}

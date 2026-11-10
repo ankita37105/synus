@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Base application theme. Compose owns the runtime UI colors; this exists so
+         the manifest, splash window, and system bars match the dark-first palette
+         before Compose draws. -->
+    <style name="Theme.Nexus" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/nexus_bg</item>
+        <item name="android:statusBarColor">@color/nexus_bg</item>
+        <item name="android:navigationBarColor">@color/nexus_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorPrimary">@color/nexus_accent</item>
+        <item name="android:textColorPrimary">@color/nexus_text</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+    </style>
+
+    <!-- Transparent host for the share / process-text activities, which show a
+         small sheet over whatever app launched them. -->
+    <style name="Theme.Nexus.Transparent" parent="Theme.Nexus">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+    </style>
+</resources>

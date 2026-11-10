@@ -1,0 +1,44 @@
+# secrets / local
+.env
+.env.*
+!.env.example
+*.key
+launch.json
+
+# data
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# builds
+/dist/
+engine-go/nx-hub
+engine-go/nx-hub.exe
+*.onnx
+
+# deps / tooling
+node_modules/
+.svelte-kit/
+web-panel/build/
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+*.apk
+
+# os / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# local dev state / caches
+.dev-data/
+*.secret
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+coverage.out

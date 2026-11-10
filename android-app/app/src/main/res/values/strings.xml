@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nexus</string>
+    <string name="action_ask_nexus">Ask Nexus</string>
+    <string name="action_share_to_nexus">Share to Nexus</string>
+</resources>

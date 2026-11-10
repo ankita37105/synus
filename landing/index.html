@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nexus — one AI overlay, agents that work 24/7</title>
+<meta name="description" content="Nexus is a lightweight AI workspace: a universal Android overlay, always-on agents on your own VPS, bring-your-own-key or metered keys, and Telegram-style sync across devices.">
+<meta name="theme-color" content="#0e1621">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Nexus home"><img src="assets/logo.svg" width="28" height="28" alt="">Nexus</a>
+    <nav aria-label="Primary">
+      <ul>
+        <li><a href="#features">Features</a></li>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#pricing">Pricing</a></li>
+        <li><a class="btn btn-primary btn-sm" href="/app">Open web panel</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="hero" id="top">
+  <div class="wrap">
+    <span class="badge">Open, lightweight, runs on one modest VPS</span>
+    <h1>One AI overlay. <span>Agents that never clock out.</span></h1>
+    <p class="lead">Summon AI over any Android app, and let background agents keep working on your own server around the clock. Every chat, everywhere, stays in sync.</p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="/app">Open the web panel</a>
+      <a class="btn btn-secondary" href="#features">See what it does</a>
+    </div>
+
+    <div class="chat" role="img" aria-label="Example conversation: a user asks an agent to watch a build, and the agent reports progress through sub-agents.">
+      <div class="chat-head"><span class="dot"></span>Release agent<small>running 24/7</small></div>
+      <div class="chat-body">
+        <div class="bubble out">Watch the nightly build and summarize failures by 8am.</div>
+        <div class="bubble in">On it. I'll check every 30 minutes and message you here.</div>
+        <div class="sub"><span>Sub-agent: log reader</span><b>done</b></div>
+        <div class="bubble in">2 flaky tests found. Details are in your thread.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<section id="features">
+  <div class="wrap">
+    <p class="eyebrow">Features</p>
+    <h2>Everything you need, nothing you don't</h2>
+    <p class="sec-sub">A small, fast stack built around the way you already chat.</p>
+    <div class="grid">
+      <article class="card">
+        <div class="ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 21 2m-4 4 3 3m-6-1 2 2"/></svg></div>
+        <h3>BYOK + metered keys</h3>
+        <p>Paste your own provider keys and pay providers directly, or use Nexus metered keys with prepaid credits and per-request usage. One OpenAI-compatible endpoint either way.</p>
+      </article>
+      <article class="card">
+        <div class="ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></div>
+        <h3>Android overlay</h3>
+        <p>A floating bubble that works over any app. Ask a question, draft a reply, or hand a task to an agent without switching context. You grant the overlay permission and stay in control.</p>
+      </article>
+      <article class="card">
+        <div class="ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></div>
+        <h3>1-click VPS</h3>
+        <p>Deploy the engine to a single small VPS you own. It is a lean Go service with an embedded database: no cluster and no heavy infrastructure.</p>
+      </article>
+      <article class="card">
+        <div class="ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></div>
+        <h3>Telegram-style sync</h3>
+        <p>Threads, messages, and agent progress sync live across web and Android over a sequence-numbered stream, so a device that was offline catches up exactly where it left off.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="how">
+  <div class="wrap">
+    <p class="eyebrow">How it works</p>
+    <h2>From signup to a working agent in minutes</h2>
+    <p class="sec-sub">Three steps, no build tooling on your side.</p>
+    <div class="grid">
+      <article class="card"><h3>1. Sign in</h3><p>Open the web panel, create your workspace, and add a provider key or top up credits.</p></article>
+      <article class="card"><h3>2. Start an agent</h3><p>Describe a task. Agents can spawn sub-agents and keep running on your VPS while your phone is locked.</p></article>
+      <article class="card"><h3>3. Chat anywhere</h3><p>Continue from the web panel or the Android overlay. Everything stays in one thread.</p></article>
+    </div>
+  </div>
+</section>
+
+<section id="pricing">
+  <div class="wrap">
+    <p class="eyebrow">Pricing</p>
+    <h2>Simple, usage-based</h2>
+    <p class="sec-sub">Pay only for what you use, or bring your own keys and pay your providers directly.</p>
+    <div class="price">
+      <article class="card">
+        <h3>Bring your own key</h3>
+        <div class="amt">Your provider rates</div>
+        <ul><li>Use keys from providers you already have</li><li>Keys stay on your own engine</li><li>Overlay, agents, and sync included</li></ul>
+        <a class="btn btn-secondary" href="/app">Get started</a>
+      </article>
+      <article class="card featured">
+        <h3>Nexus credits</h3>
+        <div class="amt">Pay as you go</div>
+        <ul><li>Prepaid balance, no subscription lock-in</li><li>Metered per request, visible in your usage log</li><li>Requests stop at zero balance</li></ul>
+        <a class="btn btn-primary" href="/app">Open web panel</a>
+      </article>
+    </div>
+    <p class="note">Current model rates and credit packs are shown in the web panel before you pay.</p>
+  </div>
+</section>
+
+<section class="final alt">
+  <div class="wrap">
+    <h2>Put AI where you already are</h2>
+    <p>Open the web panel, connect a key, and start your first agent.</p>
+    <a class="btn btn-primary" href="/app">Open the web panel</a>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>&copy; Nexus</span>
+    <span><a href="/app">Web panel</a> &middot; <a href="#features">Features</a> &middot; <a href="#pricing">Pricing</a></span>
+  </div>
+</footer>
+</body>
+</html>

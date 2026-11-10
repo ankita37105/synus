@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mirrors web-panel tokens.css (dark-first). Kept here for the XML theme;
+     the Compose theme in ui/theme/Color.kt is the source of truth for UI code. -->
+<resources>
+    <color name="nexus_bg">#0e1621</color>
+    <color name="nexus_bg_elev">#17212b</color>
+    <color name="nexus_accent">#2ea6ff</color>
+    <color name="nexus_text">#ffffff</color>
+</resources>

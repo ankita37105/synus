@@ -1,0 +1,47 @@
+# Keep the build context small and the image clean. The Dockerfile only needs
+# web-panel/ and engine-go/ sources; everything else is noise or state.
+
+# VCS / editor
+.git
+.github
+.gitignore
+.idea
+.vscode
+
+# Secrets & local env (never bake into an image layer)
+.env
+.env.*
+!.env.example
+*.key
+
+# Data / SQLite state
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# Node / Svelte build artifacts (rebuilt inside the image)
+**/node_modules
+web-panel/build/
+web-panel/.svelte-kit/
+
+# Go build output
+bin/
+engine-go/nx-hub
+engine-go/nx-hub.exe
+
+# Parts of the monorepo not part of the hub image
+android-app/
+worker/
+landing/
+clients/
+docs/
+examples/
+
+# ML model blobs (optional, mounted at runtime — not baked in)
+*.onnx
+
+# OS cruft
+.DS_Store
+Thumbs.db

@@ -1,0 +1,45 @@
+# Single-service Nexus stack: the nx-hub container plus one persistent volume.
+# This is all a modest VPS needs — no Redis, no external database, no sidecars.
+#
+# Usage:
+#   cp .env.example .env     # then fill in NX_MASTER_KEY (and NX_WHOLESALE_KEY)
+#   docker compose up -d --build
+#
+# Coolify users: point the resource at this repo with Build Pack "Docker Compose"
+# (or just the Dockerfile). See deploy/README.md.
+
+services:
+  nx-hub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nexus:latest
+    container_name: nx-hub
+    restart: unless-stopped
+    # Host:container. NX_ADDR must keep the same container port (8642).
+    ports:
+      - "8642:8642"
+    # Secrets and tunables come from .env (never committed). See .env.example.
+    env_file:
+      - path: .env
+        required: false   # Coolify injects env vars itself
+    environment:
+      # Safe defaults; .env may override. NX_DATA_DIR must stay on the volume.
+      NX_ADDR: ":8642"
+      NX_DATA_DIR: "/data"
+      # Optional sqlite-vec (vector search). Drop a Linux vec0.so into the
+      # volume at /data/ext/ and uncomment; without it the hub still runs.
+      # SQLITE_VEC_PATH: "/data/ext/vec0.so"
+    # control.db + per-user vaults live here. Without this volume every
+    # redeploy wipes all data.
+    volumes:
+      - nx-data:/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8642"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+volumes:
+  nx-data:

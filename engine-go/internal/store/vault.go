@@ -1,0 +1,96 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/nexus/engine/internal/contracts"
+)
+
+// AppendEvent inserts an append-only sync event into the user's vault and
+// returns its auto-incremented seq_id (the sync cursor shared with clients).
+func (s *Store) AppendEvent(ctx context.Context, userID string, e contracts.SyncEvent) (int64, error) {
+	v, err := s.vault(userID)
+	if err != nil {
+		return 0, err
+	}
+	created := e.CreatedAt
+	if created.IsZero() {
+		created = time.Now().UTC()
+	}
+	res, err := v.db.ExecContext(ctx,
+		`INSERT INTO sync_events(thread_id, kind, payload, created_at) VALUES(?,?,?,?)`,
+		e.ThreadID, e.Kind, string(e.Payload), created.Unix(),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: append event: %w", err)
+	}
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return seq, nil
+}
+
+// EventsSince replays every event with seq_id strictly greater than sinceSeq,
+// in cursor order, for incremental client sync.
+func (s *Store) EventsSince(ctx context.Context, userID string, sinceSeq int64) ([]contracts.SyncEvent, error) {
+	v, err := s.vault(userID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := v.db.QueryContext(ctx,
+		`SELECT seq_id, thread_id, kind, payload, created_at
+		 FROM sync_events
+		 WHERE seq_id > ?
+		 ORDER BY seq_id ASC`,
+		sinceSeq,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: events since: %w", err)
+	}
+	defer rows.Close()
+
+	var out []contracts.SyncEvent
+	for rows.Next() {
+		var (
+			e       contracts.SyncEvent
+			payload string
+			created int64
+		)
+		if err := rows.Scan(&e.SeqID, &e.ThreadID, &e.Kind, &payload, &created); err != nil {
+			return nil, err
+		}
+		e.Payload = []byte(payload)
+		e.CreatedAt = time.Unix(created, 0).UTC()
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// SaveMessage upserts a chat message into the user's vault.
+func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Message) error {
+	v, err := s.vault(userID)
+	if err != nil {
+		return err
+	}
+	if m.ID == "" {
+		m.ID = newID()
+	}
+	created := m.CreatedAt
+	if created.IsZero() {
+		created = time.Now().UTC()
+	}
+	_, err = v.db.ExecContext(ctx,
+		`INSERT INTO messages(id, thread_id, role, content, created_at)
+		 VALUES(?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET
+		   thread_id=excluded.thread_id, role=excluded.role, content=excluded.content`,
+		m.ID, m.ThreadID, m.Role, m.Content, created.Unix(),
+	)
+	if err != nil {
+		return fmt.Errorf("store: save message: %w", err)
+	}
+	return nil
+}

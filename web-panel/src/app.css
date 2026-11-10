@@ -1,0 +1,49 @@
+/* Single design-token source feeds both raw CSS and Tailwind utilities. */
+@import './lib/styles/tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* App-wide baseline on top of tokens.css (which already sets the dark body). */
+html,
+body,
+#app {
+	height: 100%;
+}
+
+#app {
+	display: flex;
+	flex-direction: column;
+	min-height: 100%;
+}
+
+/* Thin, token-colored scrollbars to match the Telegram-style chrome. */
+* {
+	scrollbar-width: thin;
+	scrollbar-color: var(--bg-input) transparent;
+}
+*::-webkit-scrollbar {
+	width: 8px;
+	height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+	background: var(--bg-input);
+	border-radius: var(--r-full);
+}
+*::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+a {
+	color: var(--accent);
+	text-decoration: none;
+}
+a:hover {
+	color: var(--accent-hover);
+}
+
+button {
+	font-family: inherit;
+	font-size: inherit;
+}
