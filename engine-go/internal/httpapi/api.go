@@ -232,10 +232,25 @@ func csrfSafe(r *http.Request) bool {
 	return true
 }
 
-// clientIP returns the direct peer address (without port). Forwarding headers
-// are deliberately ignored: they are client-controlled and would let an
-// attacker dodge the per-IP login limit.
+// trustProxy is set from NX_TRUST_PROXY=1 when nx-hub sits behind exactly one
+// reverse proxy that appends the real client to X-Forwarded-For (Coolify's
+// Traefik does). Without it the per-IP login limiter would see only the
+// proxy's address and throttle every user together.
+var trustProxy = os.Getenv("NX_TRUST_PROXY") == "1"
+
+// clientIP returns the client address used for per-IP rate limiting. By
+// default it is the direct peer (forwarding headers are client-controlled).
+// With NX_TRUST_PROXY=1 it is the RIGHTMOST X-Forwarded-For entry: the one the
+// trusted proxy itself appended, which a client cannot forge.
 func clientIP(r *http.Request) string {
+	if trustProxy {
+		if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
+			parts := strings.Split(xff[len(xff)-1], ",")
+			if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
+				return ip.String()
+			}
+		}
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr

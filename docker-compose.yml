@@ -18,7 +18,7 @@ services:
     restart: unless-stopped
     # Host:container. NX_ADDR must keep the same container port (8642).
     ports:
-      - "8642:8642"
+      - "127.0.0.1:8642:8642"   # localhost only: public traffic must go through the TLS proxy
     # Secrets and tunables come from .env (never committed). See .env.example.
     env_file:
       - path: .env
@@ -35,7 +35,7 @@ services:
     volumes:
       - nx-data:/data
     healthcheck:
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8642"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8642/api/health"]
       interval: 30s
       timeout: 5s
       start_period: 15s

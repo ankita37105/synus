@@ -3,6 +3,30 @@
 Target: one VPS (2 vCPU / 4 GB is plenty), one Docker service (`nx-hub`), one persistent
 `/data` volume. No Redis, no external database, no object store required.
 
+## Quick checklist (10 minutes)
+
+1. On your PC, generate two secrets (run twice, keep both in a password manager):
+   `openssl rand -base64 32`
+2. Coolify -> **New Resource -> Private Repository (with GitHub App)** -> `ankita37105/synus`, branch `main`.
+3. **Build Pack: Dockerfile**, base directory `/`, Dockerfile `/Dockerfile`.
+4. **Ports Exposes:** `8642`. Leave **Ports Mappings empty** (traffic must go through Traefik).
+5. **Domain:** `https://your-domain` (or a `https://<name>.<vps-ip>.sslip.io` domain). It must be https:
+   the login cookie is `Secure`.
+6. **Persistent Storage:** volume `nx-data` mounted at `/data`.
+7. **Environment variables** (minimum):
+   ```
+   NX_MASTER_KEY=<secret 1>
+   NX_TOKEN_SECRET=<secret 2>
+   NX_TRUST_PROXY=1
+   NX_PUBLIC_URL=https://your-domain
+   NX_WHOLESALE_KEY=<optional: your OpenRouter key, for users paying with Nexus credit>
+   ```
+8. **Health check:** path `/api/health`, port `8642`.
+9. Deploy, then open `https://your-domain/api/health` (should return ok) and `https://your-domain/`
+   to register the first account.
+
+Never set `NX_DEV_FREE_CREDITS` in production. Details for every step follow.
+
 ## 1. Prerequisites
 
 - A VPS with Coolify installed (https://coolify.io/docs) and a domain, e.g. `nexus.example.com`.
@@ -31,7 +55,8 @@ without a re-seal plan.
 2. **Build Pack: Dockerfile.** Set the Dockerfile location to the hub's Dockerfile
    (the single image that builds `engine-go/cmd/nx-hub` and embeds the built web panel).
    Build context is the repo root.
-3. **Ports Exposes:** `8642` (matches `NX_ADDR=:8642`).
+3. **Ports Exposes:** `8642` (matches `NX_ADDR=:8642`). Leave **Ports Mappings** empty so the
+   container is reachable only through Traefik (required for `NX_TRUST_PROXY=1` to be safe).
 4. **Domains:** `https://nexus.example.com`. Coolify's Traefik proxy issues and renews the
    Let's Encrypt certificate automatically; nothing to configure in the app.
    WebSockets (`/ws`) and streaming responses (`/v1/chat/completions`, SSE) pass through
@@ -53,6 +78,7 @@ Set these in **Configuration -> Environment Variables** (mark secrets as runtime
 | `NX_DATA_DIR` | no | `/data` | Where `control.db` and `vaults/` live. Must be the mounted volume (default `/data`). |
 | `NX_MASTER_KEY` | **yes** | `<output of genkey.sh>` | Base64 32-byte key sealing stored API keys. |
 | `NX_TOKEN_SECRET` | **yes** | `<output of genkey.sh>` | Signs session tokens; must be >= 32 bytes or the hub won't start. Rotating it logs everyone out. |
+| `NX_TRUST_PROXY` | **yes on Coolify** | `1` | Use the client IP Traefik appends to `X-Forwarded-For` for login rate limiting. Without it every user shares Traefik's IP and one attacker can lock everyone out. Only set it when the container is not reachable except through the proxy. |
 | `NX_WORKER_TOKEN` / `NX_WORKER_USER_ID` | no | | Shared secret + account for the optional Python worker. |
 | `NX_DEV_FREE_CREDITS` | no | *(unset)* | Dev only: `1` lets checkout grant credit without payment. Never set in production. |
 | `NX_WHOLESALE_KEY` | for resale | `sk-or-...` | Platform's upstream provider key used when a user spends Nexus credits instead of BYOK. Leave unset to run BYOK-only. |

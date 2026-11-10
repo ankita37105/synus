@@ -58,7 +58,7 @@ RUN go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o /out/nx-hub ./cmd/n
 FROM debian:bookworm-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root runtime user; owns the data volume.
@@ -77,10 +77,12 @@ ENV NX_ADDR=:8642 \
 EXPOSE 8642
 VOLUME ["/data"]
 
-# TCP-level liveness probe (no curl in the slim image; bash is present).
+# HTTP probe on /api/health. curl is installed above because Coolify's own
+# health check also runs curl/wget inside the container.
 # sqlite-vec is optional: the hub runs without it (vec0 index is skipped). To
 # enable vector search, mount a loadable build and set SQLITE_VEC_PATH, e.g.
 # SQLITE_VEC_PATH=/data/ext/vec0.so (see docker-compose.yml).
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3     CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8642' || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8642/api/health || exit 1
 
 ENTRYPOINT ["/usr/local/bin/nx-hub"]

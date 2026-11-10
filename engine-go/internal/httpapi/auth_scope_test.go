@@ -391,3 +391,24 @@ func TestHandleWSErrorBeforeAnyWrite(t *testing.T) {
 		t.Fatalf("got %d want 400", rec.Code)
 	}
 }
+
+func TestClientIPTrustProxy(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.0.2:5555"
+	r.Header.Add("X-Forwarded-For", "6.6.6.6, 203.0.113.9")
+	old := trustProxy
+	t.Cleanup(func() { trustProxy = old })
+
+	trustProxy = false
+	if got := clientIP(r); got != "10.0.0.2" {
+		t.Errorf("untrusted: got %s want peer 10.0.0.2", got)
+	}
+	trustProxy = true
+	if got := clientIP(r); got != "203.0.113.9" {
+		t.Errorf("trusted: got %s want rightmost 203.0.113.9 (not spoofed 6.6.6.6)", got)
+	}
+	r.Header.Set("X-Forwarded-For", "garbage")
+	if got := clientIP(r); got != "10.0.0.2" {
+		t.Errorf("garbage XFF: got %s want peer", got)
+	}
+}
