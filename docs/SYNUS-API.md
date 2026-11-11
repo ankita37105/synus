@@ -198,6 +198,8 @@ pinned server; otherwise pick the lowest load score (`running tasks*30 + cpu_pct
 skip servers with `disk_free < 2 GB` or `mem_used_pct > 90`). If none is available → 409 `no_server_available`
 with a human message ("Connect a server in Settings → Servers").
 
+**Pinned project.** If a project is already on a server, a message that names a different `node_id` gets `409 project_pinned` ("this project lives on another server; move it first"). Send `auto`, or the project's own server, or move the project first with `PUT /api/projects/{id}` (allowed only when no task is running).
+
 **Project lock.** At most one running task per project at a time across all servers (new tasks queue as
 `queued` and start when the previous finishes). Quick chats are not locked.
 
@@ -206,15 +208,69 @@ vectors when available) per user. Every `run` frame gets `context: {memory: [{so
 (top relevant snippets, capped ~6 KB) so any server continues with the same memory. When a task finishes, the
 node sends `event task_summary {task_id, summary}` (≤ 2 KB) which the hub stores and indexes.
 
+Each memory snippet has a `source`: `"message"` (a chat message) or `"task_summary"` (a finished task's summary). Snippets are at most 1200 characters each, and the memory section is about 6 KB in total.
+
 **Cross-server delegation.** A running agent can hand a sub-task to another of the user's servers:
 node → hub `delegate {task_id, goal, target:"auto"|"<node_id>", project_slug?}` → hub creates a child task
 (`parent_task_id`) on the chosen server and replies `delegate_ack {task_id, child_task_id, node_id}`; when the child
 finishes the hub sends `delegate_result {task_id, child_task_id, status, summary}` to the parent's node.
 Child tasks appear in the UI under the parent. Delegation never moves a project: the child works in its own
 scratch dir unless `project_slug` belongs to a project pinned to that server.
-On the node, the agent uses the `synus-delegate` CLI (talks to synus-link over a local unix socket
-`$SYNUS_HOME/run/link.sock`, mode 0600) — documented in SYNUS.md.
+On the node, the agent uses the `synus-delegate` CLI, which talks to synus-link over a local unix socket (see "Delegation socket" below). It is documented in SYNUS.md.
 
 **Onboarding is skippable.** `GET /api/me` onboarding flags stay; the web app lets users skip any step and
 shows a setup checklist instead of blocking. Sending a message without any usable server returns 409
 `no_server_available`.
+
+**Task fields (v2.1).** A `task` may also carry these fields. They are left out when empty.
+- `project_id`: the project the task belongs to.
+- `parent_task_id`: for a delegated child task, the id of the parent task.
+- `summary`: the summary the node sent when the run ended (at most 2 KB).
+
+**Refused delegation.** If the hub will not start a delegated task, it answers the node's `delegate` frame with a plain `ack`, not a `delegate_ack`:
+
+```
+ack {ref_id, ok:false, error, code}
+```
+
+- `ref_id`: the id of the `delegate` frame.
+- `error`: short text for the agent.
+- `code`: a machine-readable reason:
+
+| code | Meaning |
+| --- | --- |
+| `invalid_request` | The frame is malformed, or `target` or `project_slug` is too long |
+| `invalid_goal` | The goal is empty or longer than 8000 characters |
+| `task_not_found` | The parent task is not one of your tasks on the calling server |
+| `task_finished` | The parent task already finished |
+| `delegation_depth` | The depth limit of 3 is reached |
+| `too_many_children` | The parent already has 8 unfinished children |
+| `project_not_found` | No project has that `project_slug` |
+| `project_unpinned` | The project is not on any server yet |
+| `project_conflict` | The project lives on a different server than `target` |
+| `project_busy` | The project has a running or queued task |
+| `node_not_found` | `target` is not one of your servers |
+| `node_not_ready` | `target` has not finished installing |
+| `node_offline` | `target` is offline |
+| `no_server_available` | `target` is `auto` and no server qualifies |
+| `no_model` | The chosen server has no model key |
+| `model_required` | The chosen model key has no default model |
+| `internal` | A hub error. Try again. |
+
+A success is a `delegate_ack {task_id, child_task_id, node_id, ref_id, ok:true}`.
+
+**Delegation socket.** `synus-delegate` reaches synus-link through a unix socket. Each connection carries one JSON request and one JSON answer.
+
+| Where | Socket | Permissions |
+| --- | --- | --- |
+| Installed node (`SYNUS_SPOOL` is set) | `/run/synus-link/link.sock` | Directory `0750`, owner `synus-link`. Socket `0660`, group `synus-spool` (or `SYNUS_SOCK_GROUP`). |
+| Development (one user) | `$SYNUS_HOME/run/link.sock` | Directory `0700`, socket `0600`. |
+
+- Installed nodes use `/run` because synus-link cannot write the agent home (`ProtectHome=true`). The `$SYNUS_HOME/run/link.sock` path from the earlier contract text applies only to development.
+- Every connection is checked with `SO_PEERCRED` (Linux) before any byte is read. Only the link user and the agent user (`synus` by default) are served, whatever the file modes say.
+- The CLI looks in this order: `$SYNUS_LINK_SOCK`, `$SYNUS_HOME/run/link.sock`, `/run/synus-link/link.sock`, `~/.synus/run/link.sock`. Set `SYNUS_LINK_SOCK` to override the path.
+- The socket never carries secrets or keys. It sends a goal, a target and a slug in, and a child id, a status and a summary out.
+
+**Known gaps (v2.1).**
+- **An offline server can hold the project lock.** If the server running a task goes offline, the task stays `running`. Nothing fails it on disconnect, and a stop cannot reach the node. The project stays locked: new tasks queue, and moving the project returns 409 `project_busy`. The lock clears when the node reconnects and reports the task's end, or when a stop reaches the node.
+- **Queued tasks wait after a hub restart.** The hub does not start queued project tasks at boot. A queued task starts when the running task of its project finishes, or when another task is sent to that project.

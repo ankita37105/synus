@@ -4,7 +4,7 @@ Status: current as of 2026-11-11.
 
 Target: one Coolify server runs the hub container, with a volume for data and a volume for agent bundles. You also need one cheap test VPS to install an agent on.
 
-**Postgres and Valkey are coming. Currently SQLite.** The steps below use SQLite on a volume. Do not add Postgres or Valkey resources yet. See step 9.
+**Database:** set `DATABASE_URL` to your Coolify Postgres (17 or 18; image `pgvector/pgvector:pg18` adds semantic search). Without it the hub uses SQLite on the `/data` volume. Valkey is optional (only needed for several hub replicas).
 
 ## What you need
 
@@ -49,25 +49,40 @@ Add two persistent storage volumes to the app:
 
 Without `/data`, every redeploy wipes all users. Keep one replica. SQLite allows one writer.
 
+The image also ships a signed release in `/app/releases`, so servers can connect right after a deploy. Files in the bundles volume override it. See step 6.
+
 ## Step 4: Environment variables
 
-Set these in Coolify. Mark the two secrets as secret.
+Only one variable is required in Coolify. The image sets the paths and the proxy trust, and Coolify provides the public URL.
+
+**Set in Coolify (mark it as secret):**
 
 | Variable | Value | Notes |
 | --- | --- | --- |
-| `SYNUS_ADDR` | `:8642` | Default. Keep it in line with the exposed port. |
-| `SYNUS_DATA_DIR` | `/data` | Default. Must be the volume. |
 | `SYNUS_TOKEN_SECRET` | from step 1 | Required. At least 32 bytes after base64 decoding. |
-| `SYNUS_MASTER_KEY` | from step 1 | Recommended. Optional. If unset it is derived from the token secret. |
-| `SYNUS_PUBLIC_URL` | `https://synus.example.com` | Required before users can add servers. Must be https. No trailing slash. |
-| `SYNUS_TRUST_PROXY` | `1` | Set this only because Coolify's proxy is the only way in. |
-| `SYNUS_BUNDLE_DIR` | `/data/bundles` | Where `manifest.json` and the bundle files are. |
-| `SYNUS_INSTALL_SCRIPT` | *(unset)* | Optional. The hub serves the first stamped installer among this path, `install.sh` in `SYNUS_BUNDLE_DIR`, and the release built into the image. Set it only to serve a custom installer. With none stamped it answers 503 `installer_not_stamped`. See step 6. |
-| `SYNUS_BUILTIN_BUNDLE_DIR` | `/app/releases` | Set in the image. The signed release shipped with the image (`releases/current/`). The hub uses it when the bundles volume has no `manifest.json` or `install.sh`. Volume files win when present. |
-| `SYNUS_ALLOW_UNSTAMPED_INSTALLER` | *(unset)* | Never set this in production. It lets a development hub serve the repo's unstamped installer with a warning. |
-| `SYNUS_MODEL_PATH` | *(empty)* | Optional. Path to an ONNX MiniLM model for better chat search. Empty uses a simple built-in embedder. |
 
-Never set `SYNUS_ALLOW_PRIVATE_HOSTS` in production. It turns off the address checks.
+**Optional:**
+
+| Variable | Value | Notes |
+| --- | --- | --- |
+| `SYNUS_MASTER_KEY` | from step 1 | Recommended. If unset, it is derived from the token secret. |
+| `DATABASE_URL` | Postgres URL (recommended) | Set it to your Coolify Postgres internal URL. The hub then stores everything in Postgres (pgvector optional) and runs background jobs there. Unset = SQLite in `/data` (fine for testing). |
+| `SYNUS_MODEL_PATH` | *(empty)* | Path to an ONNX MiniLM model for better chat search. Empty uses a simple built-in embedder. |
+| `SYNUS_INSTALL_SCRIPT` | *(unset)* | Serve a custom installer. Otherwise the hub serves the first stamped `install.sh` it finds: in the bundles volume, then the image's release. With none stamped it answers 503 `installer_not_stamped`. See step 6. |
+
+**Set by the image (leave unset in Coolify):**
+
+| Variable | Image value | Notes |
+| --- | --- | --- |
+| `SYNUS_ADDR` | `:8642` | Matches the exposed port. |
+| `SYNUS_DATA_DIR` | `/data` | The data volume. |
+| `SYNUS_BUNDLE_DIR` | `/data/bundles` | The bundles volume. Files here override the built-in release. |
+| `SYNUS_BUILTIN_BUNDLE_DIR` | `/app/releases` | The signed release built into the image (`releases/current/`). |
+| `SYNUS_TRUST_PROXY` | `1` | Coolify's proxy is the only way in. Set it empty only if the port is exposed directly. |
+
+**Public URL.** You do not set `SYNUS_PUBLIC_URL` on Coolify. The hub reads Coolify's `COOLIFY_URL`, then `COOLIFY_FQDN`. Set `SYNUS_PUBLIC_URL` (https, no trailing slash) only if you run the hub somewhere else.
+
+Never set `SYNUS_ALLOW_PRIVATE_HOSTS` or `SYNUS_ALLOW_UNSTAMPED_INSTALLER` in production. The first turns off the address checks. The second serves an installer that is not stamped.
 
 Older `NX_*` names still work, with a warning in the log. Use `SYNUS_*`.
 
@@ -81,7 +96,7 @@ Older `NX_*` names still work, with a warning in the log. Use `SYNUS_*`.
    ```
 
    Expected: `{"ok":true,"version":"..."}`.
-3. Open `https://synus.example.com` in a browser and sign up.
+3. Open `https://synus.example.com` in a browser and sign up. The first account becomes the admin.
 4. Check the installer is served: `curl -I https://synus.example.com/install.sh`. It should answer 200 from the release built into the image. A 503 `installer_not_stamped` means `releases/current/` was missing or unstamped when the image was built; see step 6.
 
 ## Step 6: Publish a release (signed)

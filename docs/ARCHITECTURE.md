@@ -133,6 +133,42 @@ After install, synus-link registers with the hub. The hub returns a node ID and 
 
 Every chat change is an event with a `seq_id` that only goes up. The browser keeps the last `seq_id` it has (in IndexedDB, through Dexie). On connect it sends that number. The hub replays newer events and then streams live ones. The browser never misses an event and never sees one twice.
 
+## Projects, auto server choice, memory and delegation (v2.1)
+
+A **project** is a folder of work on one server, at `~/synus/projects/<slug>/`. A project lives on one server at a time, so two servers never edit the same files. Memory is not split by server: the hub keeps it for the whole account.
+
+- **Projects.** A project is pinned to a server, or set to Auto. With Auto, the hub picks a server when the first task starts and pins the project to it. Chats without a project are quick chats.
+- **Auto server choice.** For Auto and quick chats, the hub picks the least loaded online server that has a usable model key and is healthy (enough disk and memory). If none fits, the request fails with `no_server_available`.
+- **Project lock.** One running task per project, across all servers. Other tasks wait in a queue.
+- **Unified memory.** The hub indexes every chat message and every task summary. Each run gets the most relevant pieces (about 6 KB), so any server can continue with the same context. Each node sends a summary when a task ends.
+- **Delegation.** A running agent can hand a sub-task to another of your servers. The hub creates a child task there and sends the result back to the parent's server when the child finishes. Delegation never moves a project.
+
+```
+ Browser
+    |  REST: projects, chats, node_id = auto | <id>
+    v
++--------------------------- Hub ----------------------------+
+|  orch:  choose server -> take project lock -> build run    |
+|         run.context = memory + project + server list      |
+|  memory index:  messages + task summaries (all servers)    |
+|  delegation:    child task (parent_task_id) on chosen node |
++------------------------------------------------------------+
+    |  run {context}               ^  event task_summary
+    |  delegate_result             |  delegate {goal, target}
+    v                              |  (agent runs synus-delegate)
+ Server A (synus-link + agent) <---+--->  Server B (synus-link + agent)
+    project files: ~/synus/projects/<slug>/   (only on the pinned server)
+```
+
+The flow for a delegated task:
+
+1. The agent on server A runs `synus-delegate "<goal>"`. It talks to synus-link over a local socket.
+2. synus-link sends `delegate` to the hub. The hub checks the parent task, then creates the child task on the chosen server.
+3. The hub answers with `delegate_ack` (or a refusal, see SYNUS-API.md) and starts the child.
+4. When the child finishes, the hub sends `delegate_result` to server A, with the child's summary.
+
+Details, refusal codes and the socket paths are in [SYNUS-API.md](SYNUS-API.md) ("Projects & multi-server (v2.1)") and [link/README.md](../link/README.md).
+
 ## Storage
 
 ### Hub today (SQLite)

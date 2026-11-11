@@ -51,9 +51,11 @@ COPY --from=web /web/build/ ./internal/httpapi/webdist/
 # CGO on for github.com/mattn/go-sqlite3. Trim paths and strip symbols to keep
 # the binary small. -tags sqlite_fts5 is REQUIRED: the vault schema uses FTS5.
 ENV CGO_ENABLED=1 GOOS=linux
-ARG HUB_VERSION=dev
+ARG HUB_VERSION=
+# Coolify passes the deployed git commit as SOURCE_COMMIT; use it when no explicit version is given.
+ARG SOURCE_COMMIT=
 RUN go build -tags sqlite_fts5 -trimpath \
-    -ldflags="-s -w -X github.com/synus/hub/internal/httpapi.Version=${HUB_VERSION}" \
+    -ldflags="-s -w -X github.com/synus/hub/internal/httpapi.Version=$(v="${HUB_VERSION:-${SOURCE_COMMIT:-dev}}"; echo "${v}" | cut -c1-12)" \
     -o /out/synus-hub ./cmd/synus-hub
 
 # ---------------------------------------------------------------------------

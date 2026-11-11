@@ -1,19 +1,19 @@
 {
-  "latest": "v0.23.1-synus.1",
+  "latest": "v0.23.1-synus.2",
   "link": {
     "linux-amd64": {
       "file": "synus-link-linux-amd64",
-      "sha256": "badcfd55ccbf219f2c2715e37260b34df0c9816489059c036273e299dad194a2"
+      "sha256": "a9be010547719c1f54ef72179948a19d194583aa4f3729aa6a43e08c710d4553"
     },
     "linux-arm64": {
       "file": "synus-link-linux-arm64",
-      "sha256": "78faf1ca4d8c049fe1e9d7fc17ae6128e9a6ec158f0aa923729db52632f4406c"
+      "sha256": "a28ab319c2aa83ca39a38cc68092484fc84929f880242ca732fe9ced567863f7"
     }
   },
   "versions": {
-    "v0.23.1-synus.1": {
-      "file": "synus-agent-v0.23.1-synus.1.tar.gz",
-      "sha256": "203299594d211481888de634776b3cd925bdd88f4a419f2d77dd49a754a56f5a"
+    "v0.23.1-synus.2": {
+      "file": "synus-agent-v0.23.1-synus.2.tar.gz",
+      "sha256": "1d448e18e1854b644806085ff5d932b21a7f4ec2abe9b904decc05098ba844c3"
     }
   }
 }

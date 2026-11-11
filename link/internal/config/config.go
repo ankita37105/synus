@@ -25,7 +25,7 @@ import (
 )
 
 // Version of the synus-link binary (set with -ldflags -X ...config.Version=).
-var Version = "0.2.0"
+var Version = "0.2.1"
 
 // Home returns $SYNUS_HOME, defaulting to ~/.synus.
 func Home() (string, error) {
