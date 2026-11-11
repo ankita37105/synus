@@ -22,8 +22,8 @@ The public key that these artifacts are signed for:
 - fingerprint: `CLBW-UVK6-YX7X-2QOM-YJTP-46BL-W2RU-MQP6`
 - base64: `cpEJ0oHghhEFczIqxJ6yXqL3sh0aiSy2HPzrNiCKRHM=`
 
-The private key lives in `~\.synus-release\release.key` (outside the repo). Its folder is
-restricted to the owner account. The hub and CI never see it.
+The private key lives in `.secrets/release/release.key` in this repo folder. `.secrets/` is gitignored
+(never pushed) and restricted to the owner account. The hub and CI never see it.
 
 **Back it up offline** (encrypted USB or password manager attachment). Losing it means existing servers can
 never receive updates again: they keep running but cannot take any new release. A leaked key lets whoever has
