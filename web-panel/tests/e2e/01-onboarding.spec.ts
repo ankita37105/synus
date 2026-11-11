@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { AUTH_STATE } from '../../playwright.config';
 import { API_KEY, expectNoSecretsInStorage } from './helpers';
 
-test('signup -> onboarding (SSH + fingerprint confirm + install, model key, agent name) -> chat', async ({ page }) => {
+test('signup lands in the app; guided setup (SSH + fingerprint confirm + install, model key, agent name) -> chat', async ({ page }) => {
 	await page.goto('/');
 	// unauthenticated deep link is guarded
 	await page.goto('/chat');
@@ -18,6 +18,13 @@ test('signup -> onboarding (SSH + fingerprint confirm + install, model key, agen
 
 	await page.getByLabel('Password').fill('correct-horse-battery');
 	await page.getByRole('button', { name: 'Sign up' }).click();
+
+	// onboarding is not forced: new users land in the app with a setup checklist
+	await expect(page).toHaveURL(/\/chat$/);
+	const checklist = page.getByTestId('setup-checklist');
+	await expect(checklist).toBeVisible();
+	await expect(checklist.locator('a[data-done="false"]')).toHaveCount(3);
+	await checklist.getByRole('link', { name: 'Guided setup' }).click();
 	await expect(page).toHaveURL(/\/onboarding$/);
 
 	// ---- step 1: server over SSH ----
@@ -85,6 +92,12 @@ test('signup -> onboarding (SSH + fingerprint confirm + install, model key, agen
 	await expect(page).toHaveURL(/\/chat$/);
 	await expect(page.getByRole('heading', { level: 1 })).toContainText('Nova');
 
+	// everything done: the checklist says so and can be dismissed for good
+	await expect(checklist).toContainText('You’re all set');
+	await expect(checklist.locator('a[data-done="true"]')).toHaveCount(3);
+	await checklist.getByRole('button', { name: 'Dismiss' }).click();
+	await expect(checklist).toHaveCount(0);
+
 	// The mock hub's "database" (in localStorage) holds only hashes, so even the account password
 	// must not appear anywhere in browser storage.
 	await expectNoSecretsInStorage(page, [API_KEY, 'ssh-pass-e2e-1234', 'correct-horse-battery']);
@@ -107,7 +120,8 @@ test('wrong host fingerprint / bad host surfaces the API error', async ({ browse
 	await page.getByLabel('Email').fill('second@example.com');
 	await page.getByLabel('Password').fill('correct-horse-battery');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/onboarding$/);
+	await expect(page).toHaveURL(/\/chat$/);
+	await page.goto('/onboarding');
 	await page.getByLabel('Host', { exact: true }).fill('192.168.1.5');
 	await page.getByLabel('SSH password').fill('x');
 	await page.getByRole('button', { name: 'Connect' }).click();

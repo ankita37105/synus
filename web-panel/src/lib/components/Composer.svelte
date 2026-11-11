@@ -9,19 +9,22 @@
 	import Icon, { type IconName } from './Icon.svelte';
 	import Menu from './Menu.svelte';
 	import Dot from './Dot.svelte';
+	import NoServerNotice from './NoServerNotice.svelte';
 
 	interface Props {
 		/** return false to keep the text (send failed) */
 		onsend: (p: SendPayload) => void | boolean | Promise<void | boolean>;
 		onstop?: () => void;
 		running?: boolean;
-		/** lock the server (an existing thread is bound to one node) */
-		lockedNodeId?: string;
+		/** an existing chat keeps its project: show it, don't offer a picker */
+		projectLocked?: boolean;
+		/** the project to start with (new chats) or the chat's project (when locked) */
+		projectId?: string | null;
 		placeholder?: string;
 		large?: boolean;
 		initial?: string;
 	}
-	let { onsend, onstop, running = false, lockedNodeId, placeholder, large = false, initial = '' }: Props = $props();
+	let { onsend, onstop, running = false, projectLocked = false, projectId = null, placeholder, large = false, initial = '' }: Props = $props();
 
 	let text = $state(untrack(() => initial));
 	let el = $state<HTMLTextAreaElement | null>(null);
@@ -29,6 +32,12 @@
 	let attachments = $state<{ name: string; text: string }[]>([]);
 	let sending = $state(false);
 	let nodeMenu = $state(false);
+	let projectMenu = $state(false);
+	let projectSel = $state(untrack(() => projectId ?? ''));
+	// follow the page when it changes the project (e.g. /chat?project=...)
+	$effect(() => {
+		if (!projectLocked) projectSel = projectId ?? '';
+	});
 	let modelMenu = $state(false);
 
 	export function focus() {
@@ -43,27 +52,34 @@
 	}
 
 	const onlineNodes = $derived(app.nodes.filter((n) => n.status === 'online'));
-	const node = $derived(
-		app.nodes.find((n) => n.id === (lockedNodeId ?? prefs.nodeId) && n.status === 'online') ??
-			(lockedNodeId ? undefined : onlineNodes[0])
+	const project = $derived(
+		app.projects.find((p) => p.id === (projectLocked ? projectId : projectSel))
 	);
-	const lockedNode = $derived(lockedNodeId ? app.nodes.find((n) => n.id === lockedNodeId) : undefined);
+	// a pinned project always runs on its server; the picker only matters for "Auto" projects and quick chats
+	const pinnedNode = $derived(project?.node_id ? app.nodes.find((n) => n.id === project.node_id) : undefined);
+	const chosenNode = $derived(
+		pinnedNode ?? (prefs.serverId !== 'auto' ? app.nodes.find((n) => n.id === prefs.serverId) : undefined)
+	);
+	const candidates = $derived(chosenNode ? [chosenNode] : onlineNodes);
 	const models = $derived(
-		app.secrets.filter((s): s is ModelSecret => s.kind === 'model' && !!node && s.nodes.includes(node.id))
+		app.secrets.filter(
+			(s): s is ModelSecret => s.kind === 'model' && candidates.some((n) => n.status === 'online' && s.nodes.includes(n.id))
+		)
 	);
 	const model = $derived(models.find((m) => m.id === prefs.secretId) ?? models[0]);
 	const modelName = $derived((model?.meta as ModelMeta | undefined)?.default_model ?? '');
 
-	const blocker = $derived(
-		app.dataLoaded && !node
-			? lockedNodeId
-				? 'This chat’s server is offline.'
-				: 'Connect a server first.'
-			: app.dataLoaded && node && !model
-				? `Add a model key to ${node.name}.`
-				: ''
+	// Sending is never blocked client-side: the hub decides (409 no_server_available shows a notice).
+	const hint = $derived(
+		!app.dataLoaded
+			? { text: '', href: '', cta: '' }
+			: onlineNodes.length === 0
+				? { text: 'No server is connected yet.', href: '/settings/servers', cta: 'Connect a server' }
+				: !model
+					? { text: 'No model key is ready on the selected server.', href: '/settings/models', cta: 'Add a model key' }
+					: { text: '', href: '', cta: '' }
 	);
-	const canSend = $derived((text.trim().length > 0 || attachments.length > 0) && !!node && !!model && !running && !sending);
+	const canSend = $derived((text.trim().length > 0 || attachments.length > 0) && !running && !sending);
 
 	function resize() {
 		if (!el) return;
@@ -72,12 +88,20 @@
 	}
 
 	async function submit() {
-		if (!canSend || !node || !model) return;
+		if (!canSend) return;
 		let content = text.trim();
 		for (const a of attachments) content += `\n\n\`\`\`${a.name}\n${a.text}\n\`\`\``;
 		sending = true;
 		try {
-			const ok = await onsend({ content, nodeId: node.id, secretId: model.id, model: modelName, mode: prefs.mode });
+			const ok = await onsend({
+				content,
+				// "auto" lets the hub use the project's server, else the best available one
+				nodeId: pinnedNode ? 'auto' : (chosenNode?.id ?? 'auto'),
+				projectId: (projectLocked ? projectId : projectSel) || null,
+				secretId: model?.id ?? '',
+				model: modelName,
+				mode: prefs.mode
+			});
 			if (ok !== false) {
 				text = '';
 				attachments = [];
@@ -120,12 +144,11 @@
 </script>
 
 <div class="w-full">
-	{#if blocker}
+	<NoServerNotice />
+	{#if hint.text}
 		<p class="mb-2 px-2 text-sm text-muted">
-			{blocker}
-			<a href={lockedNodeId || !app.nodes.length || !node ? '/servers' : '/settings/models'} class="text-accent hover:underline">
-				{!node ? 'Open Servers' : 'Open Models'}
-			</a>
+			{hint.text}
+			<a href={hint.href} class="text-accent hover:underline">{hint.cta}</a>
 		</p>
 	{/if}
 	<div
@@ -163,33 +186,78 @@
 				onclick={() => fileInput?.click()}><Icon name="plus" size={16} /></button
 			>
 
+			<!-- project picker -->
+			{#if projectLocked}
+				{#if project}
+					<span class="inline-flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title="This chat belongs to this project" data-testid="project-chip">
+						<Icon name="folder" size={15} />
+						<span class="max-w-[9rem] truncate">{project.name}</span>
+					</span>
+				{/if}
+			{:else}
+				<Menu bind:open={projectMenu} direction="up" width="w-64">
+					{#snippet trigger({ toggle })}
+						<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={projectMenu} aria-label="Project: {project?.name ?? 'Quick chat'}" data-testid="project-picker" onclick={toggle}>
+							<Icon name="folder" size={15} />
+							<span class="max-w-[9rem] truncate">{project?.name ?? 'Quick chat'}</span>
+							<Icon name="chevron-down" size={13} class="text-subtle" />
+						</button>
+					{/snippet}
+					{#snippet children({ close })}
+						<p class="eyebrow px-2.5 py-1.5">Project</p>
+						<button type="button" role="menuitemradio" aria-checked={!project} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { projectSel = ''; close(); }}>
+							<span class="min-w-0 flex-1">
+								<span class="block truncate">None</span>
+								<span class="block truncate text-xs text-subtle">Quick chat, no project files</span>
+							</span>
+							{#if !project}<Icon name="check" size={14} class="text-accent" />{/if}
+						</button>
+						{#each app.activeProjects as p (p.id)}
+							<button type="button" role="menuitemradio" aria-checked={project?.id === p.id} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { projectSel = p.id; close(); }}>
+								<span class="min-w-0 flex-1">
+									<span class="block truncate">{p.name}</span>
+									<span class="block truncate text-xs text-subtle">{app.nodes.find((n) => n.id === p.node_id)?.name ?? 'Auto server'}</span>
+								</span>
+								{#if project?.id === p.id}<Icon name="check" size={14} class="text-accent" />{/if}
+							</button>
+						{/each}
+						<a href="/projects" class="pressable mt-0.5 flex items-center gap-2 rounded-md border-t border-border px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Manage projects</a>
+					{/snippet}
+				</Menu>
+			{/if}
+
 			<!-- server picker -->
-			{#if lockedNodeId}
-				<span class="inline-flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title="This chat runs on this server">
-					<Dot state={lockedNode?.status === 'online' ? 'done' : 'idle'} size={7} />
-					{lockedNode?.name ?? 'Server'}
+			{#if pinnedNode}
+				<span class="inline-flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title="This project is pinned to this server" data-testid="server-picker">
+					<Dot state={pinnedNode.status === 'online' ? 'done' : 'idle'} size={7} />
+					{pinnedNode.name}
 				</span>
 			{:else}
 				<Menu bind:open={nodeMenu} direction="up" width="w-64">
 					{#snippet trigger({ toggle })}
-						<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={nodeMenu} onclick={toggle}>
+						<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={nodeMenu} aria-label="Server: {chosenNode?.name ?? 'Auto (best available)'}" data-testid="server-picker" onclick={toggle}>
 							<Icon name="server" size={15} />
-							<span class="max-w-[9rem] truncate">{node?.name ?? 'No server'}</span>
+							<span class="max-w-[9rem] truncate">{chosenNode?.name ?? 'Auto'}</span>
 							<Icon name="chevron-down" size={13} class="text-subtle" />
 						</button>
 					{/snippet}
 					{#snippet children({ close })}
 						<p class="eyebrow px-2.5 py-1.5">Run on</p>
+						<button type="button" role="menuitemradio" aria-checked={!chosenNode} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { prefs.serverId = 'auto'; prefs.save(); close(); }}>
+							<Icon name="bolt" size={14} class="text-subtle" />
+							<span class="flex-1 truncate">Auto (best available)</span>
+							{#if !chosenNode}<Icon name="check" size={14} class="text-accent" />{/if}
+						</button>
 						{#each app.nodes as n (n.id)}
-							<button type="button" role="menuitemradio" aria-checked={node?.id === n.id} disabled={n.status !== 'online'} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover disabled:opacity-40" onclick={() => { prefs.nodeId = n.id; prefs.save(); close(); }}>
+							<button type="button" role="menuitemradio" aria-checked={chosenNode?.id === n.id} disabled={n.status !== 'online'} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover disabled:opacity-40" onclick={() => { prefs.serverId = n.id; prefs.save(); close(); }}>
 								<Dot state={n.status === 'online' ? 'done' : 'idle'} size={7} />
 								<span class="flex-1 truncate">{n.name}</span>
-								{#if node?.id === n.id}<Icon name="check" size={14} class="text-accent" />{:else if n.status !== 'online'}<span class="text-xs text-subtle">{n.status === 'offline' ? 'Offline' : n.status.replace('_', ' ')}</span>{/if}
+								{#if chosenNode?.id === n.id}<Icon name="check" size={14} class="text-accent" />{:else if n.status !== 'online'}<span class="text-xs text-subtle">{n.status === 'offline' ? 'Offline' : n.status.replace('_', ' ')}</span>{/if}
 							</button>
 						{:else}
 							<p class="px-2.5 py-2 text-sm text-muted">No servers yet.</p>
 						{/each}
-						<a href="/servers" class="pressable mt-0.5 flex items-center gap-2 rounded-md border-t border-border px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Add a server</a>
+						<a href="/settings/servers" class="pressable mt-0.5 flex items-center gap-2 rounded-md border-t border-border px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Add a server</a>
 					{/snippet}
 				</Menu>
 			{/if}
@@ -214,7 +282,7 @@
 							{#if model?.id === m.id}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
 					{:else}
-						<p class="px-2.5 py-2 text-sm text-muted">No model key on this server yet.</p>
+						<p class="px-2.5 py-2 text-sm text-muted">No model key on the selected server yet.</p>
 					{/each}
 					<a href="/settings/models" class="pressable mt-0.5 flex items-center gap-2 rounded-md border-t border-border px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="key" size={14} /> Manage model keys</a>
 				{/snippet}

@@ -4,14 +4,25 @@
 	import ServerConnect from '$lib/components/ServerConnect.svelte';
 	import ModelKeyForm from '$lib/components/ModelKeyForm.svelte';
 	import AgentIdentityForm from '$lib/components/AgentIdentityForm.svelte';
+	import Button from '$lib/components/Button.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 
-	// Order matters: a model key is sealed to a server's public key, so the server
-	// has to exist AND be verified (key fingerprint confirmed and pinned) first.
+	// Every step is optional. A step is "settled" when it is done or the user skipped it; the
+	// current step is the first unsettled one. When all three are settled we land in the app.
+	// Order matters for a reason: a model key is sealed to a server's public key, so the server
+	// has to exist AND be verified (key fingerprint confirmed and pinned) before a key can be added.
 	const hasServer = $derived(app.sealableNodes.length > 0);
 	const hasKey = $derived(app.secrets.some((s) => s.kind === 'model'));
-	const step = $derived(!hasServer ? 0 : !hasKey ? 1 : 2);
+	const hasAgent = $derived(app.setup.agent);
+	const done = $derived([hasServer, hasKey, hasAgent]);
+	let skipped = $state<boolean[]>([false, false, false]);
+	const settled = $derived(done.map((d, i) => d || skipped[i]!));
+	const step = $derived(settled.findIndex((s) => !s));
+
+	$effect(() => {
+		if (app.dataLoaded && step === -1) void goto('/chat', { replaceState: true });
+	});
 
 	const steps = [
 		{
@@ -31,6 +42,13 @@
 		}
 	];
 
+	function skip() {
+		if (step < 0) return;
+		skipped[step] = true;
+	}
+	async function skipAll() {
+		await goto('/chat', { replaceState: true });
+	}
 	async function logout() {
 		await app.signOut();
 		await goto('/', { replaceState: true });
@@ -45,23 +63,26 @@
 			<span class="h-2.5 w-2.5 rounded-full bg-accent"></span>
 			<span class="text-[17px] font-semibold tracking-tight">Synus</span>
 		</span>
-		<button type="button" class="pressable rounded-full px-3 py-1.5 text-sm text-muted hover:bg-hover hover:text-fg" onclick={logout}>Log out</button>
+		<span class="flex items-center gap-1">
+			<button type="button" class="pressable rounded-full px-3 py-1.5 text-sm text-fg hover:bg-hover" onclick={skipAll}>Skip setup</button>
+			<button type="button" class="pressable rounded-full px-3 py-1.5 text-sm text-muted hover:bg-hover hover:text-fg" onclick={logout}>Log out</button>
+		</span>
 	</header>
 
 	<main class="mx-auto w-full max-w-xl flex-1 px-6 pb-20 pt-8">
 		<ol class="mb-10 flex gap-2" aria-label="Setup progress">
 			{#each steps as s, i (s.title)}
 				<li class="flex-1" aria-current={i === step ? 'step' : undefined}>
-					<div class="h-[3px] rounded-full {i <= step ? 'bg-fg' : 'bg-raised'} transition-colors"></div>
+					<div class="h-[3px] rounded-full {settled[i] || i === step ? 'bg-fg' : 'bg-raised'} transition-colors"></div>
 					<p class="mt-2 flex items-center gap-1.5 text-xs {i === step ? 'text-fg' : 'text-subtle'}">
-						{#if i < step}<Icon name="check" size={12} />{/if}
-						{i + 1}. {s.short}
+						{#if settled[i]}<Icon name="check" size={12} />{/if}
+						{i + 1}. {s.short}{#if skipped[i] && !done[i]}<span class="text-subtle"> (skipped)</span>{/if}
 					</p>
 				</li>
 			{/each}
 		</ol>
 
-		{#if !app.dataLoaded}
+		{#if !app.dataLoaded || step < 0}
 			<div class="flex justify-center py-20 text-subtle"><Spinner size={20} /></div>
 		{:else}
 			{#key step}
@@ -74,8 +95,13 @@
 					{:else if step === 1}
 						<ModelKeyForm noAction />
 					{:else}
-						<AgentIdentityForm submitLabel="Finish setup" />
+						<AgentIdentityForm submitLabel="Finish setup" onsaved={() => goto('/chat', { replaceState: true })} />
 					{/if}
+
+					<div class="mt-8 border-t border-border pt-5">
+						<Button variant="secondary" onclick={skip}>Skip for now</Button>
+						<p class="mt-2 text-sm text-subtle">You can finish this later from the setup checklist or Settings.</p>
+					</div>
 				</div>
 			{/key}
 		{/if}

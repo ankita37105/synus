@@ -19,27 +19,34 @@ describe('route guard', () => {
 			expect(guardRedirect(anon, p)).toBeNull();
 			expect(guardReady(anon, p)).toBe(true);
 		}
-		for (const p of ['/chat', '/chat/abc', '/settings/env', '/onboarding', '/servers']) {
+		for (const p of ['/chat', '/chat/abc', '/settings/env', '/onboarding', '/servers', '/projects']) {
 			expect(guardRedirect(anon, p)).toBe('/login');
 			expect(guardReady(anon, p)).toBe(false);
 		}
 	});
 
-	it('authed users without onboarding are funnelled to /onboarding', () => {
-		for (const p of ['/', '/chat', '/login', '/signup', '/settings']) {
-			expect(guardRedirect(fresh, p)).toBe('/onboarding');
-			expect(guardReady(fresh, p)).toBe(false);
+	it('never forces /onboarding: users with unfinished setup land in the app', () => {
+		for (const p of ['/', '/chat', '/chat/x', '/settings', '/settings/servers', '/servers', '/projects', '/activity']) {
+			expect(guardRedirect(fresh, p)).toBeNull();
+			expect(guardReady(fresh, p)).toBe(true);
 		}
-		expect(guardRedirect(fresh, '/onboarding')).toBeNull();
-		expect(guardReady(fresh, '/onboarding')).toBe(true);
 	});
 
-	it('onboarded users are bounced off auth/onboarding pages and may use the app', () => {
+	it('unfinished setup may still open /onboarding on purpose; auth pages bounce to /chat', () => {
+		expect(guardRedirect(fresh, '/onboarding')).toBeNull();
+		expect(guardReady(fresh, '/onboarding')).toBe(true);
+		for (const p of ['/login', '/signup']) {
+			expect(guardRedirect(fresh, p)).toBe('/chat');
+			expect(guardReady(fresh, p)).toBe(false);
+		}
+	});
+
+	it('finished setup is bounced off auth/onboarding pages and may use the app', () => {
 		for (const p of ['/onboarding', '/login', '/signup']) {
 			expect(guardRedirect(done, p)).toBe('/chat');
 			expect(guardReady(done, p)).toBe(false);
 		}
-		for (const p of ['/', '/chat', '/chat/x', '/settings/env', '/servers']) {
+		for (const p of ['/', '/chat', '/chat/x', '/settings/env', '/servers', '/projects']) {
 			expect(guardRedirect(done, p)).toBeNull();
 			expect(guardReady(done, p)).toBe(true);
 		}
@@ -54,6 +61,7 @@ describe('route guard', () => {
 			expect(guardRedirect(user, p)).toBe('/chat');
 			expect(guardReady(user, p)).toBe(false);
 			expect(guardRedirect(done, p)).toBe('/chat'); // is_admin unknown counts as not admin
+			expect(guardRedirect(fresh, p)).toBe('/chat'); // same with unfinished setup
 			expect(guardRedirect(anon, p)).toBe('/login');
 		}
 		expect(guardRedirect(user, '/administrator')).toBeNull(); // only the /admin subtree
@@ -61,7 +69,7 @@ describe('route guard', () => {
 
 	it('redirect and ready agree: a redirected path is never rendered', () => {
 		for (const s of [loading, anon, fresh, done])
-			for (const p of ['/', '/login', '/signup', '/onboarding', '/chat', '/settings', '/admin'])
+			for (const p of ['/', '/login', '/signup', '/onboarding', '/chat', '/settings', '/projects', '/admin'])
 				if (guardRedirect(s, p)) expect(guardReady(s, p)).toBe(false);
 	});
 });

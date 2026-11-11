@@ -1,0 +1,323 @@
+// Package delegate implements the local delegation channel between the agent and
+// synus-link: a unix socket speaking one JSON request and one JSON response per
+// connection, plus the `synus-delegate` CLI that talks to it.
+//
+// The socket is the only way the agent can hand a sub-task to another server. It never
+// carries secrets: only a goal, a target and a project slug go in, only a child task id,
+// a status and a summary come out.
+package delegate
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Operations.
+const (
+	OpDelegate = "delegate"
+	OpWait     = "wait"
+)
+
+// Limits.
+const (
+	MaxRequestBytes = 64 << 10
+	MaxGoalBytes    = 16 << 10
+	// MaxWait caps one wait call; the CLI can simply be called again.
+	MaxWait = 6 * time.Hour
+)
+
+// InstalledSocket is where installed nodes put the socket (systemd RuntimeDirectory).
+const InstalledSocket = "/run/synus-link/link.sock"
+
+var (
+	idRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+	// ErrAuth is returned to peers that are not the agent user.
+	ErrAuth = errors.New("not allowed")
+	// ErrBusy is returned when too many connections are open.
+	ErrBusy = errors.New("too many delegation requests")
+)
+
+// ValidID reports whether s is a task or node id.
+func ValidID(s string) bool { return idRe.MatchString(s) }
+
+// ValidSlug reports whether s is a project slug (lowercase, hyphens).
+func ValidSlug(s string) bool { return slugRe.MatchString(s) }
+
+// Request is what the CLI sends.
+type Request struct {
+	Op          string `json:"op"`
+	TaskID      string `json:"task_id,omitempty"`
+	Goal        string `json:"goal,omitempty"`
+	Target      string `json:"target,omitempty"`
+	ProjectSlug string `json:"project_slug,omitempty"`
+	ChildID     string `json:"child_task_id,omitempty"`
+	TimeoutSec  int    `json:"timeout_sec,omitempty"`
+}
+
+// Response is what link answers.
+type Response struct {
+	OK          bool   `json:"ok"`
+	Error       string `json:"error,omitempty"`
+	ChildTaskID string `json:"child_task_id,omitempty"`
+	NodeID      string `json:"node_id,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+}
+
+// Broker is implemented by the link handler.
+type Broker interface {
+	Delegate(ctx context.Context, taskID, goal, target, slug string) (childID, nodeID string, err error)
+	Wait(ctx context.Context, childID string) (status, summary string, err error)
+}
+
+// Normalize validates a request and fills defaults (target "auto").
+func (r *Request) Normalize() error {
+	switch r.Op {
+	case OpDelegate:
+		r.Goal = strings.TrimSpace(r.Goal)
+		if r.Goal == "" {
+			return errors.New("goal is required")
+		}
+		if len(r.Goal) > MaxGoalBytes {
+			return fmt.Errorf("goal is too long (max %d bytes)", MaxGoalBytes)
+		}
+		if r.Target == "" {
+			r.Target = "auto"
+		}
+		if r.Target != "auto" && !ValidID(r.Target) {
+			return errors.New("target must be \"auto\" or a server id")
+		}
+		if r.ProjectSlug != "" && !ValidSlug(r.ProjectSlug) {
+			return errors.New("invalid project slug")
+		}
+		if r.TaskID != "" && !ValidID(r.TaskID) {
+			return errors.New("invalid task id")
+		}
+	case OpWait:
+		if !ValidID(r.ChildID) {
+			return errors.New("invalid child task id")
+		}
+	default:
+		return errors.New("unknown operation")
+	}
+	return nil
+}
+
+// Server answers requests on a listener. Auth runs before a single byte is read.
+type Server struct {
+	Broker Broker
+	// Auth decides whether the peer may talk to us (nil = everyone; only for tests).
+	Auth func(net.Conn) error
+	Log  *slog.Logger
+	// MaxConns bounds concurrent connections (default 16).
+	MaxConns int
+}
+
+// Serve accepts until ctx is done or the listener fails.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	go func() { <-ctx.Done(); _ = ln.Close() }()
+	limit := s.MaxConns
+	if limit <= 0 {
+		limit = 16
+	}
+	slots := make(chan struct{}, limit)
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			s.write(c, Response{Error: ErrBusy.Error()})
+			_ = c.Close()
+			continue
+		}
+		go func() {
+			defer func() { <-slots }()
+			s.handle(ctx, c)
+		}()
+	}
+}
+
+func (s *Server) write(c net.Conn, r Response) {
+	_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	b, _ := json.Marshal(r)
+	_, _ = c.Write(append(b, '\n'))
+}
+
+func (s *Server) handle(ctx context.Context, c net.Conn) {
+	defer c.Close()
+	if s.Auth != nil {
+		if err := s.Auth(c); err != nil {
+			if s.Log != nil {
+				s.Log.Warn("delegation socket: refused a peer", "error", err)
+			}
+			s.write(c, Response{Error: ErrAuth.Error()})
+			return
+		}
+	}
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReaderSize(io.LimitReader(c, MaxRequestBytes), 4096)
+	line, err := br.ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		s.write(c, Response{Error: "empty request"})
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	var req Request
+	if json.Unmarshal(line, &req) != nil {
+		s.write(c, Response{Error: "invalid request"})
+		return
+	}
+	if err := req.Normalize(); err != nil {
+		s.write(c, Response{Error: err.Error()})
+		return
+	}
+	// Cancel the work if the client goes away (CLI killed).
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		var b [1]byte
+		_, _ = c.Read(b[:])
+		cancel()
+	}()
+	switch req.Op {
+	case OpDelegate:
+		dctx, dc := context.WithTimeout(rctx, 60*time.Second)
+		defer dc()
+		child, node, err := s.Broker.Delegate(dctx, req.TaskID, req.Goal, req.Target, req.ProjectSlug)
+		if err != nil {
+			s.write(c, Response{Error: err.Error()})
+			return
+		}
+		s.write(c, Response{OK: true, ChildTaskID: child, NodeID: node})
+	case OpWait:
+		d := time.Duration(req.TimeoutSec) * time.Second
+		if d <= 0 || d > MaxWait {
+			d = MaxWait
+		}
+		wctx, wc := context.WithTimeout(rctx, d)
+		defer wc()
+		st, sum, err := s.Broker.Wait(wctx, req.ChildID)
+		if err != nil {
+			s.write(c, Response{ChildTaskID: req.ChildID, Error: err.Error()})
+			return
+		}
+		s.write(c, Response{OK: true, ChildTaskID: req.ChildID, Status: st, Summary: sum})
+	}
+}
+
+// Call sends one request to the socket and returns the response.
+func Call(ctx context.Context, sock string, req Request) (Response, error) {
+	var d net.Dialer
+	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c, err := d.DialContext(dctx, "unix", sock)
+	if err != nil {
+		return Response{}, fmt.Errorf("cannot reach synus-link at %s (is it running, and are you the agent user?): %w", sock, err)
+	}
+	defer c.Close()
+	b, _ := json.Marshal(req)
+	if _, err := c.Write(append(b, '\n')); err != nil {
+		return Response{}, err
+	}
+	// Unblock the read when ctx ends.
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	line, err := bufio.NewReaderSize(io.LimitReader(c, 1<<20), 4096).ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
+		return Response{}, fmt.Errorf("synus-link closed the connection: %w", err)
+	}
+	var r Response
+	if err := json.Unmarshal(line, &r); err != nil {
+		return Response{}, errors.New("invalid answer from synus-link")
+	}
+	return r, nil
+}
+
+// SocketCandidates lists where the CLI looks for the socket, best first.
+func SocketCandidates(getenv func(string) string) []string {
+	var out []string
+	if p := strings.TrimSpace(getenv("SYNUS_LINK_SOCK")); p != "" {
+		out = append(out, p)
+	}
+	if h := strings.TrimSpace(getenv("SYNUS_HOME")); h != "" {
+		out = append(out, filepath.Join(h, "run", "link.sock"))
+	}
+	out = append(out, InstalledSocket)
+	if u, err := os.UserHomeDir(); err == nil {
+		out = append(out, filepath.Join(u, ".synus", "run", "link.sock"))
+	}
+	return out
+}
+
+// FindSocket returns the first candidate that exists as a socket, else the first candidate.
+func FindSocket(getenv func(string) string) string {
+	c := SocketCandidates(getenv)
+	for _, p := range c {
+		if fi, err := os.Stat(p); err == nil && fi.Mode()&os.ModeSocket != 0 {
+			return p
+		}
+	}
+	return c[0]
+}
+
+// AuthFor builds an Auth function that accepts peers whose uid is in allowed.
+// peer returns the peer's uid, or -1 when the platform cannot tell (then only
+// the socket's file permissions protect it).
+func AuthFor(allowed map[int]bool, peer func(net.Conn) (int, error)) func(net.Conn) error {
+	return func(c net.Conn) error {
+		uid, err := peer(c)
+		if err != nil {
+			return fmt.Errorf("peer credentials unavailable: %w", err)
+		}
+		if uid < 0 {
+			return nil
+		}
+		if !allowed[uid] {
+			return fmt.Errorf("uid %d is not the agent user", uid)
+		}
+		return nil
+	}
+}
+
+// ListenOptions configure the local socket.
+type ListenOptions struct {
+	// Path of the socket.
+	Path string
+	// Group (name) that may reach the socket in addition to the owner; "" = owner only.
+	Group string
+	// GroupFromPath takes the group from an existing path (the spool dir) when Group is "".
+	GroupFromPath string
+	// AgentUser is the account allowed to connect besides the user running link
+	// (installed nodes: "synus"). Unknown names are ignored.
+	AgentUser string
+}
+
+// Listening is an open socket with its peer check.
+type Listening struct {
+	Listener net.Listener
+	Auth     func(net.Conn) error
+	// Warning is non-empty when the setup is weaker than intended.
+	Warning string
+}

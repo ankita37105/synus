@@ -89,6 +89,7 @@
 						<a href="/chat/{t.thread_id}" class="block truncate text-base hover:underline">{t.title}</a>
 						<p class="mt-0.5 flex flex-wrap items-center gap-x-2 text-sm text-subtle">
 							<span>{statusLabel[t.status]}</span>
+							{#if t.parent_task_id}<span aria-hidden="true">·</span><span>delegated</span>{/if}
 							<span aria-hidden="true">·</span>
 							<span>{nodeName(t.node_id)}</span>
 							<span aria-hidden="true">·</span>

@@ -26,7 +26,7 @@ async function newUser(browser: Browser, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('plain-user-pass-1');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/onboarding$/);
+	await expect(page).toHaveURL(/\/chat$/);
 	await hooks(page);
 	await call(page, 'fastOnboard');
 	await call(page, 'setAdmin', email, false); // first account in a fresh mock is an admin

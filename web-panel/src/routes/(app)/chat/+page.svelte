@@ -1,11 +1,16 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { app } from '$lib/state/app.svelte';
 	import { startThread } from '$lib/state/chat';
 	import Composer from '$lib/components/Composer.svelte';
 	import type { SendPayload } from '$lib/api/types';
 	import AgentAvatar from '$lib/components/AgentAvatar.svelte';
+	import SetupChecklist from '$lib/components/SetupChecklist.svelte';
+
+	// /chat?project=<id> starts a chat inside that project
+	const projectId = $derived(page.url.searchParams.get('project'));
 
 	let composer = $state<Composer | null>(null);
 
@@ -42,7 +47,9 @@
 			</h1>
 		</div>
 
-		<Composer bind:this={composer} large onsend={send} placeholder="Describe a task for {app.agentName}" />
+		<div class="mb-4 empty:hidden"><SetupChecklist /></div>
+
+		<Composer bind:this={composer} large {projectId} onsend={send} placeholder="Describe a task for {app.agentName}" />
 
 		<ul class="mt-6 flex flex-wrap justify-center gap-2" aria-label="Suggested tasks">
 			{#each starters as s (s)}

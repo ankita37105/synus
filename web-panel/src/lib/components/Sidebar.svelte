@@ -21,6 +21,7 @@
 
 	const path = $derived(page.url.pathname);
 	const nav = $derived<{ href: string; label: string; icon: IconName }[]>([
+		{ href: '/projects', label: 'Projects', icon: 'folder' },
 		{ href: '/activity', label: 'Activity', icon: 'activity' },
 		{ href: '/scheduled', label: 'Scheduled', icon: 'clock' },
 		{ href: '/servers', label: 'Servers', icon: 'server' },
@@ -37,9 +38,25 @@
 		return st;
 	}
 
+	// Chats that belong to a project are grouped under it (most recently used project first);
+	// the rest are quick chats grouped by day.
+	const projectGroups = $derived.by(() => {
+		const out: { id: string; name: string; items: Thread[] }[] = [];
+		for (const t of app.threads) {
+			if (!t.project_id) continue;
+			let g = out.find((x) => x.id === t.project_id);
+			if (!g) {
+				const name = app.projects.find((p) => p.id === t.project_id)?.name ?? 'Project';
+				out.push((g = { id: t.project_id, name, items: [] }));
+			}
+			g.items.push(t);
+		}
+		return out;
+	});
 	const groups = $derived.by(() => {
 		const out: { label: string; items: Thread[] }[] = [];
 		for (const t of app.threads) {
+			if (t.project_id) continue;
 			const label = dayBucket(t.updated_at);
 			let g = out.find((x) => x.label === label);
 			if (!g) out.push((g = { label, items: [] }));
@@ -109,6 +126,20 @@
 	<div class="mt-5 flex min-h-0 flex-1 flex-col">
 		<p class="eyebrow px-6 pb-1.5">Chats</p>
 		<div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+			{#each projectGroups as g (g.id)}
+				<p class="flex items-center gap-1.5 px-3 pb-1 pt-3 text-xs text-subtle first:pt-0" data-testid="thread-group-project">
+					<Icon name="folder" size={11} /> <span class="truncate">{g.name}</span>
+				</p>
+				{#each g.items as t (t.id)}
+					<ThreadListItem
+						thread={t}
+						active={page.params.id === t.id}
+						state={stateOf(t.id)}
+						onnavigate={onnavigate}
+						ondelete={() => (toDelete = t)}
+					/>
+				{/each}
+			{/each}
 			{#each groups as g (g.label)}
 				<p class="px-3 pb-1 pt-3 text-xs text-subtle first:pt-0">{g.label}</p>
 				{#each g.items as t (t.id)}
@@ -120,9 +151,10 @@
 						ondelete={() => (toDelete = t)}
 					/>
 				{/each}
-			{:else}
-				<p class="px-3 py-2 text-sm text-subtle">Your conversations will appear here.</p>
 			{/each}
+			{#if app.threads.length === 0}
+				<p class="px-3 py-2 text-sm text-subtle">Your conversations will appear here.</p>
+			{/if}
 		</div>
 	</div>
 

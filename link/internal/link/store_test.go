@@ -91,3 +91,24 @@ func TestSpoolStoreEndToEnd(t *testing.T) {
 		t.Fatal("bundle blob left in the spool")
 	}
 }
+
+func TestEnsureProject(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "projects")
+	s := &DirectStore{Vault: &vault.Vault{Home: t.TempDir()}, ProjectsRoot: root}
+	if err := s.EnsureProject(context.Background(), "my-site"); err != nil {
+		t.Fatal(err)
+	}
+	if !dirExists(filepath.Join(root, "my-site")) {
+		t.Fatal("directory not created")
+	}
+	for _, bad := range []string{"", "../x", "A", "a/b", ".hidden", strings.Repeat("a", 64)} {
+		if err := s.EnsureProject(context.Background(), bad); err == nil {
+			t.Errorf("slug %q must be refused", bad)
+		}
+	}
+	// The apply side performs the same job.
+	t.Setenv(ProjectsDirEnv, root)
+	if res := ApplyJob(context.Background(), t.TempDir(), "", spool.Job{Op: spool.OpEnsureProject, Slug: "other"}); !res.OK || !dirExists(filepath.Join(root, "other")) {
+		t.Fatalf("apply: %+v", res)
+	}
+}

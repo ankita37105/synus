@@ -102,10 +102,24 @@ export interface Secret<M = ModelMeta | EnvMeta> {
 export type ModelSecret = Secret<ModelMeta>;
 export type EnvSecret = Secret<EnvMeta>;
 
+export interface Project {
+	id: string;
+	name: string;
+	slug: string;
+	/** null = "Auto": the hub pins a server when the first task starts */
+	node_id: string | null;
+	status: 'active' | 'archived';
+	created_at: string | number;
+	updated_at: string | number;
+}
+
 export interface Thread {
 	id: string;
 	title: string;
-	node_id: string;
+	/** may be empty/null for chats created with "Auto" */
+	node_id?: string | null;
+	/** null/absent = quick chat */
+	project_id?: string | null;
 	created_at: string | number;
 	updated_at: string | number;
 }
@@ -127,6 +141,8 @@ export interface Task {
 	id: string;
 	thread_id: string;
 	node_id: string;
+	/** set on tasks delegated by another task (possibly on another server) */
+	parent_task_id?: string | null;
 	title: string;
 	status: TaskStatus;
 	mode: Mode;
@@ -156,6 +172,7 @@ export interface Rule {
 
 export interface SendMessageBody {
 	content: string;
+	/** a server id or "auto" (default) */
 	node_id?: string;
 	model_secret_id?: string;
 	model?: string;
@@ -223,7 +240,10 @@ export interface SyncEvent {
 /** What the composer hands to the page when the user sends. */
 export interface SendPayload {
 	content: string;
+	/** a server id or "auto" */
 	nodeId: string;
+	/** project for a new chat (null/'' = quick chat) */
+	projectId?: string | null;
 	secretId: string;
 	model: string;
 	mode: Mode;

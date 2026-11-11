@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/synus/link/internal/config"
+	"github.com/synus/link/internal/delegate"
 	"github.com/synus/link/internal/envelope"
 	"github.com/synus/link/internal/hermes"
 	"github.com/synus/link/internal/httpx"
@@ -46,12 +47,19 @@ func main() {
 func realMain(argv []string) int {
 	args := argv[1:]
 	// Invoked through the synus-secrets symlink.
+	if strings.TrimSuffix(filepath.Base(argv[0]), ".exe") == "synus-delegate" {
+		args = append([]string{"delegate"}, args...)
+	}
 	if strings.TrimSuffix(filepath.Base(argv[0]), ".exe") == "synus-secrets" {
 		args = append([]string{"secrets"}, args...)
 	}
 	if len(args) == 0 {
 		usage()
 		return 2
+	}
+	if args[0] == "delegate" {
+		// Needs no node state: only the local socket.
+		return delegate.Main(args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr)
 	}
 	paths, err := config.FromEnv()
 	if err != nil {
@@ -98,6 +106,7 @@ func usage() {
   synus-link run [--debug]
   synus-link pubkey [--fingerprint]
   synus-link secrets list | run <label> -- <command> [args...]
+  synus-link delegate [--task ID] [--target auto|ID] [--project SLUG] [--wait] <goal...> | wait <child_task_id>   (also synus-delegate)
   synus-link version | release-pubkey
 
 installer/systemd helpers:
@@ -268,6 +277,7 @@ func cmdRun(paths config.Paths, args []string) error {
 	if releaseKey != nil {
 		attrs = append(attrs, "release_key", release.Fingerprint(releaseKey))
 	}
+	startDelegationSocket(ctx, log, paths, h)
 	log.Info("synus-link starting", attrs...)
 	return c.Run(ctx)
 }
@@ -436,4 +446,39 @@ func writeSecretFile(path, data string) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// startDelegationSocket serves `synus-delegate` on the local unix socket. Failure only
+// disables delegation (for example on a platform without unix sockets).
+func startDelegationSocket(ctx context.Context, log *slog.Logger, paths config.Paths, h *link.Handler) {
+	sock := paths.SockFile()
+	l, err := delegate.Listen(delegate.ListenOptions{
+		Path:          sock,
+		Group:         strings.TrimSpace(os.Getenv("SYNUS_SOCK_GROUP")),
+		GroupFromPath: paths.Spool,
+		AgentUser:     agentUser(),
+	})
+	if err != nil {
+		log.Warn("local delegation socket disabled", "path", sock, "error", err)
+		return
+	}
+	if l.Warning != "" {
+		log.Warn("local delegation socket", "warning", l.Warning)
+	}
+	srv := &delegate.Server{Broker: h, Auth: l.Auth, Log: log}
+	log.Info("delegation socket ready", "path", sock)
+	go func() {
+		if err := srv.Serve(ctx, l.Listener); err != nil {
+			log.Warn("delegation socket stopped", "error", err)
+		}
+		delegate.Cleanup(sock)
+	}()
+}
+
+// agentUser is the account (besides link's own) allowed on the delegation socket.
+func agentUser() string {
+	if u := strings.TrimSpace(os.Getenv("SYNUS_AGENT_USER")); u != "" {
+		return u
+	}
+	return "synus"
 }

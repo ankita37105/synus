@@ -48,6 +48,17 @@ export interface RequestOpts {
 	signal?: AbortSignal;
 }
 
+export const INSTALLER_UNAVAILABLE =
+	'Server connections are being set up by the Synus team — please try again later.';
+
+/** Replace technical hub errors with something a person can act on. */
+export function friendlyMessage(code: string, message: string): string {
+	if (code === 'csrf_rejected') return 'This page is out of date. Reload and try again.';
+	if (code === 'installer_not_stamped' || /installer is not available/i.test(message))
+		return INSTALLER_UNAVAILABLE;
+	return message;
+}
+
 export async function request<T = unknown>(path: string, opts: RequestOpts = {}): Promise<T> {
 	const headers: Record<string, string> = { Accept: 'application/json' };
 	const method = (opts.method ?? (opts.body !== undefined ? 'POST' : 'GET')).toUpperCase();
@@ -89,10 +100,10 @@ export async function request<T = unknown>(path: string, opts: RequestOpts = {})
 			if (res.status === 401) onUnauthorized?.('expired');
 			else if (res.status === 403 && code === 'account_suspended') onUnauthorized?.('suspended');
 		}
-		const message =
-			code === 'csrf_rejected'
-				? 'This page is out of date. Reload and try again.'
-				: (err?.message ?? (res.statusText || `Request failed (${res.status})`));
+		const message = friendlyMessage(
+			code,
+			err?.message ?? (res.statusText || `Request failed (${res.status})`)
+		);
 		throw new ApiError(res.status, code, message);
 	}
 	return data as T;

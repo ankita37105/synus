@@ -142,3 +142,29 @@ describe('cookie auth + CSRF', () => {
 		expect(errMessage(new Error('plain'))).toBe('plain');
 	});
 });
+
+describe('friendly error messages', () => {
+	const FRIENDLY = 'Server connections are being set up by the Synus team — please try again later.';
+
+	it('installer_not_stamped hides the technical message', async () => {
+		respond(503, { error: { code: 'installer_not_stamped', message: 'installer not stamped: run stamp-installer.sh' } });
+		const err = (await fail(request('/api/nodes/join-token', { body: {} })))!;
+		expect(err.code).toBe('installer_not_stamped');
+		expect(err.message).toBe(FRIENDLY);
+		expect(errMessage(err)).toBe(FRIENDLY);
+	});
+
+	it('"installer is not available" is friendly whatever the code', async () => {
+		respond(500, { error: { code: 'internal', message: 'The installer is not available.' } });
+		const err = (await fail(request('/api/nodes', { body: {} })))!;
+		expect(err.message).toBe(FRIENDLY);
+	});
+
+	it('other messages (e.g. no_server_available) pass through untouched', async () => {
+		respond(409, { error: { code: 'no_server_available', message: 'Connect a server in Settings → Servers' } });
+		const err = (await fail(request('/api/threads/t/messages', { body: {} })))!;
+		expect(err.code).toBe('no_server_available');
+		expect(err.status).toBe(409);
+		expect(err.message).toBe('Connect a server in Settings → Servers');
+	});
+});

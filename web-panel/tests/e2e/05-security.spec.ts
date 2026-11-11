@@ -133,7 +133,7 @@ test('custom provider: plain http base URLs are refused with a clear message', a
 	await page.getByLabel('Provider').selectOption('custom');
 	await page.getByLabel('API key').fill('sk-custom-never-sent');
 	await page.getByLabel('Default model').fill('local-model');
-	await page.getByLabel('Base URL').fill('http://localhost:11434/v1');
+	await page.getByLabel('Base URL').fill('http://llm.example.com/v1');
 	await page.getByRole('button', { name: 'Encrypt and save key' }).click();
 	await expect(page.getByRole('alert')).toContainText('must use https');
 	await page.getByLabel('Base URL').fill('https://llm.example.com/v1');

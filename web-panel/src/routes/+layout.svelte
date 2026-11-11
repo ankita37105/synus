@@ -20,7 +20,7 @@
 	const path = $derived(page.url.pathname);
 	const gs = $derived({ status: app.status, onboardingDone: app.onboardingDone, isAdmin: app.isAdmin });
 
-	// Route guard: no session -> /login; session but onboarding incomplete -> /onboarding.
+	// Route guard: no session -> /login. Onboarding is skippable, so it is never forced.
 	$effect(() => {
 		const to = guardRedirect(gs, path);
 		if (to) void goto(to, { replaceState: true });

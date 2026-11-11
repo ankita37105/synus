@@ -73,7 +73,7 @@ main() {
 
   log "removing sudoers entry, apt wrapper and binaries"
   rm -f /etc/sudoers.d/synus /usr/local/sbin/synus-apt-install
-  rm -f /usr/local/bin/synus-link /usr/local/bin/synus-secrets
+  rm -f /usr/local/bin/synus-link /usr/local/bin/synus-secrets /usr/local/bin/synus-delegate
 
   # Stray processes must not keep files open.
   local u

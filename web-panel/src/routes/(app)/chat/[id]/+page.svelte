@@ -13,6 +13,7 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import Dot from '$lib/components/Dot.svelte';
+	import Icon from '$lib/components/Icon.svelte';
 
 	const id = $derived(page.params.id ?? '');
 	const thread = $derived(app.threads.find((t) => t.id === id));
@@ -22,11 +23,19 @@
 		tasks.filter((t) => t.status === 'running' || t.status === 'queued' || t.status === 'waiting')
 	);
 	const running = $derived(activeTasks.length > 0);
-	const node = $derived(app.nodes.find((n) => n.id === thread?.node_id));
+	const project = $derived(app.projects.find((p) => p.id === thread?.project_id));
+	// the server the latest task of this chat ran on (falls back to the chat's own server)
+	const lastTask = $derived([...tasks].sort((a, b) => Number(b.started_at) - Number(a.started_at))[0]);
+	const node = $derived(app.nodes.find((n) => n.id === (lastTask?.node_id || thread?.node_id)));
 
-	// tasks not attached to a user message (scheduled / recovered) render at the end
+	// tasks not attached to a user message (scheduled / recovered) render at the end.
+	// Delegated child tasks render nested under their parent instead.
 	const orphanTasks = $derived(
-		tasks.filter((t) => !messages.some((m) => m.role === 'user' && m.task_id === t.id))
+		tasks.filter(
+			(t) =>
+				!(t.parent_task_id && live.tasks[t.parent_task_id]) &&
+				!messages.some((m) => m.role === 'user' && m.task_id === t.id)
+		)
 	);
 	const lastAssistantId = $derived([...messages].reverse().find((m) => m.role === 'assistant')?.id);
 	const lastUser = $derived([...messages].reverse().find((m) => m.role === 'user'));
@@ -79,15 +88,15 @@
 	}
 	async function retry() {
 		if (!lastUser || running) return;
-		const n = node;
-		const sec = app.secrets.find((s) => s.kind === 'model' && n && s.nodes.includes(n.id));
-		if (!n || !sec) return toast.warn('Pick a server and model in the composer, then send again.');
-		const meta = sec.meta as { default_model?: string };
+		const sec = app.secrets.find(
+			(s) => s.kind === 'model' && app.nodes.some((n) => n.status === 'online' && s.nodes.includes(n.id))
+		);
+		const meta = (sec?.meta ?? {}) as { default_model?: string };
 		stick = true;
 		await sendInThread(id, {
 			content: lastUser.content,
-			nodeId: n.id,
-			secretId: sec.id,
+			nodeId: 'auto',
+			secretId: sec?.id ?? '',
 			model: meta.default_model ?? '',
 			mode: tasks.find((t) => t.id === lastUser.task_id)?.mode ?? 'fast'
 		});
@@ -107,12 +116,15 @@
 <div class="flex h-full flex-col">
 	<header class="hidden h-12 shrink-0 items-center justify-between px-6 md:flex">
 		<h1 class="truncate text-label text-muted">{thread?.title ?? ''}</h1>
-		{#if node}
-			<span class="inline-flex items-center gap-2 text-sm text-subtle">
-				<Dot state={node.status === 'online' ? 'done' : 'idle'} size={7} />
-				{node.name}
-			</span>
-		{/if}
+		<span class="inline-flex items-center gap-3 text-sm text-subtle">
+			{#if project}<span class="inline-flex items-center gap-1.5"><Icon name="folder" size={13} /> {project.name}</span>{/if}
+			{#if node}
+				<span class="inline-flex items-center gap-2">
+					<Dot state={node.status === 'online' ? 'done' : 'idle'} size={7} />
+					{node.name}
+				</span>
+			{/if}
+		</span>
 	</header>
 
 	<div bind:this={scroller} {onscroll} class="min-h-0 flex-1 overflow-y-auto">
@@ -143,7 +155,8 @@
 		<div class="mx-auto w-full max-w-col">
 			<Composer
 				bind:this={composer}
-				lockedNodeId={thread?.node_id ?? ''}
+				projectLocked
+				projectId={thread?.project_id ?? null}
 				{running}
 				onsend={send}
 				onstop={stop}

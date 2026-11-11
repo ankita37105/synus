@@ -25,6 +25,7 @@ type taskState struct {
 	stepTitle map[string]string
 	stepsDone int
 	sawDelta  bool
+	text      strings.Builder // streamed text (bounded); the summary source when the run has no final output
 	stopping  bool
 }
 
@@ -83,6 +84,7 @@ func (h *Handler) handleRun(f Frame) {
 	rr, err := buildRunRequest(d)
 	if err == nil {
 		rr.Input = rulesNote(h.RulesFile) + rr.Input
+		rr.Instructions = runInstructions(d.Mode, d.TaskID, h.NodeID, d.Context)
 	}
 	if err != nil {
 		h.ack(f, err, nil)
@@ -94,6 +96,7 @@ func (h *Handler) handleRun(f Frame) {
 		messageID: "m_" + d.TaskID,
 		approvals: map[string]string{}, stepTitle: map[string]string{},
 	}
+	h.ensureProjectDir(d.Context)
 	h.mu.Lock()
 	if h.tasks == nil {
 		h.tasks = map[string]*taskState{}
@@ -211,6 +214,7 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 		if text := ev.Str("delta"); text != "" {
 			t.mu.Lock()
 			t.sawDelta = true
+			t.addText(text)
 			t.mu.Unlock()
 			h.send(TypeEvent, event(t, KindDelta, map[string]any{"message_id": t.messageID, "text": text}))
 		}
@@ -218,6 +222,7 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 		if text := ev.Str("text"); text != "" && !ev.Bool("already_streamed") {
 			t.mu.Lock()
 			t.sawDelta = true
+			t.addText(text + "\n\n")
 			t.mu.Unlock()
 			h.send(TypeEvent, event(t, KindDelta, map[string]any{"message_id": t.messageID, "text": text + "\n\n"}))
 		}
@@ -319,7 +324,19 @@ func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
 	}
 	t.mu.Lock()
 	saw := t.sawDelta
+	streamed := t.text.String()
 	t.mu.Unlock()
+	// The summary goes out before the final task_update so the hub has it when the task ends.
+	switch status {
+	case "done":
+		if sum := makeSummary(firstNonEmpty(output, streamed)); sum != "" {
+			h.sendOrQueue(TypeEvent, event(t, KindTaskSummary, map[string]any{"summary": sum}))
+		}
+	case "failed":
+		if sum := makeSummary("Failed: " + firstNonEmpty(errMsg, "the run failed")); sum != "" {
+			h.sendOrQueue(TypeEvent, event(t, KindTaskSummary, map[string]any{"summary": sum}))
+		}
+	}
 	if status == "done" && (output != "" || saw) {
 		h.sendOrQueue(TypeEvent, event(t, KindMessage, map[string]any{
 			"id": t.messageID, "thread_id": t.threadID, "role": "assistant", "content": output,
@@ -395,4 +412,26 @@ func (h *Handler) handleRespond(f Frame) {
 		t.mu.Unlock()
 	}
 	h.ack(f, err, nil)
+}
+
+const maxStreamedText = 16 << 10
+
+// addText keeps the first maxStreamedText bytes of streamed output (t.mu held).
+func (t *taskState) addText(s string) {
+	if room := maxStreamedText - t.text.Len(); room > 0 {
+		t.text.WriteString(truncate(s, room))
+	}
+}
+
+// ensureProjectDir creates ~/synus/projects/<slug>/ for the run's project. A failure
+// only costs the agent a mkdir, so it never blocks the run.
+func (h *Handler) ensureProjectDir(c *RunContext) {
+	if c == nil || c.Project == nil || !slugRe.MatchString(c.Project.Slug) || h.Store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(h.base(), 20*time.Second)
+	defer cancel()
+	if err := h.Store.EnsureProject(ctx, c.Project.Slug); err != nil {
+		h.Log.Warn("could not create the project directory", "slug", c.Project.Slug, "error", err)
+	}
 }

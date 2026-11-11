@@ -6,6 +6,7 @@ import {
 	type SignOutReason,
 	type Agent,
 	type Onboarding,
+	type Project,
 	type Secret,
 	type SynusNode,
 	type Thread,
@@ -38,6 +39,7 @@ class App {
 	nodes = $state<SynusNode[]>([]);
 	secrets = $state<Secret[]>([]);
 	threads = $state<Thread[]>([]);
+	projects = $state<Project[]>([]);
 	dataLoaded = $state(false);
 
 	private db: SynusDB | null = null;
@@ -46,6 +48,17 @@ class App {
 	get onboardingDone(): boolean {
 		const o = this.onboarding;
 		return !!o && o.has_model && o.has_node && o.has_agent_name;
+	}
+	get activeProjects(): Project[] {
+		return this.projects.filter((p) => p.status === 'active');
+	}
+	/** Setup checklist state, derived from live data. */
+	get setup() {
+		return {
+			server: this.nodes.some((n) => n.status === 'online'),
+			key: this.secrets.some((s) => s.kind === 'model'),
+			agent: !!this.agent.name
+		};
 	}
 	get onlineNodes(): SynusNode[] {
 		return this.nodes.filter((n) => n.status === 'online');
@@ -137,6 +150,7 @@ class App {
 		this.nodes = [];
 		this.secrets = [];
 		this.threads = [];
+		this.projects = [];
 		this.dataLoaded = false;
 		live.reset();
 		announcements.reset();
@@ -158,6 +172,9 @@ class App {
 	async refreshThreads() {
 		this.threads = (await api.threads()).sort((a, b) => ms(b.updated_at) - ms(a.updated_at));
 	}
+	async refreshProjects() {
+		this.projects = await api.projects();
+	}
 	async refreshAgent() {
 		this.agent = await api.getAgent();
 	}
@@ -175,6 +192,7 @@ class App {
 			this.refreshNodes(),
 			this.refreshSecrets(),
 			this.refreshThreads(),
+			this.refreshProjects(),
 			this.refreshAgent(),
 			api.tasks().then((t) => live.setTasks(t))
 		]);

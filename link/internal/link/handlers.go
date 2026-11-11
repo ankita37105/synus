@@ -67,6 +67,9 @@ type Handler struct {
 	schedHash      [32]byte
 	schedSent      bool
 
+	dmu   sync.Mutex // guards deleg
+	deleg delegations
+
 	storeOnce sync.Once
 	storeQ    chan func()
 }
@@ -82,6 +85,7 @@ func (h *Handler) SetSession(s Sender) {
 	h.sess = s
 	if s == nil {
 		h.schedSent = false
+		defer h.failPendingDelegations(errDelegateLost)
 	}
 	h.mu.Unlock()
 }
@@ -190,6 +194,13 @@ func (h *Handler) Dispatch(f Frame) {
 		go h.handleRespond(f)
 	case TypeUpdate:
 		go h.handleUpdate(f)
+	case TypeDelegateAck:
+		h.handleDelegateAck(f)
+	case TypeDelegateResult:
+		h.handleDelegateResult(f)
+	case TypeAck:
+		// The hub answering one of our frames (delegate refusals); never acked back.
+		h.handleRefAck(f)
 	case TypeScheduleSet:
 		go h.handleScheduleSet(f)
 	default:

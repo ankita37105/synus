@@ -45,6 +45,7 @@ const (
 	OpInstall       = "install"
 	OpActivate      = "activate"
 	OpRemoveVersion = "remove_version"
+	OpEnsureProject = "ensure_project"
 )
 
 // Job is one unit of work for the apply side.
@@ -61,6 +62,7 @@ type Job struct {
 	Version  string           `json:"version,omitempty"`
 	Blob     string           `json:"blob,omitempty"`
 	SHA256   string           `json:"sha256,omitempty"`
+	Slug     string           `json:"slug,omitempty"`
 }
 
 // Result is the apply side's answer.

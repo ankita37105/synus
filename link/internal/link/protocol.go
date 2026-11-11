@@ -36,6 +36,9 @@ const (
 	TypePing         = "ping"
 	// TypeScheduleSet pauses or resumes one agent cron job: {schedule_id, enabled}.
 	TypeScheduleSet = "schedule_set"
+	// TypeDelegateAck / TypeDelegateResult answer a node's delegate frame (v2.1).
+	TypeDelegateAck    = "delegate_ack"
+	TypeDelegateResult = "delegate_result"
 )
 
 // Frame types, node to hub.
@@ -46,6 +49,8 @@ const (
 	TypeSchedules = "schedules"
 	TypeResources = "resources"
 	TypePong      = "pong"
+	// TypeDelegate hands a sub-task to another server through the hub (v2.1).
+	TypeDelegate = "delegate"
 )
 
 // Event kinds (same as the browser sync stream).
@@ -56,6 +61,8 @@ const (
 	KindApproval      = "approval_request"
 	KindTaskUpdate    = "task_update"
 	KindMessage       = "message"
+	// KindTaskSummary carries the <= 2 KB summary the hub stores as memory.
+	KindTaskSummary = "task_summary"
 )
 
 // ChatMessage is one entry of run.messages.
@@ -79,6 +86,35 @@ type RunData struct {
 	Messages []ChatMessage `json:"messages"`
 	Model    ModelSel      `json:"model"`
 	Mode     string        `json:"mode"`
+	// Context is the unified memory, project and server list the hub attaches (v2.1).
+	Context *RunContext `json:"context,omitempty"`
+}
+
+// RunContext is run.context.
+type RunContext struct {
+	Memory  []MemorySnippet `json:"memory"`
+	Project *ProjectRef     `json:"project"`
+	Servers []ServerRef     `json:"servers"`
+}
+
+// MemorySnippet is one relevant memory excerpt.
+type MemorySnippet struct {
+	Source string `json:"source"`
+	Text   string `json:"text"`
+}
+
+// ProjectRef names the project a run belongs to.
+type ProjectRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+}
+
+// ServerRef is one of the user's servers.
+type ServerRef struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 // StopData is the payload of a stop frame.

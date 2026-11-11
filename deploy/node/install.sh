@@ -342,6 +342,7 @@ install_link_binary() {
   install -m 0755 -o root -g root "$TMP/synus-link" /usr/local/bin/synus-link.new
   mv -f /usr/local/bin/synus-link.new /usr/local/bin/synus-link
   ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-secrets
+  ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-delegate
   # A binary with a compiled-in key must agree with the key this script pins.
   local bin_key
   bin_key="$(/usr/local/bin/synus-link release-pubkey)"
@@ -515,6 +516,10 @@ Environment=SYNUS_HOME=${SYNUS_HOME}
 Environment=SYNUS_LINK_STATE=${LINK_STATE}
 Environment=SYNUS_SPOOL=${SPOOL}
 Environment=SYNUS_AGENT_URL=http://127.0.0.1:${AGENT_PORT}
+Environment=SYNUS_AGENT_USER=${SYNUS_USER}
+Environment=SYNUS_SOCK_GROUP=${SPOOL_GROUP}
+RuntimeDirectory=synus-link
+RuntimeDirectoryMode=0750
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/local/bin/synus-link run
 Restart=on-failure

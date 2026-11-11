@@ -210,3 +210,19 @@ func WSURL(hub *url.URL) string {
 	c.Path = strings.TrimRight(c.Path, "/") + "/api/node/link"
 	return c.String()
 }
+
+// InstalledSocket is the delegation socket of installed nodes (systemd RuntimeDirectory=synus-link).
+const InstalledSocket = "/run/synus-link/link.sock"
+
+// SockFile is the local delegation socket (docs: "Local delegation"). SYNUS_LINK_SOCK wins;
+// installed nodes (SYNUS_SPOOL set) use /run/synus-link/link.sock because link cannot write
+// the agent home; development uses $SYNUS_HOME/run/link.sock as in the contract.
+func (p Paths) SockFile() string {
+	if s := strings.TrimSpace(os.Getenv("SYNUS_LINK_SOCK")); s != "" {
+		return s
+	}
+	if p.Spool != "" {
+		return InstalledSocket
+	}
+	return filepath.Join(p.Home, "run", "link.sock")
+}

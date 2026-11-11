@@ -3,7 +3,9 @@
 // docs/SYNUS-API.md: cookie sessions + CSRF header, account/sessions, admin and
 // announcements, nodes (host-key confirm, install progress, key fingerprints), sealed
 // secrets (the ciphertext is genuinely opened with a mock node key and the v1 envelope
-// is validated like a real node would), threads, and a scripted streaming task.
+// is validated like a real node would), projects (pinned to a server, 'auto' server choice,
+// 409 no_server_available / project_busy, a per-project task lock), threads, and a scripted
+// streaming task that can delegate a child task to another server.
 //
 // State persists in localStorage under synus.mock.state and stands in for the hub DB:
 // passwords are stored as PBKDF2 hashes, session tokens as SHA-256 hashes, and it never
@@ -18,6 +20,7 @@ import type {
 	Agent,
 	Announcement,
 	Message,
+	Project,
 	Rule,
 	Schedule,
 	Secret,
@@ -38,7 +41,7 @@ interface MockSession {
 	last_seen_at: number;
 	user_agent: string;
 }
-const STATE_VERSION = 2;
+const STATE_VERSION = 3;
 interface MockState {
 	v: number;
 	seq: number;
@@ -49,6 +52,7 @@ interface MockState {
 	announcements: Announcement[];
 	nodes: Owned<SynusNode>[];
 	secrets: Owned<Secret>[];
+	projects: Owned<Project>[];
 	threads: Owned<Thread>[];
 	messages: Owned<Message>[];
 	tasks: Owned<Task>[];
@@ -97,6 +101,7 @@ function load(): MockState {
 		announcements: [],
 		nodes: [],
 		secrets: [],
+		projects: [],
 		threads: [],
 		messages: [],
 		tasks: [],
@@ -387,6 +392,28 @@ async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 	if (!(await step('s2', 'Creating the project folder', 'terminal', '$ mkdir -p ~/synus/projects/tetris-mobile && cd ~/synus/projects/tetris-mobile\n$ npm create vite@latest . -- --template vanilla-ts', 1800)))
 		return stop();
 
+	// Cross-server delegation: the agent hands a sub-task to another of the user's servers.
+	if (/delegate/i.test(prompt)) {
+		const online = S.nodes.filter((x) => x.user_id === uid && x.status === 'online');
+		const target = online.find((x) => x.id !== task.node_id) ?? online[0];
+		if (target) {
+			const child: Owned<Task> = {
+				id: rid('tsk'), user_id: uid, thread_id: tid, node_id: target.id, parent_task_id: task.id,
+				title: 'Check the staging environment', status: 'running', mode: 'fast', model: task.model,
+				started_at: Date.now(), finished_at: null, steps_done: 0
+			};
+			S.tasks.push(child);
+			emit(uid, 'task_update', strip(child), tid);
+			emit(uid, 'step', { task_id: child.id, step_id: 'c1', title: 'Checking disk and memory on this server', state: 'running', tool: 'terminal', detail: '$ df -h && free -m', elapsed_ms: 0 }, tid);
+			if (!(await wait(ctx, 1000))) return stop();
+			emit(uid, 'step', { task_id: child.id, step_id: 'c1', title: 'Checking disk and memory on this server', state: 'done', tool: 'terminal', detail: '$ df -h && free -m', elapsed_ms: 1000 }, tid);
+			child.steps_done = 1;
+			child.status = 'done';
+			child.finished_at = Date.now();
+			emit(uid, 'task_update', strip(child), tid);
+		}
+	}
+
 	if (task.mode === 'team') {
 		const subs = [
 			{ id: 'a1', goal: 'Game engine: tetromino movement, rotation, line clears', lines: ['Defining the 7 tetrominoes and rotation tables. ', 'Implementing collision checks against the board. ', 'Line clear and scoring: 100 / 300 / 500 / 800. '] },
@@ -455,6 +482,9 @@ async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 	update({ status: 'done', finished_at: Date.now() });
 	ctxs.delete(task.id);
 }
+
+// Test hook: simulate a hub whose installer has not been stamped yet.
+let installerStamped = true;
 
 // ---- router ----
 type Handler = (a: {
@@ -554,6 +584,7 @@ route('PUT', '/api/agent', true, ({ uid, body }) => {
 
 route('GET', '/api/nodes', true, ({ uid }) => json(200, { nodes: mine(S.nodes, uid).map(strip) }));
 route('POST', '/api/nodes', true, async ({ uid, body }) => {
+	if (!installerStamped) return fail(503, 'installer_not_stamped', 'installer is not available');
 	const { name, host, port, username, auth } = body;
 	if (!name || !host || !username) return fail(400, 'invalid_request', 'Name, host and username are required.');
 	if (auth?.type === 'password' && !auth.password) return fail(400, 'invalid_request', 'Enter the SSH password.');
@@ -581,6 +612,7 @@ route('POST', '/api/nodes', true, async ({ uid, body }) => {
 	return json(202, { node: strip(n) });
 });
 route('POST', '/api/nodes/join-token', true, ({ uid, body }) => {
+	if (!installerStamped) return fail(503, 'installer_not_stamped', 'installer is not available');
 	const name = String(body.name ?? '').trim();
 	if (!name) return fail(400, 'invalid_request', 'Give this server a name.');
 	const n: Owned<SynusNode> = {
@@ -752,13 +784,84 @@ route('DELETE', '/api/secrets/([^/]+)', true, ({ uid, m }) => {
 	return json(204);
 });
 
+const OPEN = ['running', 'waiting'];
+/** is another task of this project running (queued ones wait their turn)? */
+function projectBusy(projectId: string, exceptTaskId?: string) {
+	const tids = new Set(S.threads.filter((x) => x.project_id === projectId).map((x) => x.id));
+	return S.tasks.some((x) => x.id !== exceptTaskId && tids.has(x.thread_id) && OPEN.includes(x.status));
+}
+/** the hub's "auto" choice: online, has an acked model key, enough disk/memory, lowest load score */
+function bestNode(uid: string): Owned<SynusNode> | undefined {
+	let best: { n: Owned<SynusNode>; score: number } | undefined;
+	for (const n of mine(S.nodes, uid)) {
+		if (n.status !== 'online') continue;
+		if (!S.secrets.some((s) => s.user_id === uid && s.kind === 'model' && s.nodes.includes(n.id))) continue;
+		const r = n.resources;
+		const memPct = r && r.mem_total_mb ? (r.mem_used_mb / r.mem_total_mb) * 100 : 0;
+		if (r && (r.disk_total_gb - r.disk_used_gb < 2 || memPct > 90)) continue;
+		const running = S.tasks.filter((x) => x.node_id === n.id && OPEN.includes(x.status)).length;
+		const score = running * 30 + (r?.cpu_pct ?? 0) * 0.5 + memPct * 0.5;
+		if (!best || score < best.score) best = { n, score };
+	}
+	return best?.n;
+}
+const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'project';
+
+route('GET', '/api/projects', true, ({ uid }) => json(200, { projects: mine(S.projects, uid).map(strip) }));
+route('POST', '/api/projects', true, ({ uid, body }) => {
+	const name = String(body.name ?? '').trim();
+	if (!name || name.length > 80) return fail(400, 'invalid_name', 'Give the project a name (up to 80 characters).');
+	if (body.node_id && !node(uid, body.node_id)) return fail(400, 'unknown_node', 'That server does not exist.');
+	let slug = slugify(name);
+	const taken = new Set(mine(S.projects, uid).map((p) => p.slug));
+	for (let i = 2; taken.has(slug); i++) slug = `${slugify(name)}-${i}`;
+	const now = new Date().toISOString();
+	const p: Owned<Project> = { id: rid('prj'), user_id: uid, name, slug, node_id: body.node_id ?? null, status: 'active', created_at: now, updated_at: now };
+	S.projects.push(p);
+	save();
+	return json(201, { project: strip(p) });
+});
+route('PUT', '/api/projects/([^/]+)', true, ({ uid, body, m }) => {
+	const p = S.projects.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!p) return fail(404, 'not_found', 'Project not found.');
+	if ('name' in body) {
+		const name = String(body.name ?? '').trim();
+		if (!name || name.length > 80) return fail(400, 'invalid_name', 'Give the project a name (up to 80 characters).');
+		p.name = name;
+	}
+	if (body.status !== undefined) {
+		if (body.status !== 'active' && body.status !== 'archived') return fail(400, 'invalid_status', 'Status must be active or archived.');
+		p.status = body.status;
+	}
+	if ('node_id' in body && body.node_id !== p.node_id) {
+		if (body.node_id && !node(uid, body.node_id)) return fail(400, 'unknown_node', 'That server does not exist.');
+		if (projectBusy(p.id)) return fail(409, 'project_busy', 'A task in this project is still running. Move it when the task finishes.');
+		p.node_id = body.node_id ?? null;
+	}
+	p.updated_at = new Date().toISOString();
+	save();
+	return json(200, { project: strip(p) });
+});
+route('DELETE', '/api/projects/([^/]+)', true, ({ uid, m }) => {
+	if (!S.projects.some((x) => x.id === m[1] && x.user_id === uid)) return fail(404, 'not_found', 'Project not found.');
+	S.projects = S.projects.filter((x) => x.id !== m[1]);
+	for (const t of S.threads) if (t.project_id === m[1]) t.project_id = null;
+	save();
+	return json(204);
+});
+
 route('GET', '/api/threads', true, ({ uid }) =>
 	json(200, { threads: mine(S.threads, uid).map(strip).sort((a, b) => Number(b.updated_at) - Number(a.updated_at)) })
 );
 route('POST', '/api/threads', true, ({ uid, body }) => {
-	if (!node(uid, body.node_id)) return fail(400, 'unknown_node', 'Pick a server for this chat.');
+	if (body.node_id && !node(uid, body.node_id)) return fail(400, 'unknown_node', 'Pick a server for this chat.');
+	if (body.project_id && !mine(S.projects, uid).some((p) => p.id === body.project_id))
+		return fail(400, 'unknown_project', 'That project no longer exists.');
 	const now = Date.now();
-	const t: Owned<Thread> = { id: rid('thr'), user_id: uid, title: body.title || 'New chat', node_id: body.node_id, created_at: now, updated_at: now };
+	const t: Owned<Thread> = {
+		id: rid('thr'), user_id: uid, title: body.title || 'New chat', node_id: body.node_id ?? null,
+		project_id: body.project_id ?? null, created_at: now, updated_at: now
+	};
 	S.threads.push(t);
 	save();
 	return json(201, { thread: strip(t) });
@@ -779,8 +882,27 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 	if (!t) return fail(404, 'not_found', 'Chat not found.');
 	const content = String(body.content ?? '').trim();
 	if (!content) return fail(400, 'empty_message', 'Write something first.');
-	const n = node(uid, body.node_id || t.node_id);
-	if (!n || n.status !== 'online') return fail(409, 'node_offline', 'That server is offline. Pick another or wait for it to reconnect.');
+	const proj = t.project_id ? S.projects.find((p) => p.id === t.project_id) : undefined;
+	const choice = !body.node_id || body.node_id === 'auto' ? 'auto' : String(body.node_id);
+	let n: Owned<SynusNode> | undefined;
+	if (choice === 'auto') {
+		// like the hub: the project's pinned server first, else the best available one
+		if (proj?.node_id) {
+			n = node(uid, proj.node_id);
+			if (!n || n.status !== 'online') return fail(409, 'node_offline', 'This project\'s server is offline. Wait for it to reconnect or move the project.');
+		} else {
+			n = bestNode(uid);
+			if (!n) return fail(409, 'no_server_available', 'No server is available. Connect a server in Settings → Servers.');
+		}
+	} else {
+		n = node(uid, choice);
+		if (!n || n.status !== 'online') return fail(409, 'node_offline', 'That server is offline. Pick another or wait for it to reconnect.');
+	}
+	if (proj && !proj.node_id) {
+		proj.node_id = n.id; // "Auto" projects are pinned when their first task starts
+		proj.updated_at = new Date().toISOString();
+	}
+	t.node_id = n.id;
 	if (S.tasks.some((x) => x.thread_id === t.id && ['running', 'waiting', 'queued'].includes(x.status)))
 		return fail(409, 'task_running', 'Synus is still working on the previous message. Stop it or wait for it to finish.');
 	if (t.title === 'New chat') t.title = content.slice(0, 48);
@@ -797,7 +919,11 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 	save();
 	emit(uid, 'message', strip(msg), t.id);
 	emit(uid, 'task_update', strip(task), t.id);
-	void runTask(uid, task, content);
+	// one running task per project: later ones queue until the project is free
+	void (async () => {
+		while (proj && projectBusy(proj.id, task.id)) await sleep(300);
+		await runTask(uid, task, content);
+	})();
 	return json(202, { message: strip(msg), task: strip(task) });
 });
 route('GET', '/api/tasks', true, ({ uid, q }) => {
@@ -884,6 +1010,7 @@ route('DELETE', '/api/account', true, async ({ uid, body }) => {
 	S.secrets = S.secrets.filter((x) => x.user_id !== uid);
 	const tids = new Set(S.threads.filter((x) => x.user_id === uid).map((x) => x.id));
 	S.threads = S.threads.filter((x) => x.user_id !== uid);
+	S.projects = S.projects.filter((x) => x.user_id !== uid);
 	S.messages = S.messages.filter((x) => !tids.has(x.thread_id));
 	S.tasks = S.tasks.filter((x) => x.user_id !== uid);
 	S.schedules = S.schedules.filter((x) => x.user_id !== uid);
@@ -1090,6 +1217,35 @@ if (typeof window !== 'undefined') {
 			S.agents[uid] = { name: 'Seed', avatar: { shape: 'orb', color: '#2f7bff' } };
 			save();
 		},
+		/** add another online server (with resources) that holds the user's model keys */
+		async addNode(name: string, cpuPct = 10) {
+			const a = await authenticate();
+			if (!a) throw new Error('not logged in');
+			const uid = a.user.id;
+			const id = rid('node');
+			const k = await keysFor(id);
+			S.nodes.push({
+				id, user_id: uid, name, host: `203.0.113.${10 + S.nodes.length}`, port: 22, status: 'online',
+				host_fingerprint: fingerprint(), pubkey: k.publicKeyB64, pubkey_fingerprint: await pubkeyFingerprint(k.publicKeyB64),
+				agent_version: '0.1.0', last_seen: Date.now(), created_at: new Date().toISOString(),
+				resources: { cpu_pct: cpuPct, mem_used_mb: 800, mem_total_mb: 4096, disk_used_gb: 6, disk_total_gb: 80 }
+			});
+			for (const s of S.secrets) if (s.user_id === uid && s.kind === 'model') s.nodes.push(id);
+			save();
+			return id;
+		},
+		setNodeStatus(nodeId: string, status: SynusNode['status']) {
+			const n = S.nodes.find((x) => x.id === nodeId);
+			if (!n) throw new Error('no such node');
+			n.status = status;
+			save();
+			emit(n.user_id, 'node_status', { node: strip(n) });
+		},
+		/** simulate a hub whose installer has not been stamped (SSH + one-command connect fail) */
+		setInstallerStamped(v: boolean) {
+			installerStamped = v;
+		},
+		projects: () => S.projects.map((p) => ({ id: p.id, name: p.name, node_id: p.node_id, status: p.status })),
 		/** what the mock "database" holds for passwords/sessions (must be hashes) */
 		dbDump: () => JSON.stringify({ users: S.users, sessions: S.sessions })
 	};

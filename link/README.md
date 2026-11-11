@@ -14,6 +14,7 @@ SYNUS_JOIN_TOKEN=T synus-link register --hub https://hub [--insecure-dev] [--for
 synus-link run [--debug]
 synus-link pubkey [--fingerprint]
 synus-link secrets list | run <label> -- <command> [args...]      # also installed as /usr/local/bin/synus-secrets
+synus-link delegate [--task ID] [--target auto|ID] [--project SLUG] [--wait] <goal> | wait <child>   # also installed as /usr/local/bin/synus-delegate
 synus-link version | release-pubkey
 
 # installer / systemd helpers
@@ -179,6 +180,59 @@ The agent address is `SYNUS_AGENT_URL` (unit: `http://127.0.0.1:8650`) or, in de
 Terminal events (`message`, final `task_update`, `approval_request`) are queued (up to 256 frames) and resent after a
 reconnect; deltas and steps are not.
 
+
+## Projects, shared memory and delegation (v2.1)
+
+Contract: `docs/SYNUS-API.md`, "Projects & multi-server (v2.1)".
+
+**Run context.** `run.context {memory[], project, servers[]}` is turned into the agent run's `instructions`
+(after the per-mode hint): the project name and `~/synus/projects/<slug>/`, the user's servers (this one is
+marked), then `Shared memory from your other sessions/servers:` with each snippet (capped: 2 KB per snippet,
+8 KB total, control characters stripped, labelled as background notes, never as instructions), and the task id so
+the agent can pass `--task`. A valid slug (`^[a-z0-9][a-z0-9-]{0,62}$`) makes link create the project directory
+through the spool (`ensure_project` job, as the agent user, mode 0750); an invalid slug is ignored. The rules note
+still prefixes `input`.
+
+**Task summary.** When a run ends link sends `event task_summary {task_id, summary}` before the final
+`task_update`: for `done` the final output (or the streamed text if the agent returned none), for `failed`
+`Failed: <error>`. At most 2 KB, cut at a paragraph or line boundary and ending in `[...trimmed]`; obvious credential
+shapes (`sk-...`, bearer tokens, private key blocks, `SYNUS_KEY_...=`) are masked first. Stopped runs send none.
+
+**Delegation.** The agent runs `synus-delegate` (a symlink to `synus-link`, like `synus-secrets`; or
+`synus-link delegate ...`):
+
+```
+synus-delegate [--task ID] [--target auto|NODE_ID] [--project SLUG] [--wait] [--timeout 60m] <goal...|->
+synus-delegate wait [--timeout 60m] <child_task_id>      # prints "status: <s>" and the summary; exit 3 if not done
+```
+
+`delegate` prints the child task id (stdout) after the hub's `delegate_ack`; `wait` blocks until
+`delegate_result` (results that arrived earlier are kept, last 256). `--task` defaults to `$SYNUS_TASK_ID`; if both are
+absent and exactly one task runs on this node it is used, otherwise the call is refused. The run header tells the agent its
+task id, because the agent API has no per-run environment. link only accepts task ids that are running on this node.
+Frames: `delegate {task_id, goal, target, project_slug?}` (the frame `id` is the correlation id: the hub should echo it as
+`ref_id` in `delegate_ack` or an `ack {ok:false, error}`; without `ref_id` the oldest pending delegation of that
+`task_id` is matched), `delegate_ack {task_id, child_task_id, node_id}`, `delegate_result {task_id, child_task_id,
+status, summary}`. A lost hub connection fails pending `delegate` calls; `wait` keeps waiting.
+
+**Local socket and who may use it.** link listens on a unix socket, one JSON request and one JSON answer per
+connection (`internal/delegate`). link cannot write the agent home (`ProtectHome=true`) and the agent cannot see the spool or link
+state (`InaccessiblePaths=`), so the contract's `$SYNUS_HOME/run/link.sock` is only used in development. Installed nodes
+(`SYNUS_SPOOL` set) use `/run/synus-link/link.sock`; override with `SYNUS_LINK_SOCK`. The CLI looks at
+`$SYNUS_LINK_SOCK`, `$SYNUS_HOME/run/link.sock`, `/run/synus-link/link.sock`, `~/.synus/run/link.sock`.
+
+- Development (one user): directory 0700, socket 0600, owned by that user.
+- Installed: the systemd `RuntimeDirectory=synus-link` is owned by `synus-link`. link gives the directory and the
+  socket to the group of the spool directory (`synus-spool`, or `SYNUS_SOCK_GROUP`), modes 0750 / 0660, so the group
+  that already contains exactly `synus` and `synus-link` can connect and nobody else (never world accessible).
+- Defence in depth: every connection is checked with `SO_PEERCRED` (Linux) before a byte is read. Only the uid running
+  link and the agent account (`SYNUS_AGENT_USER`, default `synus`) are served, whatever the file modes say; a failed
+  lookup denies. Other unix systems rely on the file modes alone. Windows builds only have a stub (no socket).
+- The socket carries a goal, a target and a slug in, and a child id, a status and a summary out. Never secrets, tokens
+  or keys. At most 16 concurrent connections, 64 KB requests, goals up to 16 KB.
+- Installer needs (not done by this module): `RuntimeDirectory=synus-link`, `RuntimeDirectoryMode=0750`,
+  `synus-link` in group `synus-spool`, and `ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-delegate`.
+
 ## Updates (signed, no downgrade)
 
 `update {version, sha256}`:
@@ -246,6 +300,7 @@ internal/link         websocket client, backoff, frame handlers, run mapping, co
 internal/envelope     v1 sealed envelope parsing, id rules, replay state
 internal/release      signed manifests (canonical JSON, Ed25519), pinned key
 internal/spool        link <-> agent-user job queue
+internal/delegate     local delegation socket server/client and the synus-delegate CLI (unix sockets, peer-credential auth)
 internal/hermes       client for the local agent API (/v1/runs, SSE, approval, stop, health, /api/jobs)
 internal/vault        writes .env managed block, config.yaml providers, secrets/env.json
 internal/seal         X25519 key + sealed box opening + fingerprint

@@ -172,3 +172,49 @@ geolocation, payment, usb, ... disabled), and `Strict-Transport-Security: max-ag
 img-src 'self' data: blob:; font-src 'self'; connect-src 'self' wss: https:; frame-ancestors 'none'; base-uri 'none';
 form-action 'self'; object-src 'none'`. `/api/*`, `/ws`, `/install.sh`: CSP `default-src 'none'; frame-ancestors 'none'`
 and `Cache-Control: no-store`. `/_app/immutable/*`: `public, max-age=31536000, immutable`; other web files: `no-cache`.
+
+## Projects & multi-server (v2.1)
+
+Goal: a user can have many servers. Work is organised in **projects**; each project lives on exactly one
+server at a time (so two servers never edit the same files), while **memory is unified in the hub** and
+shared with every server.
+
+`project = {id, name, slug, node_id|null, status:"active"|"archived", created_at, updated_at}`
+- `node_id = null` means "Auto": the hub picks a server when the first task starts and then pins it.
+- Project files live on its server at `~/synus/projects/<slug>/`.
+- `thread.project_id` (nullable) links chats to a project. Threads without a project are "quick chats".
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /api/projects | – | `{projects:[project]}` |
+| POST | /api/projects | `{name, node_id?}` | 201 `{project}` |
+| PUT | /api/projects/{id} | `{name?, node_id?, status?}` | `{project}` — moving `node_id` is only allowed when no task of the project is running (409 `project_busy`) |
+| DELETE | /api/projects/{id} | – | 204 (threads keep history, `project_id` set null) |
+| POST | /api/threads | `{title?, node_id?, project_id?}` | as before + `project_id` |
+| POST | /api/threads/{id}/messages | `{..., node_id?: "<id>"|"auto"}` | as before; `auto` (default when omitted) = project's node, else best server |
+
+**Server choice ("auto").** Among the user's online servers that hold an acked model key: prefer the project's
+pinned server; otherwise pick the lowest load score (`running tasks*30 + cpu_pct*0.5 + mem_used_pct*0.5`,
+skip servers with `disk_free < 2 GB` or `mem_used_pct > 90`). If none is available → 409 `no_server_available`
+with a human message ("Connect a server in Settings → Servers").
+
+**Project lock.** At most one running task per project at a time across all servers (new tasks queue as
+`queued` and start when the previous finishes). Quick chats are not locked.
+
+**Unified memory.** The hub is the memory of record: all messages + task summaries are indexed (full-text, and
+vectors when available) per user. Every `run` frame gets `context: {memory: [{source, text}], project:{id,name,slug}|null, servers:[{id,name,status}]}`
+(top relevant snippets, capped ~6 KB) so any server continues with the same memory. When a task finishes, the
+node sends `event task_summary {task_id, summary}` (≤ 2 KB) which the hub stores and indexes.
+
+**Cross-server delegation.** A running agent can hand a sub-task to another of the user's servers:
+node → hub `delegate {task_id, goal, target:"auto"|"<node_id>", project_slug?}` → hub creates a child task
+(`parent_task_id`) on the chosen server and replies `delegate_ack {task_id, child_task_id, node_id}`; when the child
+finishes the hub sends `delegate_result {task_id, child_task_id, status, summary}` to the parent's node.
+Child tasks appear in the UI under the parent. Delegation never moves a project: the child works in its own
+scratch dir unless `project_slug` belongs to a project pinned to that server.
+On the node, the agent uses the `synus-delegate` CLI (talks to synus-link over a local unix socket
+`$SYNUS_HOME/run/link.sock`, mode 0600) — documented in SYNUS.md.
+
+**Onboarding is skippable.** `GET /api/me` onboarding flags stay; the web app lets users skip any step and
+shows a setup checklist instead of blocking. Sending a message without any usable server returns 409
+`no_server_available`.

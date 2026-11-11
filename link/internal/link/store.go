@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/synus/link/internal/spool"
@@ -20,12 +21,16 @@ type Store interface {
 	Delete(ctx context.Context, id string) error
 	WipeAll(ctx context.Context) error
 	ApplyConfig(ctx context.Context, d PushConfigData) error
+	// EnsureProject creates ~/synus/projects/<slug>/ in the agent user's home.
+	EnsureProject(ctx context.Context, slug string) error
 }
 
 // DirectStore writes the agent home in-process (development, tests, and the apply side).
 type DirectStore struct {
-	Vault *vault.Vault
-	Home  string
+	// ProjectsRoot overrides ~/synus/projects (tests).
+	ProjectsRoot string
+	Vault        *vault.Vault
+	Home         string
 }
 
 // PutModel implements Store.
@@ -140,8 +145,42 @@ func applyJob(ctx context.Context, home, spoolDir string, j spool.Job) error {
 		return osenv.Install(ctx, j.Version)
 	case spool.OpActivate:
 		return osenv.Activate(j.Version)
+	case spool.OpEnsureProject:
+		return ds.EnsureProject(ctx, j.Slug)
 	case spool.OpRemoveVersion:
 		return osenv.RemoveVersion(j.Version)
 	}
 	return fmt.Errorf("unknown apply op %q", j.Op)
+}
+
+// ProjectsDirEnv overrides where project directories are created (tests, unusual homes).
+const ProjectsDirEnv = "SYNUS_PROJECTS_DIR"
+
+// ensureProjectDir creates <projects root>/<slug>. It runs as the agent user, so the
+// directory belongs to the agent. root "" means ~/synus/projects of the current user.
+func ensureProjectDir(root, slug string) error {
+	if !slugRe.MatchString(slug) {
+		return errors.New("invalid project slug")
+	}
+	if root == "" {
+		root = os.Getenv(ProjectsDirEnv)
+	}
+	if root == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		root = filepath.Join(h, "synus", "projects")
+	}
+	return os.MkdirAll(filepath.Join(root, slug), 0o750)
+}
+
+// EnsureProject implements Store.
+func (s *DirectStore) EnsureProject(_ context.Context, slug string) error {
+	return ensureProjectDir(s.ProjectsRoot, slug)
+}
+
+// EnsureProject implements Store.
+func (s *SpoolStore) EnsureProject(ctx context.Context, slug string) error {
+	return s.do(ctx, spool.Job{Op: spool.OpEnsureProject, Slug: slug})
 }

@@ -3,18 +3,29 @@
 	// to "Thought for Ns", a collapsible one-line-per-step timeline, subagent
 	// cards and approval requests.
 	import { live } from '$lib/state/live.svelte';
+	import { app } from '$lib/state/app.svelte';
 	import { duration, ms } from '$lib/util/time';
 	import SubAgentCard from './SubAgentCard.svelte';
+	import TaskBlock from './TaskBlock.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import Icon from './Icon.svelte';
 	import Dot from './Dot.svelte';
 
 	interface Props {
 		taskId: string;
+		/** rendered inside a parent task (delegated child task) */
+		nested?: boolean;
 	}
-	let { taskId }: Props = $props();
+	let { taskId, nested = false }: Props = $props();
 
 	const task = $derived(live.tasks[taskId]);
+	const serverName = $derived(app.nodes.find((n) => n.id === task?.node_id)?.name ?? '');
+	// tasks delegated by this one (possibly to another server), oldest first
+	const childTasks = $derived(
+		Object.values(live.tasks)
+			.filter((t) => t.parent_task_id === taskId)
+			.sort((a, b) => Number(a.started_at) - Number(b.started_at))
+	);
 	const steps = $derived(live.steps[taskId] ?? []);
 	const subs = $derived(live.subagents[taskId] ?? []);
 	const approvals = $derived(live.approvals[taskId] ?? []);
@@ -54,7 +65,10 @@
 </script>
 
 {#if task}
-	<div class="rise space-y-3">
+	<div class="rise space-y-3" data-testid={nested ? 'child-task' : 'task'}>
+		{#if nested}
+			<p class="flex items-center gap-1.5 text-xs text-subtle"><Icon name="layers" size={12} /> Delegated: <span class="truncate text-muted">{task.title}</span></p>
+		{/if}
 		<div>
 			<button
 				type="button"
@@ -74,6 +88,9 @@
 				{/if}
 				<span class="truncate font-normal {active ? 'shimmer' : ''}">{headline}</span>
 				{#if active}<span class="text-xs text-subtle tabular-nums">{duration(elapsed)}</span>{/if}
+				{#if serverName}
+					<span class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-px text-xs font-normal text-subtle" data-testid="task-server" title="Server that ran this task"><Icon name="server" size={11} /> {serverName}</span>
+				{/if}
 				{#if hasBody}
 					<Icon
 						name="chevron-right"
@@ -124,6 +141,12 @@
 
 		{#if task.status === 'failed' && task.error}
 			<p class="text-sm text-danger">{task.error}</p>
+		{/if}
+
+		{#if childTasks.length}
+			<div class="ml-[7px] space-y-4 border-l border-border pl-5">
+				{#each childTasks as c (c.id)}<TaskBlock taskId={c.id} nested />{/each}
+			</div>
 		{/if}
 	</div>
 {/if}

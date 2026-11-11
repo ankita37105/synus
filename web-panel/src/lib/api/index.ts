@@ -11,6 +11,7 @@ import type {
 	Message,
 	Mode,
 	Onboarding,
+	Project,
 	Rule,
 	Schedule,
 	Secret,
@@ -117,8 +118,20 @@ export const api = {
 	adminDeleteAnnouncement: (id: string) =>
 		request<void>(`/api/admin/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+	projects: async () => (await request<{ projects: Project[] }>('/api/projects')).projects ?? [],
+	createProject: async (b: { name: string; node_id?: string }) =>
+		(await request<{ project: Project }>('/api/projects', { method: 'POST', body: b })).project,
+	updateProject: async (
+		id: string,
+		b: { name?: string; node_id?: string | null; status?: 'active' | 'archived' }
+	) =>
+		(await request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`, { method: 'PUT', body: b }))
+			.project,
+	deleteProject: (id: string) =>
+		request<void>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
 	threads: async () => (await request<{ threads: Thread[] }>('/api/threads')).threads ?? [],
-	createThread: async (b: { title?: string; node_id: string }) =>
+	createThread: async (b: { title?: string; node_id?: string; project_id?: string }) =>
 		(await request<{ thread: Thread }>('/api/threads', { method: 'POST', body: b })).thread,
 	messages: async (threadId: string) =>
 		(await request<{ messages: Message[] }>(`/api/threads/${threadId}/messages`)).messages ?? [],
