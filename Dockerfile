@@ -77,10 +77,13 @@ COPY deploy/node/install.sh /app/deploy/node/install.sh
 USER synus
 WORKDIR /data
 
-# Defaults mirror the binary's own fallbacks; override via env / .env.
+# Defaults for a Coolify/Traefik deploy (the hub sits behind one reverse proxy),
+# so none of these need to be set in Coolify. If the container port is exposed
+# directly to the internet, set SYNUS_TRUST_PROXY= (empty).
 ENV SYNUS_ADDR=:8642 \
     SYNUS_DATA_DIR=/data \
-    SYNUS_BUNDLE_DIR=/data/bundles
+    SYNUS_BUNDLE_DIR=/data/bundles \
+    SYNUS_TRUST_PROXY=1
 
 EXPOSE 8642
 VOLUME ["/data"]

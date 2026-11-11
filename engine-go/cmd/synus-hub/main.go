@@ -40,7 +40,7 @@ func loadConfig() Config {
 		DataDir:   envcfg.GetDefault("SYNUS_DATA_DIR", "/data"),
 		MasterKey: envcfg.Get("SYNUS_MASTER_KEY"),
 
-		PublicURL:         strings.TrimRight(strings.TrimSpace(envcfg.Get("SYNUS_PUBLIC_URL")), "/"),
+		PublicURL:         publicURL(),
 		BundleDir:         envcfg.Get("SYNUS_BUNDLE_DIR"),
 		InstallScript:     envcfg.Get("SYNUS_INSTALL_SCRIPT"),
 		AllowPrivateHosts: envcfg.Get("SYNUS_ALLOW_PRIVATE_HOSTS") == "1",
@@ -80,4 +80,23 @@ func main() {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
+}
+
+// publicURL returns SYNUS_PUBLIC_URL, or else the URL Coolify injects for the
+// app (COOLIFY_URL, then COOLIFY_FQDN; comma-separated when several domains are
+// set — the first one wins), so a Coolify deploy needs no extra variable.
+func publicURL() string {
+	for _, name := range []string{"SYNUS_PUBLIC_URL", "COOLIFY_URL", "COOLIFY_FQDN"} {
+		v := strings.TrimSpace(envcfg.Get(name))
+		if name != "SYNUS_PUBLIC_URL" {
+			v = strings.TrimSpace(strings.Split(v, ",")[0])
+			if v != "" && !strings.Contains(v, "://") {
+				v = "https://" + v
+			}
+		}
+		if v != "" {
+			return strings.TrimRight(v, "/")
+		}
+	}
+	return ""
 }
