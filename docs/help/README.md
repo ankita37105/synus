@@ -9,7 +9,7 @@ Short guides for using Synus. Start at the top if you are new.
 | [Connectors](connectors.md) | Gmail, Calendar, Drive, GitHub and 210 more apps, approvals, permission rules, privacy |
 | [Servers](servers.md) | Connect your own server, verify it, automatic updates, removing it |
 | [Projects](projects.md) | Organise work, shared memory, queueing, handing work to another server |
-| [Files and tools](files-and-tools.md) | Web search, reading pages, making Word/PDF/Excel files, uploads, limits |
+| [Files and tools](files-and-tools.md) | Web search, images, reading and creating files (Word, PowerPoint, PDF, Excel and more), audio transcription, skills, uploads, limits |
 | [Env vault](env-vault.md) | Saving website logins for the agent to use |
 | [Troubleshooting](troubleshooting.md) | Common errors and how to fix them |
 

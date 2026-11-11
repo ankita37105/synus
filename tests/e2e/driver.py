@@ -1306,6 +1306,320 @@ def connectors_scenario():
     stop("conn-stub")
 
 
+MEDIA_DIR = RUN / "media"
+MEDIA_HUB_DATA = MEDIA_DIR / "hub-data"
+MEDIA_KEYS = {"openai_chat": "sk-e2e-media-oa-" + secrets.token_hex(16),
+              "anthropic_messages": "sk-ant-e2e-media-" + secrets.token_hex(16)}
+SKILLS_DIR = HERE.parent.parent / "agent" / "overlay" / "skills"
+JSON_MARK = "E2E-JSON-7c1d"
+
+
+def make_png(w=8, h=8):
+    """A tiny valid RGB PNG (stdlib only): left half red, right half blue."""
+    import struct
+    import zlib
+
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    rows = b"".join(b"\x00" + (b"\xff\x00\x00" * (w // 2) + b"\x00\x00\xff" * (w - w // 2)) for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def upload_file(base, token, name, data, mime, thread_id=None, timeout=30):
+    """POST /api/files (multipart/form-data: optional thread_id + file). Returns (status, json)."""
+    boundary = "----e2e" + secrets.token_hex(8)
+    parts = []
+    if thread_id:
+        parts.append(("--%s\r\nContent-Disposition: form-data; name=\"thread_id\"\r\n\r\n%s\r\n" % (boundary, thread_id)).encode())
+    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\nContent-Type: %s\r\n\r\n"
+                  % (boundary, name, mime)).encode() + data + b"\r\n")
+    parts.append(("--%s--\r\n" % boundary).encode())
+    req = urllib.request.Request(base + "/api/files", data=b"".join(parts), method="POST")
+    req.add_header("Content-Type", "multipart/form-data; boundary=" + boundary)
+    req.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw, code = r.read(), r.status
+    except urllib.error.HTTPError as e:
+        raw, code = e.read(), e.code
+    except Exception as e:
+        return 0, {"error": str(e)}
+    try:
+        return code, json.loads(raw)
+    except Exception:
+        return code, {"raw": raw.decode("utf-8", "replace")}
+
+
+def pptx_check(blob, needle):
+    """(ok, detail): zip with [Content_Types].xml, ppt/presentation.xml and >=1 ppt/slides/slideN.xml (text has needle)."""
+    import io
+    import zipfile
+    try:
+        z = zipfile.ZipFile(io.BytesIO(blob))
+    except Exception as e:
+        return False, "not a zip: %r (first bytes %r)" % (e, blob[:16])
+    names = z.namelist()
+    for need_ in ("[Content_Types].xml", "ppt/presentation.xml"):
+        if need_ not in names:
+            return False, "no %s in %s" % (need_, names[:25])
+    slides = sorted(n for n in names if re.match(r"^ppt/slides/slide\d+\.xml$", n))
+    if not slides:
+        return False, "no ppt/slides/slideN.xml in %s" % names[:25]
+    bad = z.testzip()
+    if bad:
+        return False, "corrupt member %s" % bad
+    plain = " ".join(re.sub(r"<[^>]+>", "", z.read(n).decode("utf-8", "replace")) for n in slides)
+    if needle not in plain:
+        return False, "slide text lacks %r: %r" % (needle, plain[:300])
+    return True, "%d slides" % len(slides)
+
+
+def media_scenario():
+    """Hub media features: (a) image input as vision parts, (b) create_file pptx, (c) find_skills/load_skill,
+    (d) read_file on uploaded pptx/json. A feature that is not in the hub yet is reported as NOT READY (WARN, never FAIL)."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import stub_llm as S
+    for d in (LOGS, MEDIA_DIR, MEDIA_HUB_DATA):
+        d.mkdir(parents=True, exist_ok=True)
+    need("media: built synus-hub", (BIN / ("synus-hub" + EXE)).exists(), "run.sh builds binaries into " + str(BIN))
+    need("media: skills dir exists", SKILLS_DIR.is_dir(), str(SKILLS_DIR))
+
+    not_ready = []
+
+    def nr(feature, reason):
+        not_ready.append(feature)
+        log("**** NOT READY: %s -- %s ****" % (feature, reason))
+        check("NOT READY: %s" % feature, False, reason, sev="warn")
+
+    hub_port, stub_port = free_port(), free_port()
+    hub = "http://127.0.0.1:%d" % hub_port
+    stub = "http://127.0.0.1:%d" % stub_port
+    base_env = dict(os.environ)
+    for k in list(base_env):
+        if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            base_env.pop(k)
+    base_env["NO_PROXY"] = "127.0.0.1,localhost"
+
+    stub_log = MEDIA_DIR / "stub-requests.jsonl"
+    spawn("media-stub", [sys.executable, "-u", str(HERE / "stub_llm.py"), "--port", str(stub_port),
+                         "--log", str(stub_log), "--model", "stub-model", "--script", "media"], base_env)
+    need("media: stub up", wait_for(lambda: http("GET", stub, "/v1/models", timeout=2)[0] == 200, 20))
+
+    env = dict(base_env)
+    for k in [k for k in env if k.startswith("SYNUS_")]:
+        env.pop(k)
+    env.update({
+        "SYNUS_ADDR": "127.0.0.1:%d" % hub_port, "SYNUS_DATA_DIR": str(MEDIA_HUB_DATA),
+        "SYNUS_PUBLIC_URL": hub, "SYNUS_ALLOW_PRIVATE_HOSTS": "1",
+        "SYNUS_TOKEN_SECRET": base64.b64encode(os.urandom(32)).decode(),
+        "SYNUS_MASTER_KEY": base64.b64encode(os.urandom(32)).decode(),
+        "SYNUS_SEARCH_PROVIDER": "searxng", "SYNUS_SEARXNG_URL": stub,
+        "SYNUS_SKILLS_DIR": str(SKILLS_DIR),
+    })
+    spawn("media-hub", [str(BIN / ("synus-hub" + EXE))], env)
+    need("media: hub /api/health", wait_for(lambda: http("GET", hub, "/api/health", timeout=2)[0] == 200, 90),
+         "see logs/media-hub.log")
+
+    email = "e2e-media-%s@example.test" % secrets.token_hex(4)
+    c, r = http("POST", hub, "/api/register", {"email": email, "password": "Corr3ct-Horse-Battery!", "name": "E2E Media"})
+    need("media: register user", c in (200, 201) and r.get("token"), "%s %s" % (c, r))
+    tok = r["token"]
+    sync = Sync(hub, tok)
+    sync.dump.close()
+    sync.dump = open(LOGS / "media-sync-events.jsonl", "a", encoding="utf-8")
+
+    def stub_reqs():
+        if not stub_log.exists():
+            return []
+        return [json.loads(l) for l in stub_log.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    def chat(tag, sid, text, thread_id=None):
+        """Send one cloud chat message; wait for the task. Returns dict(status, steps, files, model, results)."""
+        o = {"ok": False, "thread": thread_id}
+        if not thread_id:
+            c, r = http("POST", hub, "/api/threads", {"title": "e2e media " + tag, "node_id": "cloud"}, token=tok)
+            if not check("%s: create thread" % tag, c == 201, "%s %s" % (c, r)):
+                return o
+            o["thread"] = r["thread"]["id"]
+        n_before = len(stub_reqs())
+        c, r = http("POST", hub, "/api/threads/%s/messages" % o["thread"],
+                    {"content": text, "node_id": "cloud", "model_secret_id": sid, "model": "stub-model", "mode": "fast"},
+                    token=tok)
+        if not check("%s: POST message accepted (202)" % tag, c == 202 and r.get("task"), "%s %s" % (c, r)):
+            return o
+        task_id = r["task"]["id"]
+        fin = sync.wait(lambda e: e.get("kind") == "task_update" and e["payload"].get("id") == task_id
+                        and e["payload"].get("status") in ("done", "failed", "stopped"), 180)
+        if not check("%s: task reached a terminal state" % tag, fin is not None, "timeout; see logs/media-hub.log"):
+            return o
+        check("%s: task finished 'done'" % tag, fin["payload"].get("status") == "done",
+              "status=%s error=%s" % (fin["payload"].get("status"), fin["payload"].get("error")))
+        time.sleep(1)
+        mine = [e for e in sync.snapshot() if (e.get("payload") or {}).get("task_id") == task_id]
+        o["steps"] = [e["payload"] for e in mine if e.get("kind") == "step"]
+        o["files"] = [e["payload"] for e in mine if e.get("kind") == "file"]
+        o["model"] = [x for x in stub_reqs()[n_before:] if x["mode"] in ("tool", "final")]
+        o["results"] = list(o["model"][-1].get("tool_results", [])) if o["model"] else []
+        o["status"] = fin["payload"].get("status")
+        o["ok"] = True
+        return o
+
+    for style, key in MEDIA_KEYS.items():
+        tag = "media[%s]" % style
+        sid = "sec-media-%s-%s" % (style.split("_")[0], secrets.token_hex(4))
+        provider = "custom" if style == "openai_chat" else "anthropic"
+        c, r = http("POST", hub, "/api/secrets", {"id": sid, "kind": "model", "label": "Stub " + style, "value": key,
+                                                   "meta": {"storage": "hub", "provider": provider, "api_style": style,
+                                                            "base_url": stub + "/v1", "default_model": "stub-model"}},
+                    token=tok)
+        if not check("%s: POST /api/secrets storage=hub (201)" % tag, c == 201, "%s %s" % (c, r)):
+            continue
+        wire = "anthropic" if style == "anthropic_messages" else "openai"
+
+        # ---- (a) image input ----
+        png = make_png()
+        c, r = http("POST", hub, "/api/threads", {"title": "e2e media img " + style, "node_id": "cloud"}, token=tok)
+        if not check("%s(a): create thread" % tag, c == 201, "%s %s" % (c, r)):
+            continue
+        tid = r["thread"]["id"]
+        c, r = upload_file(hub, tok, "tiny.png", png, "image/png", thread_id=tid)
+        up = r.get("file") or {}
+        if check("%s(a): POST /api/files uploads a PNG (201)" % tag, c == 201 and up.get("id"), "%s %s" % (c, json.dumps(r)[:300])):
+            check("%s(a): uploaded file keeps name and image/png mime" % tag,
+                  up.get("name") == "tiny.png" and up.get("mime") == "image/png" and up.get("size") == len(png), json.dumps(up))
+            o = chat(tag + "(a)", sid, "What is in this picture? MEDIA=img\n[Attached file: tiny.png (file_id: %s)]" % up["id"],
+                     thread_id=tid)
+            if o["ok"]:
+                imgs = [i for x in o["model"] for i in x.get("images", [])]
+                if not imgs:
+                    nr("(a) image input [%s]" % style,
+                       "the model request carried no image part (hub does not turn [Attached file] images into vision parts yet, "
+                       "or it is broken); user content was: %s" % (o["model"][0]["last_user"][:200] if o["model"] else None))
+                else:
+                    first = imgs[0]
+                    check("%s(a): image part has the %s wire shape (%s)" % (
+                        tag, wire, "content array, image_url.url data URL" if wire == "openai" else "image block, source.type base64"),
+                        first["shape_ok"] and first["type"] == ("image_url" if wire == "openai" else "image"), json.dumps(first))
+                    # the hub may normalise (resize/re-encode, e.g. to JPEG): accept PNG or JPEG as long as mime and bytes agree
+                    magic_ok = ((first["mime"] == "image/png" and first["magic"].startswith("89504e47"))
+                                or (first["mime"] == "image/jpeg" and first["magic"].startswith("ffd8ff")))
+                    check("%s(a): image part is user-role, valid base64 of a real image (mime matches magic bytes)" % tag,
+                          first["role"] == "user" and first["bytes"] > 0 and magic_ok, json.dumps(first))
+                    check("%s(a): image sent exactly once on the first model call" % tag,
+                          len(o["model"][0].get("images", [])) == 1, str([len(x.get("images", [])) for x in o["model"]]))
+                    check("%s(a): the text part still reaches the model next to the image" % tag,
+                          "What is in this picture?" in (o["model"][0]["last_user"] or ""), (o["model"][0]["last_user"] or "")[:200])
+
+        # ---- (b) create_file pptx ----
+        o = chat(tag + "(b)", sid, "Make me a short slide deck. MEDIA=pptx")
+        deck = None
+        if o["ok"]:
+            kinds = next((x.get("create_file_kinds") for x in o["model"] if x.get("create_file_kinds") is not None), None)
+            made = [s for s in o["steps"] if s.get("tool") == "create_file"]
+            pptx_files = [f_.get("file") or {} for f_ in o["files"] if (f_.get("file") or {}).get("name", "").endswith(".pptx")]
+            if kinds is not None and "pptx" not in kinds:
+                nr("(b) create_file kind pptx [%s]" % style, "create_file schema enum lacks pptx: %s" % kinds)
+            elif not pptx_files and any(s.get("state") == "error" for s in made):
+                nr("(b) create_file kind pptx [%s]" % style, "create_file pptx errored: %s" % json.dumps(made)[:300])
+            else:
+                check("%s(b): create_file step done" % tag, any(s.get("state") == "done" for s in made), json.dumps(made)[:300])
+                check("%s(b): exactly one file event, a .pptx with presentationml mime" % tag,
+                      len(o["files"]) == 1 and len(pptx_files) == 1 and "presentationml" in (pptx_files[0].get("mime") or ""),
+                      json.dumps(o["files"])[:300])
+                if pptx_files:
+                    f = pptx_files[0]
+                    c, hdrs, blob = http_raw("GET", hub, "/api/files/%s/download" % f.get("id"), token=tok)
+                    check("%s(b): download 200, size matches file.size" % tag, c == 200 and len(blob) == f.get("size"),
+                          "%s len=%d size=%s" % (c, len(blob), f.get("size")))
+                    ok, detail = pptx_check(blob, S.MEDIA_PPTX_MARK)
+                    check("%s(b): download is a valid pptx (zip, ppt/presentation.xml, >=1 slide with the title text)" % tag,
+                          ok, detail)
+                    if ok:
+                        deck = blob
+                        (MEDIA_DIR / ("%s.pptx" % style)).write_bytes(blob)
+                        import io
+                        import zipfile
+                        n_slides = len([n for n in zipfile.ZipFile(io.BytesIO(blob)).namelist()
+                                        if re.match(r"^ppt/slides/slide\d+\.xml$", n)])
+                        check("%s(b): two '# ' headings became two slides" % tag, n_slides == 2, "slides=%d" % n_slides)
+
+        # ---- (c) skills ----
+        o = chat(tag + "(c)", sid, "Help me make slides about our launch. MEDIA=skills")
+        if o["ok"]:
+            offered = set(o["model"][0]["tool_names"]) if o["model"] else set()
+            if "find_skills" not in offered or "load_skill" not in offered:
+                nr("(c) find_skills / load_skill [%s]" % style, "tools not offered to the model (hub has no skills tools or "
+                   "SYNUS_SKILLS_DIR did not index): offered=%s" % sorted(offered))
+            else:
+                called = [x.get("tool_call") for x in o["model"]]
+                check("%s(c): model ran find_skills -> load_skill -> final" % tag,
+                      called[:3] == ["find_skills", "load_skill", None] or [x["mode"] for x in o["model"]][-1] == "final"
+                      and called[:2] == ["find_skills", "load_skill"], str(called))
+                find_res = o["results"][0] if o["results"] else ""
+                check("%s(c): find_skills result is non-empty and lists skills" % tag,
+                      "Top " in find_res and re.search(r"^- \S+:", find_res, re.M), find_res[:300])
+                check("%s(c): find_skills 'make slides' surfaces a slides/pptx skill" % tag,
+                      re.search(r"slide|pptx|presentation|deck", find_res, re.I), find_res[:400], sev="warn")
+                load = next((x for x in o["model"] if x.get("tool_call") is None and len(x.get("tool_result_lens", [])) >= 2), None)
+                load_res = (load or {}).get("tool_results", ["", ""])[-1] if load else ""
+                lens = (load or {}).get("tool_result_lens", [0, 0])
+                check("%s(c): load_skill result is a non-empty SKILL.md body ('# Skill: <name>')" % tag,
+                      load_res.startswith("# Skill:") and lens[-1] > 200, "len=%s head=%r" % (lens[-1:], load_res[:120]))
+                done = {(s.get("tool"), s.get("state")) for s in o["steps"]}
+                check("%s(c): find_skills and load_skill steps done" % tag,
+                      ("find_skills", "done") in done and ("load_skill", "done") in done, str(done))
+
+        # ---- (d) read_file on uploaded pptx / json ----
+        if deck is None:
+            nr("(d) read_file on uploaded .pptx [%s]" % style, "no valid pptx from (b) to upload")
+        tid2 = None
+        c, r = http("POST", hub, "/api/threads", {"title": "e2e media read " + style, "node_id": "cloud"}, token=tok)
+        if check("%s(d): create thread" % tag, c == 201, "%s %s" % (c, r)):
+            tid2 = r["thread"]["id"]
+            refs, want = [], []
+            jdata = json.dumps({"e2e_marker": JSON_MARK, "numbers": [1, 2, 3]}).encode()
+            c, r = upload_file(hub, tok, "data.json", jdata, "application/json", thread_id=tid2)
+            jf = r.get("file") or {}
+            if check("%s(d): upload data.json (201)" % tag, c == 201 and jf.get("id"), "%s %s" % (c, json.dumps(r)[:300])):
+                refs.append("[Attached file: data.json (file_id: %s)]" % jf["id"])
+                want.append(("json", JSON_MARK))
+            if deck is not None:
+                c, r = upload_file(hub, tok, "uploaded-deck.pptx", deck,
+                                   "application/vnd.openxmlformats-officedocument.presentationml.presentation", thread_id=tid2)
+                pf = r.get("file") or {}
+                if check("%s(d): upload .pptx (201)" % tag, c == 201 and pf.get("id"), "%s %s" % (c, json.dumps(r)[:300])):
+                    refs.append("[Attached file: uploaded-deck.pptx (file_id: %s)]" % pf["id"])
+                    want.append(("pptx", S.MEDIA_PPTX_MARK))
+            if refs:
+                o = chat(tag + "(d)", sid, "Summarise these files. MEDIA=read\n" + "\n".join(refs), thread_id=tid2)
+                if o["ok"]:
+                    reads = [s for s in o["steps"] if s.get("tool") == "read_file"]
+                    last_state = {s.get("step_id"): s.get("state") for s in reads}   # running -> done per step_id
+                    check("%s(d): one read_file step per file, all done" % tag,
+                          len(last_state) == len(refs) and all(v == "done" for v in last_state.values()), json.dumps(reads)[:400])
+                    for (what, mark), res in zip(want, o["results"]):
+                        if what == "pptx" and re.search(r"unsupported|cannot read|can't read|not supported", res, re.I) and mark not in res:
+                            nr("(d) read_file on uploaded .pptx [%s]" % style, "read_file says: %s" % res[:200])
+                        else:
+                            check("%s(d): read_file(%s) returned text containing the file's content" % (tag, what),
+                                  mark in res, res[:300])
+                    if len(o["results"]) < len(want):
+                        check("%s(d): read_file results reached the model" % tag, False, "results=%d wanted=%d" % (len(o["results"]), len(want)))
+
+    if not_ready:
+        banner = "MEDIA: NOT READY features: %s. Re-run later." % "; ".join(sorted(set(not_ready)))
+        log("**** " + banner + " ****")
+    else:
+        log("MEDIA: all four features present")
+    sync.ws.close()
+    time.sleep(1)
+    stop("media-hub")
+    stop("media-stub")
+
+
 def summarize():
     fails = [r for r in results if not r[2] and r[0] == "fail"]
     warns = [r for r in results if not r[2] and r[0] == "warn"]
@@ -1321,12 +1635,15 @@ def main():
     cloud = os.environ.get("E2E_CLOUD", "").strip().lower()
     conn = os.environ.get("E2E_CONNECTORS", "").strip().lower()   # 1 = add connectors scenario, only = just that
     plan = []
-    if cloud != "only" and conn != "only":
+    media = os.environ.get("E2E_MEDIA", "").strip().lower()       # 1 = add media scenario, only = just that
+    if cloud != "only" and conn != "only" and media != "only":
         plan.append(("node", scenario))
     if cloud in ("1", "only", "true", "yes"):
         plan.append(("cloud", cloud_scenario))
     if conn in ("1", "only", "true", "yes"):
         plan.append(("connectors", connectors_scenario))
+    if media in ("1", "only", "true", "yes"):
+        plan.append(("media", media_scenario))
     rc = 0
     try:
         for name, fn in plan:

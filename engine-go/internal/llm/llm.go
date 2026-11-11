@@ -16,6 +16,9 @@ type Message struct {
 	ToolCalls  []ToolCall
 	ToolCallID string
 	Name       string
+	// Parts, when set on a user message, are its content (text and images) and
+	// replace Content on the wire. Text-only messages leave it nil.
+	Parts []Part
 }
 
 // ToolCall is a model request to call a tool. Arguments is always a JSON

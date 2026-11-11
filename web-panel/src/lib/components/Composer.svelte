@@ -3,16 +3,18 @@
 	// picker, Fast/Deep/Team chips and a round send (Stop while a task runs).
 	// Attachments are uploaded to /api/files by the page right before the message is sent.
 	import { untrack } from 'svelte';
-	import type { Mode, SendPayload } from '$lib/api/types';
+	import type { HubModel, Mode, SendPayload } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
 	import { resolveRun } from '$lib/state/runtarget';
-	import { fileSize } from '$lib/util/files';
+	import { uploadProblem } from '$lib/util/files';
 	import { prefs } from '$lib/state/prefs.svelte';
 	import { toast } from '$lib/state/toast.svelte';
 	import { radioKeys } from '$lib/util/a11y';
+	import { filterModels, groupModels, loadRecent, modelId, pushRecent, recentModels, type RecentRef } from '$lib/util/models';
 	import Icon, { type IconName } from './Icon.svelte';
 	import Menu from './Menu.svelte';
 	import Dot from './Dot.svelte';
+	import UploadChip from './UploadChip.svelte';
 	import NoServerNotice from './NoServerNotice.svelte';
 
 	interface Props {
@@ -43,6 +45,19 @@
 		if (!projectLocked) projectSel = projectId ?? '';
 	});
 	let modelMenu = $state(false);
+	let modelQuery = $state('');
+	let recent = $state<RecentRef[]>(loadRecent());
+	// a fresh search each time the picker opens; the recents may have changed in another tab
+	$effect(() => {
+		if (modelMenu) recent = loadRecent();
+		else modelQuery = '';
+	});
+	function pickModel(m: HubModel) {
+		prefs.secretId = m.secret_id;
+		prefs.model = m.model;
+		prefs.save();
+		recent = pushRecent(m);
+	}
 
 	export function focus() {
 		el?.focus();
@@ -78,6 +93,17 @@
 	const models = $derived(target.usable);
 	const model = $derived(target.selected);
 	const modelName = $derived(model?.model ?? '');
+	// "Recently used" on top (only without a search), then one group per key with its models
+	const modelSections = $derived.by(() => {
+		const hits = filterModels(models, modelQuery);
+		const out: { id: string; title: string; models: HubModel[] }[] = [];
+		if (!modelQuery.trim()) {
+			const rec = recentModels(models, recent);
+			if (rec.length) out.push({ id: 'recent', title: 'Recently used', models: rec });
+		}
+		for (const g of groupModels(hits)) out.push({ id: g.id, title: `${g.label} · ${g.provider}`, models: g.models });
+		return out;
+	});
 
 	// Sending is never blocked client-side: the hub decides (409 no_server_available shows a notice).
 	// A key stored on Synus is enough to start, so a missing server is only a hint when nothing can run.
@@ -131,12 +157,12 @@
 		}
 	}
 
-	const MAX_FILE = 20 * 1024 * 1024;
 	function onfiles(e: Event) {
 		const input = e.target as HTMLInputElement;
 		for (const f of Array.from(input.files ?? [])) {
-			if (f.size > MAX_FILE) {
-				toast.warn(`${f.name} is larger than 20 MB.`);
+			const problem = uploadProblem(f);
+			if (problem) {
+				toast.warn(problem);
 				continue;
 			}
 			attachments = [...attachments, f];
@@ -165,12 +191,7 @@
 		{#if attachments.length}
 			<div class="flex flex-wrap gap-1.5 px-2.5 pt-2">
 				{#each attachments as a, i (a.name + i)}
-					<span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-raised py-0.5 pl-2.5 pr-1 text-sm" data-testid="attachment-chip">
-						<Icon name="file" size={13} class="text-subtle" />
-						<span class="max-w-[12rem] truncate">{a.name}</span>
-						<span class="text-xs text-subtle">{fileSize(a.size)}</span>
-						<button type="button" class="pressable flex h-6 w-6 items-center justify-center rounded-full text-subtle hover:bg-hover hover:text-fg" aria-label="Remove {a.name}" onclick={() => (attachments = attachments.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
-					</span>
+					<UploadChip file={a} status={sending ? 'uploading' : 'ready'} progress={null} onremove={() => (attachments = attachments.filter((_, j) => j !== i))} />
 				{/each}
 			</div>
 		{/if}
@@ -230,7 +251,9 @@
 								{#if project?.id === p.id}<Icon name="check" size={14} class="text-accent" />{/if}
 							</button>
 						{/each}
-						<a href="/projects" class="pressable mt-0.5 flex items-center gap-2 rounded-md border-t border-border px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Manage projects</a>
+					{/snippet}
+					{#snippet footer({ close })}
+						<a href="/projects" class="pressable flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Manage projects</a>
 					{/snippet}
 				</Menu>
 			{/if}
@@ -274,7 +297,9 @@
 						{:else}
 							<p class="px-2.5 py-2 text-sm text-muted">No servers yet. That is fine: Synus cloud runs without one.</p>
 						{/each}
-						<a href="/settings/servers" class="pressable mt-0.5 flex items-center gap-2 rounded-md border-t border-border px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Add a server</a>
+					{/snippet}
+					{#snippet footer({ close })}
+						<a href="/settings/servers" class="pressable flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Add a server</a>
 					{/snippet}
 				</Menu>
 			{/if}
@@ -288,20 +313,36 @@
 						<Icon name="chevron-down" size={13} class="text-subtle" />
 					</button>
 				{/snippet}
+				{#snippet header()}
+					<div class="relative">
+						<Icon name="search" size={14} class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle" />
+						<input type="search" data-menu-search data-testid="model-search" bind:value={modelQuery} placeholder="Search models" aria-label="Search models" autocomplete="off" autocapitalize="off" spellcheck="false" class="h-8 w-full rounded-md border border-border bg-surface pl-8 pr-2 text-sm text-fg placeholder:text-subtle focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent" />
+					</div>
+				{/snippet}
 				{#snippet children({ close })}
-					<p class="eyebrow px-2.5 py-1.5">Model</p>
-					{#each models as m (m.secret_id + '::' + m.model)}
-						<button type="button" role="menuitemradio" aria-checked={model?.secret_id === m.secret_id && model?.model === m.model} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { prefs.secretId = m.secret_id; prefs.model = m.model; prefs.save(); close(); }}>
+					{#snippet row(m: HubModel)}
+						{@const picked = model?.secret_id === m.secret_id && model?.model === m.model}
+						<button type="button" role="menuitemradio" aria-checked={picked} data-testid="model-option" data-model={m.model} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-hover" onclick={() => { pickModel(m); close(); }}>
 							<span class="min-w-0 flex-1">
 								<span class="block truncate">{m.model || m.label}</span>
 								<span class="block truncate text-xs text-subtle">{m.label} · {m.provider} · {m.storage === 'hub' ? 'Synus cloud' : 'Your server'}</span>
 							</span>
-							{#if model?.secret_id === m.secret_id && model?.model === m.model}<Icon name="check" size={14} class="text-accent" />{/if}
+							{#if picked}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
+					{/snippet}
+					{#each modelSections as sec (sec.id)}
+						<div role="group" aria-labelledby="mg-{sec.id}">
+							<p id="mg-{sec.id}" class="eyebrow sticky top-0 z-10 -mx-1.5 bg-raised px-4 py-1.5">{sec.title}</p>
+							{#each sec.models as m (sec.id + '::' + modelId(m))}
+								{@render row(m)}
+							{/each}
+						</div>
 					{:else}
-						<p class="px-2.5 py-2 text-sm text-muted">No model key for this choice yet.</p>
+						<p class="px-2.5 py-2 text-sm text-muted">{models.length ? 'No models match your search.' : 'No model key for this choice yet.'}</p>
 					{/each}
-					<a href="/settings/models" class="pressable mt-0.5 flex items-center gap-2 rounded-md border-t border-border px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="key" size={14} /> Manage model keys</a>
+				{/snippet}
+				{#snippet footer({ close })}
+					<a href="/settings/models" class="pressable flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="key" size={14} /> Manage model keys</a>
 				{/snippet}
 			</Menu>
 

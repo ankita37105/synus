@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -45,7 +46,16 @@ func (c *anthropicMessages) buildBody(req Request) ([]byte, error) {
 		case "tool":
 			push("user", anBlock{"type": "tool_result", "tool_use_id": m.ToolCallID, "content": m.Content})
 		default:
-			if m.Content != "" {
+			if len(m.Parts) > 0 {
+				for _, p := range m.Parts {
+					switch {
+					case p.Type == "image":
+						push("user", anBlock{"type": "image", "source": map[string]any{"type": "base64", "media_type": p.MIME, "data": base64.StdEncoding.EncodeToString(p.Data)}})
+					case p.Text != "":
+						push("user", anBlock{"type": "text", "text": p.Text})
+					}
+				}
+			} else if m.Content != "" {
 				push("user", anBlock{"type": "text", "text": m.Content})
 			}
 		}

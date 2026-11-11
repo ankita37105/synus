@@ -19,6 +19,14 @@ Scripts (decided per request from the transcript, so the stub is stateless and s
     * 1 tool result                           -> create_file {kind: docx, filename: CLOUD_FILENAME, content: Markdown}
     * 2+ tool results                         -> final answer containing FINAL_MARK
 
+  --script media (hub features: image input, pptx, skills, read_file); the scenario is chosen by a `MEDIA=<name>` token in
+    the user text (the driver puts it there):
+    * MEDIA=img    -> final answer right away (the point is what image parts the request carried: logged in `images`)
+    * MEDIA=pptx   -> create_file {kind: pptx, filename: MEDIA_PPTX_NAME, content: MEDIA_PPTX_MD} -> final
+    * MEDIA=skills -> find_skills {query: "make slides"} -> load_skill {name: first hit of the find result} -> final
+    * MEDIA=read   -> read_file for every `file_id: <id>` in the user text (in order) -> final
+    Anything whose tool is not offered goes straight to the final answer (the driver reports that as NOT READY).
+
 Every request is appended as a JSON line to --log (headers that matter, model, system prompt, last user text,
 tool names offered, tool call chosen, tool results fed back) so the driver can assert what the caller sent.
 """
@@ -106,6 +114,79 @@ def decide_cloud(messages, tools, style):
         return "tool", ("create_file", json.dumps({"kind": "docx", "filename": CLOUD_FILENAME,
                                                    "content": CLOUD_DOC_MD}))
     return "final", None
+
+
+MEDIA_PPTX_NAME = "e2e-deck.pptx"
+MEDIA_PPTX_MARK = "PPTX-MARK-5b2e"
+MEDIA_PPTX_MD = ("# E2E Deck " + MEDIA_PPTX_MARK + "\n\n- first bullet\n- second bullet\n\nNotes: say hello\n\n"
+                 "# Second slide\n\n- third bullet\n")
+MEDIA_SKILLS_QUERY = "make slides"
+MEDIA_FINAL = "Media done. " + FINAL_MARK
+
+
+def decide_media(messages, tools, style):
+    import re
+    names = [tool_name_of(t) for t in tools]
+    if not tools:
+        return "plain", None
+    if style == "anthropic":
+        text = "\n".join(text_of([b]) for r, b in anthropic_blocks(messages) if r == "user" and b.get("type") == "text")
+    else:
+        text = "\n".join(text_of(m.get("content")) for m in messages if m.get("role") == "user")
+    m = re.search(r"MEDIA=([a-z]+)", text)
+    kind = m.group(1) if m else ""
+    res = tool_results(messages, style)
+    n = len(res)
+    if kind == "pptx" and "create_file" in names and n == 0:
+        return "tool", ("create_file", json.dumps({"kind": "pptx", "filename": MEDIA_PPTX_NAME, "content": MEDIA_PPTX_MD}))
+    if kind == "skills" and "find_skills" in names:
+        if n == 0:
+            return "tool", ("find_skills", json.dumps({"query": MEDIA_SKILLS_QUERY}))
+        if n == 1 and "load_skill" in names:
+            hit = re.search(r"^- ([^:\r\n]+):", res[0], re.M)
+            if hit:
+                return "tool", ("load_skill", json.dumps({"name": hit.group(1).strip()}))
+    if kind == "read" and "read_file" in names:
+        ids = re.findall(r"file_id: ([A-Za-z0-9_-]+)\)", text)
+        if n < len(ids):
+            return "tool", ("read_file", json.dumps({"file_id": ids[n]}))
+    return "final", None
+
+
+def image_parts(messages, style):
+    """Describe every image part in the request: wire shape + decoded magic bytes."""
+    import base64
+    import re
+    out = []
+    for mi, m in enumerate(messages):
+        c = m.get("content")
+        if not isinstance(c, list):
+            continue
+        for b in c:
+            if not isinstance(b, dict):
+                continue
+            d = None
+            if style == "openai" and b.get("type") == "image_url":
+                iu = b.get("image_url")
+                url = iu.get("url") if isinstance(iu, dict) else iu
+                mm = re.match(r"^data:(image/[A-Za-z0-9.+-]+);base64,(.+)$", url or "", re.S)
+                d = {"type": "image_url", "shape_ok": bool(mm and isinstance(iu, dict)), "mime": mm.group(1) if mm else "",
+                     "data": mm.group(2) if mm else ""}
+            elif style == "anthropic" and b.get("type") == "image":
+                src = b.get("source") or {}
+                ok = src.get("type") == "base64" and str(src.get("media_type", "")).startswith("image/") and bool(src.get("data"))
+                d = {"type": "image", "shape_ok": ok, "mime": src.get("media_type", ""), "source_type": src.get("type"),
+                     "data": src.get("data") or ""}
+            if d is None:
+                continue
+            try:
+                raw = base64.b64decode(d.pop("data"), validate=False)
+            except Exception:
+                raw = b""
+            d.update({"msg_index": mi, "role": m.get("role"), "bytes": len(raw), "magic": raw[:8].hex(),
+                      "first_in_content_list": True})
+            out.append(d)
+    return out
 
 
 CONN_SEARCH_TOOL = "notes__search_notes"
@@ -202,6 +283,8 @@ class H(BaseHTTPRequestHandler):
             mode, tool = decide_connectors(messages, tools, style)
         elif args.script == "cloud":
             mode, tool = decide_cloud(messages, tools, style)
+        elif args.script == "media":
+            mode, tool = decide_media(messages, tools, style)
         else:
             mode = decide(messages, tools)
         if style == "anthropic":
@@ -223,11 +306,16 @@ class H(BaseHTTPRequestHandler):
             "n_tools": len(tools), "system": system[:20000], "last_user": (users[-1] if users else "")[:2000],
             "tool_names": tool_names, "tool_call": tool[0] if tool else None,
             "tool_results": [(x or "")[:2000] for x in tool_results(messages, style)][-3:],
+            "tool_result_lens": [len(x or "") for x in tool_results(messages, style)],
+            "images": image_parts(messages, style),
+            "create_file_kinds": next(((((t.get("function") or t).get("parameters") or t.get("input_schema") or {})
+                                        .get("properties") or {}).get("kind", {}).get("enum") for t in tools
+                                       if tool_name_of(t) == "create_file"), None),
         }
         self._log(rec)
 
         if mode == "final":
-            text = {"cloud": CLOUD_FINAL, "connectors": CONN_FINAL}.get(args.script, FINAL_TEXT)
+            text = {"cloud": CLOUD_FINAL, "connectors": CONN_FINAL, "media": MEDIA_FINAL}.get(args.script, FINAL_TEXT)
         else:
             text = PLAIN_TEXT
         if style == "anthropic":
@@ -343,7 +431,7 @@ def main():
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--log", required=True)
     ap.add_argument("--model", default="stub-model")
-    ap.add_argument("--script", choices=("node", "cloud", "connectors"), default="node",
+    ap.add_argument("--script", choices=("node", "cloud", "connectors", "media"), default="node",
                     help="node: one terminal call then final (synus-agent); cloud: web_search, create_file docx, final")
     ap.add_argument("--tool-command", default="echo stub", help="terminal command for --script node")
     ap.add_argument("--tls-cert", help="PEM cert to serve https (synus-link only accepts https base_urls)")

@@ -48,3 +48,11 @@ to `tests/e2e/.last-run/` (git-ignored). All child processes are killed by the d
 
 Needs: Go + WinLibs gcc (CGO for the hub), the agent tree at `agent/` in this repo and a venv with PyNaCl, websockets,
 cryptography (all already in it). Override with `E2E_AGENT_REPO` / `E2E_AGENT_VENV`.
+
+**Media scenario**: `E2E_MEDIA=1` adds it, `E2E_MEDIA=only` runs just it (hub + stub only, ~30 s, no node/link build). Own hub with
+`SYNUS_SKILLS_DIR=agent/overlay/skills`, SearXNG stub, both api_styles. Stub `--script media`: the user text carries `MEDIA=<img|pptx|skills|read>`.
+(a) upload a PNG via `POST /api/files`, chat with the `[Attached file: name (file_id: ..)]` line, assert the stub got an image part
+(OpenAI chat: content array with `image_url` data URL; Anthropic: `image` block, `source.type=base64`; the hub may re-encode to JPEG, so mime must
+match the magic bytes); (b) `create_file` kind pptx -> file event -> download -> zip with `ppt/presentation.xml` and 2 slides; (c) `find_skills
+{query:"make slides"}` then `load_skill` (first hit) -> non-empty results, SKILL.md body; (d) `read_file` on an uploaded .pptx and .json returns
+their text. A feature the hub does not have yet is reported as `NOT READY: ...` (WARN, never FAIL) with a banner, the rest keeps running.

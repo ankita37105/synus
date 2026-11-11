@@ -85,8 +85,8 @@ func TestConnectorToolsListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.h.waitStatus(tk.ID, contracts.TaskDone)
-	if n.Load() != 6 {
-		t.Errorf("tools offered = %d, want 4 built-in + 2 connector", n.Load())
+	if n.Load() != 8 {
+		t.Errorf("tools offered = %d, want 4 built-in + view_image + transcribe_audio + 2 connector", n.Load())
 	}
 	if sys := fake.requests()[0].Messages[0].Content; !strings.Contains(sys, "connected accounts") {
 		t.Errorf("system prompt lacks connector note: %q", sys)

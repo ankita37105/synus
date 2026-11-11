@@ -21,6 +21,7 @@ import (
 	"github.com/synus/hub/internal/files"
 	"github.com/synus/hub/internal/llm"
 	"github.com/synus/hub/internal/tools"
+	"github.com/synus/hub/internal/transcribe"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -81,6 +82,10 @@ type Config struct {
 	// ConnectorTools lists the user's connector tools (connectortools.ForUser).
 	// Optional: nil means built-in tools only.
 	ConnectorTools func(ctx context.Context, userID string) ([]connectortools.Tool, error)
+	// Transcribe resolves the user's transcription provider for the
+	// transcribe_audio tool (offered only when Files is set). Optional: nil
+	// means the tool tells the user to add an OpenAI or Groq key.
+	Transcribe TranscribeResolver
 	// ApprovalWait overrides the 10 minute approval wait (tests).
 	ApprovalWait time.Duration
 	// MaxDuration overrides the 10 minute wall-clock limit (tests).
@@ -128,9 +133,12 @@ type Input struct {
 }
 
 type run struct {
-	in     Input
-	cancel context.CancelCauseFunc
-	clock  *clock
+	images   llm.ImageBudget // images shown to the model in this run
+	pending  []llm.Part      // images queued by read_file/view_image for the next call
+	noVision bool            // the model rejected images
+	in       Input
+	cancel   context.CancelCauseFunc
+	clock    *clock
 }
 
 // Start launches the run in the background. It returns ErrBusy when the user
@@ -272,11 +280,18 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 	for _, s := range a.cfg.Tools.Specs() {
 		specs = append(specs, llm.Tool{Name: s.Name, Description: s.Description, Parameters: s.Parameters})
 	}
+	if a.cfg.Files != nil {
+		specs = append(specs, viewImageSpec, transcribeTool())
+	}
 	conn := a.connectorTools(ctx, t.UserID)
 	for _, ct := range conn {
 		specs = append(specs, llm.Tool{Name: ct.Name, Description: ct.Description, Parameters: ct.Params})
 	}
-	if len(conn) > 0 && len(msgs) > 0 && msgs[0].Role == "system" {
+	sideEffects := false // skill and read-only tools need no approval note
+	for _, ct := range conn {
+		sideEffects = sideEffects || ct.SideEffect
+	}
+	if sideEffects && len(msgs) > 0 && msgs[0].Role == "system" {
 		msgs[0].Content += "\nYou can also use tools for the user's connected accounts (email, calendar, files, GitHub, other services). " +
 			"Tools that change something outside Synus (send, create, update, upload) ask the user for approval first; if the user denies or the action is handed off to them, do not retry it, tell them instead.\n"
 	}
@@ -284,6 +299,7 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 	msgID := randomHex(16)
 	stepN := 0
 	stepsDone := 0
+	prefix := "" // shown before the answer (non-vision note)
 
 	for turn := 1; turn <= MaxSteps; turn++ {
 		if ctx.Err() != nil {
@@ -294,16 +310,30 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 		if turn < MaxSteps {
 			req.Tools = specs // the last turn must answer in text
 		}
-		co := newCoalescer(func(text string) {
-			a.emit(r, wire.KindDelta, map[string]any{"task_id": t.ID, "message_id": msgID, "text": text})
-		})
-		reply, _, err := r.in.Client.Stream(ctx, req, func(d llm.Delta) error {
-			if d.Text != "" {
-				co.add(d.Text)
-			}
-			return ctx.Err()
-		})
-		co.flush()
+		attempt := func() (llm.Message, error) {
+			co := newCoalescer(func(text string) {
+				a.emit(r, wire.KindDelta, map[string]any{"task_id": t.ID, "message_id": msgID, "text": text})
+			})
+			reply, _, err := r.in.Client.Stream(ctx, req, func(d llm.Delta) error {
+				if d.Text != "" {
+					co.add(d.Text)
+				}
+				return ctx.Err()
+			})
+			co.flush()
+			return reply, err
+		}
+		reply, err := attempt()
+		if err != nil && ctx.Err() == nil && !r.noVision && llm.HasImages(msgs) && visionRejected(err) {
+			// The model has no vision: retry once without the images.
+			r.noVision = true
+			msgs = stripImages(msgs)
+			req.Messages = msgs
+			r.pending = nil
+			prefix = noVisionNote
+			a.emit(r, wire.KindDelta, map[string]any{"task_id": t.ID, "message_id": msgID, "text": noVisionNote})
+			reply, err = attempt()
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				a.ended(ctx, r)
@@ -313,7 +343,7 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 			return
 		}
 		if len(reply.ToolCalls) == 0 {
-			a.answer(ctx, r, msgID, reply.Content)
+			a.answer(ctx, r, msgID, prefix+reply.Content)
 			return
 		}
 		if turn == MaxSteps {
@@ -335,6 +365,9 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 			stepN++
 			stepID := fmt.Sprintf("%s-%d", t.ID, stepN)
 			title, detail := tools.Describe(tc.Name, tc.Arguments)
+			if tc.Name == "view_image" {
+				title = "Viewing an image"
+			}
 			started := time.Now()
 			a.step(r, stepID, title, "running", tc.Name, detail, started)
 			text, file, terr := a.callTool(ctx, r, env, conn, tc)
@@ -358,6 +391,11 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 			}
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Name, Content: clip(text, maxToolResult)})
 		}
+		if len(r.pending) > 0 {
+			parts := append([]llm.Part{llm.TextPart("Image(s) from the tool call above:")}, r.pending...)
+			msgs = append(msgs, llm.Message{Role: "user", Parts: parts})
+			r.pending = nil
+		}
 	}
 }
 
@@ -365,6 +403,25 @@ func (a *Agent) callTool(ctx context.Context, r *run, env tools.Env, conn []conn
 	if tc.ArgsError != "" {
 		// Truncated or malformed arguments: never run the tool on a guessed {}.
 		return "", nil, fmt.Errorf("tool call rejected: %s; call it again with a complete JSON object", tc.ArgsError)
+	}
+	if tc.Name == transcribe.ToolName {
+		if a.cfg.Files == nil {
+			return "", nil, fmt.Errorf("unknown tool %q", tc.Name)
+		}
+		txt, err := a.transcribeAudio(ctx, r, tc.Arguments)
+		return txt, nil, err
+	}
+	if tc.Name == "read_file" || tc.Name == "view_image" {
+		var fa struct {
+			FileID string `json:"file_id"`
+		}
+		_ = json.Unmarshal(tc.Arguments, &fa)
+		if txt, ok, err := a.viewImage(ctx, r, fa.FileID); ok {
+			return txt, nil, err
+		}
+		if tc.Name == "view_image" {
+			return "", nil, errors.New("that file is not an image; use read_file")
+		}
 	}
 	if !tools.Known(tc.Name) {
 		for i := range conn {

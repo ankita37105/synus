@@ -31,7 +31,11 @@ func (c *openAIResponses) buildBody(req Request) ([]byte, error) {
 		case "tool":
 			input = append(input, map[string]any{"type": "function_call_output", "call_id": m.ToolCallID, "output": m.Content})
 		default:
-			input = append(input, map[string]any{"role": "user", "content": m.Content})
+			var content any = m.Content
+			if len(m.Parts) > 0 {
+				content = rParts(m.Parts)
+			}
+			input = append(input, map[string]any{"role": "user", "content": content})
 		}
 	}
 	body := map[string]any{"model": req.Model, "input": input, "stream": true, "store": false}
@@ -209,4 +213,17 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 		return Message{}, usage, err
 	}
 	return msg, usage, nil
+}
+
+func rParts(parts []Part) []map[string]any {
+	out := make([]map[string]any, 0, len(parts))
+	for _, p := range parts {
+		switch p.Type {
+		case "image":
+			out = append(out, map[string]any{"type": "input_image", "image_url": dataURL(p)})
+		default:
+			out = append(out, map[string]any{"type": "input_text", "text": p.Text})
+		}
+	}
+	return out
 }

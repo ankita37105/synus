@@ -234,7 +234,7 @@ func TestMultiStepToolLoop(t *testing.T) {
 	if len(reqs) != 2 {
 		t.Fatalf("model calls = %d", len(reqs))
 	}
-	if len(reqs[0].Tools) != 4 || reqs[0].Model != "fake-model" || reqs[0].MaxTokens <= 0 {
+	if len(reqs[0].Tools) != 6 || reqs[0].Model != "fake-model" || reqs[0].MaxTokens <= 0 {
 		t.Errorf("request 0: tools=%d model=%q max=%d", len(reqs[0].Tools), reqs[0].Model, reqs[0].MaxTokens)
 	}
 	sys := reqs[0].Messages[0]

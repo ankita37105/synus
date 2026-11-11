@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
 	"strings"
 )
 
@@ -17,36 +16,55 @@ const (
 	maxPDFPages = 200
 )
 
-// ExtractText returns the readable text of a stored file by its name/mime:
-// txt, md, csv, html, json as is; docx, xlsx and pdf extracted.
+// ExtractText returns the readable text of a stored file by its name, mime
+// type and content. Zip-based formats (docx, pptx, xlsx, odt/ods/odp, epub,
+// zip listings) and PDFs are parsed in the sandboxed worker; text-like files
+// (plain text, JSON, YAML, XML, TOML, INI, logs, source code) are returned
+// as they are, capped; html, rtf and eml are converted to text. Images are
+// not readable as text: ErrIsImage is returned so the caller can route the
+// file to a vision model.
 func ExtractText(ctx context.Context, name, mime string, data []byte) (string, error) {
-	ext := strings.ToLower(path.Ext(name))
+	ext := fileExt(name)
+	mt := strings.ToLower(mime)
 	switch {
-	case ext == ".docx" || strings.Contains(mime, "wordprocessingml"):
-		return ExtractDOCX(data)
-	case ext == ".pdf" || mime == "application/pdf":
-		return ExtractPDF(ctx, data)
-	case ext == ".xlsx" || strings.Contains(mime, "spreadsheetml"):
+	case ext == ".docx" || strings.Contains(mt, "wordprocessingml"):
+		return extractZipKind(ctx, kindDOCX, data, "docx")
+	case ext == ".pptx" || strings.Contains(mt, "presentationml.presentation"):
+		return extractZipKind(ctx, kindPPTX, data, "pptx")
+	case ext == ".xlsx" || strings.Contains(mt, "spreadsheetml"):
 		return extractXLSX(ctx, data)
-	case ext == ".html" || ext == ".htm" || strings.HasPrefix(mime, "text/html"):
+	case ext == ".odt" || ext == ".ods" || ext == ".odp" || strings.Contains(mt, "opendocument"):
+		return extractZipKind(ctx, kindODF, data, "OpenDocument")
+	case ext == ".epub" || strings.Contains(mt, "epub"):
+		return extractZipKind(ctx, kindEPUB, data, "epub")
+	case ext == ".pdf" || mt == "application/pdf":
+		return ExtractPDF(ctx, data)
+	case ext == ".zip" || mt == "application/zip" || mt == "application/x-zip-compressed":
+		return extractZipKind(ctx, kindZIP, data, "zip")
+	case ext == ".rtf" || strings.Contains(mt, "rtf") || bytes.HasPrefix(data, []byte(`{\rtf`)):
+		return RTFToText(data), nil
+	case ext == ".eml" || mt == "message/rfc822":
+		return EMLToText(data)
+	case ext == ".html" || ext == ".htm" || ext == ".xhtml" || strings.HasPrefix(mt, "text/html") || strings.Contains(mt, "xhtml"):
+		if len(data) > maxParseInput {
+			data = data[:maxParseInput]
+		}
 		return HTMLToText(bytes.NewReader(data)), nil
-	case strings.HasPrefix(mime, "text/"), mime == "application/json", mime == "application/xml",
-		ext == ".txt" || ext == ".md" || ext == ".csv" || ext == ".json" || ext == ".xml" || ext == ".log" || ext == ".yaml" || ext == ".yml":
-		return strings.TrimPrefix(strings.ToValidUTF8(string(data), "�"), "\ufeff"), nil
+	case isImage(ext, mt, data):
+		return "", ErrIsImage
+	case textMime(mt) || textExts[ext] || looksLikeText(data):
+		if len(data) == 0 {
+			return "", nil
+		}
+		return textContent(data), nil
+	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
+		return extractZipKind(ctx, kindZIP, data, "zip")
 	}
-	if looksText(data) {
-		return strings.ToValidUTF8(string(data), "�"), nil
-	}
-	return "", fmt.Errorf("cannot read %q: unsupported file type (supported: txt, md, csv, html, docx, xlsx, pdf)", name)
+	return "", fmt.Errorf("cannot read %q: unsupported file type (supported: %s)", name, ReadableFormats)
 }
 
-func looksText(b []byte) bool {
-	n := len(b)
-	if n > 2048 {
-		n = 2048
-	}
-	return n > 0 && !bytes.Contains(b[:n], []byte{0})
-}
+// ReadableFormats lists what read_file understands.
+const ReadableFormats = "txt, md, csv, json, yaml, toml, ini, xml, log, source code, html, rtf, eml, docx, xlsx, pptx, odt, ods, odp, epub, pdf, zip (listing)"
 
 // ExtractDOCX pulls the paragraphs out of word/document.xml.
 func ExtractDOCX(data []byte) (string, error) {

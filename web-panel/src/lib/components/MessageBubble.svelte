@@ -5,6 +5,8 @@
 	import { toast } from '$lib/state/toast.svelte';
 	import Markdown from './Markdown.svelte';
 	import Icon from './Icon.svelte';
+	import ImageThumb from './ImageThumb.svelte';
+	import { isImage } from '$lib/util/files';
 
 	interface Props {
 		message: Message;
@@ -44,12 +46,16 @@
 		<div class="max-w-[85%] break-words rounded-xl bg-surface px-4 py-2.5 text-base">
 			{#if parts.text}<p class="whitespace-pre-wrap">{parts.text}</p>{/if}
 			{#if parts.files.length}
-				<div class="flex flex-wrap gap-1.5 {parts.text ? 'mt-2' : ''}">
+				<div class="flex flex-wrap items-start gap-1.5 {parts.text ? 'mt-2' : ''}">
 					{#each parts.files as f (f.id)}
-						<span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-raised px-2.5 py-0.5 text-sm" data-testid="message-attachment">
-							<Icon name="file" size={13} class="shrink-0 text-subtle" />
-							<span class="truncate">{f.name}</span>
-						</span>
+						{#if isImage(f.name)}
+							<span data-testid="message-attachment" data-kind="image"><ImageThumb id={f.id} name={f.name} /></span>
+						{:else}
+							<span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-raised px-2.5 py-0.5 text-sm" data-testid="message-attachment">
+								<Icon name="file" size={13} class="shrink-0 text-subtle" />
+								<span class="truncate">{f.name}</span>
+							</span>
+						{/if}
 					{/each}
 				</div>
 			{/if}

@@ -141,6 +141,18 @@ RUN set -eu; \
     cat /app/releases/manifest.json; ls -l /app/releases
 
 # ---------------------------------------------------------------------------
+# Stage 5b — the skill library for the hub's built-in cloud agent (text it reads;
+# nothing in it is executed). Caches and files over 5 MB are dropped.
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim AS skills
+COPY agent/overlay/skills/ /skills/
+RUN set -eux; \
+    find /skills -type d \( -name __pycache__ -o -name node_modules -o -name .git \) -prune -exec rm -rf {} +; \
+    find /skills -type f -size +5M -delete; \
+    find /skills -type l -delete; \
+    find /skills -name SKILL.md | wc -l
+
+# ---------------------------------------------------------------------------
 # Stage 6 — slim runtime. Just the binary + CA certs + the node release. Runs as
 # a non-root user; /data is the only writable state.
 # ---------------------------------------------------------------------------
@@ -162,6 +174,8 @@ COPY deploy/node/install.sh /app/deploy/node/install.sh
 # no release of its own, so server connections work right after deploy.
 # Files in the bundles volume win.
 COPY --from=release /app/releases/ /app/releases/
+# Skill library for the cloud agent (stage "skills"), read at startup from SYNUS_SKILLS_DIR.
+COPY --from=skills /skills/ /app/skills/
 
 USER synus
 WORKDIR /data
@@ -173,6 +187,7 @@ ENV SYNUS_ADDR=:8642 \
     SYNUS_DATA_DIR=/data \
     SYNUS_BUNDLE_DIR=/data/bundles \
     SYNUS_BUILTIN_BUNDLE_DIR=/app/releases \
+    SYNUS_SKILLS_DIR=/app/skills \
     SYNUS_TRUST_PROXY=1
 
 EXPOSE 8642

@@ -13,9 +13,9 @@ describe('files', () => {
 		expect(fileKind('report.docx')).toBe('word');
 		expect(fileKind('Q3.PDF')).toBe('pdf');
 		expect(fileKind('data.xlsx')).toBe('excel');
-		expect(fileKind('rows.csv')).toBe('excel');
+		expect(fileKind('rows.csv')).toBe('csv');
 		expect(fileKind('page.html')).toBe('web');
-		expect(fileKind('notes.md')).toBe('text');
+		expect(fileKind('notes.md')).toBe('markdown');
 		expect(fileKind('blob', 'application/pdf')).toBe('pdf');
 		expect(fileKind('thing.bin', 'application/octet-stream')).toBe('other');
 	});

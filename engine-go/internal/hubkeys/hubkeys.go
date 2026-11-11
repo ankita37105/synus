@@ -32,6 +32,13 @@ type Resolver interface {
 	Default(ctx context.Context, userID string) (secretID string, ok bool, err error)
 }
 
+// Revealer is implemented by the service returned from New: it decrypts a
+// user's hub-stored model key for non-chat uses (e.g. audio transcription).
+// The plaintext must not be stored or logged by the caller.
+type Revealer interface {
+	Reveal(ctx context.Context, userID, secretID string) (Meta, string, error)
+}
+
 // Service is the Resolver plus what the HTTP API needs.
 type Service interface {
 	Resolver
@@ -154,6 +161,12 @@ func (v *vault) load(ctx context.Context, userID, secretID string) (Meta, string
 		return Meta{}, "", errors.New("hubkeys: could not decrypt the stored key; re-enter it")
 	}
 	return m, string(key), nil
+}
+
+// Reveal returns the secret's metadata and plaintext key. The lookup is scoped
+// to userID, so another user's secret yields an error.
+func (v *vault) Reveal(ctx context.Context, userID, secretID string) (Meta, string, error) {
+	return v.load(ctx, userID, secretID)
 }
 
 func (v *vault) client(ctx context.Context, userID, secretID string) (llm.Client, Meta, error) {

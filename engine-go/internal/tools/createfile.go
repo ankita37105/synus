@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"path"
 	"strconv"
 	"strings"
@@ -36,7 +35,14 @@ var fileKinds = map[string]struct{ ext, mime string }{
 	"csv":  {".csv", "text/csv; charset=utf-8"},
 	"txt":  {".txt", "text/plain; charset=utf-8"},
 	"html": {".html", "text/html; charset=utf-8"},
+	"pptx": {".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+	"json": {".json", "application/json"},
+	"yaml": {".yaml", "application/yaml"},
+	"xml":  {".xml", "application/xml"},
+	"svg":  {".svg", "image/svg+xml"},
 }
+
+const kindList = "docx, pptx, pdf, xlsx, md, csv, txt, html, json, yaml, xml or svg"
 
 // RenderFile builds a file of the given kind. content is Markdown for
 // docx/pdf/html/md, rows (JSON array of arrays/objects, CSV, or a Markdown
@@ -45,7 +51,7 @@ func RenderFile(kind, filename, content string) (Rendered, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	spec, ok := fileKinds[kind]
 	if !ok {
-		return Rendered{}, fmt.Errorf("unsupported kind %q (use docx, pdf, xlsx, md, csv, txt or html)", kind)
+		return Rendered{}, fmt.Errorf("unsupported kind %q (use %s)", kind, kindList)
 	}
 	if strings.TrimSpace(content) == "" {
 		return Rendered{}, errors.New("content is empty")
@@ -69,10 +75,20 @@ func RenderFile(kind, filename, content string) (Rendered, error) {
 		if rows, err = ParseRows(content); err == nil {
 			data, err = BuildCSV(rows)
 		}
+	case "pptx":
+		data, err = BuildPPTX(content, title)
+	case "json":
+		data, err = buildJSON(content)
+	case "xml":
+		data, err = buildXML(content, "")
+	case "svg":
+		data, err = buildXML(content, "svg")
+	case "yaml":
+		data = []byte(strings.TrimSpace(strings.ToValidUTF8(strings.TrimPrefix(content, "\ufeff"), "\ufffd")) + "\n")
 	case "html":
 		data = []byte(BuildHTML(content, title))
 	case "md", "txt":
-		data = []byte(strings.ToValidUTF8(content, "�"))
+		data = []byte(strings.ToValidUTF8(content, "\ufffd"))
 	}
 	if err != nil {
 		return Rendered{}, err
@@ -107,7 +123,8 @@ func cleanFilename(name, ext string) string {
 	return name + ext
 }
 
-var knownExt = map[string]struct{}{".docx": {}, ".pdf": {}, ".xlsx": {}, ".md": {}, ".csv": {}, ".txt": {}, ".html": {}, ".doc": {}, ".xls": {}, ".htm": {}}
+var knownExt = map[string]struct{}{".docx": {}, ".pdf": {}, ".xlsx": {}, ".md": {}, ".csv": {}, ".txt": {}, ".html": {}, ".doc": {}, ".xls": {}, ".htm": {},
+	".pptx": {}, ".ppt": {}, ".json": {}, ".yaml": {}, ".yml": {}, ".xml": {}, ".svg": {}, ".odt": {}, ".ods": {}, ".odp": {}, ".rtf": {}}
 
 // ParseRows turns xlsx/csv content into a grid.
 func ParseRows(content string) ([][]string, error) {
@@ -451,5 +468,3 @@ func BuildHTML(markdown, title string) string {
 	sb.WriteString("</body></html>\n")
 	return sb.String()
 }
-
-var _ = io.EOF

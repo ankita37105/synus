@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -50,6 +51,9 @@ func (c *openAIChat) buildBody(req Request) ([]byte, error) {
 	msgs := make([]oaMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		om := oaMessage{Role: m.Role, Content: m.Content}
+		if m.Role == "user" && len(m.Parts) > 0 {
+			om.Content = oaParts(m.Parts)
+		}
 		switch m.Role {
 		case "assistant":
 			for _, tc := range m.ToolCalls {
@@ -231,4 +235,22 @@ func (c *openAIChat) Stream(ctx context.Context, req Request, onDelta func(Delta
 		return Message{}, usage, err
 	}
 	return msg, usage, nil
+}
+
+// dataURL encodes an image part as a data: URL.
+func dataURL(p Part) string {
+	return "data:" + p.MIME + ";base64," + base64.StdEncoding.EncodeToString(p.Data)
+}
+
+func oaParts(parts []Part) []map[string]any {
+	out := make([]map[string]any, 0, len(parts))
+	for _, p := range parts {
+		switch p.Type {
+		case "image":
+			out = append(out, map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURL(p)}})
+		default:
+			out = append(out, map[string]any{"type": "text", "text": p.Text})
+		}
+	}
+	return out
 }

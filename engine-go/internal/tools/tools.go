@@ -65,17 +65,23 @@ func (s *Set) Specs() []Spec {
 		},
 		{
 			Name: "create_file",
-			Description: "Create a downloadable file for the user. kind docx, pdf, md and html take Markdown content (headings, paragraphs, bold/italic, lists, tables); " +
-				"xlsx and csv take rows (a JSON array of arrays, or CSV text, or a Markdown table; first row is the header); txt takes plain text. " +
+			Description: "Create a downloadable file for the user. Markdown kinds: docx, pdf, html and md take Markdown (headings, paragraphs, bold/italic, lists, tables). " +
+				"pptx makes a 16:9 slide deck from Markdown: start each slide with a '# Title' line (or separate slides with a line of '---'; a first '## Heading' after '---' is the title), " +
+				"then bullet or numbered lists, short paragraphs, bold/italic and Markdown tables; a line 'Notes:' starts the speaker notes of that slide; the first slide with only a title and a subtitle line becomes the title slide; " +
+				"keep slides short (at most about 6 bullets each). " +
+				"xlsx and csv take rows (a JSON array of arrays or objects, or CSV text, or a Markdown table; first row is the header). " +
+				"Text kinds: txt (plain text), json (validated and pretty-printed), yaml (as written), xml (must be well-formed) and svg (a complete <svg> document, no scripts). " +
 				"The file appears in the chat; do not paste its whole content again afterwards.",
-			Parameters: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["docx","pdf","xlsx","md","csv","txt","html"]},` +
-				`"filename":{"type":"string","description":"File name, for example report.docx"},` +
-				`"content":{"type":"string","description":"The content (Markdown, rows or text depending on kind)"}},"required":["kind","filename","content"]}`),
+			Parameters: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["docx","pptx","pdf","xlsx","md","csv","txt","html","json","yaml","xml","svg"]},` +
+				`"filename":{"type":"string","description":"File name, for example report.docx or deck.pptx"},` +
+				`"content":{"type":"string","description":"The content: Markdown (docx, pptx, pdf, html, md), rows (xlsx, csv) or the text itself (txt, json, yaml, xml, svg)"}},"required":["kind","filename","content"]}`),
 		},
 		{
-			Name:        "read_file",
-			Description: "Read a file the user uploaded or that was generated earlier, by its id. Extracts text from txt, md, csv, html, docx, xlsx and pdf.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"file_id":{"type":"string"}},"required":["file_id"]}`),
+			Name: "read_file",
+			Description: "Read a file the user uploaded or that was generated earlier, by its id. Extracts text from: " + ReadableFormats + ". " +
+				"Text-like files (json, yaml, xml, toml, ini, logs, source code) are returned as they are; pptx gives slide text and speaker notes; epub gives chapter text; zip gives an entry listing only. " +
+				"Large files are truncated. Images cannot be read this way (the result says so).",
+			Parameters: json.RawMessage(`{"type":"object","properties":{"file_id":{"type":"string"}},"required":["file_id"]}`),
 		},
 	}
 }
@@ -214,6 +220,9 @@ func (s *Set) Call(ctx context.Context, env Env, name string, args json.RawMessa
 			return Result{}, errors.New("could not load the file")
 		}
 		text, err := ExtractText(ctx, f.Name, f.Mime, data)
+		if errors.Is(err, ErrIsImage) {
+			return Result{}, fmt.Errorf("%s is an image (file_id %s): it has no text to extract and must be viewed with the image tools: %w", f.Name, f.ID, ErrIsImage)
+		}
 		if err != nil {
 			return Result{}, err
 		}

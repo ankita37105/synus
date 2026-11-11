@@ -98,7 +98,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 	const card = page.getByTestId('file-card').first();
 	await expect(card).toBeVisible({ timeout: 30_000 });
 	await expect(card).toContainText('report.docx');
-	await expect(card).toContainText('Word document');
+	await expect(card).toContainText('Word · ');
 	await expect(page.getByText('Done, this ran on Synus cloud.')).toBeVisible();
 	await expect(page.getByRole('button', { name: /Thought for/ })).toBeVisible();
 

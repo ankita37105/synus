@@ -223,6 +223,8 @@ func runWorker(kind, tmp string, in io.Reader, out io.Writer) (code int) {
 		txt, err = pdfText(data, maxExtractOutput)
 	case kindXLSX:
 		txt, err = xlsxText(data, tmp, maxExtractOutput)
+	case kindDOCX, kindPPTX, kindODF, kindEPUB, kindZIP:
+		txt, err = zipWorkerText(kind, data, maxExtractOutput)
 	default:
 		return exitIO
 	}

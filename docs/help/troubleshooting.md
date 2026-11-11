@@ -65,6 +65,49 @@ Each file can be up to 20 MB. Split the file or export a smaller version.
 | Add a model key first. ([no_model]) | Add a key in **Settings → Models**, set to **Use on Synus**. |
 | This model key cannot be used on Synus. ([model_unavailable]) | The key is a locked key, or it cannot be used on Synus. Add a key set to **Use on Synus**. |
 
+## Files and images
+
+### The model can't see images
+
+The agent answers, but starts its reply with this note:
+
+> Note: this model can't see images, so I answered without them. Pick a vision model (e.g. claude-opus-5-5, gpt-*o, gemini) to have images read.
+
+Some models cannot see pictures. In **Settings → Models**, or in the model list, pick a model that can, such as Claude Opus 5.5, a GPT model or a Gemini model. Then send your message again with the image attached.
+
+If the agent still cannot see your picture:
+
+- **Too many images**: a message can include up to 4 images. Send the rest in a second message.
+- **Too large**: "the image is too large (over 40 megapixels)". Take a smaller screenshot or crop the picture.
+- **Not a supported picture**: use PNG, JPG, GIF, WebP, BMP or TIFF. Photos saved as HEIC (the default on many iPhones) must be exported as JPG first.
+
+### Audio or video is too large
+
+Audio and video files can be up to **25 MB** for transcription. The agent says:
+
+> file is larger than the 25 MB transcription limit ...
+
+Split the recording into shorter parts and attach each one, or export it at a lower bitrate (for example, as `mp3` or `m4a`). Then send it again.
+
+Other transcription messages:
+
+- **"transcription needs an OpenAI or Groq key"**: add an OpenAI or Groq key in **Settings → Models**. Transcription uses your own key.
+- **"can't read this video's audio"**: the provider could not read the video's sound track. Export the audio as `mp3` or `m4a` and attach that instead.
+- **"the provider returned an empty transcript"**: no speech was found. Check that the recording has audible speech.
+
+### File type not supported
+
+The agent says:
+
+> cannot read "name.ext": unsupported file type
+
+It can read the types listed in [Files and tools](files-and-tools.md#reading-files). To use a file it cannot read, save or export it to a supported format:
+
+- Older Office files (`.doc`, `.ppt`, `.xls`): save as `.docx`, `.pptx` or `.xlsx`.
+- Spreadsheet data: save as `.csv` or `.xlsx`.
+- Pictures: use PNG, JPG, GIF, WebP, BMP or TIFF.
+- Audio: use `mp3`, `m4a`, `wav`, `webm`, `ogg`, `flac` or `mp4`.
+
 ## Servers and projects
 
 ### No server available ([no_server_available])
