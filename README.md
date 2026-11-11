@@ -35,7 +35,7 @@ cd engine-go && CGO_ENABLED=1 go run -tags sqlite_fts5 ./cmd/synus-hub   # hub o
 cd web-panel && npm install && npm run dev
 ```
 
-Required env: `SYNUS_TOKEN_SECRET` (>= 32 bytes, base64). See [.env.example](.env.example). The old
+Required env: `SYNUS_TOKEN_SECRET` (>= 32 bytes, base64). See [docs/DEPLOY.md](docs/DEPLOY.md). The old
 `NX_*` variable names still work as a fallback but log a deprecation line.
 
 ```bash

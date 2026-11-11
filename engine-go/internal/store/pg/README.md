@@ -29,7 +29,7 @@ this mode; see `internal/jobs`.
 ## Database setup (Coolify)
 
 - Create a Coolify **PostgreSQL** resource using the image
-  **`pgvector/pgvector:pg17`** (pgvector >= 0.8 is needed for filtered HNSW
+  **`pgvector/pgvector:pg18`** (pgvector >= 0.8 is needed for filtered HNSW
   queries; older versions still work but fall back to plain HNSW scans).
 - **pgvector is optional.** On every `Open` the hub checks
   `pg_available_extensions`; if `vector` (>= 0.7) is available it runs
@@ -40,7 +40,7 @@ this mode; see `internal/jobs`.
   runs normally: chunks are stored FTS-only and `HybridSearch` ranks by full
   text alone.
 - **To enable semantic search:** switch the Coolify Postgres image to
-  `pgvector/pgvector:pg17` and restart the hub (data is kept; existing chunks
+  `pgvector/pgvector:pg18` and restart the hub (data is kept; existing chunks
   have no embedding until re-embedded). If the app role is not allowed to
   create extensions, run once as a superuser in the target database:
 

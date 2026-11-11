@@ -11,7 +11,7 @@ files themselves.
 | --- | --- |
 | `Dockerfile` | Multi-stage build: SvelteKit web app → static assets → embedded into the Go `synus-hub` binary → slim Debian runtime. One image, port `8642`, data in `/data`. |
 | `docker-compose.yml` | One service (`synus-hub`) + one named volume (`synus-data`). All a single VPS needs. |
-| `.env.example` | Copy to `.env`; holds `SYNUS_ADDR`, `SYNUS_DATA_DIR`, `SYNUS_TOKEN_SECRET`. |
+| `.env` | Not in git — create it (see docs/DEPLOY.md); holds `SYNUS_ADDR`, `SYNUS_DATA_DIR`, `SYNUS_TOKEN_SECRET`. |
 | `.dockerignore` | Trims the build context to `web-panel/` + `engine-go/`. |
 
 ## How the image is built
@@ -34,7 +34,7 @@ asset directory to mount.
 ## Run it locally
 
 ```sh
-cp .env.example .env
+# create .env with the variables listed in docs/DEPLOY.md
 # edit .env: set SYNUS_TOKEN_SECRET
 docker compose up -d --build
 curl -s http://localhost:8642/api/health

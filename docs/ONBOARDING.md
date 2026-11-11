@@ -114,7 +114,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. The dev server sends `/api` calls to `localhost:8642`. If your hub runs elsewhere, put `SYNUS_HUB=http://localhost:8080` (or your address) in `web-panel/.env.local`.
+Open `http://localhost:5173`. The dev server sends `/api` calls to `localhost:8642`. If your hub runs elsewhere, put `SYNUS_HUB=http://localhost:8080` (or your address) in `web-panel/.env`.
 
 **No hub at all?** Run `npm run dev:mock`. It starts an in-browser fake hub, so you can work on screens without Go.
 

@@ -1,7 +1,6 @@
 # secrets / local
 .env
 .env.*
-!.env.example
 *.key
 launch.json
 

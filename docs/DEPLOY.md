@@ -207,7 +207,7 @@ The agent gets no apt packages and no sudo by default. Add `--allow-apt` to the 
 
 Not in the code yet. Do not create these resources until the code lands. The plan:
 
-- A PostgreSQL 17 standalone resource with the `pgvector/pgvector:pg17` image. Avoid PostgreSQL 18 for now.
+- A PostgreSQL 17 standalone resource with the `pgvector/pgvector:pg18` image. Avoid PostgreSQL 18 for now.
 - A Valkey standalone resource.
 - New environment variables for their internal URLs, and S3 backups for Postgres.
 

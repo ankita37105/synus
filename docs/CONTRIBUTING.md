@@ -10,7 +10,7 @@ New here? Read [ONBOARDING.md](ONBOARDING.md) first. It covers the repo map and 
 
 1. **Keep it light.** Do not add new infrastructure (no Redis, no new database server, no queue system) without agreeing it first.
 2. **Postgres and Valkey are not live.** Do not add calls to them to the running code until the owner says the server is ready. Their migrations are in `engine-go/internal/store/pg/migrations/`, and they are not run yet.
-3. **Secrets never go in git, logs, events or error messages.** The `.gitignore` covers `.env`, `.env.*` (except `.env.example`), `*.key`, `*.db`, `*.secret` and `.dev-data/`. Check that a secret is not in a file before you commit.
+3. **Secrets never go in git, logs, events or error messages.** The `.gitignore` covers `.env`, `.env.*`, `*.key`, `*.db`, `*.secret` and `.dev-data/`. Check that a secret is not in a file before you commit.
 4. **Sealed means sealed.** Do not add code that reads plain-text user secrets on the hub.
 5. **The contract is SYNUS-API.md.** Change it in the same pull request as the code that changes behavior.
 6. **Docs are part of the change.** Update the docs you affect in the same pull request.

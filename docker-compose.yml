@@ -3,7 +3,7 @@
 # commented services at the bottom) and only needed for production-scale setups.
 #
 # Usage:
-#   cp .env.example .env     # then fill in SYNUS_TOKEN_SECRET
+#   create .env (see docs/DEPLOY.md for the variables)
 #   docker compose up -d --build
 #
 # Coolify users: point the resource at this repo with Build Pack "Docker Compose"
@@ -20,7 +20,7 @@ services:
     # Host:container. SYNUS_ADDR must keep the same container port (8642).
     ports:
       - "127.0.0.1:8642:8642"   # localhost only: public traffic must go through the TLS proxy
-    # Secrets and tunables come from .env (never committed). See .env.example.
+    # Secrets and tunables come from .env (never committed). See docs/DEPLOY.md.
     env_file:
       - path: .env
         required: false   # Coolify injects env vars itself
@@ -50,7 +50,7 @@ services:
   # Existing SQLite data is NOT migrated automatically.
   # ---------------------------------------------------------------------------
   # postgres:
-  #   image: pgvector/pgvector:pg17
+  #   image: pgvector/pgvector:pg18
   #   container_name: synus-postgres
   #   restart: unless-stopped
   #   environment:

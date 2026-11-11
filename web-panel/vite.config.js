@@ -3,7 +3,7 @@ import { defineConfig, loadEnv } from 'vite';
 
 // Dev proxy: the panel talks to the Synus hub (default :8642). In mock mode
 // (`npm run dev:mock`) the API and event stream are simulated in the browser.
-// Override with SYNUS_HUB=http://host:port in .env.local.
+// Override with SYNUS_HUB=http://host:port in web-panel/.env.
 export default defineConfig(({ mode }) => {
 	const hub = loadEnv(mode, '.', '').SYNUS_HUB || 'http://localhost:8642';
 	return {
