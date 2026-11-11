@@ -128,15 +128,18 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 // sessionCookie builds the synus_session cookie. SameSite=Strict keeps it off
 // every cross-site request (including top-level navigations); HttpOnly keeps
-// it away from scripts; Secure keeps it off plain HTTP (browsers still accept
-// Secure cookies on http://localhost for development).
-func sessionCookie(value string, maxAge int) *http.Cookie {
+// it away from scripts. Secure is set whenever the request arrived over HTTPS
+// (directly or via the trusted proxy), so the cookie never leaks to plain HTTP
+// on an HTTPS deploy; a deploy that is only reachable over plain HTTP (e.g. a
+// fresh Coolify sslip.io domain without a certificate) still gets a working
+// cookie. Use HTTPS in production.
+func sessionCookie(r *http.Request, value string, maxAge int) *http.Cookie {
 	return &http.Cookie{
 		Name:     SessionCookie,
 		Value:    value,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   r == nil || isHTTPS(r) || isLocalhost(r),
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   maxAge,
 	}
@@ -160,7 +163,7 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	http.SetCookie(w, sessionCookie("", -1))
+	http.SetCookie(w, sessionCookie(r, "", -1))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -191,7 +194,7 @@ func (s *server) issueSession(w http.ResponseWriter, r *http.Request, status int
 	} else {
 		token = s.signer.issue(user.ID)
 	}
-	http.SetCookie(w, sessionCookie(token, int(sessionTTL/time.Second)))
+	http.SetCookie(w, sessionCookie(r, token, int(sessionTTL/time.Second)))
 	writeJSON(w, status, authResponse{Token: token, User: toUserView(user)})
 }
 
@@ -313,4 +316,14 @@ func (s *server) appendAndPublish(r *http.Request, userID string, e contracts.Sy
 	if s.deps.Publish != nil {
 		s.deps.Publish(userID, e)
 	}
+}
+
+// isLocalhost reports a request addressed to localhost, where browsers accept
+// Secure cookies over plain HTTP during development.
+func isLocalhost(r *http.Request) bool {
+	h := r.Host
+	if i := strings.LastIndex(h, ":"); i > 0 && !strings.HasSuffix(h, "]") {
+		h = h[:i]
+	}
+	return h == "localhost" || h == "127.0.0.1" || h == "[::1]"
 }

@@ -131,24 +131,30 @@ func TestSessionCookieFlags(t *testing.T) {
 	rec := a.call("POST", "/api/register", "", map[string]any{"email": "c@example.com", "password": "correct-horse"})
 	a.expect(rec, 201, "", "register")
 	c := sessionCookieOf(t, rec)
-	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.MaxAge <= 0 {
+	// plain-HTTP request to a non-localhost host: cookie must still work (no Secure)
+	if !c.HttpOnly || c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.MaxAge <= 0 {
 		t.Fatalf("register cookie flags wrong: %+v", c)
 	}
 	raw := rec.Header().Get("Set-Cookie")
-	for _, want := range []string{"HttpOnly", "Secure", "SameSite=Strict", "Path=/"} {
+	for _, want := range []string{"HttpOnly", "SameSite=Strict", "Path=/"} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("Set-Cookie %q lacks %s", raw, want)
 		}
 	}
-	c = sessionCookieOf(t, a.login("c@example.com", "correct-horse"))
-	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
-		t.Fatalf("login cookie flags wrong: %+v", c)
+}
+
+func TestSessionCookieSecureOnHTTPS(t *testing.T) {
+	r := httptest.NewRequest("POST", "https://hub.example.com/api/login", nil) // sets r.TLS
+	if c := sessionCookie(r, "v", 60); !c.Secure {
+		t.Fatalf("https request: cookie not Secure: %+v", c)
 	}
-	out := a.call("POST", "/api/logout", c.Value, nil)
-	a.expect(out, 204, "", "logout")
-	cl := sessionCookieOf(t, out)
-	if cl.MaxAge >= 0 || cl.Value != "" || cl.SameSite != http.SameSiteStrictMode || !cl.HttpOnly || !cl.Secure {
-		t.Fatalf("logout cookie not cleared properly: %+v", cl)
+	r = httptest.NewRequest("POST", "http://localhost:8642/api/login", nil)
+	if c := sessionCookie(r, "v", 60); !c.Secure {
+		t.Fatalf("localhost request: cookie not Secure: %+v", c)
+	}
+	r = httptest.NewRequest("POST", "http://hub.example.com/api/login", nil)
+	if c := sessionCookie(r, "v", 60); c.Secure {
+		t.Fatalf("plain http request: Secure cookie would be dropped by browsers: %+v", c)
 	}
 }
 

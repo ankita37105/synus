@@ -112,7 +112,7 @@ func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id == sessionIDFrom(r.Context()) {
-		http.SetCookie(w, sessionCookie("", -1))
+		http.SetCookie(w, sessionCookie(r, "", -1))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -211,7 +211,7 @@ func (s *server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	s.dropNodes(nodes)
 	log.Printf("httpapi: user %s deleted their account (%d server(s))", userID, len(nodes))
-	http.SetCookie(w, sessionCookie("", -1))
+	http.SetCookie(w, sessionCookie(r, "", -1))
 	w.WriteHeader(http.StatusNoContent)
 }
 
