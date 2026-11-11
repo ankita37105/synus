@@ -3,33 +3,36 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
-	"mime"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
+	"time"
 
-	"github.com/nexus/engine/internal/contracts"
-	"github.com/nexus/engine/internal/payments"
+	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/envcfg"
+	"github.com/synus/hub/internal/httpapi/accountstore"
+	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/provision"
 )
 
 // WSServer is the sync websocket seam. It is declared locally (rather than
 // importing the sync package) so httpapi can be built and tested on its own;
 // the sync hub satisfies this at wiring time.
 type WSServer interface {
-	ServeWS(w http.ResponseWriter, r *http.Request, userID string, store contracts.Store) error
+	ServeWS(w http.ResponseWriter, r *http.Request, userID string, store contracts.EventStore) error
 }
 
 // Deps are the collaborators the HTTP layer needs. All are interfaces so the
 // package stays decoupled from concrete implementations.
 type Deps struct {
-	Store      contracts.Store
-	Gateway    contracts.Gateway
-	Supervisor contracts.Supervisor
-	Embedder   contracts.Embedder
-	WS         WSServer
+	Store contracts.Store
+	// Embedder is kept for the RAG helpers (rag.go); the hub no longer calls
+	// LLMs itself.
+	Embedder contracts.Embedder
+	WS       WSServer
 
 	// TokenSecret signs session tokens. Optional: a random per-process secret
 	// is used when empty (tokens then reset on restart).
@@ -40,11 +43,33 @@ type Deps struct {
 	// replaying the persisted log via GET /api/events / the WS hub.
 	Publish func(userID string, e contracts.SyncEvent)
 
-	// Orders persists payment orders. Optional: nil disables paid checkout.
-	Orders contracts.OrderStore
-	// Payments are the configured payment gateways (Razorpay, NOWPayments).
-	// Empty = payments dormant; checkout then returns 503 (or the dev grant).
-	Payments []payments.Provider
+	// Link is the node link hub (connected-node registry + event ingestion).
+	// Nil disables the node/chat routes (they answer 503).
+	Link *linkhub.Hub
+	// Prov runs SSH provisioning. Nil disables POST /api/nodes and confirm-host.
+	Prov *provision.Provisioner
+	// PublicURL is the externally reachable hub base URL (SYNUS_PUBLIC_URL). It is
+	// templated into install.sh and the join-token command; required for
+	// provisioning and manual installs.
+	PublicURL string
+	// BundleDir holds manifest.json plus agent tarballs (SYNUS_BUNDLE_DIR).
+	BundleDir string
+	// InstallScriptPath is the node bootstrap script (SYNUS_INSTALL_SCRIPT).
+	InstallScriptPath string
+
+	// Accounts backs server-side sessions, account management and the admin
+	// console. When nil, Store is used if it implements accountstore.Store
+	// (the SQLite store does). With neither, tokens fall back to stateless
+	// HMAC tokens and the session/account/admin routes answer 503.
+	Accounts accountstore.Store
+	// AdminEmails grants admin to these emails in addition to the bootstrap
+	// admin (the first registered user). When nil it is read from
+	// SYNUS_ADMIN_EMAILS (comma/space separated).
+	AdminEmails []string
+	// NewLimiter optionally supplies rate limiters (name is a stable id such
+	// as "login"). Nil = in-process fixed-window limiters.
+	// TODO(ratelimit): set from internal/ratelimit once it lands.
+	NewLimiter func(name string, limit int, window time.Duration) Limiter
 }
 
 // server carries resolved dependencies for the handlers.
@@ -52,175 +77,282 @@ type server struct {
 	deps   Deps
 	signer *tokenSigner
 
-	// worker holds the in-process queue + liveness state backing the
-	// /api/worker/* surface the Python nx_worker polls.
-	worker *workerHub
-	// vps keeps the latest provisioning seam state per user (in-memory; the
-	// real provisioner, when it lands, owns the control.db vps_nodes table).
-	vps *vpsRegistry
+	// loginLimiter throttles POST /api/login per client IP and per account to
+	// slow credential brute force.
+	// It also guards password re-entry (password change, account deletion).
+	loginLimiter Limiter
 
-	// workerToken is the shared secret (NX_WORKER_TOKEN) a worker presents at
-	// POST /api/worker/login. Empty disables worker login (503).
-	workerToken string
-	// workerUserID is the server-configured user a logged-in worker acts as
-	// (NX_WORKER_USER_ID). It is NEVER taken from the worker's request, because
-	// a client-supplied user id flows into a per-user vault filename and would
-	// otherwise be a path-traversal (see docs/SECURITY.md §tenant isolation).
-	workerUserID string
+	// nodeCreateLimiter throttles POST /api/nodes and /api/nodes/join-token;
+	// registerLimiter throttles POST /api/node/register per client IP.
+	nodeCreateLimiter Limiter
+	registerLimiter   Limiter
+	bundleLimiter     Limiter
 
-	// loginLimiter throttles POST /api/login and POST /api/worker/login per
-	// client IP and per account to slow credential brute force.
-	loginLimiter *rateLimiter
-	// checkoutLimiter caps checkouts per user (each creates a provider object).
-	checkoutLimiter *rateLimiter
+	bundles bundleCache
+
+	// acct is the session/account/admin store (nil = stateless tokens).
+	acct        accountstore.Store
+	adminEmails map[string]bool
+
+	// spaCSP is the Content-Security-Policy for the web app, including the
+	// sha256 of every inline script in the embedded index.html.
+	spaCSP string
 }
 
-// New builds the HTTP handler for nx-hub: REST API, auth, metered gateway, the
-// sync websocket upgrade, and (optionally) the embedded web panel at /.
+// Version is the hub build version reported by GET /api/health. Override at
+// link time: -ldflags "-X github.com/synus/hub/internal/httpapi.Version=1.2.3".
+var Version = "dev"
+
+// SessionCookie is the name of the HttpOnly session cookie.
+const SessionCookie = "synus_session"
+
+// New builds the HTTP handler for synus-hub: REST API, auth, the sync
+// websocket upgrade, and (optionally) the embedded web app at /. The API
+// surface is specified in docs/SYNUS-API.md.
 func New(deps Deps) http.Handler {
-	s := &server{
-		deps:            deps,
-		signer:          newTokenSigner(deps.TokenSecret),
-		worker:          newWorkerHub(),
-		vps:             newVPSRegistry(),
-		workerToken:     os.Getenv("NX_WORKER_TOKEN"),
-		workerUserID:    os.Getenv("NX_WORKER_USER_ID"),
-		loginLimiter:    newRateLimiter(loginMaxAttempts, loginWindow, loginMaxKeys),
-		checkoutLimiter: newRateLimiter(checkoutMaxPerWindow, checkoutWindow, loginMaxKeys),
+	mk := func(name string, limit int, window time.Duration) Limiter {
+		if deps.NewLimiter != nil {
+			if l := deps.NewLimiter(name, limit, window); l != nil {
+				return l
+			}
+		}
+		return newRateLimiter(limit, window, loginMaxKeys)
 	}
+	s := &server{
+		deps:         deps,
+		signer:       newTokenSigner(deps.TokenSecret),
+		loginLimiter: mk("login", loginMaxAttempts, loginWindow),
+
+		nodeCreateLimiter: mk("node_create", nodeCreateMax, nodeCreateWindow),
+		registerLimiter:   mk("node_register", registerMax, registerWindow),
+		bundleLimiter:     mk("node_bundle", bundleMax, registerWindow),
+	}
+	s.acct = deps.Accounts
+	if s.acct == nil {
+		if a, ok := deps.Store.(accountstore.Store); ok {
+			s.acct = a
+		}
+	}
+	if s.acct == nil {
+		log.Printf("httpapi: no account store; using stateless session tokens (no revocation, no admin console)")
+	}
+	s.adminEmails = parseAdminEmails(deps.AdminEmails)
+	s.spaCSP = buildSPACSP(inlineScriptHashes())
 
 	mux := http.NewServeMux()
 
 	// Health / readiness.
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": Version})
 	})
 
 	// Public auth endpoints.
 	mux.HandleFunc("POST /api/register", s.handleRegister)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
+	mux.HandleFunc("POST /api/logout", s.handleLogout)
 
-	// Authenticated REST endpoints.
-	mux.Handle("GET /api/threads", s.auth(http.HandlerFunc(s.handleThreads)))
+	// Sessions & account management (server-side revocation).
+	mux.Handle("GET /api/sessions", s.auth(s.needAcct(s.handleListSessions)))
+	mux.Handle("DELETE /api/sessions/{id}", s.auth(s.needAcct(s.handleDeleteSession)))
+	mux.Handle("POST /api/account/password", s.auth(s.needAcct(s.handleChangePassword)))
+	mux.Handle("DELETE /api/account", s.auth(s.needAcct(s.handleDeleteAccount)))
+	mux.Handle("GET /api/announcements", s.auth(s.needAcct(s.handlePublicAnnouncements)))
+
+	// Admin console (is_admin only). Never exposes secret material.
+	mux.Handle("GET /api/admin/stats", s.admin(s.handleAdminStats))
+	mux.Handle("GET /api/admin/users", s.admin(s.handleAdminUsers))
+	mux.Handle("POST /api/admin/users/{id}/suspend", s.admin(s.handleAdminSuspend(true)))
+	mux.Handle("POST /api/admin/users/{id}/unsuspend", s.admin(s.handleAdminSuspend(false)))
+	mux.Handle("GET /api/admin/announcements", s.admin(s.handleAdminListAnnouncements))
+	mux.Handle("POST /api/admin/announcements", s.admin(s.handleAdminCreateAnnouncement))
+	mux.Handle("PUT /api/admin/announcements/{id}", s.admin(s.handleAdminUpdateAnnouncement))
+	mux.Handle("DELETE /api/admin/announcements/{id}", s.admin(s.handleAdminDeleteAnnouncement))
+
+	// Account.
+	mux.Handle("GET /api/me", s.auth(http.HandlerFunc(s.handleMe)))
+	mux.Handle("GET /api/agent", s.auth(http.HandlerFunc(s.handleGetAgent)))
+	mux.Handle("PUT /api/agent", s.auth(http.HandlerFunc(s.handlePutAgent)))
+
+	// Threads.
+	mux.Handle("GET /api/threads", s.auth(http.HandlerFunc(s.handleListThreads)))
+	mux.Handle("POST /api/threads", s.auth(http.HandlerFunc(s.handleCreateThread)))
+	mux.Handle("DELETE /api/threads/{id}", s.auth(http.HandlerFunc(s.handleDeleteThread)))
+	mux.Handle("GET /api/threads/{id}/messages", s.auth(http.HandlerFunc(s.handleListMessages)))
+
+	mux.Handle("POST /api/threads/{id}/messages", s.auth(http.HandlerFunc(s.handlePostMessage)))
+
+	// Nodes (user VPSes).
+	mux.Handle("GET /api/nodes", s.auth(http.HandlerFunc(s.handleListNodes)))
+	mux.Handle("POST /api/nodes", s.auth(http.HandlerFunc(s.handleCreateNode)))
+	mux.Handle("POST /api/nodes/join-token", s.auth(http.HandlerFunc(s.handleJoinToken)))
+	mux.Handle("POST /api/nodes/{id}/confirm-host", s.auth(http.HandlerFunc(s.handleConfirmHost)))
+	mux.Handle("POST /api/nodes/{id}/update", s.auth(http.HandlerFunc(s.handleUpdateNode)))
+	mux.Handle("DELETE /api/nodes/{id}", s.auth(http.HandlerFunc(s.handleDeleteNode)))
+
+	// Secrets (sealed; the hub never sees plaintext).
+	mux.Handle("GET /api/secrets", s.auth(http.HandlerFunc(s.handleListSecrets)))
+	mux.Handle("POST /api/secrets", s.auth(http.HandlerFunc(s.handleCreateSecret)))
+	mux.Handle("PUT /api/secrets/{id}", s.auth(http.HandlerFunc(s.handleUpdateSecret)))
+	mux.Handle("DELETE /api/secrets/{id}", s.auth(http.HandlerFunc(s.handleDeleteSecret)))
+
+	// Tasks, schedules, rules.
+	mux.Handle("GET /api/tasks", s.auth(http.HandlerFunc(s.handleListTasks)))
+	mux.Handle("POST /api/tasks/{id}/stop", s.auth(http.HandlerFunc(s.handleStopTask)))
+	mux.Handle("POST /api/tasks/{id}/respond", s.auth(http.HandlerFunc(s.handleRespondTask)))
+	mux.Handle("GET /api/schedules", s.auth(http.HandlerFunc(s.handleListSchedules)))
+	mux.Handle("POST /api/schedules/{id}/enable", s.auth(http.HandlerFunc(s.handleSetSchedule(true))))
+	mux.Handle("POST /api/schedules/{id}/disable", s.auth(http.HandlerFunc(s.handleSetSchedule(false))))
+	mux.Handle("GET /api/rules", s.auth(http.HandlerFunc(s.handleGetRules)))
+	mux.Handle("PUT /api/rules", s.auth(http.HandlerFunc(s.handlePutRules)))
+
+	// Node daemon (synus-link) endpoints: authenticated by node token, not a session.
+	mux.HandleFunc("POST /api/node/register", s.handleNodeRegister)
+	mux.Handle("GET /api/node/link", s.nodeAuth(http.HandlerFunc(s.handleNodeLink)))
+	mux.HandleFunc("GET /api/node/bundle", s.handleNodeBundle)
+	mux.HandleFunc("GET /api/node/link-binary", s.handleLinkBinary)
+	mux.HandleFunc("GET /install.sh", s.handleInstallScript)
+
+	// Sync replay over HTTP and the sync websocket (auth, then hand off to
+	// the hub). /ws is kept as an alias of /api/sync.
 	mux.Handle("GET /api/events", s.auth(http.HandlerFunc(s.handleEvents)))
-
-	// Keys: save (BYOK/nexus), list (no secrets), delete (scoped to the user).
-	mux.Handle("POST /api/keys", s.auth(http.HandlerFunc(s.handleSaveKey)))
-	mux.Handle("GET /api/keys", s.auth(http.HandlerFunc(s.handleListKeys)))
-	mux.Handle("DELETE /api/keys/{id}", s.auth(http.HandlerFunc(s.handleDeleteKey)))
-
-	// Billing: balance, the virtual nexus key, and credit-pack checkout.
-	mux.Handle("GET /api/billing/balance", s.auth(http.HandlerFunc(s.handleBalance)))
-	mux.Handle("GET /api/billing/key", s.auth(http.HandlerFunc(s.handleGetVirtualKey)))
-	mux.Handle("POST /api/billing/key", s.auth(http.HandlerFunc(s.handleRotateVirtualKey)))
-	mux.Handle("POST /api/billing/checkout", s.auth(http.HandlerFunc(s.handleCheckout)))
-	mux.Handle("GET /api/billing/gateways", s.auth(http.HandlerFunc(s.handleGateways)))
-	mux.Handle("GET /api/billing/orders", s.auth(http.HandlerFunc(s.handleListOrders)))
-	mux.Handle("GET /api/billing/orders/{id}", s.auth(http.HandlerFunc(s.handleGetOrder)))
-	// Provider webhooks: unauthenticated, verified by provider HMAC signature.
-	mux.HandleFunc("POST /api/billing/webhook/{provider}", s.handleWebhook)
-
-	// Sub-agent run: plan a goal into a DAG and execute it, streaming its
-	// SyncEvents into the caller's sync log.
-	mux.Handle("POST /api/agents/run", s.auth(http.HandlerFunc(s.handleAgentsRun)))
-
-	// VPS "cloud brain" seam: register intent (POST) and read current (GET).
-	mux.Handle("GET /api/vps", s.auth(http.HandlerFunc(s.handleGetVPS)))
-	mux.Handle("POST /api/vps", s.auth(http.HandlerFunc(s.handleVPS)))
-
-	// Worker surface polled by the Python nx_worker. Login authenticates with
-	// the shared NX_WORKER_TOKEN; the rest use the issued session (access) token.
-	mux.HandleFunc("POST /api/worker/login", s.handleWorkerLogin)
-	// These require a worker-scoped ("w") token; user sessions are refused.
-	mux.Handle("GET /api/worker/tasks/next", s.workerAuth(http.HandlerFunc(s.handleWorkerNextTask)))
-	mux.Handle("POST /api/worker/events", s.workerAuth(http.HandlerFunc(s.handleWorkerEvents)))
-	mux.Handle("POST /api/worker/heartbeat", s.workerAuth(http.HandlerFunc(s.handleWorkerHeartbeat)))
-
-	// OpenAI-compatible metered gateway.
-	mux.Handle("POST /v1/chat/completions", s.auth(http.HandlerFunc(s.handleChatCompletions)))
-
-	// Sync websocket (auth, then hand off to the hub).
+	mux.Handle("GET /api/sync", s.auth(http.HandlerFunc(s.handleWS)))
 	mux.Handle("GET /ws", s.auth(http.HandlerFunc(s.handleWS)))
 
-	// Embedded web panel (optional) at /.
-	if h, ok := webHandler(); ok {
-		mux.Handle("GET /", h)
-	}
+	// Catch-all: unknown /api paths get the JSON error shape; everything else
+	// is the embedded web app when a build is present.
+	spa, haveSPA := webHandler()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if haveSPA && r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") {
+			spa.ServeHTTP(w, r)
+			return
+		}
+		writeErrCode(w, http.StatusNotFound, "not_found", "no such endpoint")
+	})
 
-	return withCommon(mux)
+	return s.withCommon(mux)
 }
 
 // ---- context plumbing ----
 
 type ctxKey int
 
-const userIDKey ctxKey = 0
+const (
+	userIDKey ctxKey = iota
+	sessionIDKey
+	flagsKey
+)
 
 func userIDFrom(ctx context.Context) string {
 	id, _ := ctx.Value(userIDKey).(string)
 	return id
 }
 
-// auth is middleware that requires a valid user-scoped ("u") session token and
-// injects the userID into the request context. The token is read from the
-// Authorization bearer header or, for browser/websocket convenience, the
-// "nx_session" cookie. Worker-scoped tokens are rejected here.
+// sessionIDFrom is the server-side session id of the request ("" for a
+// stateless token).
+func sessionIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(sessionIDKey).(string)
+	return id
+}
+
+// flagsFrom returns the caller's account flags (zero without an account store).
+func flagsFrom(ctx context.Context) accountstore.Flags {
+	f, _ := ctx.Value(flagsKey).(accountstore.Flags)
+	return f
+}
+
+// requestToken returns the session token and whether it came from the cookie.
+// An Authorization bearer header wins over the cookie.
+func requestToken(r *http.Request) (string, bool) {
+	if t, ok := bearerToken(r.Header.Get("Authorization")); ok {
+		return t, false
+	}
+	if c, err := r.Cookie(SessionCookie); err == nil {
+		return c.Value, true
+	}
+	return "", false
+}
+
+// auth is middleware that requires a valid user session and injects the
+// userID (plus session id and account flags) into the request context. The
+// token comes from the Authorization bearer header (scripts) or the HttpOnly
+// synus_session cookie (browser). Cookie-authenticated mutations must also
+// pass csrfSafe.
+//
+// With an account store wired, the token must be bound to a live server-side
+// session: logout, DELETE /api/sessions/{id}, a password change, suspension
+// or account deletion revoke it immediately.
 func (s *server) auth(next http.Handler) http.Handler {
-	return s.authScope(scopeUser, next)
-}
-
-// workerAuth is the /api/worker/* variant of auth: it only accepts
-// worker-scoped ("w") tokens.
-func (s *server) workerAuth(next http.Handler) http.Handler {
-	return s.authScope(scopeWorker, next)
-}
-
-func (s *server) authScope(scope string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := ""
-		fromCookie := false
-		if t, ok := bearerToken(r.Header.Get("Authorization")); ok {
-			token = t
-		} else if c, err := r.Cookie("nx_session"); err == nil {
-			token = c.Value
-			fromCookie = true
-		}
+		token, fromCookie := requestToken(r)
 		if token == "" {
-			writeErr(w, http.StatusUnauthorized, "missing session token")
+			writeErrCode(w, http.StatusUnauthorized, "unauthorized", "missing session token")
 			return
 		}
-		userID, tokScope, err := s.signer.verifyScoped(token)
+		userID, _, sid, err := s.signer.verifySession(token)
 		if err != nil {
-			writeErr(w, http.StatusUnauthorized, "invalid session")
-			return
-		}
-		// The route decides the required scope; additionally a worker token
-		// must never pass outside /api/worker/* (defence in depth).
-		isWorkerPath := strings.HasPrefix(r.URL.Path, "/api/worker/")
-		if tokScope != scope || (tokScope == scopeWorker && !isWorkerPath) {
-			writeErr(w, http.StatusForbidden, "token scope not permitted for this endpoint")
+			writeErrCode(w, http.StatusUnauthorized, "unauthorized", "invalid session")
 			return
 		}
 		if fromCookie && !csrfSafe(r) {
-			writeErr(w, http.StatusForbidden, "cross-site request rejected")
+			writeErrCode(w, http.StatusForbidden, "csrf_rejected", "cross-site request rejected")
 			return
 		}
 		ctx := context.WithValue(r.Context(), userIDKey, userID)
+		if s.acct != nil {
+			if sid == "" {
+				writeErrCode(w, http.StatusUnauthorized, "unauthorized", "session expired; sign in again")
+				return
+			}
+			sess, flags, err := s.acct.LookupSession(r.Context(), sid)
+			if err != nil && !errors.Is(err, accountstore.ErrNotFound) {
+				writeErr(w, http.StatusInternalServerError, "could not verify session")
+				return
+			}
+			if err != nil || sess.UserID != userID {
+				writeErrCode(w, http.StatusUnauthorized, "unauthorized", "session revoked")
+				return
+			}
+			if time.Since(sess.CreatedAt) > sessionTTL {
+				writeErrCode(w, http.StatusUnauthorized, "unauthorized", "session expired; sign in again")
+				return
+			}
+			if flags.Suspended {
+				writeErrCode(w, http.StatusForbidden, "account_suspended", "this account is suspended")
+				return
+			}
+			s.touchSession(r.Context(), sess)
+			ctx = context.WithValue(ctx, sessionIDKey, sid)
+			ctx = context.WithValue(ctx, flagsKey, flags)
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-// csrfSafe applies CSRF checks to cookie-authenticated requests. Safe methods
-// pass. State-changing requests must declare Content-Type application/json
-// (which a cross-site HTML form cannot send without a CORS preflight) and,
-// when an Origin header is present, it must match the request Host.
+// csrfHeader must accompany every cookie-authenticated state-changing request.
+// A custom header cannot be attached to a cross-origin request without a CORS
+// preflight, which this server never grants.
+const csrfHeader = "X-Synus-CSRF"
+
+// csrfSafe applies CSRF checks to cookie-authenticated requests, on top of the
+// SameSite=Strict cookie. Safe methods pass. State-changing requests must
+// carry "X-Synus-CSRF: 1", must not be marked cross-site/same-site by Fetch
+// Metadata, and, when an Origin header is present, it must match Host.
 func csrfSafe(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
-	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mt != "application/json" {
+	if r.Header.Get(csrfHeader) != "1" {
+		return false
+	}
+	return originOK(r)
+}
+
+// originOK reports whether the request's Origin (if any) matches its Host and
+// Fetch Metadata does not flag it as coming from another site.
+func originOK(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "cross-site", "same-site":
 		return false
 	}
 	if origin := r.Header.Get("Origin"); origin != "" {
@@ -232,16 +364,16 @@ func csrfSafe(r *http.Request) bool {
 	return true
 }
 
-// trustProxy is set from NX_TRUST_PROXY=1 when nx-hub sits behind exactly one
-// reverse proxy that appends the real client to X-Forwarded-For (Coolify's
-// Traefik does). Without it the per-IP login limiter would see only the
-// proxy's address and throttle every user together.
-var trustProxy = os.Getenv("NX_TRUST_PROXY") == "1"
+// trustProxy is set from SYNUS_TRUST_PROXY=1 when synus-hub sits behind
+// exactly one reverse proxy that appends the real client to X-Forwarded-For
+// (Coolify's Traefik does). Without it the per-IP login limiter would see only
+// the proxy's address and throttle every user together.
+var trustProxy = envcfg.Get("SYNUS_TRUST_PROXY") == "1"
 
 // clientIP returns the client address used for per-IP rate limiting. By
 // default it is the direct peer (forwarding headers are client-controlled).
-// With NX_TRUST_PROXY=1 it is the RIGHTMOST X-Forwarded-For entry: the one the
-// trusted proxy itself appended, which a client cannot forge.
+// With SYNUS_TRUST_PROXY=1 it is the RIGHTMOST X-Forwarded-For entry: the one
+// the trusted proxy itself appended, which a client cannot forge.
 func clientIP(r *http.Request) string {
 	if trustProxy {
 		if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
@@ -258,20 +390,6 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// withCommon applies panic recovery and baseline headers to every response.
-func withCommon(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			if rec := recover(); rec != nil {
-				log.Printf("httpapi: panic: %v", rec)
-				writeErr(w, http.StatusInternalServerError, "internal error")
-			}
-		}()
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		next.ServeHTTP(w, r)
-	})
-}
-
 // ---- JSON helpers ----
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -282,30 +400,48 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
+// writeErr writes the contract error shape with a code derived from status.
 func writeErr(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{"error": map[string]string{"message": msg}})
+	writeErrCode(w, status, defaultErrCode(status), msg)
+}
+
+// writeErrCode writes the contract error shape {"error":{"code","message"}}.
+func writeErrCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": msg}})
+}
+
+// defaultErrCode maps an HTTP status to a snake_case error code.
+func defaultErrCode(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "bad_request"
+	case http.StatusUnauthorized:
+		return "unauthorized"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
+	case http.StatusServiceUnavailable:
+		return "unavailable"
+	}
+	if status >= 500 {
+		return "internal"
+	}
+	return "error"
 }
 
 // decodeJSON reads a JSON body with a sane size limit for the modest VPS and
 // rejects unknown fields (strict: used for our own control-plane payloads).
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	return decodeBody(w, r, dst, true)
-}
-
-// decodeJSONLenient ignores unknown fields — used for the OpenAI-compatible
-// gateway, whose clients send many extra params (temperature, max_tokens, …).
-func decodeJSONLenient(w http.ResponseWriter, r *http.Request, dst any) bool {
-	return decodeBody(w, r, dst, false)
-}
-
-func decodeBody(w http.ResponseWriter, r *http.Request, dst any, strict bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
 	dec := json.NewDecoder(r.Body)
-	if strict {
-		dec.DisallowUnknownFields()
-	}
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		writeErrCode(w, http.StatusBadRequest, "invalid_json", "invalid JSON body: "+err.Error())
 		return false
 	}
 	return true

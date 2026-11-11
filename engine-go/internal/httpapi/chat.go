@@ -3,395 +3,460 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/nexus/engine/internal/contracts"
-	"github.com/nexus/engine/internal/gateway"
+	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/wire"
 )
 
-// ---- OpenAI-compatible wire types ----
+const (
+	maxMessageChars = 32000
+	maxHistory      = 100
+	maxTaskTitle    = 80
+	ackWait         = 10 * time.Second
+)
 
-type oaiMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+var validModes = map[string]bool{"fast": true, "deep": true, "team": true}
+
+func taskTitle(content string) string {
+	t := strings.Join(strings.Fields(content), " ")
+	if r := []rune(t); len(r) > maxTaskTitle {
+		t = string(r[:maxTaskTitle-1]) + "…"
+	}
+	return t
 }
 
-type oaiChatRequest struct {
-	Model    string       `json:"model"`
-	Messages []oaiMessage `json:"messages"`
-	Stream   bool         `json:"stream"`
-	// MaxTokens caps the completion; 0 means gateway.DefaultMaxTokens and
-	// values above gateway.MaxMaxTokens are clamped (same as the gateway).
-	MaxTokens int `json:"max_tokens,omitempty"`
-	// ThreadID is a Nexus extension so chats attach to a sync thread; optional.
-	ThreadID string `json:"thread_id,omitempty"`
+// failTask marks a task failed and tells the user's clients. Safe to call from
+// any goroutine.
+func (s *server) failTask(userID string, t contracts.Task, msg string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	failed := contracts.TaskFailed
+	now := time.Now().UTC()
+	msg = clipText(msg, 500)
+	nt, err := s.deps.Store.UpdateTask(ctx, userID, t.ID, contracts.TaskPatch{Status: &failed, Error: &msg, FinishedAt: &now})
+	if err != nil {
+		return // already terminal (e.g. the node reported its own failure)
+	}
+	s.deps.Link.Emit(ctx, userID, nt.ThreadID, wire.KindTaskUpdate, wire.TaskOf(nt))
 }
 
-type oaiUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
-}
+// ---- POST /api/threads/{id}/messages ----
 
-type oaiChoice struct {
-	Index        int         `json:"index"`
-	Message      *oaiMessage `json:"message,omitempty"`
-	Delta        *oaiMessage `json:"delta,omitempty"`
-	FinishReason *string     `json:"finish_reason"`
-}
-
-type oaiChatResponse struct {
-	ID      string      `json:"id"`
-	Object  string      `json:"object"`
-	Created int64       `json:"created"`
-	Model   string      `json:"model"`
-	Choices []oaiChoice `json:"choices"`
-	Usage   *oaiUsage   `json:"usage,omitempty"`
-}
-
-// handleChatCompletions is the metered, OpenAI-compatible entrypoint. It
-// resolves the request to the gateway (which selects BYOK vs. wholesale key),
-// streams/accumulates the reply, debits credits by the returned cost, records
-// usage, and persists both the prompt and reply into the sync log.
-func (s *server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
+	if !s.requireLink(w) {
+		return
+	}
 	userID := userIDFrom(r.Context())
-
-	var in oaiChatRequest
-	if !decodeJSONLenient(w, r, &in) {
+	var in struct {
+		Content       string `json:"content"`
+		NodeID        string `json:"node_id"`
+		ModelSecretID string `json:"model_secret_id"`
+		Model         string `json:"model"`
+		Mode          string `json:"mode"`
+	}
+	if !decodeJSON(w, r, &in) {
 		return
 	}
-	if strings.TrimSpace(in.Model) == "" {
-		writeErr(w, http.StatusBadRequest, "model is required")
+	content := strings.TrimSpace(in.Content)
+	if content == "" || utf8.RuneCountInString(content) > maxMessageChars {
+		writeErrCode(w, http.StatusBadRequest, "invalid_content", "content must be 1-32000 characters")
 		return
 	}
-	if len(in.Messages) == 0 {
-		writeErr(w, http.StatusBadRequest, "messages must not be empty")
+	mode := in.Mode
+	if mode == "" {
+		mode = "fast"
+	}
+	if !validModes[mode] {
+		writeErrCode(w, http.StatusBadRequest, "invalid_mode", "mode must be fast, deep or team")
+		return
+	}
+	if len(in.Model) > 200 {
+		writeErrCode(w, http.StatusBadRequest, "invalid_model", "model is too long")
+		return
+	}
+	thread, err := s.deps.Store.GetThread(r.Context(), userID, r.PathValue("id"))
+	if errors.Is(err, contracts.ErrNotFound) {
+		writeErrCode(w, http.StatusNotFound, "not_found", "thread not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load thread")
+		return
+	}
+	// The composer's server picker wins over the thread's default server.
+	nodeID := strings.TrimSpace(in.NodeID)
+	if nodeID == "" {
+		nodeID = thread.NodeID
+	}
+	if nodeID == "" {
+		writeErrCode(w, http.StatusBadRequest, "node_required", "choose a server for this chat")
+		return
+	}
+	node, ok := s.getOwnedNode(w, r, nodeID)
+	if !ok {
+		return
+	}
+	if node.PubKey == "" {
+		writeErrCode(w, http.StatusConflict, "node_not_ready", "this server has not finished installing")
+		return
+	}
+	if !s.deps.Link.IsOnline(node.ID) {
+		writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
 		return
 	}
 
-	maxOut := clampMaxOut(in.MaxTokens)
-
-	// BYOK: if the user's key for this model's provider is their own, they pay
-	// the provider directly and the gateway bills 0 — so no balance check and no
-	// hold. Any resolve error (incl. not found) falls through to the metered
-	// path; the gateway surfaces a genuinely missing key itself.
-	byok := false
-	if k, err := s.deps.Store.ResolveKey(r.Context(), userID, gateway.ProviderForModel(in.Model)); err == nil && k.Kind == "byok" {
-		byok = true
-	}
-
-	var hold int64
-	if !byok {
-		// Reject at zero (or negative) balance before spending upstream tokens.
-		bal, err := s.deps.Store.CreditBalance(r.Context(), userID)
+	// Model: explicit secret (must be acked on this node) or the node's first.
+	var sec contracts.Secret
+	if in.ModelSecretID != "" {
+		sec, err = s.deps.Store.GetSecret(r.Context(), userID, in.ModelSecretID)
+		if errors.Is(err, contracts.ErrNotFound) || (err == nil && sec.Kind != "model") {
+			writeErrCode(w, http.StatusNotFound, "secret_not_found", "no such model key")
+			return
+		}
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "could not read balance")
+			writeErr(w, http.StatusInternalServerError, "could not load model key")
 			return
 		}
-		if bal <= 0 {
-			writeErr(w, http.StatusPaymentRequired, "insufficient credit balance")
+		on, err := s.deps.Store.ModelSecretOnNode(r.Context(), userID, sec.ID, node.ID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not check model key")
 			return
 		}
-
-		// Pre-authorize: atomically reserve a hold BEFORE spending upstream.
-		// Store.Debit is conditional (WHERE balance >= amount), so this also
-		// serializes concurrent requests — each must afford its own hold. The
-		// hold is an upper bound on the real cost (estimated input + RAG
-		// allowance + the full max_tokens output at the model's price) and is
-		// settled against the metered cost after the call.
-		hold = estimateHoldMicroUSD(in.Model, in.Messages, maxOut)
-		if err := s.deps.Store.Debit(r.Context(), userID, hold); err != nil {
-			writeErr(w, http.StatusPaymentRequired, "insufficient credit balance for estimated cost")
+		if !on {
+			writeErrCode(w, http.StatusBadRequest, "model_not_on_node", "that model key is not installed on this server")
 			return
-		}
-	}
-
-	threadID := strings.TrimSpace(in.ThreadID)
-	if threadID == "" {
-		threadID = randomID("thr")
-	}
-
-	// Persist the latest user turn so history/threads reflect the prompt.
-	userQuery := lastUserContent(in.Messages)
-	s.persistMessage(r, userID, threadID, "user", userQuery)
-
-	// RAG: retrieve prior context for this user turn and prepend it as a system
-	// message. The hold above budgets ragAllowanceTokens for this block and
-	// ragRetrieve caps its size to match. Nil-Embedder and empty results are
-	// no-ops.
-	msgs := in.Messages
-	if ctxMsg := s.ragRetrieve(r.Context(), userID, userQuery); ctxMsg != "" {
-		msgs = append([]oaiMessage{{Role: "system", Content: ctxMsg}}, msgs...)
-	}
-
-	// Build the gateway request.
-	req := contracts.ChatRequest{
-		Model:     in.Model,
-		Stream:    in.Stream,
-		UserID:    userID,
-		Messages:  toContractMessages(msgs, threadID),
-		MaxTokens: maxOut,
-	}
-
-	respID := randomID("chatcmpl")
-	created := time.Now().Unix()
-
-	var builder strings.Builder
-	var onDelta func(string)
-
-	if in.Stream {
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			if hold > 0 {
-				_ = s.deps.Store.AddCredit(context.WithoutCancel(r.Context()), userID, hold)
-			}
-			writeErr(w, http.StatusInternalServerError, "streaming unsupported")
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.WriteHeader(http.StatusOK)
-		onDelta = func(text string) {
-			builder.WriteString(text)
-			chunk := oaiChatResponse{
-				ID: respID, Object: "chat.completion.chunk", Created: created, Model: in.Model,
-				Choices: []oaiChoice{{Index: 0, Delta: &oaiMessage{Content: text}}},
-			}
-			writeSSE(w, chunk)
-			flusher.Flush()
 		}
 	} else {
-		onDelta = func(text string) { builder.WriteString(text) }
-	}
-
-	usage, gwErr := s.deps.Gateway.Chat(r.Context(), req, onDelta)
-
-	// Everything from here on is settlement/bookkeeping and must complete even
-	// if the client disconnected (which cancels r.Context()).
-	bg := context.WithoutCancel(r.Context())
-	pr := r.WithContext(bg)
-
-	if gwErr != nil {
-		if partial := builder.String(); partial == "" {
-			// Nothing was produced upstream — refund the full hold.
-			if hold > 0 {
-				if err := s.deps.Store.AddCredit(bg, userID, hold); err != nil {
-					log.Printf("chat: hold refund failed user=%s amount=%d: %v", userID, hold, err)
-				}
-			}
-		} else {
-			// Output was already produced (client disconnect mid-stream, or the
-			// upstream died part-way): those tokens were spent, so charge an
-			// estimate for them and refund the rest of the hold.
-			inTok := estimateInputTokens(msgs)
-			outTok := (len(partial) + 3) / 4
-			var charge int64
-			if !byok {
-				charge = gateway.EstimateMicroUSD(in.Model, inTok, outTok)
-			}
-			s.settle(bg, userID, hold, charge)
-			_ = s.deps.Store.RecordUsage(bg, contracts.Usage{
-				ID: randomID("use"), UserID: userID, Model: in.Model,
-				InTok: inTok, OutTok: outTok, CostMicroUSD: charge, At: time.Now(),
-			})
-			s.persistMessage(pr, userID, threadID, "assistant", partial)
-		}
-		if in.Stream {
-			// Stream already started: surface the error as a final SSE frame.
-			writeSSEError(w, gwErr.Error())
+		sec, err = s.deps.Store.FirstModelSecretOnNode(r.Context(), userID, node.ID)
+		if errors.Is(err, contracts.ErrNotFound) {
+			writeErrCode(w, http.StatusBadRequest, "no_model", "add a model key to this server first")
 			return
 		}
-		writeErr(w, http.StatusBadGateway, "gateway error: "+gwErr.Error())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not load model key")
+			return
+		}
+	}
+	// meta is display-only; only the default model NAME is taken from it.
+	var meta struct {
+		DefaultModel string `json:"default_model"`
+	}
+	_ = json.Unmarshal(sec.Meta, &meta)
+	model := strings.TrimSpace(in.Model)
+	if model == "" {
+		model = meta.DefaultModel
+	}
+	if model == "" {
+		writeErrCode(w, http.StatusBadRequest, "model_required", "choose a model")
 		return
 	}
 
-	reply := builder.String()
-
-	// RAG: index this exchange so future turns can retrieve it. No-op without an
-	// Embedder; failures are non-fatal (never block the reply on indexing).
-	s.ragIngest(bg, userID, threadID, userQuery, reply)
-
-	// Settle the pre-authorized hold against the real metered cost.
-	actual := usage.CostMicroUSD
-	if actual < 0 {
-		actual = 0
-	}
-	s.settle(bg, userID, hold, actual)
-	usage.ID = randomID("use")
-	usage.UserID = userID
-	if usage.Model == "" {
-		usage.Model = in.Model
-	}
-	if usage.At.IsZero() {
-		usage.At = time.Now()
-	}
-	_ = s.deps.Store.RecordUsage(bg, usage)
-
-	// Persist the assistant reply into the sync log.
-	s.persistMessage(pr, userID, threadID, "assistant", reply)
-
-	if in.Stream {
-		// Terminal usage frame + OpenAI sentinel.
-		stop := "stop"
-		final := oaiChatResponse{
-			ID: respID, Object: "chat.completion.chunk", Created: created, Model: in.Model,
-			Choices: []oaiChoice{{Index: 0, Delta: &oaiMessage{}, FinishReason: &stop}},
-			Usage:   &oaiUsage{CompletionTokens: usage.OutTok, PromptTokens: usage.InTok, TotalTokens: usage.InTok + usage.OutTok},
-		}
-		writeSSE(w, final)
-		fmt.Fprint(w, "data: [DONE]\n\n")
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
+	history, err := s.deps.Store.ListMessages(r.Context(), userID, thread.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load messages")
 		return
 	}
 
-	stop := "stop"
-	writeJSON(w, http.StatusOK, oaiChatResponse{
-		ID: respID, Object: "chat.completion", Created: created, Model: in.Model,
-		Choices: []oaiChoice{{
-			Index:        0,
-			Message:      &oaiMessage{Role: "assistant", Content: reply},
-			FinishReason: &stop,
-		}},
-		Usage: &oaiUsage{
-			PromptTokens:     usage.InTok,
-			CompletionTokens: usage.OutTok,
-			TotalTokens:      usage.InTok + usage.OutTok,
-		},
+	task, err := s.deps.Store.CreateTask(r.Context(), contracts.Task{
+		UserID: userID, ID: randomHex(16), ThreadID: thread.ID, NodeID: node.ID, Title: taskTitle(content),
+		Status: contracts.TaskQueued, Mode: mode, Model: model,
 	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not create task")
+		return
+	}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: thread.ID, Role: "user", Content: content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	if err := s.deps.Store.SaveMessage(r.Context(), userID, msg); err != nil {
+		s.failTask(userID, task, "could not save the message")
+		writeErr(w, http.StatusInternalServerError, "could not save message")
+		return
+	}
+
+	run := wire.RunData{
+		TaskID: task.ID, ThreadID: thread.ID, Mode: mode,
+		Model: wire.ModelSel{SecretID: sec.ID, Model: model},
+	}
+	if len(history) > maxHistory-1 {
+		history = history[len(history)-(maxHistory-1):]
+	}
+	for _, m := range history {
+		if m.Role == "user" || m.Role == "assistant" || m.Role == "system" {
+			run.Messages = append(run.Messages, wire.ChatMessage{Role: m.Role, Content: m.Content})
+		}
+	}
+	run.Messages = append(run.Messages, wire.ChatMessage{Role: "user", Content: content})
+
+	ctx := r.Context()
+	s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindMessage, wire.MessageOf(msg))
+	s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindTaskUpdate, wire.TaskOf(task))
+
+	taskCopy := task
+	err = s.deps.Link.RequestAsync(node.ID, wire.FrameRun, run, 2*time.Minute, func(ack linkhub.Ack, err error) {
+		switch {
+		case err != nil && errors.Is(err, linkhub.ErrTimeout):
+			// The node may still be starting the run; its own task_update decides.
+		case err != nil:
+			s.failTask(userID, taskCopy, "the server disconnected before starting the task")
+		case !ack.OK:
+			s.failTask(userID, taskCopy, "the server could not start the task: "+ack.Error)
+		}
+	})
+	if err != nil {
+		log.Printf("httpapi: send run to %s: %v", node.ID, err)
+		s.failTask(userID, task, "the server went offline")
+		writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"message": wire.MessageOf(msg), "task": wire.TaskOf(task)})
 }
 
-// persistMessage saves a message and appends a "message" sync event (fanning it
-// out live when a publisher is wired), so web + Android stay in sync.
-func (s *server) persistMessage(r *http.Request, userID, threadID, role, content string) {
-	if strings.TrimSpace(content) == "" {
+// ---- tasks ----
+
+func (s *server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	status := r.URL.Query().Get("status")
+	switch status {
+	case "", contracts.TaskQueued, contracts.TaskRunning, contracts.TaskWaiting,
+		contracts.TaskDone, contracts.TaskFailed, contracts.TaskStopped:
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_status", "unknown status filter")
 		return
 	}
-	msgID := randomID("msg")
-	now := time.Now()
-	_ = s.deps.Store.SaveMessage(r.Context(), userID, contracts.Message{
-		ID: msgID, ThreadID: threadID, Role: role, Content: content, CreatedAt: now,
-	})
-	payload, _ := json.Marshal(messagePayload{
-		MessageID: msgID, ThreadID: threadID, Role: role, Content: content, CreatedAt: now.Unix(),
-	})
-	s.appendAndPublish(r, userID, contracts.SyncEvent{
-		ThreadID: threadID, Kind: "message", Payload: payload, CreatedAt: now,
-	})
+	ts, err := s.deps.Store.ListTasks(r.Context(), userIDFrom(r.Context()), status)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load tasks")
+		return
+	}
+	out := make([]wire.Task, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, wire.TaskOf(t))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
 }
 
-func toContractMessages(in []oaiMessage, threadID string) []contracts.Message {
-	out := make([]contracts.Message, 0, len(in))
-	now := time.Now()
-	for _, m := range in {
-		out = append(out, contracts.Message{
-			ThreadID: threadID, Role: m.Role, Content: m.Content, CreatedAt: now,
-		})
+// liveTask loads the user's non-finished task and checks its node is online.
+func (s *server) liveTask(w http.ResponseWriter, r *http.Request) (contracts.Task, bool) {
+	if !s.requireLink(w) {
+		return contracts.Task{}, false
+	}
+	t, err := s.deps.Store.GetTask(r.Context(), userIDFrom(r.Context()), r.PathValue("id"))
+	if errors.Is(err, contracts.ErrNotFound) {
+		writeErrCode(w, http.StatusNotFound, "task_not_found", "no such task")
+		return contracts.Task{}, false
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load task")
+		return contracts.Task{}, false
+	}
+	if contracts.TaskTerminal(t.Status) {
+		writeErrCode(w, http.StatusConflict, "task_finished", "the task already finished")
+		return contracts.Task{}, false
+	}
+	if !s.deps.Link.IsOnline(t.NodeID) {
+		writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+		return contracts.Task{}, false
+	}
+	return t, true
+}
+
+// relayAck turns a node ack/err into an HTTP error; it reports whether the node said ok.
+func relayAck(w http.ResponseWriter, ack linkhub.Ack, err error) bool {
+	switch {
+	case errors.Is(err, linkhub.ErrOffline):
+		writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+	case errors.Is(err, linkhub.ErrTimeout):
+		writeErrCode(w, http.StatusGatewayTimeout, "node_timeout", "the server did not answer in time")
+	case err != nil:
+		writeErrCode(w, http.StatusBadGateway, "node_error", "could not reach the server")
+	case !ack.OK:
+		writeErrCode(w, http.StatusBadGateway, "node_error", clipText(ack.Error, 200))
+	default:
+		return true
+	}
+	return false
+}
+
+func (s *server) handleStopTask(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.liveTask(w, r)
+	if !ok {
+		return
+	}
+	ack, err := s.deps.Link.Request(r.Context(), t.NodeID, wire.FrameStop, wire.StopData{TaskID: t.ID}, ackWait)
+	if err == nil && !ack.OK && strings.Contains(ack.Error, "not running") {
+		// The node lost the run (e.g. it restarted): close the task here.
+		stopped := contracts.TaskStopped
+		now := time.Now().UTC()
+		if nt, uerr := s.deps.Store.UpdateTask(r.Context(), t.UserID, t.ID, contracts.TaskPatch{Status: &stopped, FinishedAt: &now}); uerr == nil {
+			s.deps.Link.Emit(r.Context(), t.UserID, nt.ThreadID, wire.KindTaskUpdate, wire.TaskOf(nt))
+		}
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if !relayAck(w, ack, err) {
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+var approvalIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+
+func (s *server) handleRespondTask(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ApprovalID string `json:"approval_id"`
+		Decision   string `json:"decision"`
+		Text       string `json:"text"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	if !approvalIDPattern.MatchString(in.ApprovalID) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_approval_id", "approval_id is required")
+		return
+	}
+	if in.Decision != "approve" && in.Decision != "deny" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_decision", "decision must be approve or deny")
+		return
+	}
+	if utf8.RuneCountInString(in.Text) > 2000 {
+		writeErrCode(w, http.StatusBadRequest, "invalid_text", "text is too long")
+		return
+	}
+	t, ok := s.liveTask(w, r)
+	if !ok {
+		return
+	}
+	ack, err := s.deps.Link.Request(r.Context(), t.NodeID, wire.FrameRespond,
+		wire.RespondData{TaskID: t.ID, ApprovalID: in.ApprovalID, Decision: in.Decision, Text: in.Text}, ackWait)
+	if !relayAck(w, ack, err) {
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// ---- schedules ----
+
+func (s *server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
+	list, err := s.deps.Store.ListSchedules(r.Context(), userIDFrom(r.Context()))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load schedules")
+		return
+	}
+	out := make([]wire.Schedule, 0, len(list))
+	for _, sc := range list {
+		out = append(out, wire.ScheduleOf(sc))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schedules": out})
+}
+
+func (s *server) handleSetSchedule(enabled bool) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireLink(w) {
+			return
+		}
+		userID := userIDFrom(r.Context())
+		sc, err := s.deps.Store.GetSchedule(r.Context(), userID, r.PathValue("id"))
+		if errors.Is(err, contracts.ErrNotFound) {
+			writeErrCode(w, http.StatusNotFound, "schedule_not_found", "no such schedule")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not load schedule")
+			return
+		}
+		if !s.deps.Link.IsOnline(sc.NodeID) {
+			writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+			return
+		}
+		ack, err := s.deps.Link.Request(r.Context(), sc.NodeID, wire.FrameScheduleSet,
+			wire.ScheduleSetData{ScheduleID: sc.ID, Enabled: enabled}, ackWait)
+		if !relayAck(w, ack, err) {
+			return
+		}
+		if err := s.deps.Store.SetScheduleEnabled(r.Context(), userID, sc.ID, enabled); err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not update schedule")
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}
+}
+
+// ---- rules ----
+
+const (
+	maxRules      = 100
+	maxRuleAction = 500
+)
+
+var (
+	ruleModes     = map[string]bool{"auto": true, "when_told": true, "ask": true, "hand_off": true}
+	ruleIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+func rulesView(rs []contracts.Rule) []wire.Rule {
+	out := make([]wire.Rule, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, wire.Rule{ID: r.ID, Action: r.Action, Mode: r.Mode})
 	}
 	return out
 }
 
-// ragAllowanceTokens is the input-token budget reserved in the hold for the RAG
-// context block that is prepended AFTER the hold is taken. ragRetrieve caps its
-// output at ragMaxChars so the block stays within this allowance.
-const ragAllowanceTokens = 2000
-
-// clampMaxOut mirrors the gateway's output cap so the hold is sized against
-// exactly the max_tokens the upstream call will be allowed to produce.
-func clampMaxOut(n int) int {
-	if n <= 0 {
-		return gateway.DefaultMaxTokens
-	}
-	if n > gateway.MaxMaxTokens {
-		return gateway.MaxMaxTokens
-	}
-	return n
-}
-
-// estimateInputTokens is a deliberately conservative prompt-token estimate:
-// ~3 bytes per token (over-counts English, roughly right for multi-byte
-// scripts) plus per-message framing and a small fixed overhead.
-func estimateInputTokens(msgs []oaiMessage) int {
-	tok := 16
-	for _, m := range msgs {
-		tok += (len(m.Content)+2)/3 + 4
-	}
-	return tok
-}
-
-// estimateHoldMicroUSD returns the pre-authorization hold for a chat request:
-// the model's price (gateway pricing table) for the estimated input plus the
-// RAG allowance, and the full clamped max_tokens output. Because the gateway
-// caps output at maxOut and RAG context is capped at the allowance, this is an
-// upper bound on the metered cost; any residual gap is handled by settle.
-func estimateHoldMicroUSD(model string, msgs []oaiMessage, maxOut int) int64 {
-	hold := gateway.EstimateMicroUSD(model, estimateInputTokens(msgs)+ragAllowanceTokens, clampMaxOut(maxOut))
-	if hold < 1000 { // floor at $0.001 so the hold is always meaningful
-		hold = 1000
-	}
-	return hold
-}
-
-// settle reconciles a pre-authorized hold against the real charge. ctx must be
-// non-cancelable so settlement survives client disconnects.
-//
-//   - charge < hold: refund the unused portion.
-//   - charge > hold: debit the remainder; if the user cannot cover it, drain
-//     whatever balance remains (to zero) and log the unrecovered shortfall.
-func (s *server) settle(ctx context.Context, userID string, hold, charge int64) {
-	switch {
-	case charge < hold:
-		if err := s.deps.Store.AddCredit(ctx, userID, hold-charge); err != nil {
-			log.Printf("chat: refund failed user=%s amount=%d: %v", userID, hold-charge, err)
-		}
-	case charge > hold:
-		extra := charge - hold
-		if err := s.deps.Store.Debit(ctx, userID, extra); err == nil {
-			return
-		}
-		var drained int64
-		if bal, err := s.deps.Store.CreditBalance(ctx, userID); err == nil && bal > 0 {
-			amt := bal
-			if amt > extra {
-				amt = extra
-			}
-			if err := s.deps.Store.Debit(ctx, userID, amt); err == nil {
-				drained = amt
-			}
-		}
-		log.Printf("chat: undercharge user=%s cost=%d hold=%d drained=%d shortfall=%d",
-			userID, charge, hold, drained, extra-drained)
-	}
-}
-
-func lastUserContent(msgs []oaiMessage) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "user" {
-			return msgs[i].Content
-		}
-	}
-	return ""
-}
-
-func writeSSE(w http.ResponseWriter, v any) {
-	b, err := json.Marshal(v)
+func (s *server) handleGetRules(w http.ResponseWriter, r *http.Request) {
+	rs, err := s.deps.Store.GetRules(r.Context(), userIDFrom(r.Context()))
 	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load rules")
 		return
 	}
-	fmt.Fprintf(w, "data: %s\n\n", b)
+	writeJSON(w, http.StatusOK, map[string]any{"rules": rulesView(rs)})
 }
 
-func writeSSEError(w http.ResponseWriter, msg string) {
-	b, _ := json.Marshal(map[string]any{"error": map[string]string{"message": msg}})
-	fmt.Fprintf(w, "data: %s\n\n", b)
-	fmt.Fprint(w, "data: [DONE]\n\n")
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
+func (s *server) handlePutRules(w http.ResponseWriter, r *http.Request) {
+	userID := userIDFrom(r.Context())
+	var in struct {
+		Rules []wire.Rule `json:"rules"`
 	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	if len(in.Rules) > maxRules {
+		writeErrCode(w, http.StatusBadRequest, "too_many_rules", "at most 100 rules")
+		return
+	}
+	seen := map[string]bool{}
+	rules := make([]contracts.Rule, 0, len(in.Rules))
+	for _, x := range in.Rules {
+		action := strings.TrimSpace(x.Action)
+		if action == "" || utf8.RuneCountInString(action) > maxRuleAction {
+			writeErrCode(w, http.StatusBadRequest, "invalid_rule", "each rule needs an action of 1-500 characters")
+			return
+		}
+		if !ruleModes[x.Mode] {
+			writeErrCode(w, http.StatusBadRequest, "invalid_rule", "mode must be auto, when_told, ask or hand_off")
+			return
+		}
+		id := x.ID
+		if id == "" {
+			id = "r_" + randomHex(6)
+		}
+		if !ruleIDPattern.MatchString(id) || seen[id] {
+			writeErrCode(w, http.StatusBadRequest, "invalid_rule", "rule ids must be unique and URL-safe")
+			return
+		}
+		seen[id] = true
+		rules = append(rules, contracts.Rule{ID: id, Action: action, Mode: x.Mode})
+	}
+	if err := s.deps.Store.SaveRules(r.Context(), userID, rules); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not save rules")
+		return
+	}
+	if s.deps.Link != nil {
+		s.deps.Link.PushConfig(r.Context(), userID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": rulesView(rules)})
 }

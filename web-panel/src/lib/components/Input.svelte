@@ -1,125 +1,69 @@
 <script lang="ts">
-  // Input — variants: default, error. States: default, focus, disabled, error.
-  // `value` is bindable. Associates label + error via aria-describedby.
-  interface Props {
-    value?: string;
-    type?: 'text' | 'email' | 'password' | 'search' | 'url' | 'tel' | 'number';
-    label?: string;
-    placeholder?: string;
-    error?: string;
-    disabled?: boolean;
-    required?: boolean;
-    name?: string;
-    id?: string;
-    autocomplete?: import("svelte/elements").FullAutoFill | null;
-    oninput?: (e: Event) => void;
-    onenter?: () => void;
-  }
-  let {
-    value = $bindable(''),
-    type = 'text',
-    label,
-    placeholder,
-    error,
-    disabled = false,
-    required = false,
-    name,
-    id = `in-${Math.random().toString(36).slice(2, 9)}`,
-    autocomplete,
-    oninput,
-    onenter
-  }: Props = $props();
+	import type { Snippet } from 'svelte';
+	import type { HTMLInputAttributes } from 'svelte/elements';
 
-  const errId = $derived(`${id}-err`);
+	interface Props {
+		label?: string;
+		hint?: string;
+		error?: string;
+		value?: string;
+		type?: string;
+		name?: string;
+		placeholder?: string;
+		autocomplete?: HTMLInputAttributes['autocomplete'];
+		required?: boolean;
+		disabled?: boolean;
+		mono?: boolean;
+		class?: string;
+		id?: string;
+		oninput?: (e: Event) => void;
+		trailing?: Snippet;
+	}
+	let {
+		label,
+		hint,
+		error,
+		value = $bindable(''),
+		type = 'text',
+		name,
+		placeholder,
+		autocomplete,
+		required = false,
+		disabled = false,
+		mono = false,
+		class: cls = '',
+		id,
+		oninput,
+		trailing
+	}: Props = $props();
 
-  function handleKey(e: KeyboardEvent) {
-    if (e.key === 'Enter') onenter?.();
-  }
+	const uid = `f${Math.random().toString(36).slice(2, 9)}`;
+	const fid = $derived(id ?? uid);
 </script>
 
-<div class="field" class:field--error={!!error}>
-  {#if label}
-    <label class="field__label" for={id}>
-      {label}{#if required}<span class="field__req" aria-hidden="true"> *</span>{/if}
-    </label>
-  {/if}
-  <input
-    class="field__input"
-    {id}
-    {name}
-    {type}
-    {placeholder}
-    {disabled}
-    {required}
-    {autocomplete}
-    bind:value
-    aria-invalid={!!error}
-    aria-describedby={error ? errId : undefined}
-    oninput={oninput}
-    onkeydown={handleKey}
-  />
-  {#if error}
-    <span class="field__error" id={errId} role="alert">{error}</span>
-  {/if}
+<div class="flex flex-col gap-1.5 {cls}">
+	{#if label}<label for={fid} class="label">{label}</label>{/if}
+	<div class="relative">
+		<input
+			id={fid}
+			{name}
+			{type}
+			{placeholder}
+			{autocomplete}
+			{required}
+			{disabled}
+			bind:value
+			{oninput}
+			aria-invalid={error ? 'true' : undefined}
+			class="pressable h-10 w-full rounded-md border bg-transparent px-3 text-base text-fg placeholder:text-subtle hover:border-border-strong focus:border-accent focus:outline-none disabled:opacity-50 {error
+				? 'border-danger'
+				: 'border-border'} {mono ? 'font-mono text-sm' : ''} {trailing ? 'pr-11' : ''}"
+		/>
+		{#if trailing}<div class="absolute inset-y-0 right-1 flex items-center">{@render trailing()}</div>{/if}
+	</div>
+	{#if error}
+		<p class="text-sm text-danger">{error}</p>
+	{:else if hint}
+		<p class="text-sm text-subtle">{hint}</p>
+	{/if}
 </div>
-
-<style>
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-  .field__label {
-    font-size: var(--fs-sm);
-    font-weight: 500;
-    color: var(--text-dim);
-  }
-  .field__req {
-    color: var(--err);
-  }
-  .field__input {
-    width: 100%;
-    min-height: 40px;
-    padding: 0 var(--sp-3);
-    background: var(--bg-input);
-    color: var(--text);
-    border: 1px solid transparent;
-    border-radius: var(--r-md);
-    font-family: var(--font);
-    font-size: var(--fs-md);
-    transition:
-      border-color var(--d-fast) var(--ease),
-      background var(--d-fast) var(--ease);
-  }
-  .field__input::placeholder {
-    color: var(--text-dim);
-  }
-  .field__input:hover:not(:disabled) {
-    background: var(--bg-elev);
-  }
-  .field__input:focus {
-    outline: none;
-    border-color: var(--accent);
-    background: var(--bg-elev);
-  }
-  .field__input:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .field--error .field__input {
-    border-color: var(--err);
-  }
-  .field--error .field__input:focus {
-    outline: 2px solid var(--err);
-    outline-offset: 2px;
-  }
-  .field__error {
-    font-size: var(--fs-xs);
-    color: var(--err);
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .field__input {
-      transition: none;
-    }
-  }
-</style>

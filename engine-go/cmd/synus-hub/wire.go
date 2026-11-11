@@ -1,0 +1,209 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+
+	"github.com/synus/hub/internal/embed"
+	"github.com/synus/hub/internal/envcfg"
+	"github.com/synus/hub/internal/httpapi"
+	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/provision"
+	"github.com/valkey-io/valkey-go"
+)
+
+// buildRouter assembles every synus-hub module into a single http.Handler and
+// a cleanup function, following the seams declared in internal/contracts. The
+// wiring order mirrors the dependency graph:
+//
+//	store   <- SQLite (control.db + per-user vaults) or Postgres when DATABASE_URL is set
+//	embed   <- local ONNX / hash embedder (no external API)
+//	sync    <- websocket fan-out hub, replaying from store
+//	httpapi <- REST API + ws upgrade + embedded web app
+//
+// It is deliberately allocation-light: one of each module, no background
+// workers beyond what each module starts for itself, so the whole thing fits a
+// 2 vCPU / 4 GB VPS.
+func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) {
+
+	// ---- store ----
+	tokSecret, err := resolveTokenSecret(envcfg.Get("SYNUS_TOKEN_SECRET"))
+	if err != nil {
+		return nil, nil, err
+	}
+	masterKey, err := resolveMasterKey(cfg.MasterKey, tokSecret)
+	if err != nil {
+		return nil, nil, err
+	}
+	opened, err := openStore(ctx, cfg, masterKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wire: store: %w", err)
+	}
+	st := opened.Store
+
+	// cleanup is accumulated as we build so an error midway still releases the
+	// resources opened so far.
+	var closers []func()
+	cleanup := func() {
+		// Close in reverse construction order.
+		for i := len(closers) - 1; i >= 0; i-- {
+			closers[i]()
+		}
+	}
+	closers = append(closers, func() {
+		if cerr := st.Close(); cerr != nil {
+			log.Printf("wire: store close: %v", cerr)
+		}
+	})
+
+	// ---- valkey (optional) ----
+	var vk valkey.Client
+	if cfg.ValkeyURL != "" {
+		vk, err = connectValkey(ctx, cfg.ValkeyURL)
+		if err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("wire: valkey: %w", err)
+		}
+		closers = append(closers, vk.Close)
+	}
+
+	// ---- embedder ----
+	// SYNUS_MODEL_PATH points at an all-MiniLM-L6-v2 ONNX file (with vocab.txt
+	// alongside). When unset or missing, embed.New returns the deterministic,
+	// dependency-free hash embedder so the box boots with zero model download.
+	emb, err := embed.New(envcfg.Get("SYNUS_MODEL_PATH"))
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("wire: embedder: %w", err)
+	}
+	// The ONNX backend owns a native session; release it if it exposes Close.
+	if c, ok := emb.(interface{ Close() error }); ok {
+		closers = append(closers, func() {
+			if cerr := c.Close(); cerr != nil {
+				log.Printf("wire: embedder close: %v", cerr)
+			}
+		})
+	}
+
+	// ---- sync hub ----
+	hub := newSyncHub(vk)
+	closers = append(closers, hub.Close)
+
+	// ---- node link + provisioning ----
+	if cfg.PublicURL != "" && !httpapi.ValidPublicURL(cfg.PublicURL) {
+		cleanup()
+		return nil, nil, fmt.Errorf("wire: SYNUS_PUBLIC_URL %q must look like https://hub.example.com (scheme, host, optional port/path; no query or spaces)", cfg.PublicURL)
+	}
+	if cfg.AllowPrivateHosts {
+		log.Printf("wire: WARNING SYNUS_ALLOW_PRIVATE_HOSTS=1 disables the SSRF deny-list for SSH provisioning (dev only)")
+	}
+	// A restart drops every websocket, so reset node status - but only when this
+	// is the sole replica. With Valkey (multiple replicas) the periodic stale-node
+	// sweep corrects status instead, so a restart does not flap other replicas' nodes.
+	if vk == nil {
+		if err := st.MarkAllNodesOffline(ctx); err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("wire: reset node status: %w", err)
+		}
+	}
+
+	runtime, err := startJobs(ctx, opened, jobOptions())
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("wire: jobs: %w", err)
+	}
+	closers = append(closers, runtime.Close)
+	logBackends(opened.Backend, vk != nil, runtime.Mode)
+	link := linkhub.New(st, linkhub.Options{Publish: hub.Publish})
+	closers = append(closers, link.Close)
+	var prov *provision.Provisioner
+	if cfg.PublicURL != "" {
+		prov = httpapi.NewProvisioner(st, link,
+			provision.Config{AllowPrivate: cfg.AllowPrivateHosts, PublicURL: cfg.PublicURL},
+			cfg.InstallScript, cfg.BundleDir, runtime.Queue)
+		closers = append(closers, prov.Close)
+	} else {
+		log.Printf("wire: SYNUS_PUBLIC_URL is not set: adding servers (SSH or join token) and /install.sh are disabled")
+	}
+
+	// ---- http api ----
+	// The hub is passed as both the websocket server (WS) and the live
+	// publisher (Publish), so a freshly appended event fans out to connected
+	// clients immediately while still being replayable from the vault log.
+	handler := httpapi.New(httpapi.Deps{
+		Store:       st,
+		Embedder:    emb,
+		WS:          hub,
+		TokenSecret: tokSecret,
+		Publish:     hub.Publish,
+
+		Link:              link,
+		Prov:              prov,
+		PublicURL:         cfg.PublicURL,
+		BundleDir:         cfg.BundleDir,
+		InstallScriptPath: cfg.InstallScript,
+		NewLimiter:        valkeyLimiters(vk),
+	})
+
+	return handler, cleanup, nil
+}
+
+// minSecretBytes is the minimum decoded length for SYNUS_MASTER_KEY and
+// SYNUS_TOKEN_SECRET. Anything shorter is brute-forceable / below the AES-256
+// and HMAC-SHA256 key size, so the process refuses to start.
+const minSecretBytes = 32
+
+// decodeSecret turns a configured secret into raw bytes. A standard or raw
+// base64 value is decoded; any other string is used verbatim as key material.
+func decodeSecret(configured string) []byte {
+	if raw, err := base64.StdEncoding.DecodeString(configured); err == nil && len(raw) > 0 {
+		return raw
+	}
+	if raw, err := base64.RawStdEncoding.DecodeString(configured); err == nil && len(raw) > 0 {
+		return raw
+	}
+	return []byte(configured)
+}
+
+// resolveMasterKey turns the configured master key into raw bytes for the
+// store's AES-GCM sealing of hub-owned secrets. A standard or raw base64 value
+// is decoded; any other string is used as key material verbatim. When unset it
+// is derived from the (already validated) token secret so a minimal deploy
+// needs only SYNUS_TOKEN_SECRET. A short explicit key is fatal.
+func resolveMasterKey(configured string, tokenSecret []byte) ([]byte, error) {
+	configured = strings.TrimSpace(configured)
+	if configured == "" {
+		if len(tokenSecret) < minSecretBytes {
+			return nil, fmt.Errorf("wire: SYNUS_MASTER_KEY is required when no valid SYNUS_TOKEN_SECRET is available")
+		}
+		m := hmac.New(sha256.New, tokenSecret)
+		m.Write([]byte("synus-hub/master-key/v1"))
+		return m.Sum(nil), nil
+	}
+	raw := decodeSecret(configured)
+	if len(raw) < minSecretBytes {
+		return nil, fmt.Errorf("wire: SYNUS_MASTER_KEY must decode to at least %d bytes (got %d); generate one with: openssl rand -base64 32", minSecretBytes, len(raw))
+	}
+	return raw, nil
+}
+
+// resolveTokenSecret validates the secret used to sign session tokens. It is
+// required and must decode (base64, or verbatim) to at least 32 bytes; a
+// missing or weak secret would let tokens be forged or reset on every restart.
+func resolveTokenSecret(configured string) ([]byte, error) {
+	configured = strings.TrimSpace(configured)
+	if configured == "" {
+		return nil, fmt.Errorf("wire: SYNUS_TOKEN_SECRET is required (base64 secret, at least %d bytes, used to sign session tokens); generate one with: openssl rand -base64 32", minSecretBytes)
+	}
+	raw := decodeSecret(configured)
+	if len(raw) < minSecretBytes {
+		return nil, fmt.Errorf("wire: SYNUS_TOKEN_SECRET must decode to at least %d bytes (got %d); generate one with: openssl rand -base64 32", minSecretBytes, len(raw))
+	}
+	return raw, nil
+}

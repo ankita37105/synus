@@ -1,159 +1,64 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
-  import Spinner from './Spinner.svelte';
+	import type { Snippet } from 'svelte';
+	import Spinner from './Spinner.svelte';
 
-  // Button — variants: primary, secondary, ghost, danger.
-  // States: default, hover, active, disabled, loading.
-  // Renders a <button> or an <a> when `href` is set.
-  interface Props {
-    variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
-    type?: 'button' | 'submit' | 'reset';
-    disabled?: boolean;
-    loading?: boolean;
-    href?: string;
-    block?: boolean;
-    title?: string;
-    ariaLabel?: string;
-    onclick?: (e: MouseEvent) => void;
-    children?: Snippet;
-  }
-  let {
-    variant = 'primary',
-    type = 'button',
-    disabled = false,
-    loading = false,
-    href,
-    block = false,
-    title,
-    ariaLabel,
-    onclick,
-    children
-  }: Props = $props();
+	interface Props {
+		variant?: 'primary' | 'accent' | 'secondary' | 'ghost' | 'danger';
+		size?: 'sm' | 'md' | 'lg';
+		/** square/round icon-only button */
+		icon?: boolean;
+		round?: boolean;
+		loading?: boolean;
+		disabled?: boolean;
+		type?: 'button' | 'submit';
+		href?: string;
+		class?: string;
+		label?: string;
+		onclick?: (e: MouseEvent) => void;
+		children?: Snippet;
+	}
+	let {
+		variant = 'secondary',
+		size = 'md',
+		icon = false,
+		round = false,
+		loading = false,
+		disabled = false,
+		type = 'button',
+		href,
+		class: cls = '',
+		label,
+		onclick,
+		children
+	}: Props = $props();
 
-  const isDisabled = $derived(disabled || loading);
+	const variants = {
+		primary: 'bg-inverse text-on-inverse hover:opacity-85 border border-transparent',
+		accent: 'bg-accent text-on-accent hover:opacity-90 border border-transparent',
+		secondary: 'bg-transparent text-fg border border-border-strong hover:bg-hover',
+		ghost: 'bg-transparent text-muted hover:text-fg hover:bg-hover border border-transparent',
+		danger: 'bg-transparent text-danger border border-border-strong hover:bg-hover'
+	};
+	const sizes = {
+		sm: 'h-8 text-sm gap-1.5',
+		md: 'h-10 text-label gap-2',
+		lg: 'h-12 text-base font-medium gap-2'
+	};
+	const pad = { sm: 'px-3', md: 'px-4', lg: 'px-6' };
+	const sq = { sm: 'w-8', md: 'w-10', lg: 'w-12' };
 
-  function handleClick(e: MouseEvent) {
-    if (isDisabled) {
-      e.preventDefault();
-      return;
-    }
-    onclick?.(e);
-  }
+	const classes = $derived(
+		`pressable inline-flex select-none items-center justify-center whitespace-nowrap font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
+			round || icon ? 'rounded-full' : 'rounded-md'
+		} ${variants[variant]} ${sizes[size]} ${icon ? sq[size] : pad[size]} ${cls}`
+	);
 </script>
 
-{#if href}
-  <a
-    class="btn btn--{variant}"
-    class:btn--block={block}
-    class:btn--loading={loading}
-    href={isDisabled ? undefined : href}
-    role="button"
-    aria-disabled={isDisabled}
-    aria-busy={loading}
-    aria-label={ariaLabel}
-    {title}
-    tabindex={isDisabled ? -1 : 0}
-    onclick={handleClick}
-  >
-    {#if loading}<Spinner size="sm" />{/if}
-    <span class="btn__label">{@render children?.()}</span>
-  </a>
+{#if href && !disabled}
+	<a {href} class={classes} aria-label={label}>{@render children?.()}</a>
 {:else}
-  <button
-    class="btn btn--{variant}"
-    class:btn--block={block}
-    class:btn--loading={loading}
-    {type}
-    disabled={isDisabled}
-    aria-busy={loading}
-    aria-label={ariaLabel}
-    {title}
-    onclick={handleClick}
-  >
-    {#if loading}<Spinner size="sm" />{/if}
-    <span class="btn__label">{@render children?.()}</span>
-  </button>
+	<button {type} class={classes} disabled={disabled || loading} aria-label={label} {onclick}>
+		{#if loading}<Spinner size={14} />{/if}
+		{@render children?.()}
+	</button>
 {/if}
-
-<style>
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--sp-2);
-    min-height: 40px;
-    padding: 0 var(--sp-4);
-    border: 1px solid transparent;
-    border-radius: var(--r-md);
-    font-family: var(--font);
-    font-size: var(--fs-sm);
-    font-weight: 600;
-    line-height: var(--lh-tight);
-    text-decoration: none;
-    cursor: pointer;
-    user-select: none;
-    transition:
-      background var(--d-fast) var(--ease),
-      border-color var(--d-fast) var(--ease),
-      transform var(--d-fast) var(--ease),
-      opacity var(--d-fast) var(--ease);
-  }
-  .btn:active {
-    transform: translateY(1px);
-  }
-  .btn--block {
-    display: flex;
-    width: 100%;
-  }
-  .btn[disabled],
-  .btn[aria-disabled='true'] {
-    opacity: 0.5;
-    cursor: not-allowed;
-    pointer-events: none;
-  }
-  .btn--loading {
-    cursor: progress;
-  }
-
-  .btn--primary {
-    background: var(--accent);
-    color: #ffffff;
-  }
-  .btn--primary:hover {
-    background: var(--accent-hover);
-  }
-
-  .btn--secondary {
-    background: var(--bg-input);
-    color: var(--text);
-    border-color: var(--border);
-  }
-  .btn--secondary:hover {
-    background: var(--bg-elev);
-  }
-
-  .btn--ghost {
-    background: transparent;
-    color: var(--accent);
-  }
-  .btn--ghost:hover {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-  }
-
-  .btn--danger {
-    background: var(--err);
-    color: #ffffff;
-  }
-  .btn--danger:hover {
-    background: color-mix(in srgb, var(--err) 85%, #ffffff);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .btn {
-      transition: none;
-    }
-    .btn:active {
-      transform: none;
-    }
-  }
-</style>

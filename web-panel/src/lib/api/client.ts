@@ -1,0 +1,105 @@
+// REST client for the Synus hub. Parses {"error":{"code","message"}} so toasts
+// can show the real message.
+//
+// Auth is cookie-only: the hub sets an HttpOnly SameSite=Strict synus_session cookie on
+// login/register and the browser sends it on same-origin requests. No session token is
+// ever readable by (or stored in) JavaScript. Every state-changing request carries
+// X-Synus-CSRF: 1 (a custom header a cross-site form cannot send).
+
+export const MOCK = import.meta.env.VITE_MOCK === '1';
+export const CSRF_HEADER = 'X-Synus-CSRF';
+
+export class ApiError extends Error {
+	status: number;
+	code: string;
+	constructor(status: number, code: string, message: string) {
+		super(message);
+		this.name = 'ApiError';
+		this.status = status;
+		this.code = code;
+	}
+}
+
+export type SignOutReason = 'expired' | 'suspended';
+let onUnauthorized: ((reason: SignOutReason) => void) | null = null;
+export function setUnauthorizedHandler(fn: (reason: SignOutReason) => void) {
+	onUnauthorized = fn;
+}
+
+type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
+let mockFetch: Fetcher | null = null;
+
+async function getFetch(): Promise<Fetcher> {
+	if (MOCK) {
+		if (!mockFetch) {
+			const m = await import('./mock');
+			mockFetch = m.mockFetch;
+		}
+		return mockFetch;
+	}
+	return (i, init) => fetch(i, init);
+}
+
+export interface RequestOpts {
+	method?: string;
+	body?: unknown;
+	/** Don't trigger the global sign-out handler on 401/suspension (used by login). */
+	anonymous?: boolean;
+	signal?: AbortSignal;
+}
+
+export async function request<T = unknown>(path: string, opts: RequestOpts = {}): Promise<T> {
+	const headers: Record<string, string> = { Accept: 'application/json' };
+	const method = (opts.method ?? (opts.body !== undefined ? 'POST' : 'GET')).toUpperCase();
+	if (method !== 'GET' && method !== 'HEAD') headers[CSRF_HEADER] = '1';
+	const init: RequestInit = {
+		method,
+		headers,
+		credentials: 'same-origin',
+		signal: opts.signal ?? null
+	};
+	if (opts.body !== undefined) {
+		headers['Content-Type'] = 'application/json';
+		init.body = JSON.stringify(opts.body);
+	}
+
+	let res: Response;
+	try {
+		res = await (await getFetch())(path, init);
+	} catch (e) {
+		if (e instanceof DOMException && e.name === 'AbortError') throw e;
+		throw new ApiError(0, 'network', "Can't reach Synus. Check your connection and try again.");
+	}
+
+	if (res.status === 204) return undefined as T;
+	const text = await res.text();
+	let data: unknown = undefined;
+	if (text) {
+		try {
+			data = JSON.parse(text);
+		} catch {
+			data = undefined;
+		}
+	}
+	if (!res.ok) {
+		const err = (data as { error?: { code?: string; message?: string } } | undefined)?.error;
+		const code = err?.code ?? `http_${res.status}`;
+		if (!opts.anonymous) {
+			// 401: missing/revoked session. 403 account_suspended: the account was suspended.
+			if (res.status === 401) onUnauthorized?.('expired');
+			else if (res.status === 403 && code === 'account_suspended') onUnauthorized?.('suspended');
+		}
+		const message =
+			code === 'csrf_rejected'
+				? 'This page is out of date. Reload and try again.'
+				: (err?.message ?? (res.statusText || `Request failed (${res.status})`));
+		throw new ApiError(res.status, code, message);
+	}
+	return data as T;
+}
+
+export function errMessage(e: unknown): string {
+	if (e instanceof ApiError) return e.message;
+	if (e instanceof Error) return e.message;
+	return 'Something went wrong.';
+}

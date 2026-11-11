@@ -1,11 +1,26 @@
-// Package contracts defines the shared types and interfaces that every nx-hub
-// module implements and depends on. Modules depend on THIS package, never on
-// each other's concrete packages — so they can be built and tested in parallel.
+// Package contracts defines the shared types and interfaces that every
+// synus-hub module implements and depends on. Modules depend on THIS package,
+// never on each other's concrete packages, so they can be built and tested in
+// parallel. The REST shapes are specified in docs/SYNUS-API.md.
 package contracts
 
 import (
 	"context"
+	"errors"
 	"time"
+)
+
+// Sentinel errors every store implementation must return (wrapped is fine) so
+// callers can use errors.Is without importing a concrete store package.
+var (
+	// ErrNotFound: the row does not exist (or belongs to another user).
+	ErrNotFound = errors.New("store: not found")
+	// ErrInvalidTransition: a task status change that the state machine forbids.
+	ErrInvalidTransition = errors.New("store: invalid task status transition")
+	// ErrConflict: the id (or a unique value) is already taken.
+	ErrConflict = errors.New("store: conflict")
+	// ErrTokenInvalid: a join token is unknown, expired or already used.
+	ErrTokenInvalid = errors.New("store: join token invalid, expired or used")
 )
 
 // ---- Core domain types ----
@@ -13,21 +28,33 @@ import (
 type User struct {
 	ID        string
 	Email     string
+	Name      string
 	CreatedAt time.Time
+}
+
+// AgentProfile is the user's named agent identity (name + simple avatar).
+type AgentProfile struct {
+	Name   string
+	Shape  string // "orb" | "square" | "blob" | "spark"
+	Color  string // "#rrggbb"
+	Exists bool   // false when the user never saved a profile
 }
 
 type Thread struct {
 	ID        string
 	UserID    string
 	Title     string
+	NodeID    string
 	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type Message struct {
 	ID        string
 	ThreadID  string
-	Role      string // "user" | "assistant" | "system" | "subagent"
+	Role      string // "user" | "assistant" | "system"
 	Content   string
+	TaskID    string // optional
 	CreatedAt time.Time
 }
 
@@ -35,59 +62,9 @@ type Message struct {
 type SyncEvent struct {
 	SeqID     int64
 	ThreadID  string
-	Kind      string // "message" | "tool_call" | "subagent_delta" | "status"
+	Kind      string // see docs/SYNUS-API.md "Live sync"
 	Payload   []byte // JSON
 	CreatedAt time.Time
-}
-
-// ---- Store ----
-
-// Store is the SQLite persistence boundary (control.db + per-user vault.db).
-type Store interface {
-	// control.db
-	CreateUser(ctx context.Context, email, pwHash string) (User, error)
-	UserByEmail(ctx context.Context, email string) (User, string, error) // user, pwHash
-	CreditBalance(ctx context.Context, userID string) (microUSD int64, err error)
-	Debit(ctx context.Context, userID string, microUSD int64) error
-	// AddCredit increases a user's balance (top-ups, purchases, and refunds of
-	// an unused pre-authorization hold). Creates the row if absent.
-	AddCredit(ctx context.Context, userID string, microUSD int64) error
-	RecordUsage(ctx context.Context, u Usage) error
-	SaveKey(ctx context.Context, k APIKey) error
-	ResolveKey(ctx context.Context, userID, provider string) (APIKey, error)
-	// ListKeys returns the user's stored keys WITHOUT secret material.
-	ListKeys(ctx context.Context, userID string) ([]APIKey, error)
-	// DeleteKey removes one of the user's keys by id.
-	DeleteKey(ctx context.Context, userID, keyID string) error
-
-	// per-user vault.db
-	AppendEvent(ctx context.Context, userID string, e SyncEvent) (seqID int64, err error)
-	EventsSince(ctx context.Context, userID string, sinceSeq int64) ([]SyncEvent, error)
-	SaveMessage(ctx context.Context, userID string, m Message) error
-
-	// rag
-	UpsertChunk(ctx context.Context, userID, chunkID, threadID, body string, emb []float32) error
-	HybridSearch(ctx context.Context, userID, query string, emb []float32, k int) ([]Chunk, error)
-
-	Close() error
-}
-
-type Usage struct {
-	ID           string
-	UserID       string
-	Model        string
-	InTok        int
-	OutTok       int
-	CostMicroUSD int64
-	At           time.Time
-}
-
-type APIKey struct {
-	ID        string
-	UserID    string
-	Kind      string // "byok" | "nexus"
-	Provider  string // "openai" | "anthropic" | "openrouter" | ...
-	EncSecret []byte
 }
 
 type Chunk struct {
@@ -95,6 +72,58 @@ type Chunk struct {
 	ThreadID string
 	Body     string
 	Score    float64
+}
+
+// ---- Store (split by concern) ----
+
+// UserStore persists accounts and agent profiles (control.db).
+type UserStore interface {
+	CreateUser(ctx context.Context, email, name, pwHash string) (User, error)
+	UserByEmail(ctx context.Context, email string) (User, string, error) // user, pwHash
+	UserByID(ctx context.Context, userID string) (User, error)
+	GetAgentProfile(ctx context.Context, userID string) (AgentProfile, error)
+	SaveAgentProfile(ctx context.Context, userID string, p AgentProfile) error
+}
+
+// EventStore is the per-user append-only sync log.
+type EventStore interface {
+	AppendEvent(ctx context.Context, userID string, e SyncEvent) (seqID int64, err error)
+	EventsSince(ctx context.Context, userID string, sinceSeq int64) ([]SyncEvent, error)
+}
+
+// ThreadStore persists threads and their messages (per-user vault).
+type ThreadStore interface {
+	CreateThread(ctx context.Context, userID string, t Thread) (Thread, error)
+	ListThreads(ctx context.Context, userID string) ([]Thread, error)
+	// GetThread returns one thread; ErrNotFound if absent.
+	GetThread(ctx context.Context, userID, threadID string) (Thread, error)
+	// DeleteThread removes a thread with its messages, chunks and events. It
+	// returns an error satisfying errors.Is(err, store.ErrNotFound) if absent.
+	DeleteThread(ctx context.Context, userID, threadID string) error
+	// ListMessages returns a thread's messages oldest-first; ErrNotFound if the
+	// thread does not exist.
+	ListMessages(ctx context.Context, userID, threadID string) ([]Message, error)
+	SaveMessage(ctx context.Context, userID string, m Message) error
+}
+
+// RAGStore is hybrid (vector + keyword) memory over chunked content.
+type RAGStore interface {
+	UpsertChunk(ctx context.Context, userID, chunkID, threadID, body string, emb []float32) error
+	HybridSearch(ctx context.Context, userID, query string, emb []float32, k int) ([]Chunk, error)
+}
+
+// Store is the full persistence boundary (control.db + per-user vault.db).
+type Store interface {
+	UserStore
+	EventStore
+	ThreadStore
+	RAGStore
+	NodeStore
+	SecretStore
+	TaskStore
+	ScheduleStore
+	RulesStore
+	Close() error
 }
 
 // ---- Embeddings ----
@@ -105,98 +134,10 @@ type Embedder interface {
 	Dim() int
 }
 
-// ---- Gateway ----
-
-// ChatRequest/Response mirror the OpenAI-compatible surface the gateway exposes.
-type ChatRequest struct {
-	Model    string
-	Messages []Message
-	Stream   bool
-	UserID   string
-	// MaxTokens caps the upstream completion length. Zero means "use the
-	// gateway default"; the gateway always clamps to a sane maximum.
-	MaxTokens int
-}
-
-// Gateway routes a chat request to the right upstream using a resolved key,
-// streams deltas via onDelta, and returns token usage for metering.
-type Gateway interface {
-	Chat(ctx context.Context, req ChatRequest, onDelta func(text string)) (Usage, error)
-}
-
-// ---- Sub-agent DAG ----
-
-type DAGNode struct {
-	ID        string
-	Goal      string
-	Model     string
-	DependsOn []string
-}
-
-type DAG struct {
-	Nodes []DAGNode
-}
-
-// Supervisor plans a goal into a DAG and runs nodes as bounded goroutines,
-// emitting progress as SyncEvents through emit.
-type Supervisor interface {
-	Plan(ctx context.Context, goal string) (DAG, error)
-	Run(ctx context.Context, userID string, d DAG, emit func(SyncEvent)) error
-}
-
 // ---- Sync hub ----
 
 // Hub replays events since a client's last_seq_id then streams live deltas.
 type Hub interface {
 	// Publish fans a new event out to every connected client of userID.
 	Publish(userID string, e SyncEvent)
-	// ServeWS upgrades an HTTP request to a sync websocket for userID.
-	// (Implemented against http.ResponseWriter/*http.Request in the sync pkg.)
-}
-
-// ---- Payments ----
-
-// Order statuses.
-const (
-	OrderPending = "pending"
-	OrderPaid    = "paid"
-	OrderFailed  = "failed"
-	OrderExpired = "expired"
-)
-
-// PaymentOrder is a purchase of Nexus credit through a payment provider. The
-// credit and price are fixed server-side when the order is created; a
-// provider webhook only ever moves it to paid/failed/expired.
-type PaymentOrder struct {
-	ID                string
-	UserID            string
-	Provider          string // "razorpay" | "nowpayments"
-	ProviderRef       string // provider's id for the hosted checkout (payment link / invoice)
-	ProductID         string
-	CreditMicroUSD    int64
-	PriceMinor        int64  // amount the buyer pays, in minor units of Currency
-	Currency          string // ISO code, upper-case
-	Status            string
-	ProviderPaymentID string
-	CheckoutURL       string
-	CreatedAt         time.Time
-	PaidAt            time.Time // zero until paid
-}
-
-// OrderStore persists payment orders and settles them idempotently. It is a
-// separate interface from Store so payment support stays optional.
-type OrderStore interface {
-	CreateOrder(ctx context.Context, o PaymentOrder) error
-	OrderByID(ctx context.Context, orderID string) (PaymentOrder, error)
-	OrderByProviderRef(ctx context.Context, provider, ref string) (PaymentOrder, error)
-	ListOrders(ctx context.Context, userID string, limit int) ([]PaymentOrder, error)
-	// SetOrderCheckout records the provider's checkout id/URL after the
-	// hosted checkout was created.
-	SetOrderCheckout(ctx context.Context, orderID, providerRef, checkoutURL string) error
-	// CompleteOrder marks the order paid and credits the user in ONE
-	// transaction. It is idempotent: if the order is already paid it returns
-	// credited=false and no error, so duplicate webhooks never double-credit.
-	CompleteOrder(ctx context.Context, orderID, providerPaymentID string) (credited bool, err error)
-	// MarkOrder moves a still-pending order to failed/expired. No-op otherwise.
-	MarkOrder(ctx context.Context, orderID, status string) error
 }

@@ -1,0 +1,1096 @@
+// Dev mock (VITE_MOCK=1, `npm run dev:mock`): an in-browser Synus hub so the whole
+// UI can be demoed without the backend. It implements the contract in
+// docs/SYNUS-API.md: cookie sessions + CSRF header, account/sessions, admin and
+// announcements, nodes (host-key confirm, install progress, key fingerprints), sealed
+// secrets (the ciphertext is genuinely opened with a mock node key and the v1 envelope
+// is validated like a real node would), threads, and a scripted streaming task.
+//
+// State persists in localStorage under synus.mock.state and stands in for the hub DB:
+// passwords are stored as PBKDF2 hashes, session tokens as SHA-256 hashes, and it never
+// contains secret values. The session cookie (`synus_session`) is a plain JS-visible
+// cookie here only because a mock cannot set HttpOnly; the real hub does.
+//
+// Admin rule (same as the hub): the first account ever registered is an admin.
+// Test hooks live on window.__synusMock (see bottom of the file).
+import { isValidSecretId, mockNodeKeys, pubkeyFingerprint, sha256Hex } from '$lib/crypto/seal';
+import type {
+	AdminUser,
+	Agent,
+	Announcement,
+	Message,
+	Rule,
+	Schedule,
+	Secret,
+	SynusNode,
+	SyncKind,
+	Task,
+	Thread,
+	User
+} from './types';
+
+type Owned<T> = T & { user_id: string };
+type MockUser = User & { password_hash: string; is_admin: boolean; suspended: boolean };
+interface MockSession {
+	id: string;
+	user_id: string;
+	token_hash: string;
+	created_at: number;
+	last_seen_at: number;
+	user_agent: string;
+}
+const STATE_VERSION = 2;
+interface MockState {
+	v: number;
+	seq: number;
+	users: MockUser[];
+	sessions: MockSession[];
+	/** last accepted envelope ts per `secretId:nodeId` (replay protection) */
+	envTs: Record<string, number>;
+	announcements: Announcement[];
+	nodes: Owned<SynusNode>[];
+	secrets: Owned<Secret>[];
+	threads: Owned<Thread>[];
+	messages: Owned<Message>[];
+	tasks: Owned<Task>[];
+	schedules: Owned<Schedule>[];
+	rules: Record<string, Rule[]>;
+	agents: Record<string, Agent>;
+}
+interface MockEvent {
+	user_id: string;
+	seq_id: number;
+	thread_id?: string;
+	kind: SyncKind;
+	payload: unknown;
+	created_at: number;
+}
+
+const KEY = 'synus.mock.state';
+const sleep = (n: number) => new Promise<void>((r) => setTimeout(r, n));
+const rid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}`;
+
+function load(): MockState {
+	try {
+		const raw = localStorage.getItem(KEY);
+		if (raw) {
+			const s = JSON.parse(raw) as MockState;
+			if (s.v !== STATE_VERSION) throw new Error('old mock state'); // pre-hash/cookie format: start fresh
+			// A reload kills any in-flight scripted task.
+			for (const t of s.tasks)
+				if (t.status === 'running' || t.status === 'waiting' || t.status === 'queued') {
+					t.status = 'failed';
+					t.error = 'The mock server restarted while this task was running.';
+					t.finished_at = Date.now();
+				}
+			for (const n of s.nodes) if (n.status === 'installing') n.status = 'error';
+			return s;
+		}
+	} catch {
+		/* fall through */
+	}
+	return {
+		v: STATE_VERSION,
+		seq: 0,
+		users: [],
+		sessions: [],
+		envTs: {},
+		announcements: [],
+		nodes: [],
+		secrets: [],
+		threads: [],
+		messages: [],
+		tasks: [],
+		schedules: [],
+		rules: {},
+		agents: {}
+	};
+}
+const S: MockState = load();
+const save = () => {
+	try {
+		localStorage.setItem(KEY, JSON.stringify(S));
+	} catch {
+		/* ignore */
+	}
+};
+
+// ---- events ----
+const events: MockEvent[] = [];
+const listeners = new Set<(e: MockEvent) => void>();
+function emit(user_id: string, kind: SyncKind, payload: unknown, thread_id?: string) {
+	const e: MockEvent = {
+		user_id,
+		seq_id: ++S.seq,
+		kind,
+		payload,
+		created_at: Date.now(),
+		...(thread_id ? { thread_id } : {})
+	};
+	events.push(e);
+	save();
+	listeners.forEach((l) => l(e));
+}
+
+export class MockSocket {
+	readyState = 0;
+	onopen: ((e: Event) => void) | null = null;
+	onmessage: ((e: MessageEvent) => void) | null = null;
+	onclose: ((e: CloseEvent) => void) | null = null;
+	onerror: ((e: Event) => void) | null = null;
+	private userId: string | undefined;
+	private off: (() => void) | null = null;
+
+	/** Authenticates with the session cookie, like a same-origin WebSocket upgrade. */
+	constructor() {
+		setTimeout(async () => {
+			const a = await authenticate();
+			if (!a || a.user.suspended) return this.close();
+			this.userId = a.user.id;
+			this.readyState = 1;
+			this.onopen?.(new Event('open'));
+		}, 40);
+	}
+	private deliver(es: MockEvent[]) {
+		const frames = es.map((e) => ({
+			seq_id: e.seq_id,
+			thread_id: e.thread_id,
+			kind: e.kind,
+			payload: e.payload,
+			created_at: new Date(e.created_at).toISOString()
+		}));
+		this.onmessage?.({ data: JSON.stringify(frames) } as MessageEvent);
+	}
+	send(data: string) {
+		const { last_seq_id = 0 } = JSON.parse(data) as { last_seq_id?: number };
+		const missed = events.filter((e) => e.user_id === this.userId && e.seq_id > last_seq_id);
+		if (missed.length) this.deliver(missed);
+		const l = (e: MockEvent) => e.user_id === this.userId && this.deliver([e]);
+		listeners.add(l);
+		this.off = () => listeners.delete(l);
+	}
+	close() {
+		if (this.readyState === 3) return;
+		this.readyState = 3;
+		this.off?.();
+		this.onclose?.({} as CloseEvent);
+	}
+}
+
+// ---- helpers ----
+const json = (status: number, body?: unknown) =>
+	new Response(body === undefined ? null : JSON.stringify(body), {
+		status,
+		headers: { 'Content-Type': 'application/json' }
+	});
+const fail = (status: number, code: string, message: string) =>
+	json(status, { error: { code, message } });
+
+const strip = <T extends { user_id: string }>(o: T): Omit<T, 'user_id'> => {
+	const { user_id: _u, ...rest } = o;
+	return rest;
+};
+const pubUser = (u: MockUser): User => ({
+	id: u.id,
+	email: u.email,
+	name: u.name,
+	created_at: u.created_at,
+	is_admin: u.is_admin
+});
+const adminUser = (u: MockUser): AdminUser => ({
+	id: u.id,
+	email: u.email,
+	name: u.name,
+	created_at: u.created_at,
+	is_admin: u.is_admin,
+	suspended: u.suspended,
+	nodes: S.nodes.filter((n) => n.user_id === u.id).length
+});
+
+// ---- passwords (PBKDF2, stand-in for the hub's hash) and the session cookie ----
+const b64 = (a: Uint8Array) => btoa(String.fromCharCode(...a));
+const unb64 = (t: string) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+const ITER = 60_000;
+async function pbkdf2(pw: string, salt: Uint8Array) {
+	const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+	const bits = await crypto.subtle.deriveBits(
+		{ name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations: ITER },
+		key,
+		256
+	);
+	return new Uint8Array(bits);
+}
+async function hashPassword(pw: string): Promise<string> {
+	const salt = crypto.getRandomValues(new Uint8Array(16));
+	return `pbkdf2$${ITER}$${b64(salt)}$${b64(await pbkdf2(pw, salt))}`;
+}
+async function verifyPassword(pw: string, stored: string): Promise<boolean> {
+	const [, , salt, hash] = stored.split('$');
+	if (!salt || !hash) return false;
+	const got = await pbkdf2(pw, unb64(salt));
+	const want = unb64(hash);
+	let diff = got.length ^ want.length;
+	for (let i = 0; i < got.length; i++) diff |= got[i]! ^ (want[i] ?? 0);
+	return diff === 0;
+}
+
+const COOKIE = 'synus_session';
+const readCookie = (): string | null => {
+	const m = document.cookie.match(new RegExp(`(?:^|; )${COOKIE}=([^;]*)`));
+	return m ? decodeURIComponent(m[1] as string) : null;
+};
+const setCookie = (t: string) => {
+	document.cookie = `${COOKIE}=${encodeURIComponent(t)}; Path=/; SameSite=Strict; Max-Age=2592000`;
+};
+const clearCookie = () => {
+	document.cookie = `${COOKIE}=; Path=/; SameSite=Strict; Max-Age=0`;
+};
+
+async function authenticate(): Promise<{ user: MockUser; session: MockSession } | null> {
+	const token = readCookie();
+	if (!token) return null;
+	const h = await sha256Hex(token);
+	const session = S.sessions.find((x) => x.token_hash === h);
+	const user = session && S.users.find((x) => x.id === session.user_id);
+	return session && user ? { user, session } : null;
+}
+
+function fingerprint(): string {
+	const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	let s = '';
+	for (let i = 0; i < 43; i++) s += a[Math.floor(Math.random() * a.length)];
+	return `SHA256:${s}`;
+}
+
+// ---- nodes ----
+const keyCache = new Map<string, Awaited<ReturnType<typeof mockNodeKeys>>>();
+async function keysFor(nodeId: string) {
+	let k = keyCache.get(nodeId);
+	if (!k) {
+		k = await mockNodeKeys(`mock-node-${nodeId}`);
+		keyCache.set(nodeId, k);
+	}
+	return k;
+}
+
+async function runInstall(nodeId: string, uid: string, fromPhase: number) {
+	const phases: [NonNullable<import('./types').NodeStatusPayload['phase']>, string[]][] = [
+		['connecting', ['Connecting over SSH', 'Host key verified', 'Detected Ubuntu 24.04 (x86_64)']],
+		[
+			'installing_deps',
+			['apt-get update', 'Installing python3, git, ripgrep, ffmpeg', 'Installing node 22 and uv']
+		],
+		[
+			'installing_agent',
+			['Downloading agent bundle 0.1.0', 'Verifying checksum (sha256 ok)', 'Creating user "synus"']
+		],
+		['starting', ['Generating server key pair (stays on this machine)', 'Starting synus-agent.service']]
+	];
+	const node = () => S.nodes.find((n) => n.id === nodeId);
+	for (let p = fromPhase; p < phases.length; p++) {
+		const [phase, lines] = phases[p] as (typeof phases)[number];
+		for (const line of lines) {
+			await sleep(650);
+			if (!node()) return;
+			emit(uid, 'node_status', { node: nodeId, phase, log_line: line });
+		}
+	}
+	await sleep(700);
+	const n = node();
+	if (!n) return;
+	const k = await keysFor(nodeId);
+	const fp = await pubkeyFingerprint(k.publicKeyB64);
+	Object.assign(n, {
+		status: 'online',
+		pubkey: k.publicKeyB64,
+		pubkey_fingerprint: fp,
+		agent_version: '0.1.0',
+		last_seen: Date.now(),
+		resources: {
+			cpu_pct: 4 + Math.round(Math.random() * 10),
+			mem_used_mb: 520 + Math.round(Math.random() * 300),
+			mem_total_mb: 4096,
+			disk_used_gb: 6.4,
+			disk_total_gb: 80
+		}
+	});
+	if (!S.schedules.some((s) => s.user_id === uid)) {
+		S.schedules.push(
+			{
+				id: rid('sch'),
+				user_id: uid,
+				node_id: nodeId,
+				name: 'Nightly backup of ~/synus/projects',
+				cron: '0 2 * * *',
+				enabled: true,
+				next_run: Date.now() + 5 * 3600_000,
+				last_status: null
+			},
+			{
+				id: rid('sch'),
+				user_id: uid,
+				node_id: nodeId,
+				name: 'Weekly dependency update check',
+				cron: '0 9 * * 1',
+				enabled: false,
+				next_run: null,
+				last_status: 'ok'
+			}
+		);
+	}
+	save();
+	emit(uid, 'node_status', { node: strip(n), phase: 'done', log_line: 'Synus agent is online' });
+}
+
+// ---- scripted task ----
+interface Ctx {
+	stopped: boolean;
+	wake: (() => void) | null;
+	decision: 'approve' | 'deny' | null;
+}
+const ctxs = new Map<string, Ctx>();
+
+async function wait(ctx: Ctx, n: number) {
+	await sleep(n);
+	return !ctx.stopped;
+}
+
+async function runTask(uid: string, task: Owned<Task>, prompt: string) {
+	const ctx: Ctx = { stopped: false, wake: null, decision: null };
+	ctxs.set(task.id, ctx);
+	const tid = task.thread_id;
+	const update = (patch: Partial<Task>) => {
+		Object.assign(task, patch);
+		emit(uid, 'task_update', strip(task), tid);
+	};
+	const step = async (
+		id: string,
+		title: string,
+		tool: string,
+		detail: string,
+		dur: number
+	): Promise<boolean> => {
+		emit(uid, 'step', { task_id: task.id, step_id: id, title, state: 'running', tool, detail, elapsed_ms: 0 }, tid);
+		if (!(await wait(ctx, dur))) return false;
+		task.steps_done += 1;
+		emit(uid, 'step', { task_id: task.id, step_id: id, title, state: 'done', tool, detail, elapsed_ms: dur }, tid);
+		emit(uid, 'task_update', strip(task), tid);
+		return true;
+	};
+	const stop = () => update({ status: 'stopped', finished_at: Date.now() });
+
+	await sleep(500);
+	update({ status: 'running' });
+	if (!(await wait(ctx, 1200))) return stop();
+
+	if (!(await step('s1', 'Reading your request and planning the work', 'plan', `Goal: ${prompt.slice(0, 120)}`, 1400)))
+		return stop();
+	if (!(await step('s2', 'Creating the project folder', 'terminal', '$ mkdir -p ~/synus/projects/tetris-mobile && cd ~/synus/projects/tetris-mobile\n$ npm create vite@latest . -- --template vanilla-ts', 1800)))
+		return stop();
+
+	if (task.mode === 'team') {
+		const subs = [
+			{ id: 'a1', goal: 'Game engine: tetromino movement, rotation, line clears', lines: ['Defining the 7 tetrominoes and rotation tables. ', 'Implementing collision checks against the board. ', 'Line clear and scoring: 100 / 300 / 500 / 800. '] },
+			{ id: 'a2', goal: 'Mobile UI: swipe and tap controls, responsive canvas', lines: ['Setting up a 10x20 canvas that scales to the screen. ', 'Swipe left/right to move, tap to rotate, swipe down to drop. ', 'Adding haptic feedback and a pause button. '] }
+		];
+		for (const s of subs) emit(uid, 'subagent_delta', { task_id: task.id, subagent_id: s.id, goal: s.goal, state: 'running' }, tid);
+		for (let i = 0; i < 3; i++) {
+			for (const s of subs) {
+				if (!(await wait(ctx, 700))) return stop();
+				emit(uid, 'subagent_delta', { task_id: task.id, subagent_id: s.id, goal: s.goal, state: 'running', text: s.lines[i] }, tid);
+			}
+		}
+		for (const s of subs) emit(uid, 'subagent_delta', { task_id: task.id, subagent_id: s.id, goal: s.goal, state: 'done' }, tid);
+	} else if (task.mode === 'deep') {
+		if (!(await step('s3', 'Implementing the game loop and pieces', 'editor', 'Wrote src/game.ts (212 lines), src/pieces.ts (64 lines)', 2200))) return stop();
+	}
+
+	if (!(await step('s4', 'Installing dependencies and running the tests', 'terminal', '$ npm install\nadded 41 packages in 6s\n$ npm test\n 12 passed', 2000)))
+		return stop();
+
+	if (task.mode !== 'fast') {
+		const approvalId = rid('apr');
+		emit(uid, 'approval_request', {
+			task_id: task.id,
+			approval_id: approvalId,
+			summary: 'Publish the game on your server with nginx so you can open it on your phone?',
+			command: 'sudo cp -r dist/* /var/www/tetris && sudo nginx -s reload'
+		}, tid);
+		update({ status: 'waiting' });
+		await new Promise<void>((r) => (ctx.wake = r));
+		if (ctx.stopped) return stop();
+		update({ status: 'running' });
+		if (ctx.decision === 'approve') {
+			if (!(await step('s5', 'Publishing with nginx', 'terminal', '$ sudo cp -r dist/* /var/www/tetris\n$ sudo nginx -s reload', 1600)))
+				return stop();
+		}
+	}
+
+	const deployed = task.mode !== 'fast' && ctx.decision === 'approve';
+	const reply =
+		`Done. I built a mobile-friendly Tetris-style game in \`~/synus/projects/tetris-mobile\`.\n\n` +
+		`**What's in it**\n- Seven pieces with rotation, ghost piece and line-clear scoring\n- Swipe and tap controls sized for thumbs\n- A pause button and a saved high score\n\n` +
+		(deployed
+			? `It's live on your server. Open it from your phone on the same network.\n\n`
+			: `I left it unpublished${task.mode === 'fast' ? '' : ' as you asked'}. To try it locally:\n\n`) +
+		'```bash\ncd ~/synus/projects/tetris-mobile\nnpm run dev -- --host\n```\n\n' +
+		`Want me to add sound effects, or package it as an installable PWA next?`;
+
+	const mid = rid('msg');
+	const chunks = reply.match(/\S+\s*/g) ?? [reply];
+	for (let i = 0; i < chunks.length; i += 2) {
+		if (!(await wait(ctx, 45))) return stop();
+		emit(uid, 'delta', { task_id: task.id, message_id: mid, text: chunks.slice(i, i + 2).join('') }, tid);
+	}
+	const msg: Owned<Message> = {
+		id: mid,
+		user_id: uid,
+		thread_id: tid,
+		role: 'assistant',
+		content: reply,
+		task_id: task.id,
+		created_at: Date.now()
+	};
+	S.messages.push(msg);
+	emit(uid, 'message', strip(msg), tid);
+	update({ status: 'done', finished_at: Date.now() });
+	ctxs.delete(task.id);
+}
+
+// ---- router ----
+type Handler = (a: {
+	uid: string;
+	/** id of the session making the request */
+	sid: string;
+	body: Record<string, any>;
+	m: RegExpMatchArray;
+	q: URLSearchParams;
+}) => Promise<Response> | Response;
+interface Route {
+	method: string;
+	re: RegExp;
+	auth: boolean;
+	h: Handler;
+}
+const routes: Route[] = [];
+const route = (method: string, path: string, auth: boolean, h: Handler) =>
+	routes.push({ method, re: new RegExp(`^${path}$`), auth, h });
+
+const onboarding = (uid: string) => ({
+	has_model: S.secrets.some((s) => s.user_id === uid && s.kind === 'model'),
+	has_node: S.nodes.some((n) => n.user_id === uid && n.status === 'online'),
+	has_agent_name: !!S.agents[uid]?.name
+});
+const mine = <T extends { user_id: string }>(l: T[], uid: string) => l.filter((x) => x.user_id === uid);
+const node = (uid: string, id: string) => S.nodes.find((n) => n.id === id && n.user_id === uid);
+
+async function newSession(u: MockUser) {
+	const token = `mock_${rid('tok')}${rid('x')}${rid('y')}`;
+	const now = Date.now();
+	S.sessions.push({
+		id: rid('ses'),
+		user_id: u.id,
+		token_hash: await sha256Hex(token),
+		created_at: now,
+		last_seen_at: now,
+		user_agent: navigator.userAgent
+	});
+	setCookie(token); // the hub does this with an HttpOnly cookie
+	save();
+	// The hub's body also carries `token` for scripts; the web app ignores it.
+	return json(200, { token, user: pubUser(u) });
+}
+
+route('GET', '/api/health', false, () => json(200, { ok: true, version: 'mock' }));
+
+route('POST', '/api/register', false, async ({ body }) => {
+	const email = String(body.email ?? '').trim().toLowerCase();
+	if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'invalid_email', 'Enter a valid email address.');
+	const pw = String(body.password ?? '');
+	if (pw.length < 8 || pw.length > 72) return fail(400, 'weak_password', 'Password must be at least 8 characters.');
+	if (S.users.some((u) => u.email === email)) return fail(409, 'email_taken', 'An account with this email already exists.');
+	const u: MockUser = {
+		id: rid('usr'),
+		email,
+		name: String(body.name || email.split('@')[0]),
+		password_hash: await hashPassword(pw),
+		created_at: new Date().toISOString(),
+		is_admin: S.users.length === 0, // first account ever registered
+		suspended: false
+	};
+	S.users.push(u);
+	S.rules[u.id] = [
+		{ id: rid('rule'), action: 'Read and write files in my projects folder', mode: 'auto' },
+		{ id: rid('rule'), action: 'Install packages with npm, pip or apt', mode: 'ask' },
+		{ id: rid('rule'), action: 'Spend money or place orders', mode: 'hand_off' }
+	];
+	return newSession(u);
+});
+route('POST', '/api/login', false, async ({ body }) => {
+	const email = String(body.email ?? '').trim().toLowerCase();
+	const u = S.users.find((x) => x.email === email);
+	if (!u || !(await verifyPassword(String(body.password ?? ''), u.password_hash)))
+		return fail(401, 'invalid_credentials', 'Email or password is incorrect.');
+	if (u.suspended) return fail(403, 'account_suspended', 'This account has been suspended.');
+	return newSession(u);
+});
+route('POST', '/api/logout', true, ({ sid }) => {
+	S.sessions = S.sessions.filter((x) => x.id !== sid);
+	clearCookie();
+	save();
+	return json(204);
+});
+route('GET', '/api/me', true, ({ uid }) => {
+	const u = S.users.find((x) => x.id === uid);
+	return u ? json(200, { user: pubUser(u), onboarding: onboarding(uid) }) : fail(401, 'unauthorized', 'Please log in.');
+});
+route('GET', '/api/agent', true, ({ uid }) => json(200, S.agents[uid] ?? { name: '', avatar: { shape: 'orb', color: '#2f7bff' } }));
+route('PUT', '/api/agent', true, ({ uid, body }) => {
+	const name = String(body.name ?? '').trim();
+	if (!name) return fail(400, 'invalid_name', 'Give your agent a name.');
+	S.agents[uid] = { name, avatar: body.avatar };
+	save();
+	return json(200, S.agents[uid]);
+});
+
+route('GET', '/api/nodes', true, ({ uid }) => json(200, { nodes: mine(S.nodes, uid).map(strip) }));
+route('POST', '/api/nodes', true, async ({ uid, body }) => {
+	const { name, host, port, username, auth } = body;
+	if (!name || !host || !username) return fail(400, 'invalid_request', 'Name, host and username are required.');
+	if (auth?.type === 'password' && !auth.password) return fail(400, 'invalid_request', 'Enter the SSH password.');
+	if (auth?.type === 'key' && !String(auth.private_key ?? '').includes('PRIVATE KEY')) return fail(400, 'invalid_key', 'That does not look like a private key (expected a PEM block).');
+	if (/^(10\.|192\.168\.|127\.|localhost)/.test(String(host))) return fail(422, 'host_not_allowed', 'Private and local addresses cannot be used. Use your VPS public IP or hostname.');
+	if (String(host).startsWith('bad')) return fail(502, 'connect_failed', `Couldn't connect to ${host}:${port}. Check the address and that SSH is running.`);
+	await sleep(900);
+	const n: Owned<SynusNode> = {
+		id: rid('node'),
+		user_id: uid,
+		name: String(name),
+		host: String(host),
+		port: Number(port) || 22,
+		status: 'pending_host_confirm',
+		host_fingerprint: fingerprint(),
+		pubkey: '',
+		pubkey_fingerprint: '',
+		agent_version: '',
+		resources: null,
+		last_seen: null,
+		created_at: new Date().toISOString()
+	};
+	S.nodes.push(n);
+	save();
+	return json(202, { node: strip(n) });
+});
+route('POST', '/api/nodes/join-token', true, ({ uid, body }) => {
+	const name = String(body.name ?? '').trim();
+	if (!name) return fail(400, 'invalid_request', 'Give this server a name.');
+	const n: Owned<SynusNode> = {
+		id: rid('node'),
+		user_id: uid,
+		name,
+		host: '',
+		port: 22,
+		status: 'installing',
+		host_fingerprint: '',
+		pubkey: '',
+		pubkey_fingerprint: '',
+		agent_version: '',
+		resources: null,
+		last_seen: null,
+		created_at: new Date().toISOString()
+	};
+	S.nodes.push(n);
+	const jt = `jt_${rid('a')}${rid('b')}`;
+	save();
+	// pretend the user ran the command a few seconds later
+	setTimeout(() => void runInstall(n.id, uid, 1), 6000);
+	return json(200, {
+		node: strip(n),
+		join_token: jt,
+		command: `curl -fsSL ${location.origin}/install.sh | sudo bash -s -- ${jt}`
+	});
+});
+route('POST', '/api/nodes/([^/]+)/confirm-host', true, ({ uid, body, m }) => {
+	const n = node(uid, m[1] as string);
+	if (!n) return fail(404, 'not_found', 'Server not found.');
+	if (n.status !== 'pending_host_confirm') return fail(409, 'bad_state', 'This server is not waiting for confirmation.');
+	if (body.fingerprint !== n.host_fingerprint) return fail(400, 'fingerprint_mismatch', 'The fingerprint does not match the one the server presented.');
+	n.status = 'installing';
+	save();
+	void runInstall(n.id, uid, 0);
+	return json(202, { node: strip(n) });
+});
+route('POST', '/api/nodes/([^/]+)/update', true, ({ uid, m }) => {
+	const n = node(uid, m[1] as string);
+	if (!n) return fail(404, 'not_found', 'Server not found.');
+	n.status = 'updating';
+	emit(uid, 'node_status', { node: strip(n) });
+	setTimeout(() => {
+		n.status = 'online';
+		n.agent_version = '0.1.1';
+		emit(uid, 'node_status', { node: strip(n), phase: 'done' });
+	}, 2500);
+	return json(202);
+});
+route('DELETE', '/api/nodes/([^/]+)', true, ({ uid, m }) => {
+	const n = node(uid, m[1] as string);
+	if (!n) return fail(404, 'not_found', 'Server not found.');
+	S.nodes = S.nodes.filter((x) => x !== n);
+	for (const s of S.secrets) s.nodes = s.nodes.filter((id) => id !== n.id);
+	save();
+	return json(204);
+});
+
+/** Test hook only: the last envelope each secret was opened with, value redacted. Never persisted. */
+const envelopeLog: Record<string, Record<string, unknown>> = {};
+
+/**
+ * What a real node does with a sealed blob: open it with its private key and validate the v1
+ * envelope. Everything the node would trust comes from the envelope, so the checks below fail
+ * loudly if the browser built it wrong (wrong id/kind/meta, replayed ts, bad value shape).
+ */
+async function openSealed(
+	uid: string,
+	kind: 'model' | 'env',
+	secretId: string,
+	label: string,
+	meta: Record<string, any>,
+	sealed: Record<string, string>
+): Promise<Response | null> {
+	const ids = Object.keys(sealed ?? {});
+	if (ids.length === 0) return fail(400, 'no_targets', 'Select at least one server.');
+	const commits: [string, number][] = [];
+	const bad = (code: string, msg: string) => fail(400, code, msg);
+	for (const id of ids) {
+		const n = node(uid, id);
+		if (!n || !n.pubkey) return bad('unknown_node', 'One of the selected servers is unavailable.');
+		let plain = '';
+		try {
+			plain = (await keysFor(id)).open(sealed[id] as string);
+		} catch {
+			return bad('bad_ciphertext', 'The encrypted value could not be opened by that server.');
+		}
+		let env: Record<string, any>;
+		try {
+			env = JSON.parse(plain);
+			if (!env || typeof env !== 'object' || Array.isArray(env)) throw new Error();
+		} catch {
+			return bad('bad_envelope', 'The encrypted value is not a valid envelope.');
+		}
+		if (env.v !== 1) return bad('bad_envelope', 'Unsupported envelope version.');
+		if (typeof env.id !== 'string' || !isValidSecretId(env.id) || env.id !== secretId)
+			return bad('envelope_mismatch', 'The envelope id does not match this secret.');
+		if (env.kind !== kind) return bad('envelope_mismatch', 'The envelope kind does not match this secret.');
+		if (env.label !== label) return bad('envelope_mismatch', 'The envelope label does not match this secret.');
+		const now = Math.floor(Date.now() / 1000);
+		if (!Number.isInteger(env.ts) || env.ts > now + 300) return bad('bad_envelope', 'The envelope timestamp is invalid.');
+		const tsKey = `${secretId}:${id}`;
+		if (env.ts < (S.envTs[tsKey] ?? 0)) return bad('replay_rejected', 'This envelope is older than the one already stored.');
+		if (kind === 'model') {
+			if (typeof env.value !== 'string' || !env.value) return bad('bad_payload', 'The key was empty.');
+			if (typeof env.provider !== 'string' || env.provider !== meta.provider)
+				return bad('envelope_mismatch', 'The envelope provider does not match.');
+			if (env.base_url !== undefined && !/^https:\/\//i.test(String(env.base_url)))
+				return bad('invalid_base_url', 'The node only accepts https base URLs.');
+			if (meta.provider === 'custom' && !env.base_url) return bad('invalid_base_url', 'A custom provider needs a base URL.');
+			for (const f of ['base_url', 'default_model'] as const)
+				if ((env[f] ?? undefined) !== (meta[f] ?? undefined))
+					return bad('envelope_mismatch', `The envelope ${f} does not match.`);
+		} else {
+			const v = env.value;
+			if (!v || typeof v !== 'object' || typeof v.username !== 'string' || typeof v.password !== 'string' || !v.username || !v.password)
+				return bad('bad_payload', 'Env secrets need a username and password.');
+			if (typeof v.extra !== 'string') return bad('bad_payload', 'Env secrets need an extra field (may be empty).');
+			if (env.site_url !== meta.site_url) return bad('envelope_mismatch', 'The envelope site_url does not match.');
+		}
+		commits.push([tsKey, env.ts]);
+		envelopeLog[secretId] = { ...env, value: '[redacted]' };
+		console.info(`[mock] node ${id} unlocked a ${kind} envelope for ${secretId}; value not logged`);
+	}
+	for (const [k, ts] of commits) S.envTs[k] = ts;
+	return null;
+}
+function ackLater(uid: string, secretId: string, nodeIds: string[]) {
+	nodeIds.forEach((nid, i) =>
+		setTimeout(() => emit(uid, 'secret_ack', { secret_id: secretId, node_id: nid, ok: true }), 600 + i * 250)
+	);
+}
+
+route('GET', '/api/secrets', true, ({ uid }) => json(200, { secrets: mine(S.secrets, uid).map(strip) }));
+route('POST', '/api/secrets', true, async ({ uid, body }) => {
+	if (body.kind !== 'model' && body.kind !== 'env') return fail(400, 'invalid_kind', 'Unknown secret kind.');
+	if (!String(body.label ?? '').trim()) return fail(400, 'invalid_request', 'A label is required.');
+	if (typeof body.id !== 'string' || !isValidSecretId(body.id)) return fail(400, 'invalid_id', 'A secret id generated by the browser is required.');
+	if (S.secrets.some((x) => x.id === body.id)) return fail(409, 'id_taken', 'That secret id already exists.');
+	const bad = await openSealed(uid, body.kind, body.id, String(body.label), body.meta ?? {}, body.sealed);
+	if (bad) return bad;
+	const now = new Date().toISOString();
+	const s: Owned<Secret> = { id: body.id, user_id: uid, kind: body.kind, label: body.label, meta: body.meta ?? {}, nodes: Object.keys(body.sealed), created_at: now, updated_at: now };
+	S.secrets.push(s);
+	save();
+	ackLater(uid, s.id, s.nodes);
+	return json(201, { secret: strip(s) });
+});
+route('PUT', '/api/secrets/([^/]+)', true, async ({ uid, body, m }) => {
+	const s = S.secrets.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!s) return fail(404, 'not_found', 'Not found.');
+	if (body.sealed) {
+		const bad = await openSealed(uid, s.kind, s.id, String(body.label ?? s.label), (body.meta ?? s.meta) as Record<string, any>, body.sealed);
+		if (bad) return bad;
+		const ids = Object.keys(body.sealed);
+		s.nodes = [...new Set([...s.nodes, ...ids])];
+		ackLater(uid, s.id, ids);
+	}
+	if (body.label) s.label = body.label;
+	if (body.meta) s.meta = body.meta;
+	s.updated_at = new Date().toISOString();
+	save();
+	return json(200, { secret: strip(s) });
+});
+route('DELETE', '/api/secrets/([^/]+)', true, ({ uid, m }) => {
+	S.secrets = S.secrets.filter((x) => !(x.id === m[1] && x.user_id === uid));
+	save();
+	return json(204);
+});
+
+route('GET', '/api/threads', true, ({ uid }) =>
+	json(200, { threads: mine(S.threads, uid).map(strip).sort((a, b) => Number(b.updated_at) - Number(a.updated_at)) })
+);
+route('POST', '/api/threads', true, ({ uid, body }) => {
+	if (!node(uid, body.node_id)) return fail(400, 'unknown_node', 'Pick a server for this chat.');
+	const now = Date.now();
+	const t: Owned<Thread> = { id: rid('thr'), user_id: uid, title: body.title || 'New chat', node_id: body.node_id, created_at: now, updated_at: now };
+	S.threads.push(t);
+	save();
+	return json(201, { thread: strip(t) });
+});
+route('DELETE', '/api/threads/([^/]+)', true, ({ uid, m }) => {
+	S.threads = S.threads.filter((x) => !(x.id === m[1] && x.user_id === uid));
+	S.messages = S.messages.filter((x) => x.thread_id !== m[1]);
+	save();
+	return json(204);
+});
+route('GET', '/api/threads/([^/]+)/messages', true, ({ uid, m }) => {
+	const t = S.threads.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!t) return fail(404, 'not_found', 'Chat not found.');
+	return json(200, { messages: S.messages.filter((x) => x.thread_id === t.id).map(strip) });
+});
+route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
+	const t = S.threads.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!t) return fail(404, 'not_found', 'Chat not found.');
+	const content = String(body.content ?? '').trim();
+	if (!content) return fail(400, 'empty_message', 'Write something first.');
+	const n = node(uid, body.node_id || t.node_id);
+	if (!n || n.status !== 'online') return fail(409, 'node_offline', 'That server is offline. Pick another or wait for it to reconnect.');
+	if (S.tasks.some((x) => x.thread_id === t.id && ['running', 'waiting', 'queued'].includes(x.status)))
+		return fail(409, 'task_running', 'Synus is still working on the previous message. Stop it or wait for it to finish.');
+	if (t.title === 'New chat') t.title = content.slice(0, 48);
+	t.updated_at = Date.now();
+	const msg: Owned<Message> = { id: rid('msg'), user_id: uid, thread_id: t.id, role: 'user', content, created_at: Date.now() };
+	const task: Owned<Task> = {
+		id: rid('tsk'), user_id: uid, thread_id: t.id, node_id: n.id, title: content.slice(0, 80),
+		status: 'queued', mode: body.mode ?? 'fast', model: body.model || 'mock-model',
+		started_at: Date.now(), finished_at: null, steps_done: 0
+	};
+	msg.task_id = task.id;
+	S.messages.push(msg);
+	S.tasks.push(task);
+	save();
+	emit(uid, 'message', strip(msg), t.id);
+	emit(uid, 'task_update', strip(task), t.id);
+	void runTask(uid, task, content);
+	return json(202, { message: strip(msg), task: strip(task) });
+});
+route('GET', '/api/tasks', true, ({ uid, q }) => {
+	const st = q.get('status');
+	return json(200, { tasks: mine(S.tasks, uid).filter((t) => !st || t.status === st).map(strip) });
+});
+route('POST', '/api/tasks/([^/]+)/stop', true, ({ m }) => {
+	const c = ctxs.get(m[1] as string);
+	if (c) {
+		c.stopped = true;
+		c.wake?.();
+	}
+	return json(202);
+});
+route('POST', '/api/tasks/([^/]+)/respond', true, ({ body, m }) => {
+	const c = ctxs.get(m[1] as string);
+	if (!c) return fail(409, 'not_waiting', 'This task is no longer waiting for you.');
+	c.decision = body.decision === 'approve' ? 'approve' : 'deny';
+	c.wake?.();
+	return json(202);
+});
+
+route('GET', '/api/schedules', true, ({ uid }) => json(200, { schedules: mine(S.schedules, uid).map(strip) }));
+route('POST', '/api/schedules/([^/]+)/(enable|disable)', true, ({ uid, m }) => {
+	const s = S.schedules.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!s) return fail(404, 'not_found', 'Schedule not found.');
+	s.enabled = m[2] === 'enable';
+	s.next_run = s.enabled ? Date.now() + 3 * 3600_000 : null;
+	save();
+	return json(202);
+});
+route('GET', '/api/rules', true, ({ uid }) => json(200, { rules: S.rules[uid] ?? [] }));
+route('PUT', '/api/rules', true, ({ uid, body }) => {
+	S.rules[uid] = body.rules ?? [];
+	save();
+	return json(200, { rules: S.rules[uid] });
+});
+
+// ---- account & sessions ----
+const iso = (t: number) => new Date(t).toISOString();
+route('GET', '/api/sessions', true, ({ uid, sid }) =>
+	json(200, {
+		sessions: S.sessions
+			.filter((x) => x.user_id === uid)
+			.sort((x, y) => y.last_seen_at - x.last_seen_at)
+			.map((x) => ({
+				id: x.id,
+				created_at: iso(x.created_at),
+				last_seen_at: iso(x.last_seen_at),
+				user_agent: x.user_agent,
+				current: x.id === sid
+			}))
+	})
+);
+route('DELETE', '/api/sessions/([^/]+)', true, ({ uid, sid, m }) => {
+	const x = S.sessions.find((y) => y.id === m[1] && y.user_id === uid);
+	if (!x) return fail(404, 'not_found', 'Session not found.');
+	S.sessions = S.sessions.filter((y) => y !== x);
+	if (x.id === sid) clearCookie();
+	save();
+	return json(204);
+});
+route('POST', '/api/account/password', true, async ({ uid, sid, body }) => {
+	const u = S.users.find((x) => x.id === uid);
+	if (!u) return fail(401, 'unauthorized', 'Please log in.');
+	if (!(await verifyPassword(String(body.current_password ?? ''), u.password_hash)))
+		return fail(403, 'invalid_password', 'Your current password is incorrect.');
+	const next = String(body.new_password ?? '');
+	if (next.length < 8 || next.length > 72) return fail(400, 'weak_password', 'New password must be at least 8 characters.');
+	u.password_hash = await hashPassword(next);
+	const before = S.sessions.length;
+	S.sessions = S.sessions.filter((x) => x.user_id !== uid || x.id === sid);
+	save();
+	return json(200, { revoked_sessions: before - S.sessions.length });
+});
+route('DELETE', '/api/account', true, async ({ uid, body }) => {
+	const u = S.users.find((x) => x.id === uid);
+	if (!u) return fail(401, 'unauthorized', 'Please log in.');
+	if (!(await verifyPassword(String(body.password ?? ''), u.password_hash)))
+		return fail(403, 'invalid_password', 'That password is incorrect.');
+	S.users = S.users.filter((x) => x.id !== uid);
+	S.sessions = S.sessions.filter((x) => x.user_id !== uid);
+	S.nodes = S.nodes.filter((x) => x.user_id !== uid);
+	S.secrets = S.secrets.filter((x) => x.user_id !== uid);
+	const tids = new Set(S.threads.filter((x) => x.user_id === uid).map((x) => x.id));
+	S.threads = S.threads.filter((x) => x.user_id !== uid);
+	S.messages = S.messages.filter((x) => !tids.has(x.thread_id));
+	S.tasks = S.tasks.filter((x) => x.user_id !== uid);
+	S.schedules = S.schedules.filter((x) => x.user_id !== uid);
+	delete S.rules[uid];
+	delete S.agents[uid];
+	clearCookie();
+	save();
+	return json(204);
+});
+route('GET', '/api/announcements', true, () => json(200, { announcements: S.announcements.filter((x) => x.active) }));
+
+// ---- admin: account metadata and counts only (no secrets, chats or tokens) ----
+const isAdmin = (uid: string) => !!S.users.find((x) => x.id === uid)?.is_admin;
+const forbidden = () => fail(403, 'forbidden', 'Admins only.');
+route('GET', '/api/admin/stats', true, ({ uid }) => {
+	if (!isAdmin(uid)) return forbidden();
+	const midnight = new Date();
+	midnight.setUTCHours(0, 0, 0, 0);
+	return json(200, {
+		users: S.users.length,
+		suspended_users: S.users.filter((x) => x.suspended).length,
+		nodes: { online: S.nodes.filter((n) => n.status === 'online').length, total: S.nodes.length },
+		tasks_today: S.tasks.filter((t) => Number(t.started_at) >= midnight.getTime()).length
+	});
+});
+route('GET', '/api/admin/users', true, ({ uid, q }) => {
+	if (!isAdmin(uid)) return forbidden();
+	const needle = (q.get('q') ?? '').trim().toLowerCase();
+	const users = S.users.filter((u) => !needle || u.email.toLowerCase().includes(needle) || u.name.toLowerCase().includes(needle));
+	return json(200, { users: users.map(adminUser), total: users.length });
+});
+route('POST', '/api/admin/users/([^/]+)/(suspend|unsuspend)', true, ({ uid, m }) => {
+	if (!isAdmin(uid)) return forbidden();
+	const u = S.users.find((x) => x.id === m[1]);
+	if (!u) return fail(404, 'not_found', 'User not found.');
+	if (m[2] === 'suspend') {
+		if (u.is_admin) return fail(409, 'cannot_suspend_admin', 'Admins cannot be suspended.');
+		u.suspended = true;
+		S.sessions = S.sessions.filter((x) => x.user_id !== u.id);
+	} else u.suspended = false;
+	save();
+	return json(200, adminUser(u));
+});
+
+function checkAnnouncement(b: Record<string, any>, partial: boolean): Response | null {
+	if (!partial || 'title' in b) {
+		const t = String(b.title ?? '').trim();
+		if (t.length < 1 || t.length > 120) return fail(400, 'invalid_title', 'Title must be 1-120 characters.');
+	}
+	if ('body' in b && String(b.body ?? '').length > 4000) return fail(400, 'invalid_body', 'Body must be at most 4000 characters.');
+	if ('level' in b && b.level !== 'info' && b.level !== 'warn') return fail(400, 'invalid_level', 'Level must be info or warn.');
+	return null;
+}
+route('GET', '/api/admin/announcements', true, ({ uid }) => {
+	if (!isAdmin(uid)) return forbidden();
+	return json(200, { announcements: [...S.announcements].sort((x, y) => Date.parse(y.created_at as string) - Date.parse(x.created_at as string)) });
+});
+route('POST', '/api/admin/announcements', true, ({ uid, body }) => {
+	if (!isAdmin(uid)) return forbidden();
+	const bad = checkAnnouncement(body, false);
+	if (bad) return bad;
+	const now = new Date().toISOString();
+	const a: Announcement = {
+		id: rid('ann'),
+		title: String(body.title).trim(),
+		body: String(body.body ?? ''),
+		level: body.level === 'warn' ? 'warn' : 'info',
+		active: body.active !== false,
+		created_at: now,
+		updated_at: now
+	};
+	S.announcements.push(a);
+	save();
+	return json(201, a);
+});
+route('PUT', '/api/admin/announcements/([^/]+)', true, ({ uid, body, m }) => {
+	if (!isAdmin(uid)) return forbidden();
+	const a = S.announcements.find((x) => x.id === m[1]);
+	if (!a) return fail(404, 'not_found', 'Announcement not found.');
+	const bad = checkAnnouncement(body, true);
+	if (bad) return bad;
+	if ('title' in body) a.title = String(body.title).trim();
+	if ('body' in body) a.body = String(body.body ?? '');
+	if ('level' in body) a.level = body.level;
+	if ('active' in body) a.active = !!body.active;
+	a.updated_at = new Date().toISOString();
+	save();
+	return json(200, a);
+});
+route('DELETE', '/api/admin/announcements/([^/]+)', true, ({ uid, m }) => {
+	if (!isAdmin(uid)) return forbidden();
+	if (!S.announcements.some((x) => x.id === m[1])) return fail(404, 'not_found', 'Announcement not found.');
+	S.announcements = S.announcements.filter((x) => x.id !== m[1]);
+	save();
+	return json(204);
+});
+
+export async function mockFetch(input: string, init: RequestInit = {}): Promise<Response> {
+	await sleep(60 + Math.random() * 120);
+	const url = new URL(input, location.origin);
+	const method = (init.method ?? 'GET').toUpperCase();
+	const headers = new Headers(init.headers as HeadersInit | undefined);
+	// Cookie auth only: the session comes from the synus_session cookie.
+	const auth = await authenticate();
+	let body: Record<string, any> = {};
+	if (typeof init.body === 'string') {
+		try {
+			body = JSON.parse(init.body);
+		} catch {
+			return fail(400, 'invalid_json', 'Malformed request body.');
+		}
+	}
+	for (const r of routes) {
+		if (r.method !== method) continue;
+		const m = url.pathname.match(r.re);
+		if (!m) continue;
+		if (r.auth) {
+			if (!auth) return fail(401, 'unauthorized', 'Please log in.');
+			if (auth.user.suspended) return fail(403, 'account_suspended', 'This account has been suspended.');
+			// like the hub: cookie-authenticated mutations must carry the CSRF header
+			if (method !== 'GET' && method !== 'HEAD' && headers.get('x-synus-csrf') !== '1')
+				return fail(403, 'csrf_rejected', 'Missing CSRF header.');
+			auth.session.last_seen_at = Date.now();
+		}
+		return r.h({ uid: auth?.user.id ?? '', sid: auth?.session.id ?? '', body, m, q: url.searchParams });
+	}
+	return fail(404, 'not_found', `No route for ${method} ${url.pathname}`);
+}
+
+// ---- test hooks (mock mode only; used by the e2e tests) ----
+if (typeof window !== 'undefined') {
+	(window as unknown as { __synusMock: unknown }).__synusMock = {
+		nodes: () => S.nodes.map((n) => ({ id: n.id, name: n.name, status: n.status, pubkey: n.pubkey })),
+		/** the hub starts reporting a different public key for this node */
+		async rotateNodeKey(nodeId: string) {
+			const n = S.nodes.find((x) => x.id === nodeId);
+			if (!n) throw new Error('no such node');
+			const k = await mockNodeKeys(`rotated-${nodeId}-${Date.now()}`);
+			keyCache.set(nodeId, k);
+			n.pubkey = k.publicKeyB64;
+			n.pubkey_fingerprint = await pubkeyFingerprint(k.publicKeyB64);
+			save();
+			emit(n.user_id, 'node_status', { node: strip(n) });
+		},
+		setAdmin(email: string, flag: boolean) {
+			const u = S.users.find((x) => x.email === email);
+			if (!u) throw new Error('no such user');
+			u.is_admin = flag;
+			save();
+		},
+		async addUser(email: string, name: string) {
+			S.users.push({
+				id: rid('usr'),
+				email,
+				name,
+				password_hash: await hashPassword('password-for-' + name),
+				created_at: new Date().toISOString(),
+				is_admin: false,
+				suspended: false
+			});
+			save();
+		},
+		/** a second logged-in device for the current user */
+		async addSession(userAgent: string) {
+			const a = await authenticate();
+			if (!a) throw new Error('not logged in');
+			const t = Date.now() - 3600_000;
+			S.sessions.push({
+				id: rid('ses'),
+				user_id: a.user.id,
+				token_hash: await sha256Hex(rid('othertoken')),
+				created_at: t,
+				last_seen_at: t,
+				user_agent: userAgent
+			});
+			save();
+		},
+		/** the last opened envelope for a secret id, with the value redacted */
+		openedEnvelope: (secretId: string) => envelopeLog[secretId] ?? null,
+		/** shortcut for e2e: give the current user an online node, a model key and an agent name */
+		async fastOnboard() {
+			const a = await authenticate();
+			if (!a) throw new Error('not logged in');
+			const uid = a.user.id;
+			const id = rid('node');
+			const k = await keysFor(id);
+			S.nodes.push({
+				id,
+				user_id: uid,
+				name: 'Fast VPS',
+				host: '203.0.113.99',
+				port: 22,
+				status: 'online',
+				host_fingerprint: fingerprint(),
+				pubkey: k.publicKeyB64,
+				pubkey_fingerprint: await pubkeyFingerprint(k.publicKeyB64),
+				agent_version: '0.1.0',
+				resources: null,
+				last_seen: Date.now(),
+				created_at: new Date().toISOString()
+			});
+			const now = new Date().toISOString();
+			S.secrets.push({ id: rid('sec'), user_id: uid, kind: 'model', label: 'Seeded', meta: { provider: 'openai', default_model: 'gpt-4.1' }, nodes: [id], created_at: now, updated_at: now });
+			S.agents[uid] = { name: 'Seed', avatar: { shape: 'orb', color: '#2f7bff' } };
+			save();
+		},
+		/** what the mock "database" holds for passwords/sessions (must be hashes) */
+		dbDump: () => JSON.stringify({ users: S.users, sessions: S.sessions })
+	};
+}

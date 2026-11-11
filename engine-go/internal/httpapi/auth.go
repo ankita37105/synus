@@ -25,14 +25,9 @@ var (
 	errExpiredToken = errors.New("session token expired")
 )
 
-// Token scopes. A "u" token is a normal user session; a "w" token is minted by
-// POST /api/worker/login and is only honoured on /api/worker/* routes, so a
-// leaked/stolen worker token cannot drive the user-facing API (keys, billing,
-// chat, ...). The scope is inside the signed payload and cannot be altered.
-const (
-	scopeUser   = "u"
-	scopeWorker = "w"
-)
+// scopeUser is the only token scope: a normal user session. The scope field stays
+// inside the signed payload so other scopes can be added later.
+const scopeUser = "u"
 
 // validUserID bounds the user ids a token may carry. User ids flow into
 // per-user vault filenames, so anything outside this charset is rejected at
@@ -88,12 +83,36 @@ func (s *tokenSigner) issue(userID string) string {
 	return s.issueScoped(userID, scopeUser)
 }
 
-// issueScoped mints a signed token for userID with the given scope.
+// issueScoped mints a signed, stateless (not session-bound) token for userID
+// with the given scope. Only used when no session store is wired (and by
+// tests); production logins mint session-bound tokens via issueSession.
 func (s *tokenSigner) issueScoped(userID, scope string) string {
 	exp := time.Now().Add(sessionTTL).Unix()
 	raw := userID + "|" + strconv.FormatInt(exp, 10) + "|" + scope
 	payload := base64.RawURLEncoding.EncodeToString([]byte(raw))
 	return payload + "." + s.sign(payload)
+}
+
+// issueSession mints a user-scoped token bound to the server-side session
+// sessionID: payload "<userID>|<exp>|u|<sessionID>". Deleting the session row
+// revokes the token even though its signature and expiry remain valid.
+func (s *tokenSigner) issueSession(userID, sessionID string) string {
+	exp := time.Now().Add(sessionTTL).Unix()
+	raw := userID + "|" + strconv.FormatInt(exp, 10) + "|" + scopeUser + "|" + sessionID
+	payload := base64.RawURLEncoding.EncodeToString([]byte(raw))
+	return payload + "." + s.sign(payload)
+}
+
+// sessionIDPattern bounds the session id carried in a token.
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+
+// newSessionID returns a fresh 192-bit URL-safe session id.
+func newSessionID() string {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Sprintf("httpapi: cannot generate session id: %v", err))
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 // verify validates a token's signature and expiry and returns the userID.
@@ -107,37 +126,52 @@ func (s *tokenSigner) verify(token string) (string, error) {
 // and returns the userID and scope. Tokens without a known scope (including
 // legacy two-field tokens) are rejected.
 func (s *tokenSigner) verifyScoped(token string) (string, string, error) {
+	uid, scope, _, err := s.verifySession(token)
+	return uid, scope, err
+}
+
+// verifySession is verifyScoped that also returns the bound session id ("" for
+// a stateless token). The session id is inside the signed payload, so it cannot
+// be swapped without the signing secret.
+func (s *tokenSigner) verifySession(token string) (string, string, string, error) {
 	payload, sig, ok := strings.Cut(token, ".")
 	if !ok || payload == "" || sig == "" {
-		return "", "", errBadToken
+		return "", "", "", errBadToken
 	}
 	expect := s.sign(payload)
 	if subtle.ConstantTimeCompare([]byte(sig), []byte(expect)) != 1 {
-		return "", "", errBadToken
+		return "", "", "", errBadToken
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
-		return "", "", errBadToken
+		return "", "", "", errBadToken
 	}
 	parts := strings.Split(string(raw), "|")
-	if len(parts) != 3 {
-		return "", "", errBadToken
+	if len(parts) != 3 && len(parts) != 4 {
+		return "", "", "", errBadToken
 	}
 	userID, expStr, scope := parts[0], parts[1], parts[2]
-	if !validUserID.MatchString(userID) {
-		return "", "", errBadToken
+	sessionID := ""
+	if len(parts) == 4 {
+		sessionID = parts[3]
+		if !sessionIDPattern.MatchString(sessionID) {
+			return "", "", "", errBadToken
+		}
 	}
-	if scope != scopeUser && scope != scopeWorker {
-		return "", "", errBadToken
+	if !validUserID.MatchString(userID) {
+		return "", "", "", errBadToken
+	}
+	if scope != scopeUser {
+		return "", "", "", errBadToken
 	}
 	exp, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil {
-		return "", "", errBadToken
+		return "", "", "", errBadToken
 	}
 	if time.Now().Unix() >= exp {
-		return "", "", errExpiredToken
+		return "", "", "", errExpiredToken
 	}
-	return userID, scope, nil
+	return userID, scope, sessionID, nil
 }
 
 // ---- login rate limiting ----
@@ -153,8 +187,18 @@ type rateEntry struct {
 	start time.Time
 }
 
+// Limiter is the pluggable rate-limit seam: Allow charges one attempt to every
+// key and reports whether all of them are still within budget.
+//
+// TODO(ratelimit): internal/ratelimit (in progress) will provide a shared,
+// restart-safe implementation. Wire it through Deps.NewLimiter; until then
+// every limiter is the in-process rateLimiter below.
+type Limiter interface {
+	Allow(keys ...string) bool
+}
+
 // rateLimiter is a small, bounded, in-memory fixed-window limiter used to slow
-// password / worker-token brute force. Keys are e.g. "ip:<addr>" and
+// password brute force. Keys are e.g. "ip:<addr>" and
 // "acct:<email>". The map never exceeds maxKeys entries: expired windows are
 // pruned first and, if still full, an arbitrary entry is evicted.
 type rateLimiter struct {
@@ -197,6 +241,9 @@ func (l *rateLimiter) allow(keys ...string) bool {
 	}
 	return ok
 }
+
+// Allow implements Limiter.
+func (l *rateLimiter) Allow(keys ...string) bool { return l.allow(keys...) }
 
 func (l *rateLimiter) evictLocked(now time.Time) {
 	for k, e := range l.m {

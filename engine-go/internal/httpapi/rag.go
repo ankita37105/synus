@@ -9,10 +9,8 @@ import (
 // ragTopK is how many prior chunks we fold into a chat turn's context.
 const ragTopK = 5
 
-// ragMaxChars caps the retrieved context block (in bytes). At the hold's
-// conservative ~3 bytes/token estimate this stays under ragAllowanceTokens
-// (minus per-message framing), keeping the pre-authorization an upper bound.
-const ragMaxChars = 3 * (ragAllowanceTokens - 50)
+// ragMaxChars caps the retrieved context block (in bytes).
+const ragMaxChars = 6000
 
 // ragRetrieve embeds the user's latest message, runs the per-user hybrid
 // (vector + keyword) search, and returns a system-message block of the most

@@ -2,131 +2,192 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nexus — one AI overlay, agents that work 24/7</title>
-<meta name="description" content="Nexus is a lightweight AI workspace: a universal Android overlay, always-on agents on your own VPS, bring-your-own-key or metered keys, and Telegram-style sync across devices.">
-<meta name="theme-color" content="#0e1621">
-<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Synus: an AI agent that works 24/7 on your own server</title>
+<meta name="description" content="Synus is a free web platform. Bring your own AI model key, connect your own VPS, name your agent and tell it what to do. It works around the clock on your server, with keys encrypted in your browser.">
+<meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="color-scheme" content="dark light">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Synus">
+<meta property="og:title" content="Synus: an AI agent that works 24/7 on your own server">
+<meta property="og:description" content="Free while in early access. Bring your own model key and your own VPS. Tell your agent what to do and watch it work.">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Synus: an AI agent that works 24/7 on your own server">
+<meta name="twitter:description" content="Free while in early access. Bring your own model key and your own VPS.">
+<link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+
 <header class="nav">
-  <div class="wrap">
-    <a class="brand" href="#top" aria-label="Nexus home"><img src="assets/logo.svg" width="28" height="28" alt="">Nexus</a>
-    <nav aria-label="Primary">
-      <ul>
-        <li><a href="#features">Features</a></li>
-        <li><a href="#how">How it works</a></li>
-        <li><a href="#pricing">Pricing</a></li>
-        <li><a class="btn btn-primary btn-sm" href="/app">Open web panel</a></li>
-      </ul>
+  <div class="wrap nav-in">
+    <a class="brand" href="/" aria-label="Synus home"><img src="assets/logo.svg" alt="" width="26" height="26"><span>Synus</span></a>
+    <nav aria-label="Primary" class="nav-links">
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#security">Security</a>
+      <a href="#faq">FAQ</a>
     </nav>
+    <div class="nav-cta">
+      <a class="link-quiet" href="/login">Log in</a>
+      <a class="btn btn-primary btn-sm" href="/signup">Get started</a>
+    </div>
   </div>
 </header>
 
 <main id="main">
-<div class="hero" id="top">
-  <div class="wrap">
-    <span class="badge">Open, lightweight, runs on one modest VPS</span>
-    <h1>One AI overlay. <span>Agents that never clock out.</span></h1>
-    <p class="lead">Summon AI over any Android app, and let background agents keep working on your own server around the clock. Every chat, everywhere, stays in sync.</p>
-    <div class="cta-row">
-      <a class="btn btn-primary" href="/app">Open the web panel</a>
-      <a class="btn btn-secondary" href="#features">See what it does</a>
-    </div>
 
-    <div class="chat" role="img" aria-label="Example conversation: a user asks an agent to watch a build, and the agent reports progress through sub-agents.">
-      <div class="chat-head"><span class="dot"></span>Release agent<small>running 24/7</small></div>
-      <div class="chat-body">
-        <div class="bubble out">Watch the nightly build and summarize failures by 8am.</div>
-        <div class="bubble in">On it. I'll check every 30 minutes and message you here.</div>
-        <div class="sub"><span>Sub-agent: log reader</span><b>done</b></div>
-        <div class="bubble in">2 flaky tests found. Details are in your thread.</div>
+<section class="hero wrap">
+  <p class="eyebrow"><span class="pill">Free while in early access</span></p>
+  <h1>An agent that works<br>while you don't.</h1>
+  <p class="lead">Bring your own model key and your own server. Name your agent, tell it what to do, and it plans, delegates and ships around the clock. Nothing runs on our machines.</p>
+  <div class="hero-cta">
+    <a class="btn btn-primary" href="/signup">Get started free</a>
+    <a class="btn btn-ghost" href="#how">See how it works</a>
+  </div>
+
+  <figure class="app" aria-label="Illustration of the Synus chat: an agent named Atlas working on a task, with a timeline, two sub-agents and an approval request.">
+    <div class="app-bar">
+      <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="app-title">Atlas</span>
+      <span class="app-meta"><span class="st st-running" aria-hidden="true"></span>Running on vps-fra-1</span>
+    </div>
+    <div class="app-body">
+      <div class="msg-user">Build a mobile game inspired by Tetris. Ship a playable web build when it's ready.</div>
+
+      <div class="tl">
+        <div class="tl-head"><span>Task timeline</span><span class="mono">00:14:32</span></div>
+        <ol class="steps">
+          <li class="step done"><span class="ic" aria-hidden="true"></span><div><b>Planned the work</b><span>5 steps: engine, controls, scoring, art, release</span></div><span class="t mono">0:12</span></li>
+          <li class="step done"><span class="ic" aria-hidden="true"></span><div><b>Scaffolded project</b><span class="mono">npm create vite@latest blockfall</span></div><span class="t mono">1:40</span></li>
+          <li class="step run"><span class="ic" aria-hidden="true"></span>
+            <div><b>Building the game</b><span>Two sub-agents working in parallel</span>
+              <div class="subs">
+                <div class="sub"><span class="st st-running" aria-hidden="true"></span><b>engine</b><span>Rotation, line clears, gravity</span><em class="mono">running</em></div>
+                <div class="sub"><span class="st st-done" aria-hidden="true"></span><b>touch-ui</b><span>Swipe and tap controls</span><em class="mono">done</em></div>
+              </div>
+            </div><span class="t mono">9:03</span></li>
+          <li class="step wait"><span class="ic" aria-hidden="true"></span>
+            <div><b>Waiting for your approval</b>
+              <div class="approve">
+                <p>Install a system package on your server</p>
+                <code class="mono">apt-get install -y chromium</code>
+                <div class="approve-act"><span class="btn btn-primary btn-xs">Approve</span><span class="btn btn-ghost btn-xs">Deny</span></div>
+              </div>
+            </div><span class="t mono">now</span></li>
+        </ol>
       </div>
-    </div>
-  </div>
-</div>
 
-<section id="features">
-  <div class="wrap">
-    <p class="eyebrow">Features</p>
-    <h2>Everything you need, nothing you don't</h2>
-    <p class="sec-sub">A small, fast stack built around the way you already chat.</p>
-    <div class="grid">
-      <article class="card">
-        <div class="ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 21 2m-4 4 3 3m-6-1 2 2"/></svg></div>
-        <h3>BYOK + metered keys</h3>
-        <p>Paste your own provider keys and pay providers directly, or use Nexus metered keys with prepaid credits and per-request usage. One OpenAI-compatible endpoint either way.</p>
-      </article>
-      <article class="card">
-        <div class="ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></div>
-        <h3>Android overlay</h3>
-        <p>A floating bubble that works over any app. Ask a question, draft a reply, or hand a task to an agent without switching context. You grant the overlay permission and stay in control.</p>
-      </article>
-      <article class="card">
-        <div class="ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></div>
-        <h3>1-click VPS</h3>
-        <p>Deploy the engine to a single small VPS you own. It is a lean Go service with an embedded database: no cluster and no heavy infrastructure.</p>
-      </article>
-      <article class="card">
-        <div class="ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></div>
-        <h3>Telegram-style sync</h3>
-        <p>Threads, messages, and agent progress sync live across web and Android over a sequence-numbered stream, so a device that was offline catches up exactly where it left off.</p>
-      </article>
+      <div class="composer" aria-hidden="true"><span>Message Atlas</span><span class="send"></span></div>
     </div>
+  </figure>
+</section>
+
+<section id="how" class="sec wrap">
+  <p class="eyebrow">How it works</p>
+  <h2>Three steps. About ten minutes.</h2>
+  <ol class="how">
+    <li><span class="num mono">01</span><h3>Connect a model</h3><p>Sign up, then paste a key from OpenAI, Anthropic, OpenRouter, Google, xAI, Groq, DeepSeek, Mistral, or any OpenAI-compatible endpoint.</p></li>
+    <li><span class="num mono">02</span><h3>Connect a server</h3><p>Add one or more of your own VPS machines. Synus installs everything over SSH, or you can paste a single command yourself.</p></li>
+    <li><span class="num mono">03</span><h3>Name it, then ask</h3><p>Give your agent a name and tell it what you want. "Audit my site's SEO every morning." It gets to work and keeps going.</p></li>
+  </ol>
+</section>
+
+<section id="features" class="sec wrap">
+  <p class="eyebrow">Features</p>
+  <h2>Built to be left alone.</h2>
+  <div class="grid">
+    <article class="card wide">
+      <h3>Works 24/7 on your server</h3>
+      <p>Tasks run on your own VPS, not in a browser tab. Close your laptop and the work continues. Schedule recurring jobs and come back to results.</p>
+    </article>
+    <article class="card">
+      <h3>Plans and delegates</h3>
+      <p>Your agent breaks a goal into steps and spawns sub-agents to run them in parallel.</p>
+    </article>
+    <article class="card">
+      <h3>Live steps</h3>
+      <p>Watch every plan, tool call and sub-agent as it happens. Nothing is a black box.</p>
+    </article>
+    <article class="card">
+      <h3>Asks before risky actions</h3>
+      <p>Installing packages, deleting files or spending money pauses for your approval first.</p>
+    </article>
+    <article class="card">
+      <h3>Env vault</h3>
+      <p>Save website logins once. Your agent can sign in to services for you without you pasting passwords into chat.</p>
+    </article>
+    <article class="card">
+      <h3>Many servers, many agents</h3>
+      <p>Connect several VPS machines and give each agent its own job and its own name.</p>
+    </article>
+    <article class="card">
+      <h3>Any model</h3>
+      <p>Bring the provider you already pay for and switch whenever you like.</p>
+    </article>
   </div>
 </section>
 
-<section class="alt" id="how">
-  <div class="wrap">
-    <p class="eyebrow">How it works</p>
-    <h2>From signup to a working agent in minutes</h2>
-    <p class="sec-sub">Three steps, no build tooling on your side.</p>
-    <div class="grid">
-      <article class="card"><h3>1. Sign in</h3><p>Open the web panel, create your workspace, and add a provider key or top up credits.</p></article>
-      <article class="card"><h3>2. Start an agent</h3><p>Describe a task. Agents can spawn sub-agents and keep running on your VPS while your phone is locked.</p></article>
-      <article class="card"><h3>3. Chat anywhere</h3><p>Continue from the web panel or the Android overlay. Everything stays in one thread.</p></article>
+<section id="security" class="sec wrap">
+  <div class="sec-split">
+    <div>
+      <p class="eyebrow">Security</p>
+      <h2>We only ever see locked ciphertext.</h2>
+      <p class="lead sm">Your model keys and saved logins are encrypted in your browser and locked to your server. They leave your device already sealed, and only your server can open them.</p>
+      <ul class="ticks">
+        <li>Encryption happens in your browser, before anything is sent</li>
+        <li>Secrets are locked to your server, not to your account</li>
+        <li>Synus stores ciphertext it cannot read</li>
+        <li>Risky actions always wait for your approval</li>
+      </ul>
     </div>
+    <figure class="flow" aria-label="Diagram: your browser encrypts secrets, Synus stores only ciphertext, your server decrypts and uses them.">
+      <div class="node"><b>Your browser</b><span>Encrypts key and logins</span><code class="mono">sk-****  to  a9f3...c1</code></div>
+      <div class="edge" aria-hidden="true"><span>ciphertext</span></div>
+      <div class="node dim"><b>Synus</b><span>Stores and relays. Cannot read.</span><code class="mono">a9f3...c1</code></div>
+      <div class="edge" aria-hidden="true"><span>ciphertext</span></div>
+      <div class="node on"><b>Your server</b><span>The only place it opens</span><code class="mono">a9f3...c1  to  sk-****</code></div>
+    </figure>
   </div>
 </section>
 
-<section id="pricing">
-  <div class="wrap">
-    <p class="eyebrow">Pricing</p>
-    <h2>Simple, usage-based</h2>
-    <p class="sec-sub">Pay only for what you use, or bring your own keys and pay your providers directly.</p>
-    <div class="price">
-      <article class="card">
-        <h3>Bring your own key</h3>
-        <div class="amt">Your provider rates</div>
-        <ul><li>Use keys from providers you already have</li><li>Keys stay on your own engine</li><li>Overlay, agents, and sync included</li></ul>
-        <a class="btn btn-secondary" href="/app">Get started</a>
-      </article>
-      <article class="card featured">
-        <h3>Nexus credits</h3>
-        <div class="amt">Pay as you go</div>
-        <ul><li>Prepaid balance, no subscription lock-in</li><li>Metered per request, visible in your usage log</li><li>Requests stop at zero balance</li></ul>
-        <a class="btn btn-primary" href="/app">Open web panel</a>
-      </article>
-    </div>
-    <p class="note">Current model rates and credit packs are shown in the web panel before you pay.</p>
+<section class="sec wrap" aria-labelledby="skills-h">
+  <p class="eyebrow">Skill packs</p>
+  <h2 id="skills-h">Ready for real work.</h2>
+  <ul class="chips">
+    <li>Coding</li><li>DevOps</li><li>SEO</li><li>Marketing</li><li>Research</li><li>Data and maths</li><li>Science</li><li>Documents</li>
+  </ul>
+</section>
+
+<section id="faq" class="sec wrap narrow">
+  <p class="eyebrow">FAQ</p>
+  <h2>Questions, answered.</h2>
+  <div class="faq">
+    <details><summary>Is it free?</summary><p>Yes. Synus is free while in early access, with no credits and no pricing tiers. You pay your model provider and your server host directly, at their rates.</p></details>
+    <details><summary>Do I need a VPS?</summary><p>Yes, your agent runs on a server you own. Any small Linux VPS works. Add it by giving Synus SSH access and it installs everything for you, or run a single command on the machine yourself.</p></details>
+    <details><summary>Can Synus see my keys?</summary><p>No. Keys and saved logins are encrypted in your browser and locked to your server. Synus's servers only ever hold ciphertext they cannot open.</p></details>
+    <details><summary>What models can I use?</summary><p>OpenAI, Anthropic, OpenRouter, Google, xAI, Groq, DeepSeek and Mistral, plus anything that speaks the OpenAI-compatible API.</p></details>
+    <details><summary>What happens if my server is off?</summary><p>Work pauses, because your agent lives on your machine. When the server comes back online, your agent picks up where it left off and the timeline shows what happened.</p></details>
   </div>
 </section>
 
-<section class="final alt">
-  <div class="wrap">
-    <h2>Put AI where you already are</h2>
-    <p>Open the web panel, connect a key, and start your first agent.</p>
-    <a class="btn btn-primary" href="/app">Open the web panel</a>
-  </div>
+<section class="cta wrap">
+  <h2>Put an agent to work tonight.</h2>
+  <p class="lead sm">Free while in early access. Bring a model key and a server.</p>
+  <div class="hero-cta"><a class="btn btn-primary" href="/signup">Get started free</a><a class="btn btn-ghost" href="/login">Log in</a></div>
 </section>
+
 </main>
 
-<footer>
-  <div class="wrap">
-    <span>&copy; Nexus</span>
-    <span><a href="/app">Web panel</a> &middot; <a href="#features">Features</a> &middot; <a href="#pricing">Pricing</a></span>
+<footer class="foot">
+  <div class="wrap foot-in">
+    <a class="brand" href="/" aria-label="Synus home"><img src="assets/logo.svg" alt="" width="22" height="22"><span>Synus</span></a>
+    <nav aria-label="Footer">
+      <a href="#features">Features</a><a href="#how">How it works</a><a href="#security">Security</a><a href="#faq">FAQ</a><a href="/login">Log in</a><a href="/signup">Sign up</a>
+    </nav>
+    <p>Free while in early access.</p>
   </div>
 </footer>
 </body>

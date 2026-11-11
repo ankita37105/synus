@@ -1,58 +1,20 @@
 <script lang="ts">
-  // Spinner — sizes: sm, md. Pure CSS, accessible (role=status).
-  interface Props {
-    size?: 'sm' | 'md';
-    label?: string;
-  }
-  let { size = 'md', label = 'Loading' }: Props = $props();
+	interface Props {
+		size?: number;
+		class?: string;
+	}
+	let { size = 16, class: cls = '' }: Props = $props();
 </script>
 
-<span
-  class="spinner spinner--{size}"
-  role="status"
-  aria-live="polite"
-  aria-label={label}
+<svg
+	width={size}
+	height={size}
+	viewBox="0 0 24 24"
+	fill="none"
+	class="animate-spin {cls}"
+	role="status"
+	aria-label="Loading"
 >
-  <span class="sr-only">{label}</span>
-</span>
-
-<style>
-  .spinner {
-    display: inline-block;
-    border-radius: var(--r-full);
-    border: 2px solid var(--bg-input);
-    border-top-color: var(--accent);
-    animation: spin 700ms linear infinite;
-    vertical-align: middle;
-  }
-  .spinner--sm {
-    width: 14px;
-    height: 14px;
-  }
-  .spinner--md {
-    width: 22px;
-    height: 22px;
-    border-width: 3px;
-  }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-    border: 0;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spinner {
-      animation-duration: 1600ms;
-    }
-  }
-</style>
+	<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.2" stroke-width="2.5" />
+	<path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+</svg>

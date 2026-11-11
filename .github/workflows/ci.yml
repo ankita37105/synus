@@ -14,6 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # Hub: engine-go (module github.com/synus/hub). CGO + FTS5 are required.
+  # ---------------------------------------------------------------------------
   engine-go:
     name: engine-go
     runs-on: ubuntu-latest
@@ -23,30 +26,63 @@ jobs:
         shell: bash
         working-directory: engine-go
     env:
-      # go-sqlite3 needs cgo, and the vault schema requires FTS5.
+      # go-sqlite3 needs cgo; the vault schema requires FTS5.
       CGO_ENABLED: "1"
-      GOFLAGS: -tags=sqlite_fts5
+      GOFLAGS: "-buildvcs=false -tags=sqlite_fts5"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version-file: engine-go/go.mod
           cache-dependency-path: engine-go/go.sum
       - name: Verify formatting
         run: |
           out="$(gofmt -l .)"
           if [ -n "$out" ]; then echo "gofmt needed on:"; echo "$out"; exit 1; fi
       - name: go vet
-        run: go vet -tags sqlite_fts5 ./...
-      - name: go build
-        run: go build -tags sqlite_fts5 ./...
+        run: go vet ./...
+      - name: Build synus-hub
+        run: go build -o "$RUNNER_TEMP/synus-hub" ./cmd/synus-hub
       - name: go test
-        run: go test -tags sqlite_fts5 -race -count=1 ./...
+        run: go test -race -count=1 ./...
 
+  # ---------------------------------------------------------------------------
+  # Node agent: link (separate module github.com/synus/link). Pure Go.
+  # Cross-compiled release binaries live in release-link.yml; CI only tests.
+  # ---------------------------------------------------------------------------
+  link:
+    name: link
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: link
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link/go.mod
+          cache-dependency-path: link/go.sum
+      - name: Verify formatting
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then echo "gofmt needed on:"; echo "$out"; exit 1; fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test -count=1 ./...
+
+  # ---------------------------------------------------------------------------
+  # Web panel (SvelteKit, adapter-static). Lockfile is required for npm ci.
+  # Optional test scripts run only when they exist in package.json.
+  # ---------------------------------------------------------------------------
   web-panel:
     name: web-panel
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -56,68 +92,73 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+          cache: npm
+          cache-dependency-path: web-panel/package-lock.json
       - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Detect optional scripts
+        id: detect
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          node -e '
+            const pkg = require("./package.json");
+            const s = pkg.scripts || {};
+            const d = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+            const out = [
+              "unit=" + (s["test:unit"] ? "true" : "false"),
+              "e2e=" + (s["test:e2e"] ? "true" : "false"),
+              "playwright=" + (d["@playwright/test"] || d["playwright"] ? "true" : "false"),
+            ];
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, out.join("\n") + "\n");
+          '
       - name: svelte-check
         run: npm run check
       - name: Build
         run: npm run build
+      - name: Unit tests
+        if: steps.detect.outputs.unit == 'true'
+        run: npm run test:unit
+      - name: Install Playwright browsers
+        if: steps.detect.outputs.e2e == 'true' && steps.detect.outputs.playwright == 'true'
+        run: npx playwright install --with-deps chromium
+      - name: E2E tests
+        if: steps.detect.outputs.e2e == 'true'
+        run: npm run test:e2e
 
-  worker:
-    name: worker
+  # ---------------------------------------------------------------------------
+  # Node bootstrap script: syntax + shellcheck. shellcheck is preinstalled on
+  # ubuntu-latest runner images.
+  # ---------------------------------------------------------------------------
+  deploy-node-script:
+    name: deploy/node/install.sh
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-        working-directory: worker
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: worker/requirements.txt
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install -e .
-      - name: Byte-compile
-        run: python -m compileall -q nx_worker
-      - name: Lint (ruff, if configured or tests present)
-        run: |
-          pip install ruff
-          ruff check .
-      - name: Test (pytest, if tests present)
-        run: |
-          if find . -name 'test_*.py' -o -name '*_test.py' | grep -q .; then
-            pip install pytest pytest-asyncio
-            pytest -q
-          else
-            echo "No tests found; skipping pytest."
-          fi
+      - name: bash -n
+        run: bash -n deploy/node/install.sh
+      - name: shellcheck
+        run: shellcheck deploy/node/install.sh
 
-  android:
-    name: android (best effort)
+  # ---------------------------------------------------------------------------
+  # Hub container image: build only, never push. Disable by setting the repo
+  # variable SYNUS_CI_DOCKER=false.
+  # ---------------------------------------------------------------------------
+  docker-hub:
+    name: docker build (synus-hub)
+    if: vars.SYNUS_CI_DOCKER != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    continue-on-error: true
-    defaults:
-      run:
-        shell: bash
-        working-directory: android-app
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
         with:
-          distribution: temurin
-          java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
-      - name: assembleDebug
-        run: |
-          if [ -x ./gradlew ]; then ./gradlew --no-daemon assembleDebug; else gradle --no-daemon assembleDebug; fi
+          context: .
+          file: ./Dockerfile
+          push: false
+          load: false
+          tags: synus-hub:ci
+          build-args: |
+            HUB_VERSION=${{ github.sha }}
+          cache-from: type=gha,scope=synus-hub
+          cache-to: type=gha,mode=max,scope=synus-hub

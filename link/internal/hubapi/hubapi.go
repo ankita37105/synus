@@ -1,0 +1,155 @@
+// Package hubapi holds the plain-HTTP calls synus-link makes to the hub.
+package hubapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/synus/link/internal/httpx"
+	"github.com/synus/link/internal/release"
+)
+
+// MaxBundleBytes caps an agent bundle download.
+const MaxBundleBytes = 1 << 30
+
+// RegisterRequest is the body of POST /api/node/register.
+type RegisterRequest struct {
+	JoinToken         string `json:"join_token"`
+	PubKey            string `json:"pubkey"`
+	PubKeyFingerprint string `json:"pubkey_fingerprint"`
+	AgentVersion      string `json:"agent_version"`
+	Hostname          string `json:"hostname"`
+}
+
+// RegisterResponse is the hub's answer.
+type RegisterResponse struct {
+	NodeID    string `json:"node_id"`
+	NodeToken string `json:"node_token"`
+}
+
+// Register exchanges a join token for a node token.
+func Register(ctx context.Context, hc *http.Client, hubURL string, req RegisterRequest) (*RegisterResponse, error) {
+	body, _ := json.Marshal(req)
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(hubURL, "/")+"/api/node/register", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Content-Type", "application/json")
+	if hc == nil {
+		hc = httpx.Client(30*time.Second, false)
+	}
+	resp, err := hc.Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("register request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("hub rejected registration (%d): %s", resp.StatusCode, ErrorMessage(data))
+	}
+	var out RegisterResponse
+	if err := json.Unmarshal(data, &out); err != nil || out.NodeID == "" || out.NodeToken == "" {
+		return nil, fmt.Errorf("hub returned an invalid registration response")
+	}
+	return &out, nil
+}
+
+// ErrorMessage extracts {"error":{"message"}} from a hub error body.
+func ErrorMessage(data []byte) string {
+	var e struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(data, &e) == nil && e.Error.Message != "" {
+		return clip(e.Error.Message)
+	}
+	return clip(strings.TrimSpace(string(data)))
+}
+
+func clip(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
+}
+
+// Artifact is a downloaded file plus the release headers that came with it.
+type Artifact struct {
+	Path      string
+	SHA256    string // X-Synus-SHA256 (informational; the signed manifest is authoritative)
+	Version   string // X-Synus-Version
+	Manifest  []byte // decoded X-Synus-Manifest ("" when unsigned)
+	Signature []byte // decoded X-Synus-Signature
+}
+
+// ErrTooLarge is returned when a download exceeds its cap.
+var ErrTooLarge = errors.New("download exceeds the size limit")
+
+// Download GETs rawURL into destPath (0600), sending the node token when non-empty,
+// refusing more than maxBytes, and returns the release headers.
+func Download(ctx context.Context, hc *http.Client, rawURL, nodeToken, destPath string, maxBytes int64) (*Artifact, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if nodeToken != "" {
+		req.Header.Set("Authorization", "Bearer "+nodeToken)
+	}
+	if hc == nil {
+		hc = httpx.Client(0, false)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("download: hub returned %d: %s", resp.StatusCode, ErrorMessage(b))
+	}
+	if resp.ContentLength > maxBytes {
+		return nil, ErrTooLarge
+	}
+	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	n, err := io.Copy(f, io.LimitReader(resp.Body, maxBytes+1))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && n > maxBytes {
+		err = ErrTooLarge
+	}
+	if err != nil {
+		_ = os.Remove(destPath)
+		return nil, fmt.Errorf("download: %w", err)
+	}
+	a := &Artifact{Path: destPath, SHA256: resp.Header.Get("X-Synus-SHA256"), Version: resp.Header.Get("X-Synus-Version")}
+	if m, s, err := release.DecodeHeaders(resp.Header.Get(release.HeaderManifest), resp.Header.Get(release.HeaderSignature)); err == nil {
+		a.Manifest, a.Signature = m, s
+	}
+	return a, nil
+}
+
+// BundleURL is /api/node/bundle?version=.
+func BundleURL(hubURL, version string) string {
+	return strings.TrimRight(hubURL, "/") + "/api/node/bundle?version=" + url.QueryEscape(version)
+}

@@ -1,0 +1,227 @@
+// App-wide state: session, onboarding flags, agent profile and the cached
+// nodes / secrets / threads, plus the lifecycle of the live sync connection.
+import {
+	api,
+	setUnauthorizedHandler,
+	type SignOutReason,
+	type Agent,
+	type Onboarding,
+	type Secret,
+	type SynusNode,
+	type Thread,
+	type User
+} from '$lib/api';
+import { SyncClient } from '$lib/sync/syncClient';
+import { SynusDB, dbNameFor } from '$lib/sync/db';
+import { ms } from '$lib/util/time';
+import { live } from './live.svelte';
+import { toast } from './toast.svelte';
+import { pins } from './pins.svelte';
+import { announcements } from './announcements.svelte';
+import { sealableNodes } from '$lib/crypto/seal';
+
+const DEFAULT_AGENT: Agent = { name: '', avatar: { shape: 'orb', color: '#2f7bff' } };
+
+function debounce<A extends unknown[]>(fn: (...a: A) => void, wait: number) {
+	let t: ReturnType<typeof setTimeout> | null = null;
+	return (...a: A) => {
+		if (t) clearTimeout(t);
+		t = setTimeout(() => fn(...a), wait);
+	};
+}
+
+class App {
+	status = $state<'loading' | 'anon' | 'authed'>('loading');
+	user = $state<User | null>(null);
+	onboarding = $state<Onboarding | null>(null);
+	agent = $state<Agent>(DEFAULT_AGENT);
+	nodes = $state<SynusNode[]>([]);
+	secrets = $state<Secret[]>([]);
+	threads = $state<Thread[]>([]);
+	dataLoaded = $state(false);
+
+	private db: SynusDB | null = null;
+	private client: SyncClient | null = null;
+
+	get onboardingDone(): boolean {
+		const o = this.onboarding;
+		return !!o && o.has_model && o.has_node && o.has_agent_name;
+	}
+	get onlineNodes(): SynusNode[] {
+		return this.nodes.filter((n) => n.status === 'online');
+	}
+	/** Online nodes whose key the user has verified and that still report that key. */
+	get sealableNodes(): SynusNode[] {
+		return sealableNodes(this.nodes, pins.map);
+	}
+	/** Online nodes with a key the user has not verified yet. */
+	get unverifiedNodes(): SynusNode[] {
+		return this.nodes.filter((n) => n.status === 'online' && pins.stateOf(n) === 'unverified');
+	}
+	/** Nodes whose key changed since the user pinned it. */
+	get mismatchedNodes(): SynusNode[] {
+		return this.nodes.filter((n) => pins.stateOf(n) === 'mismatch');
+	}
+	get isAdmin(): boolean {
+		return !!this.user?.is_admin;
+	}
+	get agentName(): string {
+		return this.agent.name || 'Synus';
+	}
+	get waitingCount(): number {
+		return Object.values(live.tasks).filter((t) => t.status === 'waiting').length;
+	}
+
+	constructor() {
+		setUnauthorizedHandler((reason: SignOutReason) => {
+			if (this.status === 'authed') {
+				void this.signOut(false);
+				toast.warn(
+					reason === 'suspended'
+						? 'This account has been suspended.'
+						: 'Your session expired. Please log in again.'
+				);
+			}
+		});
+		live.hooks = {
+			node: (n) => {
+				if (typeof n === 'object' && n?.id) this.upsertNode(n);
+				else this.refreshNodesSoon();
+				// a finished install changes pubkeys / statuses; reconcile with the hub
+				this.refreshNodesSoon();
+			},
+			secretAck: () => this.refreshSecretsSoon(),
+			unknownThread: () => this.refreshThreadsSoon(),
+			threadTouched: (id, at) => {
+				const i = this.threads.findIndex((t) => t.id === id);
+				if (i < 0) return this.refreshThreadsSoon();
+				const t = this.threads[i];
+				if (!t) return;
+				const updated = [...this.threads];
+				updated[i] = { ...t, updated_at: at };
+				this.threads = updated.sort((a, b) => ms(b.updated_at) - ms(a.updated_at));
+			}
+		};
+	}
+
+	/** Called once on app start: the HttpOnly cookie decides whether we have a session. */
+	async bootstrap() {
+		try {
+			const me = await api.me();
+			await this.enter(me.user, me.onboarding);
+		} catch {
+			this.status = 'anon';
+		}
+	}
+
+	/** After login/register (the hub has set the session cookie). */
+	async signIn(user: User) {
+		const me = await api.me().catch(() => null);
+		await this.enter(me?.user ?? user, me?.onboarding ?? null);
+	}
+
+	private async enter(user: User, onboarding: Onboarding | null) {
+		this.user = user;
+		this.onboarding = onboarding;
+		this.status = 'authed';
+		await this.startSync();
+		void this.loadAll();
+	}
+
+	async signOut(callApi = true) {
+		if (callApi) await api.logout().catch(() => {});
+		this.stopSync();
+		this.user = null;
+		this.onboarding = null;
+		this.agent = DEFAULT_AGENT;
+		this.nodes = [];
+		this.secrets = [];
+		this.threads = [];
+		this.dataLoaded = false;
+		live.reset();
+		announcements.reset();
+		this.status = 'anon';
+	}
+
+	// ---- data ----
+	async refreshMe() {
+		const me = await api.me();
+		this.user = me.user;
+		this.onboarding = me.onboarding;
+	}
+	async refreshNodes() {
+		this.nodes = await api.nodes();
+	}
+	async refreshSecrets() {
+		this.secrets = await api.secrets();
+	}
+	async refreshThreads() {
+		this.threads = (await api.threads()).sort((a, b) => ms(b.updated_at) - ms(a.updated_at));
+	}
+	async refreshAgent() {
+		this.agent = await api.getAgent();
+	}
+	refreshNodesSoon = debounce(() => void this.refreshNodes().catch(() => {}), 250);
+	refreshSecretsSoon = debounce(() => void this.refreshSecrets().catch(() => {}), 250);
+	refreshThreadsSoon = debounce(() => void this.refreshThreads().catch(() => {}), 400);
+
+	upsertNode(n: SynusNode) {
+		const i = this.nodes.findIndex((x) => x.id === n.id);
+		this.nodes = i >= 0 ? this.nodes.map((x, j) => (j === i ? { ...x, ...n } : x)) : [...this.nodes, n];
+	}
+
+	async loadAll() {
+		const results = await Promise.allSettled([
+			this.refreshNodes(),
+			this.refreshSecrets(),
+			this.refreshThreads(),
+			this.refreshAgent(),
+			api.tasks().then((t) => live.setTasks(t))
+		]);
+		this.dataLoaded = true;
+		const failed = results.find((r) => r.status === 'rejected');
+		if (failed && failed.status === 'rejected') toast.err(failed.reason);
+	}
+
+	/** Refresh onboarding flags and nodes/secrets/agent after a change. */
+	async refreshAfterChange() {
+		await Promise.allSettled([
+			this.refreshMe(),
+			this.refreshNodes(),
+			this.refreshSecrets(),
+			this.refreshAgent()
+		]);
+	}
+
+	// ---- sync lifecycle ----
+	private async startSync() {
+		this.stopSync();
+		if (!this.user) return;
+		live.reset();
+		const db = new SynusDB(dbNameFor(this.user.id));
+		this.db = db;
+		try {
+			const stored = await db.loadAll();
+			live.applyEvents(stored);
+			void db.prune();
+		} catch {
+			/* IndexedDB unavailable: continue without local replay */
+		}
+		this.client = new SyncClient({
+			db,
+			onDisconnect: () => void api.me().catch(() => {}), // a 401 here signs us out
+			onEvents: (evs) => live.applyEvents(evs),
+			onStatus: (s) => (live.status = s)
+		});
+		void this.client.open();
+	}
+
+	private stopSync() {
+		this.client?.close();
+		this.client = null;
+		this.db?.close();
+		this.db = null;
+	}
+}
+
+export const app = new App();

@@ -1,4 +1,4 @@
-// Package sync implements the WebSocket sync hub for nx-hub.
+// Package sync implements the WebSocket sync hub for synus-hub.
 //
 // Clients connect, announce their last seen seq_id, receive a replay of every
 // event newer than that from the per-user vault.db, and are then subscribed to
@@ -8,9 +8,10 @@
 package sync
 
 import (
+	"context"
 	stdsync "sync"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
 )
 
 // sendBuffer bounds how many events may queue for a single connection before
@@ -39,17 +40,46 @@ func (c *client) drop() {
 type Hub struct {
 	mu   stdsync.RWMutex
 	subs map[string]map[*client]struct{}
+
+	// Cross-replica fan-out (nil bus = in-process only); see bus.go.
+	bus     Bus
+	busID   string
+	busOut  chan busMsg
+	busStop context.CancelFunc
+	busCtx  context.Context
+	busWG   stdsync.WaitGroup
+	busSubs map[string]context.CancelFunc // userID -> cancel of its subscription
 }
 
+// Option customises New.
+type Option func(*Hub)
+
+// WithBus makes Publish also fan events out through b so that other hub
+// replicas deliver them to their own clients. Call Close to stop it.
+func WithBus(b Bus) Option { return func(h *Hub) { h.bus = b } }
+
 // New returns a ready-to-use Hub.
-func New() *Hub {
-	return &Hub{subs: make(map[string]map[*client]struct{})}
+func New(opts ...Option) *Hub {
+	h := &Hub{subs: make(map[string]map[*client]struct{})}
+	for _, o := range opts {
+		o(h)
+	}
+	if h.bus != nil {
+		h.startBus()
+	}
+	return h
 }
 
 // Publish fans a new event out to every connected client of userID. It never
 // blocks: a client that cannot immediately accept the event is dropped and will
 // reconnect and replay from its last seq_id.
 func (h *Hub) Publish(userID string, e contracts.SyncEvent) {
+	h.deliver(userID, e)
+	h.publishRemote(userID, e)
+}
+
+// deliver hands e to this process's connections of userID.
+func (h *Hub) deliver(userID string, e contracts.SyncEvent) {
 	h.mu.RLock()
 	set := h.subs[userID]
 	var slow []*client
@@ -77,6 +107,7 @@ func (h *Hub) add(c *client) {
 		h.subs[c.userID] = set
 	}
 	set[c] = struct{}{}
+	h.ensureSubLocked(c.userID)
 }
 
 // remove deregisters a connection, pruning the user's empty set.
@@ -90,6 +121,7 @@ func (h *Hub) remove(c *client) {
 	delete(set, c)
 	if len(set) == 0 {
 		delete(h.subs, c.userID)
+		h.dropSubLocked(c.userID)
 	}
 }
 

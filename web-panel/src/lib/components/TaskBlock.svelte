@@ -1,0 +1,129 @@
+<script lang="ts">
+	// Everything the agent does for one task: "Thinking…" shimmer that collapses
+	// to "Thought for Ns", a collapsible one-line-per-step timeline, subagent
+	// cards and approval requests.
+	import { live } from '$lib/state/live.svelte';
+	import { duration, ms } from '$lib/util/time';
+	import SubAgentCard from './SubAgentCard.svelte';
+	import ApprovalCard from './ApprovalCard.svelte';
+	import Icon from './Icon.svelte';
+	import Dot from './Dot.svelte';
+
+	interface Props {
+		taskId: string;
+	}
+	let { taskId }: Props = $props();
+
+	const task = $derived(live.tasks[taskId]);
+	const steps = $derived(live.steps[taskId] ?? []);
+	const subs = $derived(live.subagents[taskId] ?? []);
+	const approvals = $derived(live.approvals[taskId] ?? []);
+	const active = $derived(task?.status === 'running' || task?.status === 'queued');
+	const waiting = $derived(task?.status === 'waiting');
+
+	let userOpen = $state<boolean | null>(null);
+	const open = $derived(userOpen ?? (active || waiting));
+	let openSteps = $state<Record<string, boolean>>({});
+
+	let now = $state(Date.now());
+	$effect(() => {
+		if (!active) return;
+		const t = setInterval(() => (now = Date.now()), 1000);
+		return () => clearInterval(t);
+	});
+
+	const elapsed = $derived.by(() => {
+		if (!task) return 0;
+		const start = ms(task.started_at);
+		const end = task.finished_at ? ms(task.finished_at) : now;
+		return Math.max(0, end - start);
+	});
+	const current = $derived([...steps].reverse().find((s) => s.state === 'running'));
+	const headline = $derived(
+		task?.status === 'done'
+			? `Thought for ${duration(elapsed)}`
+			: task?.status === 'stopped'
+				? `Stopped after ${duration(elapsed)}`
+				: task?.status === 'failed'
+					? 'Task failed'
+					: waiting
+						? 'Waiting for you'
+						: (current?.title ?? 'Thinking…')
+	);
+	const hasBody = $derived(steps.length > 0);
+</script>
+
+{#if task}
+	<div class="rise space-y-3">
+		<div>
+			<button
+				type="button"
+				class="pressable -ml-1 inline-flex max-w-full items-center gap-2 rounded-full py-1 pl-1 pr-3 text-label text-muted hover:text-fg"
+				aria-expanded={open}
+				disabled={!hasBody}
+				onclick={() => (userOpen = !open)}
+			>
+				{#if waiting}
+					<Dot state="waiting" />
+				{:else if task.status === 'failed'}
+					<Dot state="error" />
+				{:else if !active}
+					<Icon name="check" size={14} class="text-done" />
+				{:else}
+					<Dot state="running" />
+				{/if}
+				<span class="truncate font-normal {active ? 'shimmer' : ''}">{headline}</span>
+				{#if active}<span class="text-xs text-subtle tabular-nums">{duration(elapsed)}</span>{/if}
+				{#if hasBody}
+					<Icon
+						name="chevron-right"
+						size={14}
+						class="text-subtle transition-transform {open ? 'rotate-90' : ''}"
+					/>
+				{/if}
+			</button>
+
+			{#if open && hasBody}
+				<ol class="relative mt-1 ml-[7px] space-y-0.5 border-l border-border pl-5">
+					{#each steps as s (s.step_id)}
+						<li class="rise">
+							<button
+								type="button"
+								class="pressable -ml-1 flex w-full items-center gap-2.5 rounded-md px-1 py-1 text-left hover:bg-surface"
+								aria-expanded={!!openSteps[s.step_id]}
+								disabled={!s.detail}
+								onclick={() => (openSteps[s.step_id] = !openSteps[s.step_id])}
+							>
+								<span class="flex w-4 justify-center">
+									{#if s.state === 'running'}<Dot state="running" size={7} />
+									{:else if s.state === 'error'}<Icon name="x" size={14} class="text-danger" />
+									{:else}<Icon name="check" size={14} class="text-subtle" />{/if}
+								</span>
+								<span class="min-w-0 flex-1 truncate text-sm {s.state === 'running' ? 'text-fg' : 'text-muted'}">{s.title}</span>
+								{#if s.tool}<span class="rounded-sm border border-border px-1.5 font-mono text-[11px] text-subtle" style="letter-spacing:0">{s.tool}</span>{/if}
+								{#if s.state !== 'running' && s.elapsed_ms}<span class="text-xs tabular-nums text-subtle">{duration(s.elapsed_ms)}</span>{/if}
+							</button>
+							{#if openSteps[s.step_id] && s.detail}
+								<pre class="my-1 ml-6 max-h-52 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-surface px-3 py-2 font-mono text-[12.5px] leading-relaxed text-muted" style="letter-spacing:0">{s.detail}</pre>
+							{/if}
+						</li>
+					{/each}
+				</ol>
+			{/if}
+		</div>
+
+		{#if subs.length}
+			<div class="grid gap-2 sm:grid-cols-2">
+				{#each subs as sub (sub.id)}<SubAgentCard {sub} />{/each}
+			</div>
+		{/if}
+
+		{#each approvals as a (a.approval_id)}
+			<ApprovalCard {taskId} approval={a} />
+		{/each}
+
+		{#if task.status === 'failed' && task.error}
+			<p class="text-sm text-danger">{task.error}</p>
+		{/if}
+	</div>
+{/if}

@@ -1,186 +1,227 @@
-# Deploying Nexus on a single VPS with Coolify
+# Deploying Synus with Coolify
 
-Target: one VPS (2 vCPU / 4 GB is plenty), one Docker service (`nx-hub`), one persistent
-`/data` volume. No Redis, no external database, no object store required.
+Status: current as of 2026-11-11.
 
-## Quick checklist (10 minutes)
+Target: one Coolify server runs the hub container, with a volume for data and a volume for agent bundles. You also need one cheap test VPS to install an agent on.
 
-1. On your PC, generate two secrets (run twice, keep both in a password manager):
-   `openssl rand -base64 32`
-2. Coolify -> **New Resource -> Private Repository (with GitHub App)** -> `ankita37105/synus`, branch `main`.
-3. **Build Pack: Dockerfile**, base directory `/`, Dockerfile `/Dockerfile`.
-4. **Ports Exposes:** `8642`. Leave **Ports Mappings empty** (traffic must go through Traefik).
-5. **Domain:** `https://your-domain` (or a `https://<name>.<vps-ip>.sslip.io` domain). It must be https:
-   the login cookie is `Secure`.
-6. **Persistent Storage:** volume `nx-data` mounted at `/data`.
-7. **Environment variables** (minimum):
-   ```
-   NX_MASTER_KEY=<secret 1>
-   NX_TOKEN_SECRET=<secret 2>
-   NX_TRUST_PROXY=1
-   NX_PUBLIC_URL=https://your-domain
-   NX_WHOLESALE_KEY=<optional: your OpenRouter key, for users paying with Nexus credit>
-   ```
-8. **Health check:** path `/api/health`, port `8642`.
-9. Deploy, then open `https://your-domain/api/health` (should return ok) and `https://your-domain/`
-   to register the first account.
+**Postgres and Valkey are coming. Currently SQLite.** The steps below use SQLite on a volume. Do not add Postgres or Valkey resources yet. See step 9.
 
-Never set `NX_DEV_FREE_CREDITS` in production. Details for every step follow.
+## What you need
 
-## 1. Prerequisites
+- A server with Coolify installed. Ubuntu 24.04, 4 vCPU, 8 GB RAM, 80 GB or more. Coolify uses about 1 GB itself. The hub is light.
+- A domain, for example `synus.example.com`, with an A record pointing at the server.
+- The repo `ankita37105/synus` (branch `main`), connected to Coolify.
+- A test VPS: Ubuntu 22.04 or 24.04, amd64 or arm64, 2 GB RAM or more, systemd, and root or sudo access. Outbound HTTPS only.
+- Optional: an Uptime Kuma service.
+- Optional now, needed for backups: a Cloudflare R2 or Backblaze B2 bucket.
 
-- A VPS with Coolify installed (https://coolify.io/docs) and a domain, e.g. `nexus.example.com`.
-- A DNS `A` record for that domain pointing at the VPS IP.
-- The repo pushed to a Git host Coolify can read (GitHub/GitLab/Gitea).
-- Optional: an upstream provider key (OpenRouter or similar) for the wholesale gateway.
-
-## 2. Generate the master key
-
-`NX_MASTER_KEY` is a base64-encoded 32-byte key used to seal stored API keys (BYOK keys,
-node credentials). Generate it once, on your own machine:
+## Step 1: Make two secrets (on your PC)
 
 ```sh
-sh scripts/genkey.sh            # prints the key
-# or manually:
 openssl rand -base64 32
 ```
 
-Store it in your password manager. **If you lose it, sealed keys in the database cannot be
-decrypted** (users must re-enter their BYOK keys). Never commit it and never rotate it
-without a re-seal plan.
+Run it twice. Keep both in a password manager. Git Bash on Windows includes `openssl`.
 
-## 3. Create the Coolify service
+- `SYNUS_TOKEN_SECRET` signs login sessions. Changing it logs everyone out.
+- `SYNUS_MASTER_KEY` seals hub-side data. Set it separately, so the two can change independently. If you lose it, data sealed with it cannot be opened.
 
-1. In Coolify: **Project -> New Resource -> Public/Private Repository**, pick the repo and branch.
-2. **Build Pack: Dockerfile.** Set the Dockerfile location to the hub's Dockerfile
-   (the single image that builds `engine-go/cmd/nx-hub` and embeds the built web panel).
-   Build context is the repo root.
-3. **Ports Exposes:** `8642` (matches `NX_ADDR=:8642`). Leave **Ports Mappings** empty so the
-   container is reachable only through Traefik (required for `NX_TRUST_PROXY=1` to be safe).
-4. **Domains:** `https://nexus.example.com`. Coolify's Traefik proxy issues and renews the
-   Let's Encrypt certificate automatically; nothing to configure in the app.
-   WebSockets (`/ws`) and streaming responses (`/v1/chat/completions`, SSE) pass through
-   Traefik without extra settings.
-5. **Health check:** path `/api/health`, port `8642`.
-6. **Persistent Storage -> Add volume:** name `nx-data`, mount path `/data`.
-   This holds `control.db` and `vaults/` (per-user SQLite). Do not skip it, or every
-   redeploy wipes your data.
-7. Keep to **one replica**. SQLite in WAL mode is single-writer per file; scale up the VPS
-   rather than out.
+Never commit either one. Never paste them into chat.
 
-## 4. Environment variables
+## Step 2: Create the app
 
-Set these in **Configuration -> Environment Variables** (mark secrets as runtime-only):
+1. In Coolify, open your project. Choose **New resource**, then **Application**, then **Private repository (GitHub App)**. Pick `ankita37105/synus` and branch `main`.
+2. Build pack: **Dockerfile**. Base directory: `/`. Dockerfile location: `/Dockerfile`.
+3. Ports exposes: `8642`. Leave **Ports mappings** empty, so traffic only enters through Coolify's proxy.
+4. Domain: `https://synus.example.com`. Coolify's proxy issues and renews the certificate.
+5. Health check: path `/api/health`, port `8642`. The image also has its own health check.
 
-| Variable | Required | Example | Purpose |
-|---|---|---|---|
-| `NX_ADDR` | no | `:8642` | Listen address inside the container (default `:8642`). |
-| `NX_DATA_DIR` | no | `/data` | Where `control.db` and `vaults/` live. Must be the mounted volume (default `/data`). |
-| `NX_MASTER_KEY` | **yes** | `<output of genkey.sh>` | Base64 32-byte key sealing stored API keys. |
-| `NX_TOKEN_SECRET` | **yes** | `<output of genkey.sh>` | Signs session tokens; must be >= 32 bytes or the hub won't start. Rotating it logs everyone out. |
-| `NX_TRUST_PROXY` | **yes on Coolify** | `1` | Use the client IP Traefik appends to `X-Forwarded-For` for login rate limiting. Without it every user shares Traefik's IP and one attacker can lock everyone out. Only set it when the container is not reachable except through the proxy. |
-| `NX_WORKER_TOKEN` / `NX_WORKER_USER_ID` | no | | Shared secret + account for the optional Python worker. |
-| `NX_DEV_FREE_CREDITS` | no | *(unset)* | Dev only: `1` lets checkout grant credit without payment. Never set in production. |
-| `NX_WHOLESALE_KEY` | for resale | `sk-or-...` | Platform's upstream provider key used when a user spends Nexus credits instead of BYOK. Leave unset to run BYOK-only. |
-| `NX_PUBLIC_URL` | for payments | `https://nexus.example.com` | Public https origin of the hub, used for webhook and return URLs. |
-| `NX_RAZORPAY_KEY_ID` / `NX_RAZORPAY_KEY_SECRET` / `NX_RAZORPAY_WEBHOOK_SECRET` | for Razorpay | | All three required to enable Razorpay. |
-| `NX_RAZORPAY_CURRENCY` / `NX_RAZORPAY_FX_RATE` | no / if not USD | `INR` / `84` | Charge currency (default `INR`) and units of it per 1 USD. |
-| `NX_NOWPAYMENTS_API_KEY` / `NX_NOWPAYMENTS_IPN_SECRET` | for crypto | | Both required to enable NOWPayments. `NX_NOWPAYMENTS_SANDBOX=1` selects the sandbox. |
+Screen names can differ slightly between Coolify versions.
 
-Payments are optional and dormant until configured. A gateway is enabled only when all of its variables and `NX_PUBLIC_URL` are set; partial config logs a warning at boot and leaves it disabled. See [PAYMENTS.md](PAYMENTS.md) for provider setup and webhook URLs.
+## Step 3: Two volumes
 
-Deploy. First start creates `control.db` in `/data`. Verify:
+Add two persistent storage volumes to the app:
+
+| Name | Mount path | Holds |
+| --- | --- | --- |
+| `synus-data` | `/data` | SQLite databases. Must persist. |
+| `synus-bundles` | `/data/bundles` (inside the `/data` volume) | Agent bundle, synus-link binaries, `manifest.json`, `install.sh` |
+
+Without `/data`, every redeploy wipes all users. Keep one replica. SQLite allows one writer.
+
+## Step 4: Environment variables
+
+Set these in Coolify. Mark the two secrets as secret.
+
+| Variable | Value | Notes |
+| --- | --- | --- |
+| `SYNUS_ADDR` | `:8642` | Default. Keep it in line with the exposed port. |
+| `SYNUS_DATA_DIR` | `/data` | Default. Must be the volume. |
+| `SYNUS_TOKEN_SECRET` | from step 1 | Required. At least 32 bytes after base64 decoding. |
+| `SYNUS_MASTER_KEY` | from step 1 | Recommended. Optional. If unset it is derived from the token secret. |
+| `SYNUS_PUBLIC_URL` | `https://synus.example.com` | Required before users can add servers. Must be https. No trailing slash. |
+| `SYNUS_TRUST_PROXY` | `1` | Set this only because Coolify's proxy is the only way in. |
+| `SYNUS_BUNDLE_DIR` | `/data/bundles` | Where `manifest.json` and the bundle files are. |
+| `SYNUS_INSTALL_SCRIPT` | `/data/bundles/install.sh` | Set it explicitly. The image's own copy is an unstamped template, so the hub refuses it. The hub serves the first stamped installer among this path and `install.sh` in `SYNUS_BUNDLE_DIR`. Without one it answers 503 `installer_not_stamped`. See step 6. |
+| `SYNUS_ALLOW_UNSTAMPED_INSTALLER` | *(unset)* | Never set this in production. It lets a development hub serve the repo's unstamped installer with a warning. |
+| `SYNUS_MODEL_PATH` | *(empty)* | Optional. Path to an ONNX MiniLM model for better chat search. Empty uses a simple built-in embedder. |
+
+Never set `SYNUS_ALLOW_PRIVATE_HOSTS` in production. It turns off the address checks.
+
+Older `NX_*` names still work, with a warning in the log. Use `SYNUS_*`.
+
+## Step 5: Deploy and check
+
+1. Deploy. The first build takes a few minutes. It builds the web app and the Go binary.
+2. Check the health endpoint:
+
+   ```sh
+   curl https://synus.example.com/api/health
+   ```
+
+   Expected: `{"ok":true,"version":"..."}`.
+3. Open `https://synus.example.com` in a browser and sign up.
+4. Check the installer is served: `curl -I https://synus.example.com/install.sh`. If it fails, check `SYNUS_INSTALL_SCRIPT` and that step 6 put `install.sh` in the bundles volume.
+
+## Step 6: Publish a release (signed)
+
+Releases are signed on an offline machine. The hub stores and serves the signed files and never holds the release key. A node installs or updates only artifacts whose signature checks against the public key it pinned at install time.
+
+**One time: create the release key (an offline machine, never the hub or CI)**
 
 ```sh
-curl -s https://nexus.example.com/api/health
+(cd link && go build -o "../dist/synus-release$(go env GOEXE)" ./cmd/synus-release)
+"dist/synus-release$(go env GOEXE)" keygen --out ~/synus-release-keys
 ```
 
-The web panel is served from the same origin; the OpenAI-compatible endpoint is
-`https://nexus.example.com/v1/chat/completions` and sync is `wss://nexus.example.com/ws`.
+- `release.key` is the private key (mode 0600). Keep it offline, on an encrypted disk or in your password manager, and outside the repo.
+- `release.pub` is the public key. `keygen` prints its fingerprint. Publish the fingerprint somewhere independent of the hub (the README or your website). The installer prints the fingerprint of the key it pins, and users compare the two.
+- Losing the key means existing nodes get no further updates (they keep running). A leaked key lets whoever holds it feed malicious bundles to every node that trusts it, until you rotate.
 
-## 5. Resource limits (keep it light)
+**Each release**
 
-In Coolify **Resource Limits**, a sensible cap for the hub is 1 vCPU and 1-1.5 GB RAM.
-Idle usage is typically well under 200 MB. Leave headroom for the optional worker below.
+1. Bump the versions: `SYNUS_VERSION` in `synus-agent` (format `vX.Y.Z-synus.N`), and tag `link-vX.Y.Z` if synus-link changed. Commit.
+2. On your PC, sign and lay out the release:
 
-## 6. Backup and restore of SQLite
+   ```sh
+   bash scripts/release/sign_local.sh --key ~/synus-release-keys/release.key --out dist/release
+   ```
 
-Never copy live `.db` files with `cp` while the hub runs (WAL files can be inconsistent).
-Use SQLite's online backup, which `scripts/backup.sh` wraps (`control.db` plus every vault,
-gzipped, newest 7 kept by default).
+   This builds synus-link for linux/amd64 and arm64 with the public key compiled in. It builds the agent bundle from `../synus-agent`, signs all three artifacts, verifies every signature against `release.pub`, stamps `install.sh`, and writes `dist/release/` with `manifest.json`. Options: `--bundle FILE` (a tarball you already built), `--agent-dir DIR`, `--link-version V`, `--bundle-seq N` and `--link-seq N`. The seq defaults to the current unix time, which always increases. `--help` lists everything.
+3. Keep older versions listed. Before the first publish into a new `dist/release`, copy the hub's current `manifest.json` into that folder. The publish step merges into the existing file.
+4. Upload to the hub. Copy everything in `dist/release/` into the bundles volume (`synus-bundles`, the `SYNUS_BUNDLE_DIR` from step 3). Old files are not deleted, so nodes that are mid-download are not affected. The hub reads the folder on each request, so no restart is needed.
 
-**On the VPS host** (the Coolify volume lives under `/var/lib/docker/volumes/<id>_nx-data/_data`;
-find it with `docker volume ls | grep nx-data`):
+   ```sh
+   scp dist/release/* root@SERVER:/tmp/synus-release/
+   ssh root@SERVER 'D=$(docker volume inspect -f "{{ .Mountpoint }}" "$(docker volume ls -q | grep synus-bundles | head -1)") && cp -p /tmp/synus-release/* "$D"/ && chmod 644 "$D"/* && chmod 755 "$D"/synus-link-linux-*'
+   ```
 
-```sh
-sudo apt-get install -y sqlite3
-NX_DATA_DIR=/var/lib/docker/volumes/<id>_nx-data/_data \
-NX_BACKUP_DIR=/root/nexus-backups NX_BACKUP_KEEP=7 \
-  sh scripts/backup.sh
-```
+5. Check. The installer must be stamped (no placeholder left), and the link binary must carry its signature headers:
 
-Schedule nightly (host crontab, `crontab -e`):
+   ```sh
+   curl -fsS https://synus.example.com/install.sh | grep -c '__SYNUS_RELEASE_PUBKEY__'     # expect 0
+   curl -fsSI 'https://synus.example.com/api/node/link-binary?os=linux&arch=amd64' | grep -i '^x-synus-'
+   ```
 
-```
-17 3 * * * NX_DATA_DIR=/var/lib/docker/volumes/<id>_nx-data/_data NX_BACKUP_DIR=/root/nexus-backups /path/to/repo/scripts/backup.sh >> /var/log/nexus-backup.log 2>&1
-```
+   A 503 `installer_not_stamped` means the installer in the bundles folder still has the template placeholder. Sign again with `sign_local.sh`; do not copy `deploy/node/install.sh` in by hand.
 
-Or use Coolify's **Scheduled Tasks** to run the script and its **S3 backup** feature / `rclone`
-to ship `/root/nexus-backups` off the box. Always keep one copy off the VPS, and keep
-`NX_MASTER_KEY` backed up separately from the data.
+**How nodes update**
+
+- Agent: in the web app, open **Servers** and press **Update** on an online server. The node downloads the bundle, checks the manifest signature and the seq, installs, restarts the agent, and rolls back if the health check fails. It refuses any seq that is not newer than the one it has, so downgrades are impossible. There is no canary yet: update one test node first.
+- synus-link: re-run the installer on the node. This upgrades the link binary and keeps the registration. No token is needed for an existing node:
+
+  ```sh
+  curl -fsSL --proto '=https' https://synus.example.com/install.sh | sudo bash -s -- --hub https://synus.example.com
+  ```
+
+- A node that refuses a file logs `release signature check FAILED` (or a downgrade message) to the journal: `journalctl -u synus-link -n 100`.
+
+**CI and signing**
+
+Release CI (`.github/workflows/release-link.yml`) builds synus-link unsigned with checksums. It signs only if you add the repository secret `SYNUS_RELEASE_KEY` (and the variable `SYNUS_RELEASE_PUBKEY`). That is a trade-off: the private key then lives in GitHub, and anyone who can change workflows or read secrets in the repo can sign releases. The default keeps the key offline. The agent bundle is built and signed locally, so there is no agent release workflow.
+
+**Key rotation**
+
+Create a new key in a new directory, sign a release with it, and upload it. Then re-run the installer on every node. A node takes the pinned key from the installer it downloads, so the hub must serve the new stamped installer before you re-run. Until a node is re-run, it refuses artifacts signed with the new key. Check the fingerprint the installer prints against the one you published. After a suspected leak, rotate at once: until then, anyone with the old key can publish a higher seq that nodes will install.
+
+**Not signed:** `install.sh` itself. A node trusts the installer it fetched over TLS from your hub. The fingerprint comparison is the defence against a hub that serves another key.
+
+**Development only:** `SYNUS_ALLOW_UNSTAMPED_INSTALLER=1` makes a development hub serve the repo's unstamped `deploy/node/install.sh` with a warning. That installer works only with `--release-pubkey`. Never set it in production.
+
+## Step 7: Backups (SQLite now)
+
+The hub writes SQLite files in `/data`. Never copy live `.db` files with `cp`, because the WAL files can be inconsistent. Use SQLite's online backup. `scripts/backup.sh` does this.
+
+1. On the server, install `sqlite3` and get a copy of the repo (for the script):
+
+   ```sh
+   sudo apt-get install -y sqlite3
+   ```
+
+2. Run a backup. Replace `<id>` with your volume's ID:
+
+   ```sh
+   SYNUS_DATA_DIR=/var/lib/docker/volumes/<id>_synus-data/_data \
+   SYNUS_BACKUP_DIR=/root/synus-backups SYNUS_BACKUP_KEEP=7 \
+     sh scripts/backup.sh
+   ```
+
+3. Schedule it nightly with `crontab -e` on the server. Add the same command with a time, for example `17 3 * * *`, and send output to a log file.
+4. Copy the backups off the server. Use `rclone` to send `/root/synus-backups` to your R2 or B2 bucket, on a schedule. Keep at least one copy off the server.
+5. Back up the two secrets from step 1 separately, in your password manager. A backup without them cannot be fully restored.
+6. Test a restore on a scratch machine at least once.
 
 **Restore:**
 
-1. In Coolify, **Stop** the service.
-2. Extract the archive: `tar -xzf nexus-<stamp>.tar.gz`.
-3. Copy `<stamp>/control.db` and `<stamp>/vaults/` into the volume's `_data` directory,
-   replacing existing files. Delete any stale `control.db-wal` / `control.db-shm`
-   (and `*.db-wal` / `*.db-shm` in `vaults/`) first.
-4. Make sure ownership matches the container user (`chown -R` to the same uid as the
-   existing files).
-5. **Start** the service and check `/api/health`. The same `NX_MASTER_KEY` must be set.
+1. In Coolify, stop the app.
+2. Extract the archive: `tar -xzf synus-<stamp>.tar.gz`.
+3. Copy `<stamp>/control.db` and `<stamp>/vaults/` into the `synus-data` `_data` folder. Replace the old files. Delete any old `*-wal` and `*-shm` files first.
+4. Make the owner match the container user, which is UID 10001: `chown -R 10001:10001 <data folder>`.
+5. Start the app. Check `/api/health`.
 
-Test a restore on a scratch machine at least once.
+**Coming:** Postgres backups through Coolify's S3 storage. Not available until Postgres is in the code.
 
-## 7. Connect the optional Python worker
+## Step 8: Test VPS
 
-The worker (`worker/`) runs headless-browser tasks, sandboxed code execution and cron jobs.
-It connects **outbound** to the hub (long-poll over HTTPS), so it needs no inbound ports and
-can run on the same VPS or on a separate cheap one.
+The installer supports Ubuntu and Debian only, with systemd. The test VPS needs:
 
-1. Obtain a worker token from the web panel (Settings -> Nodes / Workers), or the
-   provisioning API. The token is shown once.
-2. Add a second Coolify resource from the same repo: Build Pack **Dockerfile**, base
-   directory `worker/`. No domain, no exposed port.
-3. Environment variables:
+- Ubuntu 22.04 or 24.04, amd64 or arm64.
+- 2 GB RAM or more.
+- Outbound HTTPS to your hub domain.
+- Either the root password or SSH key (for the SSH path), or nothing extra (for the one-line path).
 
-   | Variable | Value |
-   |---|---|
-   | `NX_HUB_URL` | `https://nexus.example.com` |
-   | `NX_WORKER_TOKEN` | the token from step 1 |
-   | `NX_WORKER_NAME` | `vps-worker-1` |
-   | `NX_MAX_CONCURRENCY` | `1` (each browser task uses a few hundred MB) |
+Two ways to connect it, both described in ARCHITECTURE.md:
 
-   Other tunables (`NX_TASK_TIMEOUT_S`, `NX_EXEC_MEM_MB`, backoff, etc.) are listed in
-   `worker/.env.example`.
-4. Add a volume `nx-worker-data` mounted at `/data` so cron jobs (`/data/nx_cron.db`)
-   survive redeploys.
-5. Deploy and check the logs for a successful login and heartbeat. The node should show as
-   online in the panel.
+- **SSH path:** in the web app, add a server with its address and login. Compare the fingerprint, then confirm.
+- **One-line path:** in the web app, create a join token. On the VPS, run the command the app shows. It has this form (the token travels in the environment, not in the command's arguments):
 
-If both run on one 4 GB VPS, cap the worker at about 1.5 GB RAM in Resource Limits.
-Alternatively run it on a separate small VPS: the only thing it needs is outbound HTTPS to the hub.
+  ```sh
+  curl -fsSL --proto '=https' https://synus.example.com/install.sh | SYNUS_JOIN_TOKEN=<token> sudo --preserve-env=SYNUS_JOIN_TOKEN bash -s -- --hub https://synus.example.com
+  ```
 
-## 8. Updating
+  The token is valid for 30 minutes and works once. `--preserve-env` must be allowed by the user's sudo rule. The stock Ubuntu `%sudo ALL=(ALL:ALL) ALL` should allow it, but this is not tested here: check it on your test VPS. If sudo refuses, connect as root instead.
 
-Push to the tracked branch (enable Coolify's webhook for auto-deploy) or press **Redeploy**.
-The `/data` volume is preserved. Take a backup before upgrades that change the schema.
+The agent gets no apt packages and no sudo by default. Add `--allow-apt` to the command if you want it to install packages. The one-line path gives Synus no SSH access, so it is the safer choice.
 
-## 9. Troubleshooting
+## Step 9: Coming: Postgres and Valkey
 
-- **502 from Traefik:** the exposed port must equal the port in `NX_ADDR` (8642).
-- **Data gone after redeploy:** the volume is missing or mounted somewhere other than `NX_DATA_DIR`.
-- **Stored keys fail to decrypt:** `NX_MASTER_KEY` differs from the one used originally.
-- **WebSocket drops:** verify the domain is served via HTTPS and no other proxy in front
-  (e.g. a CDN) strips idle connections; the client reconnects and replays from its last `seq_id`.
-- **Worker cannot log in:** check `NX_HUB_URL` has no trailing path and the token is current.
+Not in the code yet. Do not create these resources until the code lands. The plan:
+
+- A PostgreSQL 17 standalone resource with the `pgvector/pgvector:pg17` image. Avoid PostgreSQL 18 for now.
+- A Valkey standalone resource.
+- New environment variables for their internal URLs, and S3 backups for Postgres.
+
+Status: SQL migrations are in `engine-go/internal/store/pg/migrations/`. The Go Postgres store is still a stub. Nothing connects to either service yet.
+
+## What to give the developer
+
+Send these through a password manager or an env file on your PC. Do not paste them in chat. Rotate each one after setup.
+
+- [ ] Coolify URL and an API token (Keys & Tokens in Coolify settings).
+- [ ] The domain name, and confirmation that its A record points at the server.
+- [ ] SSH access to the Coolify server (host, port, user). Used for volume copies and backups.
+- [ ] The test VPS: IP address, SSH user, and either a dedicated password or key. Or say you will use the one-line command.
+- [ ] Backup bucket details for R2 or B2: bucket name, endpoint, and a write-only key for backups.
+- [ ] Uptime Kuma URL, if you set it up.
+- [ ] Later, when Postgres and Valkey land: their internal URLs.
+- [ ] The two secrets from step 1. Set them in Coolify yourself rather than sending them.

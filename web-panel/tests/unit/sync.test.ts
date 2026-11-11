@@ -1,0 +1,181 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { SyncClient, normalizeEvent } from '$lib/sync/syncClient';
+import { SynusDB } from '$lib/sync/db';
+import type { StoredEvent } from '$lib/sync/types';
+
+class FakeWS {
+	static instances: FakeWS[] = [];
+	onopen: (() => void) | null = null;
+	onmessage: ((e: { data: unknown }) => void) | null = null;
+	onclose: (() => void) | null = null;
+	onerror: (() => void) | null = null;
+	sent: string[] = [];
+	closed = false;
+	constructor(public url: string) {
+		FakeWS.instances.push(this);
+	}
+	send(d: string) {
+		this.sent.push(d);
+	}
+	close() {
+		this.closed = true;
+	}
+	open() {
+		this.onopen?.();
+	}
+	push(frames: unknown) {
+		this.onmessage?.({ data: typeof frames === 'string' ? frames : JSON.stringify(frames) });
+	}
+	drop() {
+		this.onclose?.();
+	}
+}
+
+const ev = (seq: number, kind = 'message', extra: Record<string, unknown> = {}) => ({
+	seq_id: seq,
+	thread_id: 't1',
+	kind,
+	payload: { id: `m${seq}` },
+	created_at: 1000 + seq,
+	...extra
+});
+
+let n = 0;
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+async function setup() {
+	const db = new SynusDB(`test-${++n}-${Math.random()}`);
+	const got: StoredEvent[][] = [];
+	const statuses: string[] = [];
+	const client = new SyncClient({
+		db,
+		onEvents: (e) => got.push(e),
+		onStatus: (s) => statuses.push(s),
+		maxBackoffMs: 50
+	});
+	await client.open();
+	const ws = FakeWS.instances.at(-1)!;
+	return { db, got, statuses, client, ws };
+}
+
+beforeEach(() => {
+	FakeWS.instances = [];
+	vi.stubGlobal('WebSocket', FakeWS);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('normalizeEvent', () => {
+	it('maps wire fields and parses string payloads', () => {
+		const e = normalizeEvent({ seq_id: 5, thread_id: 't', kind: 'step', payload: '{"a":1}', created_at: '2026-01-01T00:00:00Z' })!;
+		expect(e.seqId).toBe(5);
+		expect(e.threadId).toBe('t');
+		expect(e.payload).toEqual({ a: 1 });
+		expect(e.createdAt).toBe(Date.parse('2026-01-01T00:00:00Z'));
+	});
+	it('rejects junk and kind-less frames', () => {
+		expect(normalizeEvent(null)).toBeNull();
+		expect(normalizeEvent('x')).toBeNull();
+		expect(normalizeEvent({ seq_id: 1 })).toBeNull();
+	});
+	it('keeps an unparseable string payload as-is', () => {
+		expect(normalizeEvent({ seq_id: 1, kind: 'delta', payload: 'not json' })!.payload).toBe('not json');
+	});
+});
+
+describe('SyncClient replay and dedupe', () => {
+	it('sends last_seq_id on open and connects without any token (cookie auth)', async () => {
+		const { ws, statuses } = await setup();
+		expect(ws.url).toContain('/api/sync');
+		expect(ws.url).not.toMatch(/token|auth/i);
+		expect(new URL(ws.url).search).toBe('');
+		ws.open();
+		expect(JSON.parse(ws.sent[0]!)).toEqual({ last_seq_id: 0 });
+		expect(statuses).toEqual(['connecting', 'open']);
+	});
+
+	it('resumes from the durable watermark after a restart', async () => {
+		const first = await setup();
+		first.ws.open();
+		first.ws.push([ev(1), ev(2), ev(3)]);
+		await flush();
+		await flush();
+		first.client.close();
+		const client2 = new SyncClient({ db: first.db, onEvents: () => {}, onStatus: () => {} });
+		await client2.open();
+		const ws2 = FakeWS.instances.at(-1)!;
+		ws2.open();
+		expect(JSON.parse(ws2.sent[0]!)).toEqual({ last_seq_id: 3 });
+		client2.close();
+	});
+
+	it('drops duplicate and out-of-order-old seq_ids, delivering only fresh events', async () => {
+		const { ws, got, db } = await setup();
+		ws.open();
+		ws.push([ev(1), ev(2)]);
+		ws.push([ev(2), ev(3)]); // replay overlap
+		ws.push(ev(1)); // stale single frame
+		ws.push([ev(2), ev(3)]);
+		await flush();
+		await flush();
+		const seqs = got.flat().map((e) => e.seqId);
+		expect(seqs).toEqual([1, 2, 3]);
+		expect(await db.getLastSeqId()).toBe(3);
+		expect((await db.loadAll()).map((e) => e.seqId)).toEqual([1, 2, 3]);
+	});
+
+	it('does not emit anything for a frame that is entirely duplicates', async () => {
+		const { ws, got } = await setup();
+		ws.open();
+		ws.push([ev(1)]);
+		ws.push([ev(1)]);
+		await flush();
+		expect(got).toHaveLength(1);
+	});
+
+	it('ignores malformed JSON frames', async () => {
+		const { ws, got } = await setup();
+		ws.open();
+		ws.push('{not json');
+		ws.push([ev(1)]);
+		await flush();
+		expect(got.flat().map((e) => e.seqId)).toEqual([1]);
+	});
+
+	it('passes through seq-less events but does not persist them', async () => {
+		const { ws, got, db } = await setup();
+		ws.open();
+		ws.push([ev(0)]);
+		ws.push([ev(0)]);
+		await flush();
+		await flush();
+		expect(got.flat()).toHaveLength(2);
+		expect(await db.loadAll()).toHaveLength(0);
+	});
+
+	it('reconnects with backoff and resumes from the last seq', async () => {
+		const { ws, statuses, client } = await setup();
+		ws.open();
+		ws.push([ev(1), ev(2)]);
+		await flush();
+		ws.drop();
+		expect(statuses.at(-1)).toBe('reconnecting');
+		await new Promise((r) => setTimeout(r, 120));
+		expect(FakeWS.instances).toHaveLength(2);
+		const ws2 = FakeWS.instances[1]!;
+		ws2.open();
+		// the in-memory watermark is kept across reconnects (not just the DB one)
+		expect(JSON.parse(ws2.sent[0]!)).toEqual({ last_seq_id: 2 });
+		ws2.push([ev(2), ev(3)]);
+		client.close();
+	});
+
+	it('close() stops reconnecting', async () => {
+		const { ws, client, statuses } = await setup();
+		ws.open();
+		client.close();
+		ws.drop();
+		await new Promise((r) => setTimeout(r, 80));
+		expect(FakeWS.instances).toHaveLength(1);
+		expect(statuses.at(-1)).toBe('closed');
+	});
+});

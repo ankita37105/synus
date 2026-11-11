@@ -1,170 +1,67 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
-  import Spinner from './Spinner.svelte';
+	// User messages: right-aligned subtle surface pill. Assistant replies: plain
+	// markdown text with a quiet action row (copy, retry).
+	import type { Message } from '$lib/api/types';
+	import { toast } from '$lib/state/toast.svelte';
+	import Markdown from './Markdown.svelte';
+	import Icon from './Icon.svelte';
 
-  // MessageBubble — variants: incoming, outgoing, system.
-  // States: sending, sent, failed. Streaming deltas should set `live` so
-  // assistive tech announces incremental text politely.
-  interface Props {
-    variant?: 'incoming' | 'outgoing' | 'system';
-    status?: 'sending' | 'sent' | 'failed';
-    author?: string;
-    timestamp?: Date | number | string;
-    live?: boolean;
-    onretry?: () => void;
-    children?: Snippet;
-  }
-  let {
-    variant = 'incoming',
-    status = 'sent',
-    author,
-    timestamp,
-    live = false,
-    onretry,
-    children
-  }: Props = $props();
+	interface Props {
+		message: Message;
+		onretry?: () => void;
+		canRetry?: boolean;
+	}
+	let { message, onretry, canRetry = false }: Props = $props();
+	let copied = $state(false);
 
-  const time = $derived.by(() => {
-    if (timestamp == null) return '';
-    const d = timestamp instanceof Date ? timestamp : new Date(timestamp);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  });
+	async function copy() {
+		try {
+			await navigator.clipboard.writeText(message.content);
+			copied = true;
+			setTimeout(() => (copied = false), 1400);
+		} catch {
+			toast.err('Could not copy to the clipboard.');
+		}
+	}
 </script>
 
-{#if variant === 'system'}
-  <div class="row row--system">
-    <div class="system" role="note">{@render children?.()}</div>
-  </div>
+{#if message.role === 'user'}
+	<div class="rise flex justify-end">
+		<div
+			class="max-w-[85%] whitespace-pre-wrap break-words rounded-xl bg-surface px-4 py-2.5 text-base"
+		>
+			{message.content}
+		</div>
+	</div>
+{:else if message.role === 'system'}
+	<p class="text-center text-sm text-subtle">{message.content}</p>
 {:else}
-  <div class="row row--{variant}">
-    <div
-      class="bubble bubble--{variant}"
-      class:bubble--failed={status === 'failed'}
-      aria-live={live ? 'polite' : undefined}
-    >
-      {#if author && variant === 'incoming'}
-        <span class="bubble__author">{author}</span>
-      {/if}
-      <div class="bubble__body">{@render children?.()}</div>
-      <div class="bubble__meta">
-        {#if time}<time class="bubble__time">{time}</time>{/if}
-        {#if variant === 'outgoing'}
-          {#if status === 'sending'}
-            <Spinner size="sm" label="Sending" />
-          {:else if status === 'sent'}
-            <span class="bubble__check" aria-label="Sent" title="Sent">✓</span>
-          {:else if status === 'failed'}
-            <button class="bubble__retry" type="button" onclick={() => onretry?.()}>
-              Failed · Retry
-            </button>
-          {/if}
-        {/if}
-      </div>
-    </div>
-  </div>
+	<div class="group rise">
+		<Markdown source={message.content} />
+		{#if message.streaming}
+			<span class="ml-0.5 inline-block h-4 w-[2px] translate-y-[3px] bg-accent" style="animation: pulse-dot 1s ease-in-out infinite" aria-hidden="true"></span>
+		{:else}
+			<div class="-ml-2 mt-2 flex gap-0.5 opacity-60 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+				<button
+					type="button"
+					class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg"
+					onclick={copy}
+					aria-label="Copy reply"
+				>
+					<Icon name={copied ? 'check' : 'copy'} size={15} />
+					{copied ? 'Copied' : 'Copy'}
+				</button>
+				{#if canRetry && onretry}
+					<button
+						type="button"
+						class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg"
+						onclick={onretry}
+						aria-label="Retry"
+					>
+						<Icon name="retry" size={15} /> Retry
+					</button>
+				{/if}
+			</div>
+		{/if}
+	</div>
 {/if}
-
-<style>
-  .row {
-    display: flex;
-    padding: 2px var(--sp-2);
-  }
-  .row--incoming {
-    justify-content: flex-start;
-  }
-  .row--outgoing {
-    justify-content: flex-end;
-  }
-  .row--system {
-    justify-content: center;
-    padding: var(--sp-2);
-  }
-
-  .bubble {
-    max-width: min(76ch, 86%);
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--r-lg);
-    font-size: var(--fs-md);
-    line-height: var(--lh);
-    box-shadow: var(--sh-1);
-    word-break: break-word;
-    overflow-wrap: anywhere;
-  }
-  .bubble--incoming {
-    background: var(--bg-input);
-    color: var(--text);
-    border-bottom-left-radius: var(--r-sm);
-  }
-  .bubble--outgoing {
-    background: var(--accent);
-    color: #ffffff;
-    border-bottom-right-radius: var(--r-sm);
-  }
-  .bubble--failed {
-    opacity: 0.85;
-    outline: 1px solid var(--err);
-  }
-
-  .bubble__author {
-    display: block;
-    font-size: var(--fs-xs);
-    font-weight: 600;
-    color: var(--accent);
-    margin-bottom: 2px;
-  }
-  .bubble__body :global(p) {
-    margin: 0 0 var(--sp-2);
-  }
-  .bubble__body :global(p:last-child) {
-    margin-bottom: 0;
-  }
-  .bubble__body :global(pre) {
-    margin: var(--sp-2) 0;
-    padding: var(--sp-2);
-    background: rgba(0, 0, 0, 0.28);
-    border-radius: var(--r-sm);
-    overflow-x: auto;
-    font-size: var(--fs-sm);
-  }
-
-  .bubble__meta {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-    margin-top: 2px;
-    font-size: var(--fs-xs);
-  }
-  .bubble__time {
-    color: var(--text-dim);
-  }
-  .bubble--outgoing .bubble__time,
-  .bubble--outgoing .bubble__check {
-    color: rgba(255, 255, 255, 0.72);
-  }
-  .bubble__check {
-    font-weight: 700;
-  }
-  .bubble__retry {
-    background: none;
-    border: none;
-    padding: 0;
-    color: var(--err);
-    font: inherit;
-    font-size: var(--fs-xs);
-    font-weight: 600;
-    cursor: pointer;
-    text-decoration: underline;
-  }
-
-  .system {
-    max-width: 80%;
-    padding: var(--sp-1) var(--sp-3);
-    background: var(--bg-elev);
-    color: var(--text-dim);
-    border-radius: var(--r-full);
-    font-size: var(--fs-sm);
-    text-align: center;
-  }
-</style>

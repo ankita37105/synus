@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
 	"nhooyr.io/websocket"
 	"nhooyr.io/websocket/wsjson"
 )
@@ -46,7 +46,7 @@ type wireEvent struct {
 // is registered for live events *before* the replay query runs, and any live
 // event whose seq_id was already covered by the replay is skipped — so clients
 // never miss an event and only ever see monotonically increasing seq_ids.
-func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, userID string, store contracts.Store) error {
+func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, userID string, store contracts.EventStore) error {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		CompressionMode: websocket.CompressionContextTakeover,
 	})

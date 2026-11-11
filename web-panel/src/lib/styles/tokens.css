@@ -1,41 +1,59 @@
+/* Synus design tokens: the single source of truth. Tailwind maps onto these. */
+:root,
+[data-theme='dark'] {
+	--bg: #0a0a0a;
+	--sidebar: #111111;
+	--surface: #171717;
+	--raised: #212121;
+	--hover: #262626;
+	--border: rgba(255, 255, 255, 0.08);
+	--border-strong: rgba(255, 255, 255, 0.16);
+	--text: #fafafa;
+	--muted: #a1a1a1;
+	--subtle: #6b6b6b;
+	--accent: #2f7bff;
+	--accent-soft: rgba(47, 123, 255, 0.14);
+	--on-accent: #ffffff;
+	--inverse: #fafafa; /* inverted primary button background */
+	--on-inverse: #0a0a0a;
+	--overlay: rgba(0, 0, 0, 0.6);
+	--pop-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+	--st-running: #3b82f6;
+	--st-waiting: #f59e0b;
+	--st-done: #22c55e;
+	--st-error: #ef4444;
+	color-scheme: dark;
+}
+
+[data-theme='light'] {
+	--bg: #ffffff;
+	--sidebar: #f7f7f8;
+	--surface: #f4f4f5;
+	--raised: #ececee;
+	--hover: #e7e7ea;
+	--border: rgba(0, 0, 0, 0.08);
+	--border-strong: rgba(0, 0, 0, 0.16);
+	--text: #0d0d0d;
+	--muted: #636363;
+	--subtle: #8d8d8d;
+	--accent-soft: rgba(47, 123, 255, 0.1);
+	--inverse: #0d0d0d;
+	--on-inverse: #fafafa;
+	--overlay: rgba(0, 0, 0, 0.35);
+	--pop-shadow: 0 12px 40px rgba(0, 0, 0, 0.14);
+	color-scheme: light;
+}
+
 :root {
-  /* color — dark default */
-  --bg: #0e1621;
-  --bg-elev: #17212b;
-  --bg-input: #242f3d;
-  --accent: #2ea6ff;
-  --accent-hover: #54b6ff;
-  --text: #ffffff;
-  --text-dim: #8698a8;
-  --border: #101921;
-  --ok: #4dcb5f;
-  --warn: #e8b23a;
-  --err: #e5484d;
-
-  /* type */
-  --font: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --fs-xs: 12px; --fs-sm: 14px; --fs-md: 16px;
-  --fs-lg: 20px; --fs-xl: 25px; --fs-2xl: 31px;
-  --lh-tight: 1.2; --lh: 1.5;
-
-  /* spacing (4px base) */
-  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
-  --sp-5: 24px; --sp-6: 32px; --sp-8: 48px;
-
-  /* radius / elevation / motion */
-  --r-sm: 6px; --r-md: 10px; --r-lg: 16px; --r-full: 9999px;
-  --sh-1: 0 1px 2px rgba(0,0,0,.3);
-  --sh-2: 0 4px 12px rgba(0,0,0,.4);
-  --d-fast: 120ms; --d-base: 200ms;
-  --ease: cubic-bezier(.2,.8,.2,1);
+	--r-sm: 6px;
+	--r-md: 10px;
+	--r-lg: 16px;
+	--r-xl: 24px;
+	--r-full: 9999px;
+	--ease: cubic-bezier(0.2, 0, 0, 1);
+	--dur: 160ms;
+	--sidebar-w: 260px;
+	--col-w: 768px;
+	--font-sans: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
-
-[data-theme="light"] {
-  --bg: #ffffff; --bg-elev: #f1f4f6; --bg-input: #e7ecf0;
-  --text: #0e1621; --text-dim: #5a6b7a; --border: #d4dce2;
-}
-
-* { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text);
-  font-family: var(--font); font-size: var(--fs-md); line-height: var(--lh); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

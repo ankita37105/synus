@@ -5,23 +5,26 @@ PRAGMA synchronous=NORMAL;
 CREATE TABLE IF NOT EXISTS threads(
   id         TEXT PRIMARY KEY,
   title      TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL
+  node_id    TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages(
   id         TEXT PRIMARY KEY,
   thread_id  TEXT NOT NULL,
-  role       TEXT NOT NULL,          -- 'user' | 'assistant' | 'system' | 'subagent'
+  role       TEXT NOT NULL,          -- 'user' | 'assistant' | 'system'
   content    TEXT NOT NULL,
+  task_id    TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_msg_thread ON messages(thread_id, created_at);
 
--- Append-only event log. seq_id is the sync cursor shared with Android/web clients.
+-- Append-only event log. seq_id is the sync cursor shared with web clients.
 CREATE TABLE IF NOT EXISTS sync_events(
   seq_id     INTEGER PRIMARY KEY AUTOINCREMENT,
   thread_id  TEXT NOT NULL,
-  kind       TEXT NOT NULL,          -- 'message' | 'tool_call' | 'subagent_delta' | 'status'
+  kind       TEXT NOT NULL,          -- see docs/SYNUS-API.md "Live sync"
   payload    TEXT NOT NULL,          -- JSON
   created_at INTEGER NOT NULL
 );

@@ -1,0 +1,268 @@
+// Package wire holds the JSON shapes of the contract objects (docs/SYNUS-API.md)
+// that are shared by the REST handlers and by the events the hub publishes.
+// Timestamps are unix seconds, matching the rest of the REST surface.
+package wire
+
+import (
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+
+	"github.com/synus/hub/internal/contracts"
+)
+
+// Resources is node.resources.
+type Resources struct {
+	CPUPct      float64 `json:"cpu_pct"`
+	MemUsedMB   int64   `json:"mem_used_mb"`
+	MemTotalMB  int64   `json:"mem_total_mb"`
+	DiskUsedGB  float64 `json:"disk_used_gb"`
+	DiskTotalGB float64 `json:"disk_total_gb"`
+}
+
+// Node is the contract `node` object.
+type Node struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Host            string    `json:"host"`
+	Port            int       `json:"port"`
+	Status          string    `json:"status"`
+	HostFingerprint string    `json:"host_fingerprint"`
+	PubKey          string    `json:"pubkey"`
+	PubKeyFP        string    `json:"pubkey_fingerprint"`
+	AgentVersion    string    `json:"agent_version"`
+	Resources       Resources `json:"resources"`
+	LastSeen        *int64    `json:"last_seen"`
+	CreatedAt       int64     `json:"created_at"`
+}
+
+// NodeOf converts a stored node.
+func NodeOf(n contracts.Node) Node {
+	v := Node{
+		ID: n.ID, Name: n.Name, Host: n.Host, Port: n.Port, Status: n.Status,
+		HostFingerprint: n.HostFingerprint, PubKey: n.PubKey, PubKeyFP: PubKeyFingerprint(n.PubKey), AgentVersion: n.AgentVersion,
+		Resources: Resources(n.Resources), CreatedAt: n.CreatedAt.Unix(),
+	}
+	if !n.LastSeen.IsZero() {
+		ls := n.LastSeen.Unix()
+		v.LastSeen = &ls
+	}
+	return v
+}
+
+// Task is the contract `task` object.
+type Task struct {
+	ID         string `json:"id"`
+	ThreadID   string `json:"thread_id"`
+	NodeID     string `json:"node_id"`
+	Title      string `json:"title"`
+	Status     string `json:"status"`
+	Mode       string `json:"mode"`
+	Model      string `json:"model"`
+	StartedAt  int64  `json:"started_at"`
+	FinishedAt *int64 `json:"finished_at,omitempty"`
+	StepsDone  int    `json:"steps_done"`
+	Error      string `json:"error,omitempty"`
+}
+
+// TaskOf converts a stored task.
+func TaskOf(t contracts.Task) Task {
+	v := Task{
+		ID: t.ID, ThreadID: t.ThreadID, NodeID: t.NodeID, Title: t.Title, Status: t.Status,
+		Mode: t.Mode, Model: t.Model, StartedAt: t.StartedAt.Unix(), StepsDone: t.StepsDone, Error: t.Error,
+	}
+	if !t.FinishedAt.IsZero() {
+		f := t.FinishedAt.Unix()
+		v.FinishedAt = &f
+	}
+	return v
+}
+
+// Message is the contract `message` object.
+type Message struct {
+	ID        string `json:"id"`
+	ThreadID  string `json:"thread_id"`
+	Role      string `json:"role"`
+	Content   string `json:"content"`
+	TaskID    string `json:"task_id,omitempty"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// MessageOf converts a stored message.
+func MessageOf(m contracts.Message) Message {
+	return Message{ID: m.ID, ThreadID: m.ThreadID, Role: m.Role, Content: m.Content, TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix()}
+}
+
+// Secret is the contract `secret` object. It never carries ciphertext.
+// PendingNodes is an extension: nodes whose sealed blob has not been acked yet.
+type Secret struct {
+	ID           string          `json:"id"`
+	Kind         string          `json:"kind"`
+	Label        string          `json:"label"`
+	Meta         json.RawMessage `json:"meta"`
+	Nodes        []string        `json:"nodes"`
+	PendingNodes []string        `json:"pending_nodes"`
+	CreatedAt    int64           `json:"created_at"`
+	UpdatedAt    int64           `json:"updated_at"`
+}
+
+// SecretOf converts stored secret metadata.
+func SecretOf(s contracts.Secret) Secret {
+	meta := s.Meta
+	if len(meta) == 0 {
+		meta = json.RawMessage("{}")
+	}
+	nodes, pending := s.Nodes, s.PendingNodes
+	if nodes == nil {
+		nodes = []string{}
+	}
+	if pending == nil {
+		pending = []string{}
+	}
+	return Secret{ID: s.ID, Kind: s.Kind, Label: s.Label, Meta: meta, Nodes: nodes, PendingNodes: pending,
+		CreatedAt: s.CreatedAt.Unix(), UpdatedAt: s.UpdatedAt.Unix()}
+}
+
+// Schedule is one entry of GET /api/schedules.
+type Schedule struct {
+	ID         string `json:"id"`
+	NodeID     string `json:"node_id"`
+	Name       string `json:"name"`
+	Cron       string `json:"cron"`
+	Enabled    bool   `json:"enabled"`
+	NextRun    *int64 `json:"next_run"`
+	LastStatus string `json:"last_status"`
+}
+
+// ScheduleOf converts a stored schedule.
+func ScheduleOf(s contracts.Schedule) Schedule {
+	v := Schedule{ID: s.ID, NodeID: s.NodeID, Name: s.Name, Cron: s.Cron, Enabled: s.Enabled, LastStatus: s.LastStatus}
+	if !s.NextRun.IsZero() {
+		n := s.NextRun.Unix()
+		v.NextRun = &n
+	}
+	return v
+}
+
+// Rule is one entry of GET/PUT /api/rules.
+type Rule struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	Mode   string `json:"mode"`
+}
+
+// Frame is the link envelope in both directions (mirrors link/internal/link.Frame).
+type Frame struct {
+	ID   string          `json:"id"`
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data,omitempty"`
+}
+
+// Hub -> node frame types.
+const (
+	FrameRun          = "run"
+	FrameStop         = "stop"
+	FrameRespond      = "respond"
+	FramePushSecret   = "push_secret"
+	FrameDeleteSecret = "delete_secret"
+	FramePushConfig   = "push_config"
+	FrameUpdate       = "update"
+	FrameUninstall    = "uninstall"
+	FramePing         = "ping"
+	// FrameScheduleSet is NOT in the contract yet: {schedule_id, enabled}.
+	FrameScheduleSet = "schedule_set"
+)
+
+// Node -> hub frame types.
+const (
+	FrameHello     = "hello"
+	FrameAck       = "ack"
+	FrameEvent     = "event"
+	FrameSchedules = "schedules"
+	FrameResources = "resources"
+	FramePong      = "pong"
+)
+
+// Sync event kinds.
+const (
+	KindDelta         = "delta"
+	KindStep          = "step"
+	KindSubagentDelta = "subagent_delta"
+	KindApproval      = "approval_request"
+	KindTaskUpdate    = "task_update"
+	KindMessage       = "message"
+	KindNodeStatus    = "node_status"
+	KindSecretAck     = "secret_ack"
+)
+
+// Link payloads (hub -> node) mirroring link/internal/link/protocol.go.
+type (
+	ChatMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	// ModelSel names the secret and model only: provider and base URL come from
+	// the sealed envelope on the node, never from the hub.
+	ModelSel struct {
+		SecretID string `json:"secret_id"`
+		Model    string `json:"model"`
+	}
+	RunData struct {
+		TaskID   string        `json:"task_id"`
+		ThreadID string        `json:"thread_id"`
+		Messages []ChatMessage `json:"messages"`
+		Model    ModelSel      `json:"model"`
+		Mode     string        `json:"mode"`
+	}
+	StopData struct {
+		TaskID string `json:"task_id"`
+	}
+	RespondData struct {
+		TaskID     string `json:"task_id"`
+		ApprovalID string `json:"approval_id"`
+		Decision   string `json:"decision"`
+		Text       string `json:"text,omitempty"`
+	}
+	PushSecretData struct {
+		SecretID string          `json:"secret_id"`
+		Kind     string          `json:"kind"`
+		Label    string          `json:"label"`
+		Meta     json.RawMessage `json:"meta"`
+		Sealed   string          `json:"sealed"`
+	}
+	DeleteSecretData struct {
+		SecretID string `json:"secret_id"`
+	}
+	PushConfigData struct {
+		Rules     []Rule `json:"rules"`
+		AgentName string `json:"agent_name"`
+	}
+	UpdateData struct {
+		Version string `json:"version"`
+		SHA256  string `json:"sha256"`
+	}
+	ScheduleSetData struct {
+		ScheduleID string `json:"schedule_id"`
+		Enabled    bool   `json:"enabled"`
+	}
+)
+
+// PubKeyFingerprint is SHA-256 of the raw 32-byte X25519 key, first 20 bytes,
+// base32 (no padding) in groups of 4 joined by '-'. It returns "" when pubB64
+// is not a standard base64 32-byte key. The node (`synus-link pubkey
+// --fingerprint`) and the browser compute the same value.
+func PubKeyFingerprint(pubB64 string) string {
+	raw, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil || len(raw) != 32 {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	s := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:20])
+	var parts []string
+	for i := 0; i < len(s); i += 4 {
+		parts = append(parts, s[i:i+4])
+	}
+	return strings.Join(parts, "-")
+}

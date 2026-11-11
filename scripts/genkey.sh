@@ -1,7 +1,7 @@
 #!/bin/sh
-# Emit a fresh base64-encoded 32-byte key suitable for NX_MASTER_KEY.
+# Emit a fresh base64-encoded 32-byte key suitable for SYNUS_MASTER_KEY.
 # Usage: scripts/genkey.sh            -> prints the bare key
-#        scripts/genkey.sh --export   -> prints `export NX_MASTER_KEY=...`
+#        scripts/genkey.sh --export   -> prints `export SYNUS_MASTER_KEY=...`
 set -eu
 
 if command -v openssl >/dev/null 2>&1; then
@@ -14,7 +14,7 @@ else
 fi
 
 case "${1:-}" in
-  --export) printf 'export NX_MASTER_KEY=%s\n' "$key" ;;
+  --export) printf 'export SYNUS_MASTER_KEY=%s\n' "$key" ;;
   "")       printf '%s\n' "$key" ;;
   *)        echo "usage: $0 [--export]" >&2; exit 2 ;;
 esac

@@ -6,7 +6,7 @@ import (
 	"net/http"
 )
 
-// webdist holds the compiled SvelteKit web panel so nx-hub ships as a single
+// webdist holds the compiled SvelteKit web panel so synus-hub ships as a single
 // binary (ARCHITECTURE.md §2). The directory contains only a placeholder until
 // the web build copies its output here; `all:` includes dotfiles so this always
 // compiles even when the real assets are absent.

@@ -7,147 +7,192 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/httpapi/accountstore"
 )
 
-// ---- auth: register / login ----
+// ---- auth: register / login / logout ----
 
-type credentials struct {
+type registerRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	Name     string `json:"name"`
+}
+
+type loginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 }
 
 type authResponse struct {
-	Token string           `json:"token"`
-	User  publicUserRecord `json:"user"`
+	Token string   `json:"token"`
+	User  userView `json:"user"`
 }
 
-type publicUserRecord struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
+// userView is the contract `user` object (timestamps are unix seconds).
+type userView struct {
+	ID        string `json:"id"`
+	Email     string `json:"email"`
+	Name      string `json:"name"`
+	CreatedAt int64  `json:"created_at"`
 }
+
+func toUserView(u contracts.User) userView {
+	return userView{ID: u.ID, Email: u.Email, Name: u.Name, CreatedAt: u.CreatedAt.Unix()}
+}
+
+const maxNameLen = 80
 
 func normalizeEmail(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 func (s *server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	var in credentials
+	if !originOK(r) {
+		writeErrCode(w, http.StatusForbidden, "csrf_rejected", "cross-site request rejected")
+		return
+	}
+	var in registerRequest
 	if !decodeJSON(w, r, &in) {
 		return
 	}
 	in.Email = normalizeEmail(in.Email)
 	if in.Email == "" || !strings.Contains(in.Email, "@") {
-		writeErr(w, http.StatusBadRequest, "a valid email is required")
+		writeErrCode(w, http.StatusBadRequest, "invalid_email", "a valid email is required")
 		return
 	}
 	if len(in.Password) < 8 {
-		writeErr(w, http.StatusBadRequest, "password must be at least 8 characters")
+		writeErrCode(w, http.StatusBadRequest, "weak_password", "password must be at least 8 characters")
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name, _, _ = strings.Cut(in.Email, "@")
+	}
+	if len([]rune(name)) > maxNameLen {
+		writeErrCode(w, http.StatusBadRequest, "invalid_name", "name is too long")
 		return
 	}
 	hash, err := hashPassword(in.Password)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not hash password")
+		writeErrCode(w, http.StatusInternalServerError, "internal", "could not hash password")
 		return
 	}
-	user, err := s.deps.Store.CreateUser(r.Context(), in.Email, hash)
+	user, err := s.deps.Store.CreateUser(r.Context(), in.Email, name, hash)
 	if err != nil {
 		// Most likely a unique-constraint collision on email.
-		writeErr(w, http.StatusConflict, "account already exists or could not be created")
+		writeErrCode(w, http.StatusConflict, "email_taken", "account already exists or could not be created")
 		return
 	}
-	s.issueSession(w, http.StatusCreated, user)
+	s.bootstrapAdmin(r)
+	s.issueSession(w, r, http.StatusCreated, user)
 }
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var in credentials
+	if !originOK(r) {
+		writeErrCode(w, http.StatusForbidden, "csrf_rejected", "cross-site request rejected")
+		return
+	}
+	var in loginRequest
 	if !decodeJSON(w, r, &in) {
 		return
 	}
 	in.Email = normalizeEmail(in.Email)
-	if !s.loginLimiter.allow("ip:"+clientIP(r), "acct:"+in.Email) {
-		writeErr(w, http.StatusTooManyRequests, "too many login attempts; try again later")
+	if !s.loginLimiter.Allow("ip:"+clientIP(r), "acct:"+in.Email) {
+		writeErrCode(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts; try again later")
 		return
 	}
 	user, hash, err := s.deps.Store.UserByEmail(r.Context(), in.Email)
 	if err != nil || !checkPassword(hash, in.Password) {
 		// Uniform error to avoid leaking which accounts exist.
-		writeErr(w, http.StatusUnauthorized, "invalid email or password")
+		writeErrCode(w, http.StatusUnauthorized, "invalid_credentials", "invalid email or password")
 		return
 	}
-	s.issueSession(w, http.StatusOK, user)
+	if s.acct != nil {
+		// Only revealed after a correct password, so it leaks nothing new.
+		flags, err := s.acct.UserFlags(r.Context(), user.ID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not load account")
+			return
+		}
+		if flags.Suspended {
+			writeErrCode(w, http.StatusForbidden, "account_suspended", "this account is suspended")
+			return
+		}
+		s.bootstrapAdmin(r)
+	}
+	s.issueSession(w, r, http.StatusOK, user)
 }
 
-// issueSession signs a token, sets an HttpOnly cookie, and returns the token.
-func (s *server) issueSession(w http.ResponseWriter, status int, user contracts.User) {
-	token := s.signer.issue(user.ID)
-	http.SetCookie(w, &http.Cookie{
-		Name:     "nx_session",
-		Value:    token,
+// sessionCookie builds the synus_session cookie. SameSite=Strict keeps it off
+// every cross-site request (including top-level navigations); HttpOnly keeps
+// it away from scripts; Secure keeps it off plain HTTP (browsers still accept
+// Secure cookies on http://localhost for development).
+func sessionCookie(value string, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name:     SessionCookie,
+		Value:    value,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(sessionTTL / time.Second),
-	})
-	writeJSON(w, status, authResponse{
-		Token: token,
-		User:  publicUserRecord{ID: user.ID, Email: user.Email},
-	})
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   maxAge,
+	}
 }
 
-// ---- threads ----
-
-type threadView struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	UpdatedAt int64  `json:"updated_at"`
-	CreatedAt int64  `json:"created_at"`
-}
-
-// handleThreads derives the user's thread list from the append-only sync log,
-// which is the single source of truth per ARCHITECTURE.md. Titles come from the
-// first user message in each thread.
-func (s *server) handleThreads(w http.ResponseWriter, r *http.Request) {
-	userID := userIDFrom(r.Context())
-	events, err := s.deps.Store.EventsSince(r.Context(), userID, 0)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not load threads")
+// handleLogout revokes the caller's server-side session (when the token is
+// valid and bound to one) and clears the cookie. It always answers 204 so a
+// stale/expired token can still "log out"; a cookie-authenticated logout must
+// pass the CSRF checks so other sites cannot sign users out.
+func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	token, fromCookie := requestToken(r)
+	if fromCookie && !csrfSafe(r) {
+		writeErrCode(w, http.StatusForbidden, "csrf_rejected", "cross-site request rejected")
 		return
 	}
-	byID := map[string]*threadView{}
-	for _, e := range events {
-		tv := byID[e.ThreadID]
-		if tv == nil {
-			tv = &threadView{ID: e.ThreadID, CreatedAt: e.CreatedAt.Unix()}
-			byID[e.ThreadID] = tv
-		}
-		ts := e.CreatedAt.Unix()
-		if ts > tv.UpdatedAt {
-			tv.UpdatedAt = ts
-		}
-		if ts < tv.CreatedAt {
-			tv.CreatedAt = ts
-		}
-		if tv.Title == "" && e.Kind == "message" {
-			var mp messagePayload
-			if json.Unmarshal(e.Payload, &mp) == nil && mp.Role == "user" {
-				tv.Title = truncate(mp.Content, 60)
+	if token != "" && s.acct != nil {
+		if uid, _, sid, err := s.signer.verifySession(token); err == nil && sid != "" {
+			if err := s.acct.DeleteSession(r.Context(), uid, sid); err != nil && !errors.Is(err, contracts.ErrNotFound) {
+				writeErr(w, http.StatusInternalServerError, "could not end session")
+				return
 			}
 		}
 	}
-	out := make([]threadView, 0, len(byID))
-	for _, tv := range byID {
-		if tv.Title == "" {
-			tv.Title = "New chat"
+	http.SetCookie(w, sessionCookie("", -1))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// maxSessionsPerUser bounds live sessions per account; the least recently
+// used are pruned when a new one is created.
+const maxSessionsPerUser = 50
+
+const maxUserAgentLen = 256
+
+// issueSession creates a server-side session (when an account store is
+// wired), signs a token bound to it, sets the HttpOnly cookie and returns the
+// token in the body for script (Bearer) clients. Browsers should ignore the
+// body token and rely on the cookie.
+func (s *server) issueSession(w http.ResponseWriter, r *http.Request, status int, user contracts.User) {
+	var token string
+	if s.acct != nil {
+		now := time.Now().UTC()
+		ua := r.UserAgent()
+		if len(ua) > maxUserAgentLen {
+			ua = ua[:maxUserAgentLen]
 		}
-		out = append(out, *tv)
+		sess := accountstore.Session{ID: newSessionID(), UserID: user.ID, UserAgent: ua, CreatedAt: now, LastSeen: now}
+		if err := s.acct.CreateSession(r.Context(), sess, maxSessionsPerUser, now.Add(-sessionTTL)); err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not create session")
+			return
+		}
+		token = s.signer.issueSession(user.ID, sess.ID)
+	} else {
+		token = s.signer.issue(user.ID)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
-	writeJSON(w, http.StatusOK, map[string]any{"threads": out})
+	http.SetCookie(w, sessionCookie(token, int(sessionTTL/time.Second)))
+	writeJSON(w, status, authResponse{Token: token, User: toUserView(user)})
 }
 
 // ---- events (sync replay) ----
@@ -191,67 +236,6 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": out, "head_seq_id": head})
-}
-
-// ---- keys (BYOK / nexus) ----
-
-type saveKeyRequest struct {
-	Kind     string `json:"kind"`     // "byok" | "nexus"
-	Provider string `json:"provider"` // "openai" | "anthropic" | "openrouter" | ...
-	Secret   string `json:"secret"`
-}
-
-func (s *server) handleSaveKey(w http.ResponseWriter, r *http.Request) {
-	userID := userIDFrom(r.Context())
-	var in saveKeyRequest
-	if !decodeJSON(w, r, &in) {
-		return
-	}
-	in.Kind = strings.ToLower(strings.TrimSpace(in.Kind))
-	in.Provider = strings.ToLower(strings.TrimSpace(in.Provider))
-	if in.Kind != "byok" && in.Kind != "nexus" {
-		writeErr(w, http.StatusBadRequest, "kind must be 'byok' or 'nexus'")
-		return
-	}
-	if in.Provider == "" {
-		writeErr(w, http.StatusBadRequest, "provider is required")
-		return
-	}
-	if strings.TrimSpace(in.Secret) == "" {
-		writeErr(w, http.StatusBadRequest, "secret is required")
-		return
-	}
-	key := contracts.APIKey{
-		ID:        randomID("key"),
-		UserID:    userID,
-		Kind:      in.Kind,
-		Provider:  in.Provider,
-		EncSecret: []byte(in.Secret), // encryption-at-rest is the store's concern
-	}
-	if err := s.deps.Store.SaveKey(r.Context(), key); err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not save key")
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"id":       key.ID,
-		"kind":     key.Kind,
-		"provider": key.Provider,
-	})
-}
-
-// ---- billing ----
-
-func (s *server) handleBalance(w http.ResponseWriter, r *http.Request) {
-	userID := userIDFrom(r.Context())
-	micro, err := s.deps.Store.CreditBalance(r.Context(), userID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not read balance")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"balance_microusd": micro,
-		"balance_usd":      float64(micro) / 1_000_000,
-	})
 }
 
 // ---- websocket upgrade ----
@@ -316,19 +300,10 @@ func (t *wsTrackingWriter) Unwrap() http.ResponseWriter { return t.ResponseWrite
 
 // ---- shared helpers ----
 
-// messagePayload is the JSON shape stored in message sync events and read back
-// when deriving thread titles and chat history.
-type messagePayload struct {
-	MessageID string `json:"message_id"`
-	ThreadID  string `json:"thread_id"`
-	Role      string `json:"role"`
-	Content   string `json:"content"`
-	CreatedAt int64  `json:"created_at"`
-}
-
 // appendAndPublish persists an event to the per-user log and, when a live
 // publisher is wired, fans it out to connected clients. The seq_id assigned by
-// the store is reflected back onto the event before publishing.
+// the store is reflected back onto the event before publishing. Reserved for
+// the node/chat routes that will emit events.
 func (s *server) appendAndPublish(r *http.Request, userID string, e contracts.SyncEvent) {
 	seq, err := s.deps.Store.AppendEvent(r.Context(), userID, e)
 	if err != nil {
@@ -338,12 +313,4 @@ func (s *server) appendAndPublish(r *http.Request, userID string, e contracts.Sy
 	if s.deps.Publish != nil {
 		s.deps.Publish(userID, e)
 	}
-}
-
-func truncate(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= n {
-		return s
-	}
-	return strings.TrimSpace(s[:n]) + "…"
 }

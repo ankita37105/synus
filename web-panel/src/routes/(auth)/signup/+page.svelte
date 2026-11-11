@@ -1,0 +1,48 @@
+<script lang="ts">
+	import { api, errMessage } from '$lib/api';
+	import { app } from '$lib/state/app.svelte';
+	import Button from '$lib/components/Button.svelte';
+	import Input from '$lib/components/Input.svelte';
+
+	let name = $state('');
+	let email = $state('');
+	let password = $state('');
+	let error = $state('');
+	let busy = $state(false);
+
+	async function submit(e: SubmitEvent) {
+		e.preventDefault();
+		error = '';
+		if (password.length < 8) {
+			error = 'Use at least 8 characters for your password.';
+			return;
+		}
+		busy = true;
+		try {
+			const r = await api.register({ name: name.trim(), email: email.trim(), password });
+			password = '';
+			await app.signIn(r.user);
+		} catch (err) {
+			error = errMessage(err);
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+<svelte:head><title>Sign up · Synus</title></svelte:head>
+
+<h1 class="page-title">Create your account</h1>
+<p class="mt-1 text-sm text-muted">Free. You’ll connect a server and a model key next.</p>
+
+<form class="mt-8 space-y-4" onsubmit={submit}>
+	<Input label="Name" name="name" autocomplete="name" bind:value={name} required />
+	<Input label="Email" type="email" name="email" autocomplete="email" bind:value={email} required />
+	<Input label="Password" type="password" name="password" autocomplete="new-password" bind:value={password} hint="At least 8 characters." required />
+	{#if error}<p class="text-sm text-danger" role="alert">{error}</p>{/if}
+	<Button type="submit" variant="primary" size="lg" class="w-full" loading={busy}>Sign up</Button>
+</form>
+
+<p class="mt-6 text-sm text-muted">
+	Already have an account? <a href="/login" class="text-fg underline-offset-4 hover:underline">Log in</a>
+</p>

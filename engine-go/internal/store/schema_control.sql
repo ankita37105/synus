@@ -6,62 +6,115 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS users(
   id         TEXT PRIMARY KEY,
   email      TEXT UNIQUE NOT NULL,
+  name       TEXT NOT NULL DEFAULT '',
   pw_hash    TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS credits(
-  user_id          TEXT PRIMARY KEY REFERENCES users(id),
-  balance_microusd INTEGER NOT NULL DEFAULT 0
+-- The user's named agent identity (name + simple avatar).
+CREATE TABLE IF NOT EXISTS agent_profiles(
+  user_id    TEXT PRIMARY KEY REFERENCES users(id),
+  name       TEXT NOT NULL,
+  shape      TEXT NOT NULL,            -- 'orb' | 'square' | 'blob' | 'spark'
+  color      TEXT NOT NULL,            -- '#rrggbb'
+  updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS api_keys(
+-- Nodes: user VPSes running synus-link. Only a hash of the node token is kept.
+CREATE TABLE IF NOT EXISTS nodes(
+  id               TEXT PRIMARY KEY,
+  user_id          TEXT NOT NULL REFERENCES users(id),
+  name             TEXT NOT NULL,
+  host             TEXT NOT NULL DEFAULT '',
+  port             INTEGER NOT NULL DEFAULT 22,
+  status           TEXT NOT NULL,
+  host_fingerprint TEXT NOT NULL DEFAULT '',
+  pubkey           TEXT NOT NULL DEFAULT '',
+  agent_version    TEXT NOT NULL DEFAULT '',
+  token_hash       TEXT NOT NULL DEFAULT '',
+  cpu_pct          REAL NOT NULL DEFAULT 0,
+  mem_used_mb      INTEGER NOT NULL DEFAULT 0,
+  mem_total_mb     INTEGER NOT NULL DEFAULT 0,
+  disk_used_gb     REAL NOT NULL DEFAULT 0,
+  disk_total_gb    REAL NOT NULL DEFAULT 0,
+  last_seen        INTEGER NOT NULL DEFAULT 0,
+  created_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_user ON nodes(user_id);
+CREATE INDEX IF NOT EXISTS idx_nodes_token ON nodes(token_hash);
+
+-- Single-use join tokens (sha256 hex of the token).
+CREATE TABLE IF NOT EXISTS join_tokens(
+  token_hash TEXT PRIMARY KEY,
+  node_id    TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER NOT NULL DEFAULT 0
+);
+
+-- Secret METADATA. Plaintext never reaches the hub.
+CREATE TABLE IF NOT EXISTS secrets(
   id         TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL REFERENCES users(id),
-  kind       TEXT NOT NULL,            -- 'byok' | 'nexus'
-  provider   TEXT NOT NULL,            -- 'openai' | 'anthropic' | 'openrouter' | ...
-  enc_secret BLOB NOT NULL,            -- AES-GCM sealed
-  created_at INTEGER NOT NULL
+  kind       TEXT NOT NULL,
+  label      TEXT NOT NULL,
+  meta       TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_keys_user ON api_keys(user_id, provider);
+CREATE INDEX IF NOT EXISTS idx_secrets_user ON secrets(user_id);
 
-CREATE TABLE IF NOT EXISTS usage(
-  id            TEXT PRIMARY KEY,
-  user_id       TEXT NOT NULL REFERENCES users(id),
-  model         TEXT NOT NULL,
-  in_tok        INTEGER NOT NULL,
-  out_tok       INTEGER NOT NULL,
-  cost_microusd INTEGER NOT NULL,
-  at            INTEGER NOT NULL
+-- Per (secret, node): the sealed ciphertext lives here ONLY while state='pending'.
+CREATE TABLE IF NOT EXISTS secret_nodes(
+  secret_id  TEXT NOT NULL REFERENCES secrets(id) ON DELETE CASCADE,
+  node_id    TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  state      TEXT NOT NULL,           -- 'pending' | 'acked' | 'error'
+  sealed     TEXT NOT NULL DEFAULT '',
+  error      TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(secret_id, node_id)
 );
-CREATE INDEX IF NOT EXISTS idx_usage_user ON usage(user_id, at);
+CREATE INDEX IF NOT EXISTS idx_secret_nodes_node ON secret_nodes(node_id, state);
 
-CREATE TABLE IF NOT EXISTS vps_nodes(
-  id      TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id),
-  ip      TEXT NOT NULL,
-  status  TEXT NOT NULL              -- 'provisioning' | 'online' | 'offline'
+CREATE TABLE IF NOT EXISTS tasks(
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  thread_id   TEXT NOT NULL,
+  node_id     TEXT NOT NULL,
+  title       TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL,
+  mode        TEXT NOT NULL DEFAULT '',
+  model       TEXT NOT NULL DEFAULT '',
+  started_at  INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL DEFAULT 0,
+  steps_done  INTEGER NOT NULL DEFAULT 0,
+  error       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id, started_at);
+
+CREATE TABLE IF NOT EXISTS schedules(
+  node_id     TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  id          TEXT NOT NULL,
+  user_id     TEXT NOT NULL,
+  name        TEXT NOT NULL DEFAULT '',
+  cron        TEXT NOT NULL DEFAULT '',
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  next_run    INTEGER NOT NULL DEFAULT 0,
+  last_status TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(node_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_schedules_user ON schedules(user_id);
+
+CREATE TABLE IF NOT EXISTS rules(
+  user_id    TEXT PRIMARY KEY REFERENCES users(id),
+  body       TEXT NOT NULL,           -- JSON array of {id, action, mode}
+  updated_at INTEGER NOT NULL
 );
 
--- Payment orders. Created by POST /api/billing/checkout, settled ONLY by a
--- signature-verified provider webhook (Razorpay / NOWPayments). The credit
--- amount and price are fixed server-side at creation; webhooks never decide
--- how much credit to grant.
-CREATE TABLE IF NOT EXISTS payment_orders(
-  id                  TEXT PRIMARY KEY,           -- ours, e.g. ord_xxx (sent to provider as reference)
-  user_id             TEXT NOT NULL REFERENCES users(id),
-  provider            TEXT NOT NULL,              -- 'razorpay' | 'nowpayments'
-  provider_ref        TEXT,                       -- payment link id / invoice id
-  product_id          TEXT NOT NULL DEFAULT '',
-  credit_microusd     INTEGER NOT NULL,           -- credit granted when paid
-  price_minor         INTEGER NOT NULL,           -- what the buyer pays, minor units of currency
-  currency            TEXT NOT NULL,              -- 'INR' | 'USD' | ...
-  status              TEXT NOT NULL,              -- 'pending' | 'paid' | 'failed' | 'expired'
-  provider_payment_id TEXT,
-  checkout_url        TEXT,
-  created_at          INTEGER NOT NULL,
-  paid_at             INTEGER
+-- delete_secret frames a node has not acknowledged yet (sent on reconnect).
+CREATE TABLE IF NOT EXISTS secret_deletes(
+  node_id    TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  secret_id  TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(node_id, secret_id)
 );
-CREATE INDEX IF NOT EXISTS idx_orders_user ON payment_orders(user_id, created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_provider_ref
-  ON payment_orders(provider, provider_ref) WHERE provider_ref IS NOT NULL;

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
 )
 
 // rrfK is the Reciprocal Rank Fusion damping constant. 60 is the value from the

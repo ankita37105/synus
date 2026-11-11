@@ -1,0 +1,103 @@
+package spool
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// runApplier emulates the systemd path unit: it drains the queue whenever jobs appear.
+func runApplier(t *testing.T, dir string, handle func(Job) Result) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for ctx.Err() == nil {
+			_ = Process(dir, nil, handle)
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	t.Cleanup(func() { cancel(); wg.Wait() })
+}
+
+func TestRoundTripOrderAndErrors(t *testing.T) {
+	dir := t.TempDir()
+	if err := Init(dir); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var ops []string
+	runApplier(t, dir, func(j Job) Result {
+		mu.Lock()
+		ops = append(ops, j.Op+":"+j.SecretID)
+		mu.Unlock()
+		if j.Op == OpDeleteSecret && j.SecretID == "bad" {
+			return Result{Error: "boom"}
+		}
+		return Result{OK: true}
+	})
+	c := &Client{Dir: dir, Poll: 10 * time.Millisecond}
+	if err := c.Do(context.Background(), Job{Op: OpPutModel, SecretID: "a", APIKey: "sk"}, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Do(context.Background(), Job{Op: OpDeleteSecret, SecretID: "bad"}, 5*time.Second); err == nil || err.Error() != "boom" {
+		t.Fatalf("want boom, got %v", err)
+	}
+	mu.Lock()
+	got := strings.Join(ops, ",")
+	mu.Unlock()
+	if got != "put_model:a,delete_secret:bad" {
+		t.Fatal(got)
+	}
+	// Nothing left behind: secrets must not linger in the spool.
+	for _, d := range []string{jobsDir(dir), resultsDir(dir)} {
+		if ents, _ := os.ReadDir(d); len(ents) != 0 {
+			t.Fatalf("%s not empty: %v", d, ents)
+		}
+	}
+}
+
+func TestTimeoutWithdrawsJob(t *testing.T) {
+	dir := t.TempDir()
+	_ = Init(dir)
+	c := &Client{Dir: dir, Poll: 10 * time.Millisecond}
+	err := c.Do(context.Background(), Job{Op: OpWipeAll}, 100*time.Millisecond)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("want timeout, got %v", err)
+	}
+	if ents, _ := os.ReadDir(jobsDir(dir)); len(ents) != 0 {
+		t.Fatal("timed out job was not withdrawn")
+	}
+}
+
+func TestProcessRejectsJunkAndMismatchedIDs(t *testing.T) {
+	dir := t.TempDir()
+	_ = Init(dir)
+	_ = os.WriteFile(filepath.Join(jobsDir(dir), "evil.sh"), []byte("x"), 0o600)
+	name := "00000000000000000001-0123456789abcdef0123456789abcdef.json"
+	_ = os.WriteFile(filepath.Join(jobsDir(dir), name), []byte(`{"id":"ffffffffffffffffffffffffffffffff","op":"wipe_all"}`), 0o600)
+	called := false
+	if err := Process(dir, nil, func(Job) Result { called = true; return Result{OK: true} }); err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("job with mismatched id was executed")
+	}
+	b, err := os.ReadFile(filepath.Join(resultsDir(dir), "0123456789abcdef0123456789abcdef.json"))
+	if err != nil || !strings.Contains(string(b), "malformed") {
+		t.Fatalf("%v %s", err, b)
+	}
+	if _, err := os.Stat(filepath.Join(jobsDir(dir), "evil.sh")); err == nil {
+		t.Fatal("junk file left in the queue")
+	}
+	if _, err := BlobPath(dir, "../x"); err == nil {
+		t.Fatal("blob traversal accepted")
+	}
+}

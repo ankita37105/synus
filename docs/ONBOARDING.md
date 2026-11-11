@@ -1,166 +1,169 @@
-# Nexus Onboarding
+# Onboarding: working on Synus
 
-A 30-minute tour for new contributors. For rules and PR workflow see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Status: current as of 2026-11-11.
 
-## 1. What Nexus is
+This guide is for a new developer. It assumes Windows 11 and no Docker. Docker is only used on the server (see DEPLOY.md).
 
-An AI overlay + Telegram-style web panel + 24/7 agent platform that runs on one modest VPS.
-Users bring their own API keys (BYOK) or buy metered credits through a wholesale gateway.
-Everything ships as a single Go binary (`nx-hub`) with the web panel embedded and SQLite for
-storage. A separate outbound-only Python worker runs browser / code / cron tasks.
+## 1. What Synus is
 
-Read in this order:
+Synus is a free platform. A user signs up on the web, adds their own model key, connects a VPS they own, and chats with an agent in the browser. The agent runs 24/7 on the user's VPS.
 
-1. [ARCHITECTURE.md](ARCHITECTURE.md) - requirements, diagram, module contracts
-2. [API.md](API.md) (and [openapi.yaml](openapi.yaml)) - what clients can call
-3. [SECURITY.md](SECURITY.md) - threat model; skim before touching sensitive areas
-4. [DEPLOY.md](DEPLOY.md) - production on Coolify
-5. [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) - when working on UI
+The hub is only the control point. It relays messages and events. Model keys and website logins are encrypted in the browser, and only the user's VPS can open them.
 
-## 2. Monorepo layout
+Read these in order:
+
+1. [ARCHITECTURE.md](ARCHITECTURE.md): the parts and how they talk.
+2. [SYNUS-API.md](SYNUS-API.md): the contract. It wins over any other doc.
+3. [SECURITY.md](SECURITY.md): read before touching keys, logins, auth, setup over SSH, the node link, or the installer.
+4. [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md): read before UI work.
+5. [DEPLOY.md](DEPLOY.md): only if you touch deployment.
+6. [CONTRIBUTING.md](CONTRIBUTING.md): rules and checks before a pull request.
+
+## 2. Repo map
 
 ```
-engine-go/        nx-hub (Go 1.23)
-  cmd/nx-hub/       main.go: config from env, wires modules together
-  internal/
-    contracts/      shared types + interfaces (the seam)
-    store/          SQLite: control.db + per-user vault.db, crypto, RAG storage
-    sync/           WebSocket hub: seq_id replay + live deltas
-    gateway/        OpenAI-compatible /v1/chat/completions, OpenAI/Anthropic upstreams, pricing, SSE
-    subagent/       goal -> DAG -> bounded goroutine supervisor, blackboard, events
-    embed/          local ONNX MiniLM embeddings + tokenizer
-    httpapi/        REST router, auth, handlers, chat, embedded webdist
-web-panel/        SvelteKit + Tailwind panel (src/routes, src/lib)
-android-app/      Kotlin + Jetpack Compose client
-worker/           nx_worker: Python task runner
-  nx_worker/        config.py, client.py, loop.py, skills.py, tools/{browser,codeexec,cron}.py
-  tests/            pytest suite
-  examples/         skills and cron job examples
-clients/python-sdk/ nexus_client: typed sync + async client for the hub API
-landing/          static marketing page (index.html, styles.css, assets/logo.svg)
-docs/             design, API, security, deploy docs
-scripts/          dev.sh, seed.sh, genkey.sh, backup.sh
-Makefile          dev / build / seed / backup / key / docker targets
-.github/workflows/ci.yml  CI for engine-go, web-panel, worker, android
+Synus/
+  engine-go/            the hub (Go). Entry point: cmd/synus-hub
+    cmd/synus-hub/      main.go reads config from env. wire.go builds the modules.
+    internal/
+      httpapi/          REST routes, auth, chats, nodes, secrets, install.sh and bundle serving
+      sync/             live sync over WebSocket, with seq_id replay
+      linkhub/          hub side of the node link (the connection synus-link opens)
+      provision/        SSH setup flow, address checks, output redaction
+      store/            SQLite: control.db and per-user vaults
+      store/pg/         Postgres: SQL migrations only (coming). No Go store yet.
+      contracts/        shared types and interfaces
+      wire/             JSON shapes for the contract objects
+      embed/            local embeddings (ONNX optional, simple fallback)
+      envcfg/           reads SYNUS_* variables, falls back to NX_*
+  web-panel/            the web app (SvelteKit + Svelte 5 + Tailwind)
+    src/routes/         pages: /, /login, /signup, /onboarding, /chat, /activity,
+                        /scheduled, /servers, /settings/{models,env,permissions,account}
+    src/lib/            components, API client, live sync, crypto/seal.ts, styles/tokens.css
+  link/                 synus-link: the daemon that runs on each VPS (Go)
+  deploy/node/          install.sh and uninstall.sh for a VPS
+  archive/              the frozen Android app. Not built.
+  landing/              static landing page
+  scripts/              dev.sh, seed.sh, backup.sh, genkey.sh (POSIX sh)
+  docs/                 these docs
+  .github/workflows/    CI for the hub and the web app
+  Dockerfile            the hub image (Coolify builds this)
+  Makefile              make targets (POSIX shell)
 ```
 
-Some modules named in ARCHITECTURE.md (`rag`, `provisioner`) may not exist as directories
-yet; the filesystem is the source of truth for what is built.
+Outside this repo: **synus-agent** is our fork of Hermes Agent (MIT). It lives in its own repository (locally at `<repo>-agent`). Build the agent bundle from there.
 
-## 3. The contracts package is the seam
+## 3. Set up Windows
 
-`engine-go/internal/contracts/contracts.go` holds the domain types and the five interfaces
-the hub is built from:
+Install these once.
 
-| Interface | Role |
-| --- | --- |
-| `Store` | persistence (control.db, per-user vaults, sync event log) |
-| `Embedder` | text -> vectors |
-| `Gateway` | metered chat completions (BYOK or wholesale) |
-| `Supervisor` | runs a `DAG` of `DAGNode`s |
-| `Hub` | WebSocket fan-out of `SyncEvent`s |
+| Tool | Why | Check |
+| --- | --- | --- |
+| Go 1.23 or newer | Builds the hub and synus-link | `go version` |
+| A C compiler, WinLibs (MinGW-w64) | SQLite needs cgo (`CGO_ENABLED=1`) | `gcc --version` |
+| Node.js 20 | The web app | `node -v` |
+| Git for Windows | Gives you Git Bash, which runs the `.sh` scripts and `openssl` | `git --version` |
+| WSL with Ubuntu | Runs the agent's Python tests (the agent is Linux first) | `wsl -l -v` |
 
-Modules depend on `contracts`, not on each other, and `cmd/nx-hub/main.go` connects them. This
-is also why clients stay in sync: `docs/API.md` and `contracts.go` are the reference for
-`web-panel`, `android-app`, `clients/python-sdk`, and `worker`. If you change one, change the
-others in the same PR.
+Notes:
 
-## 4. Run it locally
+- Install WinLibs (a 64-bit build with the UCRT runtime) and add its `bin` folder to your `PATH`. Then open a new terminal.
+- Check cgo is on: `go env CGO_ENABLED` should print `1`. If it prints `0`, run `go env -w CGO_ENABLED=1`.
+- Every Go build and test needs the `sqlite_fts5` tag. Without it, the vault code fails with a clear message.
+- You do not need `make` on Windows. The commands below do the same job.
 
-Prerequisites: Go 1.23 with cgo (SQLite), Node 20, `curl`. A POSIX shell is required for the
-scripts (on Windows use Git Bash or WSL).
+## 4. Run the hub on Windows
+
+Open PowerShell. Create a secret once, in Git Bash, and copy the output:
 
 ```sh
-make dev
+openssl rand -base64 32
 ```
 
-`scripts/dev.sh`:
-- creates `.dev-data/` (override with `NX_DATA_DIR`),
-- generates `.dev-data/master.key` via `scripts/genkey.sh` unless `NX_MASTER_KEY` is set,
-- runs `go run ./cmd/nx-hub` in `engine-go/` with `NX_ADDR` (the script defaults it to `:8080`),
-- runs `npm install` if needed, then `npm run dev` (Vite) in `web-panel/` on
-  http://localhost:5173, which proxies `/api`, `/v1`, and `/ws` to the engine,
-- stops both on Ctrl-C or if either exits.
+Then start the hub:
 
-Note: with no `NX_ADDR`, the engine itself defaults to `:8642` (`cmd/nx-hub/main.go`), while
-`dev.sh` sets `:8080`, and the root README mentions `:8642`. Use whichever port you started.
+```powershell
+cd <repo>\engine-go
+$env:CGO_ENABLED = "1"
+$env:SYNUS_TOKEN_SECRET = "<paste the output here>"
+$env:SYNUS_DATA_DIR = "<repo>\.dev-data"
+$env:SYNUS_INSTALL_SCRIPT = "..\deploy\node\install.sh"
+go run -tags sqlite_fts5 ./cmd/synus-hub
+```
 
-Engine environment variables read in `main.go`: `NX_ADDR`, `NX_DATA_DIR`, `NX_MASTER_KEY`
-(base64, 32 bytes; losing it makes stored keys unrecoverable), `NX_WHOLESALE_KEY` (optional
-upstream key for credit-metered traffic).
+The hub listens on `http://localhost:8642`. Check it from a second terminal. Use `curl.exe`, because in PowerShell `curl` is an alias for another command:
 
-Seed demo data once the engine is up:
+```powershell
+curl.exe http://localhost:8642/api/health
+```
+
+Notes:
+
+- `SYNUS_INSTALL_SCRIPT` is needed because the hub looks for `deploy/node/install.sh` relative to the folder it runs in.
+- `.dev-data/` is git-ignored.
+- Adding a real VPS needs a public HTTPS address for the hub, so a local hub cannot onboard a real server. Use the test cases in section 6 instead.
+
+## 5. Run the web app
+
+In a second PowerShell window:
+
+```powershell
+cd <repo>\web-panel
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173`. The dev server sends `/api` calls to `localhost:8642`. If your hub runs elsewhere, put `SYNUS_HUB=http://localhost:8080` (or your address) in `web-panel/.env.local`.
+
+**No hub at all?** Run `npm run dev:mock`. It starts an in-browser fake hub, so you can work on screens without Go.
+
+**Port warning:** `scripts/dev.sh` (used by `make dev`) starts the hub on `:8080` by default, but the web app proxies to `:8642`. Before you run `make dev`, set `SYNUS_ADDR=:8642`, or change `SYNUS_HUB` as above.
+
+### Demo user
+
+With the hub running, from Git Bash:
 
 ```sh
-make seed     # demo@nexus.local / demo-password-123, $10 credits, a sample thread
+SYNUS_API=http://localhost:8642 sh scripts/seed.sh
 ```
 
-Overridable with `NX_API`, `SEED_EMAIL`, `SEED_PASSWORD`, `SEED_CREDITS_USD`.
+This creates `demo@synus.local` with password `demo-password-123`, names the agent, and adds a sample thread. The script defaults to port 8080, so `SYNUS_API` is needed.
 
-Smoke check: `curl http://localhost:8080/api/health`.
+### The web app inside the hub
 
-Other targets: `make key` (new master key), `make build` (panel build, then
-`bin/nx-hub`), `make backup` (needs `sqlite3`; keeps `NX_BACKUP_KEEP` backups, default 7),
-`make docker` (needs the root `Dockerfile`).
+The hub serves the built web app at `/` only if you copy a build into `engine-go/internal/httpapi/webdist/`. The Dockerfile does this on the server. For day-to-day work, use `npm run dev` on port 5173.
 
-Per-component loops:
+## 6. What you can test without a VPS
 
-```sh
-cd engine-go && go test ./... && go vet ./...
-cd web-panel && npm run check
-```
+| What | How | Needs |
+| --- | --- | --- |
+| Sign up, log in, onboarding screens | Web app + hub | Section 4 and 5 |
+| Screens with fake data | `npm run dev:mock` | Nothing else |
+| Sealed secrets, node link, chat events, approvals | Hub end-to-end tests (`engine-go/internal/httpapi/e2e_test.go`), which run a fake node | Go |
+| SSH setup flow | Hub tests with a fake SSH server (`sshfake_test.go`) | Go |
+| synus-link on Windows | `link/` tests. The system-info code is stubbed off Linux, so they run on Windows. | Go |
+| A real agent | Run the agent in WSL. Its API listens on `127.0.0.1`. | WSL |
+| Full install on a real VPS | Needs the public HTTPS hub (Coolify) | DEPLOY.md |
 
-## 5. Run the worker
+## 7. Work on the agent (synus-agent)
 
-The worker pulls tasks from the hub; it needs a hub URL and a worker token.
+- Do agent work in WSL (Ubuntu), not in Windows Python. Clone the repo into the WSL home folder for speed, or use `<repo>-agent`.
+- Run the Synus tests:
 
-```sh
-cd worker
-python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-pip install -e .
-playwright install chromium
-export NX_HUB_URL=http://localhost:8080
-export NX_WORKER_TOKEN=...                         # see worker/.env.example
-python -m nx_worker
-```
+  ```sh
+  scripts/run_tests.sh tests/synus/
+  ```
 
-Flow: `POST /api/worker/login` -> long-poll `GET /api/worker/tasks/next` -> post results to
-`POST /api/worker/events`, with periodic `POST /api/worker/heartbeat`. Settings
-(`NX_WORKER_NAME`, `NX_DEFAULT_MODEL`, `NX_MAX_CONCURRENCY`, timeouts, backoff, log level) are
-documented in `worker/.env.example` and parsed in `worker/nx_worker/config.py`. Keep
-`NX_MAX_CONCURRENCY` at 1-2 on small machines. More in `worker/README.md`.
+  These cover the brand-leak check and the persona fallback.
+- Keep upstream edits small. Mark each one with a `# SYNUS:` comment. Do not rename Python packages.
+- Brand strings live in `synus_brand.py`. Persona, skills and the capability guide live in `overlay/`.
+- Build a bundle with `bash scripts/synus/build_bundle.sh --out ./dist`. See DEPLOY.md step 6.
 
-Tests and lint:
+## 8. Where to start
 
-```sh
-cd worker && pytest -q && ruff check .      # integration tests: pytest -m integration
-```
+- Fix a doc that does not match the code. This is a good first change.
+- Add a test for an existing endpoint in `engine-go/internal/httpapi/`.
+- Add a screen piece in `web-panel/src/lib/components/`, using the colors and sizes from `tokens.css`.
+- Add a skill in the agent's `overlay/skills/` (agent repo).
 
-Assumption to verify: the `/api/worker/*` endpoints are described in `worker/README.md` but
-are not in the endpoint list of `docs/API.md` at the time of writing, so confirm in the
-engine that they exist before relying on an end-to-end run.
-
-## 6. Python SDK
-
-```sh
-cd clients/python-sdk && pip install -e .
-```
-
-`NexusClient` / `AsyncNexusClient` cover register/login, threads, events, keys, balance, and
-chat (including streaming). See `clients/python-sdk/README.md`.
-
-## 7. Where to start
-
-- Small first change: fix a doc inaccuracy, or add a worker example under `worker/examples/`.
-- Backend: pick an endpoint in `docs/API.md`, find its handler in `internal/httpapi/`, and add
-  a test.
-- Frontend: routes are in `web-panel/src/routes`; shared pieces in `web-panel/src/lib`.
-- Security work: see the prioritized list in SECURITY.md section 9.
-
-## 8. Conventions in one paragraph
-
-Lightweight first; `gofmt`/`go vet`, `svelte-check`, and `ruff` clean; depend on `contracts`
-rather than sibling packages; never commit secrets; update docs with behavior; keep out of
-scope features (CLIProxy, anti-ban/obfuscation) out. Details in CONTRIBUTING.md.
+Before opening a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md) and run its checks.

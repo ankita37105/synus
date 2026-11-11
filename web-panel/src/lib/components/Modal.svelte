@@ -1,192 +1,102 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
-  import { fade, scale } from 'svelte/transition';
+	import type { Snippet } from 'svelte';
+	import { fade, fly } from 'svelte/transition';
+	import Icon from './Icon.svelte';
 
-  // Modal — states: open, closing (transitions). role=dialog, aria-modal.
-  // Traps focus, closes on Escape and backdrop click, restores focus on close.
-  interface Props {
-    open?: boolean;
-    title?: string;
-    closeOnBackdrop?: boolean;
-    closeOnEscape?: boolean;
-    onclose?: () => void;
-    header?: Snippet;
-    children?: Snippet;
-    footer?: Snippet;
-  }
-  let {
-    open = $bindable(false),
-    title,
-    closeOnBackdrop = true,
-    closeOnEscape = true,
-    onclose,
-    header,
-    children,
-    footer
-  }: Props = $props();
+	interface Props {
+		open: boolean;
+		title: string;
+		description?: string;
+		width?: string;
+		onclose: () => void;
+		children?: Snippet;
+		footer?: Snippet;
+	}
+	let { open, title, description, width = 'max-w-lg', onclose, children, footer }: Props = $props();
 
-  const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
-  let dialogEl = $state<HTMLDivElement | null>(null);
-  let restoreTo: HTMLElement | null = null;
+	let panel = $state<HTMLDivElement | null>(null);
+	let previous: HTMLElement | null = null;
 
-  function close() {
-    open = false;
-    onclose?.();
-  }
+	$effect(() => {
+		if (open) {
+			previous = document.activeElement as HTMLElement | null;
+			queueMicrotask(() => {
+				const focusable = panel?.querySelector<HTMLElement>(
+					'input,textarea,select,button:not([data-close])'
+				);
+				(focusable ?? panel)?.focus();
+			});
+			return () => previous?.focus?.();
+		}
+	});
 
-  function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && closeOnEscape) {
-      e.stopPropagation();
-      close();
-      return;
-    }
-    if (e.key !== 'Tab' || !dialogEl) return;
-    const focusable = dialogEl.querySelectorAll<HTMLElement>(
-      'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])'
-    );
-    if (focusable.length === 0) {
-      e.preventDefault();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const activeEl = document.activeElement as HTMLElement | null;
-    if (e.shiftKey && activeEl === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && activeEl === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  }
-
-  // Manage focus + background scroll lock while open.
-  $effect(() => {
-    if (!open) return;
-    restoreTo = document.activeElement as HTMLElement | null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-
-    // Focus the first focusable element (or the dialog itself) after mount.
-    queueMicrotask(() => {
-      const target =
-        dialogEl?.querySelector<HTMLElement>(
-          'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])'
-        ) ?? dialogEl;
-      target?.focus();
-    });
-
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      restoreTo?.focus?.();
-    };
-  });
+	function onkey(e: KeyboardEvent) {
+		if (!open) return;
+		if (e.key === 'Escape') {
+			e.stopPropagation();
+			onclose();
+		}
+		if (e.key === 'Tab' && panel) {
+			const els = [
+				...panel.querySelectorAll<HTMLElement>(
+					'a[href],button:not([disabled]),input:not([disabled]),textarea,select,[tabindex]:not([tabindex="-1"])'
+				)
+			];
+			const first = els[0];
+			const last = els[els.length - 1];
+			if (!first || !last) return;
+			if (e.shiftKey && document.activeElement === first) {
+				e.preventDefault();
+				last.focus();
+			} else if (!e.shiftKey && document.activeElement === last) {
+				e.preventDefault();
+				first.focus();
+			}
+		}
+	}
 </script>
 
-{#if open}
-  <!-- Backdrop is a presentational click target; keyboard users close via Escape (handled on the dialog). -->
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <div
-    class="backdrop"
-    role="presentation"
-    transition:fade={{ duration: 160 }}
-    onclick={(e) => {
-      if (closeOnBackdrop && e.target === e.currentTarget) close();
-    }}
-  >
-    <div
-      class="modal"
-      bind:this={dialogEl}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={title ? titleId : undefined}
-      tabindex="-1"
-      transition:scale={{ duration: 180, start: 0.96 }}
-      onkeydown={onKeydown}
-    >
-      <div class="modal__head">
-        {#if header}
-          {@render header()}
-        {:else if title}
-          <h2 class="modal__title" id={titleId}>{title}</h2>
-        {/if}
-        <button class="modal__close" type="button" aria-label="Close" onclick={close}>✕</button>
-      </div>
-      <div class="modal__body">
-        {@render children?.()}
-      </div>
-      {#if footer}
-        <div class="modal__foot">
-          {@render footer()}
-        </div>
-      {/if}
-    </div>
-  </div>
-{/if}
+<svelte:window onkeydown={onkey} />
 
-<style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 1000;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--sp-4);
-    background: rgba(0, 0, 0, 0.55);
-  }
-  .modal {
-    width: 100%;
-    max-width: 480px;
-    max-height: calc(100dvh - var(--sp-8));
-    display: flex;
-    flex-direction: column;
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: var(--r-lg);
-    box-shadow: var(--sh-2);
-    overflow: hidden;
-  }
-  .modal:focus {
-    outline: none;
-  }
-  .modal__head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-4);
-    border-bottom: 1px solid var(--border);
-  }
-  .modal__title {
-    flex: 1;
-    margin: 0;
-    font-size: var(--fs-lg);
-    font-weight: 600;
-  }
-  .modal__close {
-    flex: none;
-    background: none;
-    border: none;
-    padding: var(--sp-1);
-    color: var(--text-dim);
-    font-size: var(--fs-md);
-    line-height: 1;
-    cursor: pointer;
-    border-radius: var(--r-sm);
-  }
-  .modal__close:hover {
-    color: var(--text);
-    background: var(--bg-input);
-  }
-  .modal__body {
-    padding: var(--sp-4);
-    overflow-y: auto;
-  }
-  .modal__foot {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4);
-    border-top: 1px solid var(--border);
-  }
-</style>
+{#if open}
+	<div class="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-6">
+		<button
+			type="button"
+			tabindex="-1"
+			aria-label="Close dialog"
+			class="absolute inset-0 cursor-default"
+			style="background: var(--overlay)"
+			onclick={onclose}
+			transition:fade={{ duration: 150 }}
+		></button>
+		<div
+			bind:this={panel}
+			role="dialog"
+			aria-modal="true"
+			aria-label={title}
+			tabindex="-1"
+			class="relative flex max-h-[92vh] w-full {width} flex-col rounded-t-xl border border-border bg-bg shadow-pop outline-none sm:rounded-xl"
+			transition:fly={{ y: 12, duration: 180 }}
+		>
+			<header class="flex items-start justify-between gap-4 px-6 pb-2 pt-5">
+				<div class="min-w-0">
+					<h2 class="text-title">{title}</h2>
+					{#if description}<p class="mt-1 text-sm text-muted">{description}</p>{/if}
+				</div>
+				<button
+					type="button"
+					data-close
+					aria-label="Close"
+					class="pressable -mr-2 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg"
+					onclick={onclose}><Icon name="x" size={16} /></button
+				>
+			</header>
+			<div class="min-h-0 flex-1 overflow-y-auto px-6 py-3">{@render children?.()}</div>
+			{#if footer}
+				<footer class="flex items-center justify-end gap-2 border-t border-border px-6 py-4">
+					{@render footer()}
+				</footer>
+			{/if}
+		</div>
+	</div>
+{/if}

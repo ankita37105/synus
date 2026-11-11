@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
 	"nhooyr.io/websocket"
 	"nhooyr.io/websocket/wsjson"
 )
@@ -20,7 +20,7 @@ import (
 // fakeStore implements only EventsSince; other Store methods panic via the nil
 // embedded interface, which would flag unexpected use.
 type fakeStore struct {
-	contracts.Store
+	contracts.EventStore
 	mu     stdsync.Mutex
 	events map[string][]contracts.SyncEvent
 	err    error
@@ -215,7 +215,7 @@ func TestHubConcurrentPublishAddRemove(t *testing.T) {
 
 // ---- ServeWS integration (real websocket client over httptest) ----
 
-func newServer(t *testing.T, h *Hub, store contracts.Store, user string, serveErr chan<- error) *httptest.Server {
+func newServer(t *testing.T, h *Hub, store contracts.EventStore, user string, serveErr chan<- error) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		err := h.ServeWS(w, r, user, store)

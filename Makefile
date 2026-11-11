@@ -1,7 +1,7 @@
-# Nexus dev tooling. POSIX sh recipes; see scripts/.
+# Synus dev tooling. POSIX sh recipes; see scripts/.
 .PHONY: dev build test vet seed backup docker key
 
-IMAGE ?= nexus:latest
+IMAGE ?= synus-hub:latest
 # go-sqlite3 needs sqlite_fts5 for the vault schema; every Go build/test uses it.
 GOTAGS ?= sqlite_fts5
 
@@ -10,7 +10,7 @@ dev:
 
 build:
 	cd web-panel && npm ci && npm run build
-	cd engine-go && CGO_ENABLED=1 go build -tags $(GOTAGS) -trimpath -ldflags="-s -w" -o ../bin/nx-hub ./cmd/nx-hub
+	cd engine-go && CGO_ENABLED=1 go build -tags $(GOTAGS) -trimpath -ldflags="-s -w" -o ../bin/synus-hub ./cmd/synus-hub
 
 test:
 	cd engine-go && CGO_ENABLED=1 go test -tags $(GOTAGS) -race -count=1 ./...

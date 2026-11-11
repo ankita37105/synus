@@ -1,0 +1,261 @@
+package contracts
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+)
+
+// This file holds the node / secret / task / schedule / rules persistence
+// contracts. The SQLite store (internal/store) implements them today; a
+// Postgres implementation will follow. Every method is scoped by userID where
+// the row has an owner, and must return ErrNotFound (never another user's row)
+// for ids owned by someone else.
+
+// ---- Nodes ----
+
+// Node statuses (docs/SYNUS-API.md "Nodes").
+const (
+	NodeStatusPendingHostConfirm = "pending_host_confirm"
+	NodeStatusInstalling         = "installing"
+	NodeStatusOnline             = "online"
+	NodeStatusOffline            = "offline"
+	NodeStatusError              = "error"
+	NodeStatusUpdating           = "updating"
+)
+
+// NodeResources is the last resource sample reported by the node.
+type NodeResources struct {
+	CPUPct      float64
+	MemUsedMB   int64
+	MemTotalMB  int64
+	DiskUsedGB  float64
+	DiskTotalGB float64
+}
+
+// Node is a user VPS running synus-link. Token hashes are never part of Node.
+type Node struct {
+	ID              string
+	UserID          string
+	Name            string
+	Host            string
+	Port            int
+	Status          string
+	HostFingerprint string // "SHA256:..." of the pinned SSH host key ("" for join-token nodes)
+	PubKey          string // base64 X25519 public key that secrets are sealed to
+	AgentVersion    string
+	Resources       NodeResources
+	LastSeen        time.Time // zero = never connected
+	CreatedAt       time.Time
+}
+
+// NodePatch updates the non-nil fields of a node.
+type NodePatch struct {
+	Name            *string
+	Host            *string
+	Port            *int
+	Status          *string
+	HostFingerprint *string
+	AgentVersion    *string
+	Resources       *NodeResources
+	LastSeen        *time.Time
+}
+
+// NodeRegistration is what a node presents when it redeems a join token.
+type NodeRegistration struct {
+	NodeTokenHash string // hex sha256 of the node token (the token itself is never stored)
+	PubKey        string
+	AgentVersion  string
+	Hostname      string
+}
+
+// NodeStore persists nodes and their credentials (hashes only).
+type NodeStore interface {
+	// CreateNode inserts n (n.ID is honoured when set, else generated).
+	CreateNode(ctx context.Context, n Node) (Node, error)
+	// GetNode returns the user's node; ErrNotFound if absent or owned by another user.
+	GetNode(ctx context.Context, userID, nodeID string) (Node, error)
+	ListNodes(ctx context.Context, userID string) ([]Node, error)
+	// UpdateNode applies the patch; ErrNotFound if absent.
+	UpdateNode(ctx context.Context, userID, nodeID string, p NodePatch) (Node, error)
+	// DeleteNode removes the node, its tokens and its per-node secret state.
+	DeleteNode(ctx context.Context, userID, nodeID string) error
+	// CreateJoinToken stores the hash of a single-use join token for the node.
+	CreateJoinToken(ctx context.Context, userID, nodeID, tokenHash string, expiresAt time.Time) error
+	// RedeemJoinToken atomically consumes a valid join token (ErrTokenInvalid
+	// otherwise), records the registration (pubkey, token hash, version; Host is
+	// set to Hostname when empty) and returns the node.
+	RedeemJoinToken(ctx context.Context, joinTokenHash string, now time.Time, reg NodeRegistration) (Node, error)
+	// JoinTokenValid reports whether the join token exists, is unused and unexpired
+	// (it is NOT consumed; used to authorise the installer's bundle download).
+	JoinTokenValid(ctx context.Context, joinTokenHash string, now time.Time) (bool, error)
+	// NodeByTokenHash authenticates a node daemon; ErrNotFound if unknown.
+	NodeByTokenHash(ctx context.Context, tokenHash string) (Node, error)
+	// HasRegisteredNode reports whether the user has any node that ever registered.
+	HasRegisteredNode(ctx context.Context, userID string) (bool, error)
+	// MarkAllNodesOffline resets nodes left "online"/"updating" by a previous
+	// process (called once at startup).
+	MarkAllNodesOffline(ctx context.Context) error
+}
+
+// ---- Secrets ----
+
+// Secret is metadata only; the hub never holds plaintext.
+type Secret struct {
+	ID           string
+	UserID       string
+	Kind         string // "model" | "env"
+	Label        string
+	Meta         json.RawMessage // non-secret JSON object
+	Nodes        []string        // nodes that acknowledged the secret
+	PendingNodes []string        // nodes whose sealed blob is still waiting for an ack
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// PendingSecret is a sealed blob waiting to be acked by a node.
+type PendingSecret struct {
+	Secret Secret
+	Sealed string // base64 crypto_box_seal ciphertext
+}
+
+// SecretStore keeps secret metadata and, per node, the sealed ciphertext only
+// until the node acknowledges it (then the ciphertext is deleted).
+type SecretStore interface {
+	// CreateSecret stores metadata plus one sealed blob per node id. s.ID is the
+	// browser-generated id and must be set; ErrConflict if ANY user already has it.
+	// Meta is display-only: nodes trust only the sealed envelope.
+	CreateSecret(ctx context.Context, s Secret, sealed map[string]string) (Secret, error)
+	GetSecret(ctx context.Context, userID, secretID string) (Secret, error)
+	ListSecrets(ctx context.Context, userID string) ([]Secret, error)
+	// UpdateSecret changes label/meta (nil = keep) and replaces the sealed blob
+	// for each node in sealed (marking it pending again).
+	UpdateSecret(ctx context.Context, userID, secretID string, label *string, meta json.RawMessage, sealed map[string]string) (Secret, error)
+	// DeleteSecret removes the secret, records a pending delete for every node that
+	// had or was waiting for it, and returns those node ids.
+	DeleteSecret(ctx context.Context, userID, secretID string) (nodeIDs []string, err error)
+	// PendingDeletes lists secret ids whose delete_secret the node has not acked yet.
+	PendingDeletes(ctx context.Context, nodeID string) ([]string, error)
+	// AckDelete clears one pending delete.
+	AckDelete(ctx context.Context, nodeID, secretID string) error
+	// PendingSecrets lists blobs for nodeID not yet acked, oldest first.
+	PendingSecrets(ctx context.Context, nodeID string) ([]PendingSecret, error)
+	// AckSecret records the node's answer and ALWAYS deletes the ciphertext. On
+	// ok the node is recorded as holding the secret; otherwise the error text is
+	// kept and the blob is not retried. ErrNotFound if there is no such pending row.
+	AckSecret(ctx context.Context, userID, nodeID, secretID string, ok bool, errMsg string) error
+	// HasAckedModel reports whether any model secret was acked by >=1 node.
+	HasAckedModel(ctx context.Context, userID string) (bool, error)
+	// ModelSecretOnNode reports whether secretID (a model secret of the user) is acked on nodeID.
+	ModelSecretOnNode(ctx context.Context, userID, secretID, nodeID string) (bool, error)
+	// FirstModelSecretOnNode returns the oldest acked model secret on nodeID; ErrNotFound if none.
+	FirstModelSecretOnNode(ctx context.Context, userID, nodeID string) (Secret, error)
+}
+
+// ---- Tasks ----
+
+// Task statuses.
+const (
+	TaskQueued  = "queued"
+	TaskRunning = "running"
+	TaskWaiting = "waiting"
+	TaskDone    = "done"
+	TaskFailed  = "failed"
+	TaskStopped = "stopped"
+)
+
+// TaskTerminal reports whether status is final.
+func TaskTerminal(status string) bool {
+	return status == TaskDone || status == TaskFailed || status == TaskStopped
+}
+
+// ValidTransition is the task state machine: queued -> running|waiting|terminal,
+// running <-> waiting, running|waiting -> terminal; terminal states are final.
+// Same-state updates are allowed (idempotent).
+func ValidTransition(from, to string) bool {
+	if from == to {
+		return true
+	}
+	switch from {
+	case TaskQueued:
+		return to == TaskRunning || to == TaskWaiting || TaskTerminal(to)
+	case TaskRunning:
+		return to == TaskWaiting || TaskTerminal(to)
+	case TaskWaiting:
+		return to == TaskRunning || TaskTerminal(to)
+	}
+	return false
+}
+
+// Task is one agent run.
+type Task struct {
+	ID         string
+	UserID     string
+	ThreadID   string
+	NodeID     string
+	Title      string
+	Status     string
+	Mode       string
+	Model      string
+	StartedAt  time.Time
+	FinishedAt time.Time // zero = not finished
+	StepsDone  int
+	Error      string
+}
+
+// TaskPatch updates the non-nil fields. A Status change is validated against
+// ValidTransition by the store (ErrInvalidTransition).
+type TaskPatch struct {
+	Status     *string
+	StepsDone  *int
+	Error      *string
+	FinishedAt *time.Time
+	Model      *string
+}
+
+// TaskStore persists agent runs.
+type TaskStore interface {
+	CreateTask(ctx context.Context, t Task) (Task, error)
+	GetTask(ctx context.Context, userID, taskID string) (Task, error)
+	// ListTasks returns newest first; status "" = all.
+	ListTasks(ctx context.Context, userID, status string) ([]Task, error)
+	UpdateTask(ctx context.Context, userID, taskID string, p TaskPatch) (Task, error)
+}
+
+// ---- Schedules (mirror of what nodes report) ----
+
+// Schedule is a recurring agent job living on a node.
+type Schedule struct {
+	ID         string
+	UserID     string
+	NodeID     string
+	Name       string
+	Cron       string
+	Enabled    bool
+	NextRun    time.Time // zero = unknown
+	LastStatus string
+}
+
+// ScheduleStore mirrors node-reported schedules.
+type ScheduleStore interface {
+	// ReplaceSchedules swaps the node's whole schedule list.
+	ReplaceSchedules(ctx context.Context, userID, nodeID string, s []Schedule) error
+	ListSchedules(ctx context.Context, userID string) ([]Schedule, error)
+	GetSchedule(ctx context.Context, userID, scheduleID string) (Schedule, error)
+	SetScheduleEnabled(ctx context.Context, userID, scheduleID string, enabled bool) error
+}
+
+// ---- Rules ----
+
+// Rule is one permission rule ("action in plain language" + mode).
+type Rule struct {
+	ID     string
+	Action string
+	Mode   string // "auto" | "when_told" | "ask" | "hand_off"
+}
+
+// RulesStore persists the user's permission rules as one ordered list.
+type RulesStore interface {
+	GetRules(ctx context.Context, userID string) ([]Rule, error)
+	SaveRules(ctx context.Context, userID string, rules []Rule) error
+}

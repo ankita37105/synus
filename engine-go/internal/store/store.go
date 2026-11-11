@@ -1,4 +1,4 @@
-// Package store is the SQLite persistence boundary for nx-hub. It owns one
+// Package store is the SQLite persistence boundary for synus-hub. It owns one
 // platform-wide control.db plus a lazily-opened, per-user vault.db (WAL),
 // and implements contracts.Store.
 //
@@ -25,7 +25,7 @@ import (
 
 	sqlite3 "github.com/mattn/go-sqlite3"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
 )
 
 //go:embed schema_control.sql
@@ -36,7 +36,7 @@ var schemaVault string
 
 // driverName is a custom go-sqlite3 driver whose ConnectHook attempts to load
 // the sqlite-vec extension. Registered exactly once per process.
-const driverName = "sqlite3_nx_vec"
+const driverName = "sqlite3_synus_vec"
 
 var registerOnce sync.Once
 
@@ -100,7 +100,7 @@ type vaultDB struct {
 var _ contracts.Store = (*Store)(nil)
 
 // New opens <dataDir>/control.db (creating it and its schema if needed) and
-// prepares the per-user vault cache. masterKey seals api-key secrets at rest.
+// prepares the per-user vault cache. masterKey seals hub-owned secrets at rest.
 func New(dataDir string, masterKey []byte) (contracts.Store, error) {
 	if dataDir == "" {
 		return nil, fmt.Errorf("store: dataDir is required")
@@ -110,12 +110,16 @@ func New(dataDir string, masterKey []byte) (contracts.Store, error) {
 	}
 	registerDriver()
 
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("store: create dataDir: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Join(dataDir, "vaults"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dataDir, "vaults"), 0o700); err != nil {
 		return nil, fmt.Errorf("store: create vaults dir: %w", err)
 	}
+	// MkdirAll leaves pre-existing dirs untouched; tighten them best-effort
+	// (a mounted volume we do not own may refuse, which is fine).
+	_ = os.Chmod(dataDir, 0o700)
+	_ = os.Chmod(filepath.Join(dataDir, "vaults"), 0o700)
 
 	control, err := openDB(filepath.Join(dataDir, "control.db"))
 	if err != nil {
@@ -124,6 +128,10 @@ func New(dataDir string, masterKey []byte) (contracts.Store, error) {
 	if _, err := control.Exec(schemaControl); err != nil {
 		control.Close()
 		return nil, fmt.Errorf("store: apply control schema: %w", err)
+	}
+	if err := ensureColumn(control, "users", "name", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		control.Close()
+		return nil, fmt.Errorf("store: migrate users: %w", err)
 	}
 
 	return &Store{
@@ -138,7 +146,7 @@ func New(dataDir string, masterKey []byte) (contracts.Store, error) {
 // writer connection avoids "database is locked" churn on a small VPS while WAL
 // still permits concurrent readers.
 func openDB(path string) (*sql.DB, error) {
-	dsn := path + "?_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=ON"
+	dsn := path + "?_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=ON&_secure_delete=ON"
 	db, err := sql.Open(driverName, dsn)
 	if err != nil {
 		return nil, err
@@ -212,6 +220,15 @@ func applyVaultSchema(db *sql.DB) (vecOK bool, err error) {
 			return false, err
 		}
 	}
+	for _, m := range [][3]string{
+		{"threads", "node_id", "TEXT NOT NULL DEFAULT ''"},
+		{"threads", "updated_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"messages", "task_id", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := ensureColumn(db, m[0], m[1], m[2]); err != nil {
+			return false, err
+		}
+	}
 	return vecOK, nil
 }
 
@@ -274,4 +291,32 @@ func encodeVec(v []float32) []byte {
 		binary.LittleEndian.PutUint32(b[i*4:], math.Float32bits(f))
 	}
 	return b
+}
+
+// ensureColumn adds a column to a table created by an older schema version.
+func ensureColumn(db *sql.DB, table, column, ddl string) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		if n == column {
+			found = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	_, err = db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, ddl))
+	return err
 }

@@ -28,14 +28,13 @@ web-panel/.svelte-kit/
 
 # Go build output
 bin/
-engine-go/nx-hub
-engine-go/nx-hub.exe
+engine-go/synus-hub
+engine-go/synus-hub.exe
 
 # Parts of the monorepo not part of the hub image
-android-app/
-worker/
+archive/
 landing/
-clients/
+link/
 docs/
 examples/
 

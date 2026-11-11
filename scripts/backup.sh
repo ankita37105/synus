@@ -2,13 +2,13 @@
 # Consistent online backup of control.db and every per-user vault using
 # sqlite3 ".backup" (safe while the engine is running, WAL-aware).
 # Usage: scripts/backup.sh [dest_dir]
-# Env:   NX_DATA_DIR (default ./.dev-data), NX_BACKUP_KEEP (default 7)
+# Env:   SYNUS_DATA_DIR (default ./.dev-data), SYNUS_BACKUP_KEEP (default 7)
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-DATA="${NX_DATA_DIR:-$ROOT/.dev-data}"
-DEST_ROOT="${1:-${NX_BACKUP_DIR:-$ROOT/backups}}"
-KEEP="${NX_BACKUP_KEEP:-7}"
+DATA="${SYNUS_DATA_DIR:-$ROOT/.dev-data}"
+DEST_ROOT="${1:-${SYNUS_BACKUP_DIR:-$ROOT/backups}}"
+KEEP="${SYNUS_BACKUP_KEEP:-7}"
 
 command -v sqlite3 >/dev/null 2>&1 || { echo "backup.sh: sqlite3 not found" >&2; exit 1; }
 [ -f "$DATA/control.db" ] || { echo "backup.sh: $DATA/control.db not found" >&2; exit 1; }
@@ -32,11 +32,11 @@ if [ -d "$DATA/vaults" ]; then
 fi
 echo "backed up $n vault(s)"
 
-tar -C "$DEST_ROOT" -czf "$DEST_ROOT/nexus-$stamp.tar.gz" "$stamp"
+tar -C "$DEST_ROOT" -czf "$DEST_ROOT/synus-$stamp.tar.gz" "$stamp"
 rm -rf "$dest"
-echo "wrote $DEST_ROOT/nexus-$stamp.tar.gz"
+echo "wrote $DEST_ROOT/synus-$stamp.tar.gz"
 
 # Prune old archives, keeping the newest $KEEP.
-ls -1t "$DEST_ROOT"/nexus-*.tar.gz 2>/dev/null | tail -n +"$((KEEP + 1))" | while IFS= read -r old; do
+ls -1t "$DEST_ROOT"/synus-*.tar.gz 2>/dev/null | tail -n +"$((KEEP + 1))" | while IFS= read -r old; do
   rm -f -- "$old"
 done

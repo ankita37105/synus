@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
 )
 
 // signRaw builds a correctly signed token over an arbitrary raw payload, so we
@@ -23,10 +23,6 @@ func signRaw(raw string) string {
 	s := newTokenSigner(testSecret)
 	payload := base64.RawURLEncoding.EncodeToString([]byte(raw))
 	return payload + "." + s.sign(payload)
-}
-
-func workerTokenFor(uid string) string {
-	return newTokenSigner(testSecret).issueScoped(uid, scopeWorker)
 }
 
 func bearerReq(method, path, token, body string) *http.Request {
@@ -46,7 +42,7 @@ func serve(h http.Handler, req *http.Request) *httptest.ResponseRecorder {
 
 func TestTokenScopeRoundTrip(t *testing.T) {
 	s := newTokenSigner(testSecret)
-	for _, sc := range []string{scopeUser, scopeWorker} {
+	for _, sc := range []string{scopeUser} {
 		uid, got, err := s.verifyScoped(s.issueScoped("u1", sc))
 		if err != nil || uid != "u1" || got != sc {
 			t.Fatalf("scope %q: got (%q,%q,%v)", sc, uid, got, err)
@@ -65,79 +61,13 @@ func TestTokenRejectsUnknownOrMissingScope(t *testing.T) {
 		"u1|" + exp + "|admin",   // unknown scope
 		"u1|" + exp + "|",        // empty scope
 		"u1|" + exp + "|u|extra", // extra field
+		"u1|" + exp + "|w",       // retired worker scope
 	} {
 		if _, _, err := s.verifyScoped(signRaw(raw)); err == nil {
 			t.Errorf("raw %q: accepted, want rejection", raw)
 		}
 	}
 }
-
-func TestWorkerTokenRejectedOnUserRoutes(t *testing.T) {
-	hs := newHarness()
-	wt := workerTokenFor("u1")
-	routes := []struct{ method, path string }{
-		{"GET", "/api/keys"},
-		{"POST", "/api/keys"},
-		{"DELETE", "/api/keys/abc"},
-		{"GET", "/api/threads"},
-		{"GET", "/api/events"},
-		{"GET", "/api/billing/balance"},
-		{"GET", "/api/billing/key"},
-		{"POST", "/api/billing/key"},
-		{"POST", "/api/billing/checkout"},
-		{"POST", "/api/agents/run"},
-		{"GET", "/api/vps"},
-		{"POST", "/api/vps"},
-		{"POST", "/v1/chat/completions"},
-		{"GET", "/ws"},
-	}
-	for _, rt := range routes {
-		rec := serve(hs.h, bearerReq(rt.method, rt.path, wt, `{}`))
-		if rec.Code != http.StatusForbidden {
-			t.Errorf("%s %s with worker token: got %d want 403", rt.method, rt.path, rec.Code)
-		}
-	}
-}
-
-func TestWorkerRoutesRequireWorkerScope(t *testing.T) {
-	hs := newHarness()
-	ut := tokenFor("u1")
-	routes := []struct{ method, path, body string }{
-		{"GET", "/api/worker/tasks/next?wait=0", ""},
-		{"POST", "/api/worker/events", `{"kind":"status"}`},
-		{"POST", "/api/worker/heartbeat", `{"name":"w1"}`},
-	}
-	for _, rt := range routes {
-		rec := serve(hs.h, bearerReq(rt.method, rt.path, ut, rt.body))
-		if rec.Code != http.StatusForbidden {
-			t.Errorf("%s %s with user token: got %d want 403", rt.method, rt.path, rec.Code)
-		}
-		rec = serve(hs.h, bearerReq(rt.method, rt.path, workerTokenFor("u1"), rt.body))
-		if rec.Code != http.StatusNoContent {
-			t.Errorf("%s %s with worker token: got %d want 204 (%s)", rt.method, rt.path, rec.Code, rec.Body.String())
-		}
-	}
-}
-
-func TestWorkerLoginIssuesWorkerScope(t *testing.T) {
-	t.Setenv("NX_WORKER_TOKEN", "wtok-secret")
-	t.Setenv("NX_WORKER_USER_ID", "worker_1")
-	hs := newHarness()
-	rec := serve(hs.h, bearerReq("POST", "/api/worker/login", "x", `{"token":"wtok-secret","name":"w1"}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("worker login: %d %s", rec.Code, rec.Body.String())
-	}
-	tok, _ := decode(t, rec)["access_token"].(string)
-	uid, sc, err := newTokenSigner(testSecret).verifyScoped(tok)
-	if err != nil || uid != "worker_1" || sc != scopeWorker {
-		t.Fatalf("worker token = (%q,%q,%v), want (worker_1,w,nil)", uid, sc, err)
-	}
-	if rec := serve(hs.h, bearerReq("GET", "/api/keys", tok, "")); rec.Code != http.StatusForbidden {
-		t.Fatalf("worker login token on /api/keys: got %d want 403", rec.Code)
-	}
-}
-
-// ---- (2) userID validation in verify ----
 
 func TestVerifyRejectsUnsafeUserIDs(t *testing.T) {
 	exp := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -231,30 +161,12 @@ func TestLoginRateLimitedPerIP(t *testing.T) {
 	}
 }
 
-func TestWorkerLoginRateLimited(t *testing.T) {
-	t.Setenv("NX_WORKER_TOKEN", "wtok-secret")
-	t.Setenv("NX_WORKER_USER_ID", "worker_1")
-	hs := newHarness()
-	for i := 0; i < loginMaxAttempts; i++ {
-		req := httptest.NewRequest("POST", "/api/worker/login", strings.NewReader(`{"token":"guess"}`))
-		req.RemoteAddr = "198.51.100.1:5555"
-		if rec := serve(hs.h, req); rec.Code != http.StatusUnauthorized {
-			t.Fatalf("attempt %d: got %d want 401", i+1, rec.Code)
-		}
-	}
-	req := httptest.NewRequest("POST", "/api/worker/login", strings.NewReader(`{"token":"guess"}`))
-	req.RemoteAddr = "198.51.100.1:5555"
-	if rec := serve(hs.h, req); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("over limit: got %d want 429", rec.Code)
-	}
-}
-
 // ---- (4) CSRF for cookie-authenticated requests ----
 
 func cookieReq(method, path, ctype, origin string) *http.Request {
-	req := httptest.NewRequest(method, path, strings.NewReader(`{"kind":"byok","provider":"openai","secret":"sk-test"}`))
+	req := httptest.NewRequest(method, path, strings.NewReader(`{"title":"t","node_id":"n1"}`))
 	req.Host = "app.example.com"
-	req.AddCookie(&http.Cookie{Name: "nx_session", Value: tokenFor("u1")})
+	req.AddCookie(&http.Cookie{Name: "synus_session", Value: tokenFor("u1")})
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
 	}
@@ -267,35 +179,49 @@ func cookieReq(method, path, ctype, origin string) *http.Request {
 func TestCSRFCookieRequests(t *testing.T) {
 	hs := newHarness()
 	cases := []struct {
-		name, method, ctype, origin string
-		want                        int
+		name, method, ctype, origin, csrf, fetchSite string
+		want                                         int
 	}{
-		{"get needs nothing", "GET", "", "https://evil.example", http.StatusOK},
-		{"form post rejected", "POST", "application/x-www-form-urlencoded", "", http.StatusForbidden},
-		{"text/plain rejected", "POST", "text/plain", "", http.StatusForbidden},
-		{"no content-type rejected", "POST", "", "", http.StatusForbidden},
-		{"cross origin rejected", "POST", "application/json", "https://evil.example", http.StatusForbidden},
-		{"bad origin rejected", "POST", "application/json", "null", http.StatusForbidden},
-		{"same origin ok", "POST", "application/json; charset=utf-8", "https://app.example.com", http.StatusCreated},
-		{"no origin ok", "POST", "application/json", "", http.StatusCreated},
+		{"get needs nothing", "GET", "", "https://evil.example", "", "", http.StatusOK},
+		{"form post rejected", "POST", "application/x-www-form-urlencoded", "", "", "", http.StatusForbidden},
+		{"text/plain rejected", "POST", "text/plain", "", "", "", http.StatusForbidden},
+		{"json without csrf header rejected", "POST", "application/json", "https://app.example.com", "", "", http.StatusForbidden},
+		{"wrong csrf value rejected", "POST", "application/json", "", "yes", "", http.StatusForbidden},
+		{"cross origin rejected", "POST", "application/json", "https://evil.example", "1", "", http.StatusForbidden},
+		{"bad origin rejected", "POST", "application/json", "null", "1", "", http.StatusForbidden},
+		{"fetch-metadata cross-site rejected", "POST", "application/json", "", "1", "cross-site", http.StatusForbidden},
+		{"fetch-metadata same-site rejected", "POST", "application/json", "", "1", "same-site", http.StatusForbidden},
+		{"same origin ok", "POST", "application/json; charset=utf-8", "https://app.example.com", "1", "same-origin", http.StatusCreated},
+		{"no origin ok", "POST", "application/json", "", "1", "", http.StatusCreated},
 	}
 	for _, c := range cases {
-		path := "/api/keys"
-		rec := serve(hs.h, cookieReq(c.method, path, c.ctype, c.origin))
+		req := cookieReq(c.method, "/api/threads", c.ctype, c.origin)
+		if c.csrf != "" {
+			req.Header.Set("X-Synus-CSRF", c.csrf)
+		}
+		if c.fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", c.fetchSite)
+		}
+		rec := serve(hs.h, req)
 		if rec.Code != c.want {
 			t.Errorf("%s: got %d want %d (%s)", c.name, rec.Code, c.want, rec.Body.String())
 		}
+		if c.want == http.StatusForbidden {
+			if code := errCode(t, rec); code != "csrf_rejected" {
+				t.Errorf("%s: code %q want csrf_rejected", c.name, code)
+			}
+		}
 	}
-	// DELETE via cookie without JSON content-type is also blocked.
-	if rec := serve(hs.h, cookieReq("DELETE", "/api/keys/abc", "", "")); rec.Code != http.StatusForbidden {
-		t.Errorf("cookie DELETE without json: got %d want 403", rec.Code)
+	// Cookie DELETE without the CSRF header is blocked.
+	if rec := serve(hs.h, cookieReq("DELETE", "/api/threads/abc", "", "")); rec.Code != http.StatusForbidden {
+		t.Errorf("cookie DELETE without csrf header: got %d want 403", rec.Code)
 	}
 }
 
 func TestCSRFBearerExempt(t *testing.T) {
 	hs := newHarness()
-	req := httptest.NewRequest("POST", "/api/keys",
-		bytes.NewBufferString(`{"kind":"byok","provider":"openai","secret":"sk-test"}`))
+	req := httptest.NewRequest("POST", "/api/threads",
+		bytes.NewBufferString(`{"title":"t","node_id":"n1"}`))
 	req.Header.Set("Authorization", "Bearer "+tokenFor("u1"))
 	req.Header.Set("Origin", "https://evil.example")
 	if rec := serve(hs.h, req); rec.Code != http.StatusCreated {
@@ -311,7 +237,7 @@ type fakeWS struct {
 	err    error
 }
 
-func (f *fakeWS) ServeWS(w http.ResponseWriter, _ *http.Request, _ string, _ contracts.Store) error {
+func (f *fakeWS) ServeWS(w http.ResponseWriter, _ *http.Request, _ string, _ contracts.EventStore) error {
 	if f.hijack {
 		if _, _, err := w.(http.Hijacker).Hijack(); err != nil {
 			return err

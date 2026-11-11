@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,7 +15,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
 )
 
 // needFTS5 fails when go-sqlite3 was built without the sqlite_fts5 tag. The vault
@@ -54,7 +53,7 @@ func newTestStore(t *testing.T) *Store {
 
 func mkUser(t *testing.T, s *Store, email string) contracts.User {
 	t.Helper()
-	u, err := s.CreateUser(context.Background(), email, "hash-"+email)
+	u, err := s.CreateUser(context.Background(), email, "N", "hash-"+email)
 	if err != nil {
 		t.Fatalf("CreateUser(%s): %v", email, err)
 	}
@@ -95,7 +94,7 @@ func TestNew_CreatesLayoutAndIsReopenable(t *testing.T) {
 	}
 	ctx := context.Background()
 	u := mkUser(t, s, "a@x.io")
-	if err := s.AddCredit(ctx, u.ID, 500); err != nil {
+	if err := s.SaveAgentProfile(ctx, u.ID, contracts.AgentProfile{Name: "Sy", Shape: "orb", Color: "#112233"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -107,9 +106,9 @@ func TestNew_CreatesLayoutAndIsReopenable(t *testing.T) {
 	}
 	s2 := cs2.(*Store)
 	defer s2.Close()
-	bal, err := s2.CreditBalance(ctx, u.ID)
-	if err != nil || bal != 500 {
-		t.Fatalf("balance after reopen = %d, %v; want 500", bal, err)
+	p, err := s2.GetAgentProfile(ctx, u.ID)
+	if err != nil || !p.Exists || p.Name != "Sy" {
+		t.Fatalf("profile after reopen = %+v, %v", p, err)
 	}
 }
 
@@ -127,365 +126,20 @@ func TestUsers(t *testing.T) {
 	if got.ID != u.ID || hash != "hash-alice@example.com" || got.Email != u.Email {
 		t.Errorf("got %+v hash=%q", got, hash)
 	}
-	if bal, _ := s.CreditBalance(ctx, u.ID); bal != 0 {
-		t.Errorf("new user balance = %d", bal)
+	if got.Name != "N" {
+		t.Errorf("name = %q", got.Name)
+	}
+	if p, err := s.GetAgentProfile(ctx, u.ID); err != nil || p.Exists {
+		t.Errorf("fresh profile = %+v, %v", p, err)
 	}
 	if _, _, err := s.UserByEmail(ctx, "nobody@example.com"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("want ErrNotFound, got %v", err)
 	}
-	if _, err := s.CreateUser(ctx, "alice@example.com", "other"); err == nil {
+	if _, err := s.CreateUser(ctx, "alice@example.com", "x", "other"); err == nil {
 		t.Error("duplicate email should fail")
 	}
 	if _, _, err := s.UserByEmail(ctx, "alice@example.com"); err != nil {
 		t.Errorf("original user lost: %v", err)
-	}
-}
-
-func TestCredits_Table(t *testing.T) {
-	type op struct {
-		kind string // add | debit
-		amt  int64
-		err  error // nil = ok; sentinel = errors.Is; errAny = any error
-	}
-	errAny := errors.New("any")
-	tests := []struct {
-		name string
-		ops  []op
-		want int64
-	}{
-		{"add then debit", []op{{"add", 1000, nil}, {"debit", 400, nil}}, 600},
-		{"debit exact balance", []op{{"add", 50, nil}, {"debit", 50, nil}}, 0},
-		{"insufficient", []op{{"add", 50, nil}, {"debit", 51, ErrInsufficientCredit}}, 50},
-		{"debit with no balance", []op{{"debit", 1, ErrInsufficientCredit}}, 0},
-		{"zero debit rejected", []op{{"add", 10, nil}, {"debit", 0, errAny}}, 10},
-		{"negative debit rejected", []op{{"add", 10, nil}, {"debit", -5, errAny}}, 10},
-		{"zero add rejected", []op{{"add", 0, errAny}}, 0},
-		{"negative add rejected", []op{{"add", -5, errAny}}, 0},
-		{"multiple adds accumulate", []op{{"add", 1, nil}, {"add", 2, nil}, {"add", 3, nil}}, 6},
-		{"large amounts", []op{{"add", MaxCreditPerCall, nil}, {"debit", MaxCreditPerCall / 2, nil}}, MaxCreditPerCall / 2},
-		{"add at cap accepted", []op{{"add", MaxCreditPerCall, nil}}, MaxCreditPerCall},
-		{"add above cap rejected", []op{{"add", MaxCreditPerCall + 1, errAny}}, 0},
-		{"add huge rejected", []op{{"add", 1 << 60, errAny}}, 0},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newTestStore(t)
-			ctx := context.Background()
-			u := mkUser(t, s, "c@x.io")
-			for i, o := range tc.ops {
-				var err error
-				if o.kind == "add" {
-					err = s.AddCredit(ctx, u.ID, o.amt)
-				} else {
-					err = s.Debit(ctx, u.ID, o.amt)
-				}
-				switch {
-				case o.err == nil && err != nil:
-					t.Fatalf("op %d: unexpected %v", i, err)
-				case o.err == errAny && err == nil:
-					t.Fatalf("op %d: expected error", i)
-				case o.err != nil && o.err != errAny && !errors.Is(err, o.err):
-					t.Fatalf("op %d: got %v want %v", i, err, o.err)
-				}
-			}
-			bal, err := s.CreditBalance(ctx, u.ID)
-			if err != nil || bal != tc.want {
-				t.Fatalf("balance = %d, %v; want %d", bal, err, tc.want)
-			}
-		})
-	}
-}
-
-func TestCredits_UnknownUser(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	if bal, err := s.CreditBalance(ctx, "ghost"); err != nil || bal != 0 {
-		t.Errorf("ghost balance = %d, %v", bal, err)
-	}
-	// credits.user_id REFERENCES users(id) with foreign_keys=ON.
-	if err := s.AddCredit(ctx, "ghost", 10); err == nil {
-		t.Error("AddCredit for nonexistent user succeeded; FK not enforced")
-	}
-}
-
-func TestDebit_ConcurrentNeverOverdraws(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	u := mkUser(t, s, "race@x.io")
-	if err := s.AddCredit(ctx, u.ID, 1000); err != nil {
-		t.Fatal(err)
-	}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	ok, insuf := 0, 0
-	// 150 debits of 10 against 1000 -> exactly 100 succeed.
-	for i := 0; i < 150; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			err := s.Debit(ctx, u.ID, 10)
-			mu.Lock()
-			defer mu.Unlock()
-			switch {
-			case err == nil:
-				ok++
-			case errors.Is(err, ErrInsufficientCredit):
-				insuf++
-			default:
-				t.Errorf("unexpected err: %v", err)
-			}
-		}()
-	}
-	wg.Wait()
-	if ok != 100 || insuf != 50 {
-		t.Errorf("ok=%d insufficient=%d; want 100/50", ok, insuf)
-	}
-	if bal, _ := s.CreditBalance(ctx, u.ID); bal != 0 {
-		t.Errorf("final balance %d, want 0", bal)
-	}
-}
-
-func TestUsage(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	u := mkUser(t, s, "u@x.io")
-	at := time.Unix(1700000000, 0).UTC()
-	tests := []struct {
-		name    string
-		in      contracts.Usage
-		wantErr bool
-	}{
-		{"full", contracts.Usage{ID: "u1", UserID: u.ID, Model: "m", InTok: 1, OutTok: 2, CostMicroUSD: 3, At: at}, false},
-		{"auto id and time", contracts.Usage{UserID: u.ID, Model: "m"}, false},
-		{"duplicate id", contracts.Usage{ID: "u1", UserID: u.ID, Model: "m"}, true},
-		{"unknown user (FK)", contracts.Usage{UserID: "ghost", Model: "m"}, true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			err := s.RecordUsage(ctx, tc.in)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
-			}
-		})
-	}
-	var n int
-	if err := s.control.QueryRow(`SELECT COUNT(*) FROM usage`).Scan(&n); err != nil || n != 2 {
-		t.Errorf("usage rows = %d, %v; want 2", n, err)
-	}
-	var in, out int
-	var cost, ts int64
-	if err := s.control.QueryRow(`SELECT in_tok,out_tok,cost_microusd,at FROM usage WHERE id='u1'`).Scan(&in, &out, &cost, &ts); err != nil {
-		t.Fatal(err)
-	}
-	if in != 1 || out != 2 || cost != 3 || ts != at.Unix() {
-		t.Errorf("row = %d %d %d %d", in, out, cost, ts)
-	}
-	var autoAt int64
-	s.control.QueryRow(`SELECT at FROM usage WHERE id != 'u1'`).Scan(&autoAt)
-	if d := time.Now().Unix() - autoAt; d < 0 || d > 5 {
-		t.Errorf("auto timestamp off by %ds", d)
-	}
-}
-
-func TestKeys_RoundTripAndEncryptionAtRest(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	u := mkUser(t, s, "k@x.io")
-	secret := []byte("sk-super-secret-value")
-	if err := s.SaveKey(ctx, contracts.APIKey{ID: "k1", UserID: u.ID, Kind: "byok", Provider: "openai", EncSecret: secret}); err != nil {
-		t.Fatal(err)
-	}
-	var raw []byte
-	if err := s.control.QueryRow(`SELECT enc_secret FROM api_keys WHERE id='k1'`).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), string(secret)) {
-		t.Error("secret stored in plaintext")
-	}
-	if len(raw) <= len(secret) {
-		t.Errorf("sealed len %d should exceed plaintext %d (nonce+tag)", len(raw), len(secret))
-	}
-	got, err := s.ResolveKey(ctx, u.ID, "openai")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got.EncSecret) != string(secret) || got.ID != "k1" || got.Kind != "byok" {
-		t.Errorf("resolved %+v", got)
-	}
-	list, err := s.ListKeys(ctx, u.ID)
-	if err != nil || len(list) != 1 {
-		t.Fatalf("list = %v, %v", list, err)
-	}
-	if list[0].EncSecret != nil {
-		t.Error("ListKeys leaked secret")
-	}
-	if _, err := s.ResolveKey(ctx, u.ID, "anthropic"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("want ErrNotFound, got %v", err)
-	}
-}
-
-func TestSaveKey_SameSecretDifferentCiphertext(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	u := mkUser(t, s, "n@x.io")
-	for _, id := range []string{"a", "b"} {
-		if err := s.SaveKey(ctx, contracts.APIKey{ID: id, UserID: u.ID, Kind: "byok", Provider: "p", EncSecret: []byte("same")}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var a, b []byte
-	s.control.QueryRow(`SELECT enc_secret FROM api_keys WHERE id='a'`).Scan(&a)
-	s.control.QueryRow(`SELECT enc_secret FROM api_keys WHERE id='b'`).Scan(&b)
-	if string(a) == string(b) {
-		t.Error("nonce reuse: identical ciphertext for identical plaintext")
-	}
-}
-
-func TestSaveKey_UpsertAndAutoID(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	u := mkUser(t, s, "up@x.io")
-	if err := s.SaveKey(ctx, contracts.APIKey{ID: "k", UserID: u.ID, Kind: "byok", Provider: "openai", EncSecret: []byte("v1")}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SaveKey(ctx, contracts.APIKey{ID: "k", UserID: u.ID, Kind: "nexus", Provider: "openai", EncSecret: []byte("v2")}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.ResolveKey(ctx, u.ID, "openai")
-	if err != nil || string(got.EncSecret) != "v2" || got.Kind != "nexus" {
-		t.Fatalf("after upsert: %+v %v", got, err)
-	}
-	if l, _ := s.ListKeys(ctx, u.ID); len(l) != 1 {
-		t.Errorf("upsert duplicated row: %d", len(l))
-	}
-	if err := s.SaveKey(ctx, contracts.APIKey{UserID: u.ID, Kind: "byok", Provider: "x", EncSecret: []byte("z")}); err != nil {
-		t.Fatal(err)
-	}
-	g, err := s.ResolveKey(ctx, u.ID, "x")
-	if err != nil || g.ID == "" {
-		t.Errorf("auto id: %+v %v", g, err)
-	}
-	if err := s.SaveKey(ctx, contracts.APIKey{ID: "orphan", UserID: "ghost", Kind: "byok", Provider: "x", EncSecret: []byte("z")}); err == nil {
-		t.Error("key for unknown user should violate FK")
-	}
-}
-
-// Regression: SaveKey's upsert must not let user B overwrite user A's key row
-// (kind/provider/secret) by supplying A's key id.
-func TestSaveKey_CannotHijackOtherTenantsKey(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	a := mkUser(t, s, "a@x.io")
-	b := mkUser(t, s, "b@x.io")
-	if err := s.SaveKey(ctx, contracts.APIKey{ID: "shared-id", UserID: a.ID, Kind: "byok", Provider: "openai", EncSecret: []byte("A-secret")}); err != nil {
-		t.Fatal(err)
-	}
-	err := s.SaveKey(ctx, contracts.APIKey{ID: "shared-id", UserID: b.ID, Kind: "nexus", Provider: "openai", EncSecret: []byte("B-evil")})
-	if !errors.Is(err, ErrKeyOwnership) {
-		t.Errorf("foreign-id SaveKey err = %v, want ErrKeyOwnership", err)
-	}
-	got, err := s.ResolveKey(ctx, a.ID, "openai")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got.EncSecret) != "A-secret" || got.Kind != "byok" || got.UserID != a.ID {
-		t.Errorf("tenant A's key was modified by tenant B: %+v secret=%q", got, got.EncSecret)
-	}
-	if _, err := s.ResolveKey(ctx, b.ID, "openai"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("tenant B resolved a key it does not own: %v", err)
-	}
-	// The owner can still update its own row.
-	if err := s.SaveKey(ctx, contracts.APIKey{ID: "shared-id", UserID: a.ID, Kind: "byok", Provider: "openai", EncSecret: []byte("A-rotated")}); err != nil {
-		t.Fatalf("owner update: %v", err)
-	}
-	if got, _ := s.ResolveKey(ctx, a.ID, "openai"); string(got.EncSecret) != "A-rotated" {
-		t.Errorf("owner update not applied: %q", got.EncSecret)
-	}
-}
-
-func TestKeys_TenantIsolationAndDelete(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	a, b := mkUser(t, s, "a@x.io"), mkUser(t, s, "b@x.io")
-	s.SaveKey(ctx, contracts.APIKey{ID: "ka", UserID: a.ID, Kind: "byok", Provider: "openai", EncSecret: []byte("A")})
-	s.SaveKey(ctx, contracts.APIKey{ID: "kb", UserID: b.ID, Kind: "byok", Provider: "openai", EncSecret: []byte("B")})
-
-	if g, _ := s.ResolveKey(ctx, a.ID, "openai"); string(g.EncSecret) != "A" {
-		t.Errorf("A got %q", g.EncSecret)
-	}
-	if g, _ := s.ResolveKey(ctx, b.ID, "openai"); string(g.EncSecret) != "B" {
-		t.Errorf("B got %q", g.EncSecret)
-	}
-	if err := s.DeleteKey(ctx, b.ID, "ka"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("cross-tenant delete: %v", err)
-	}
-	if l, _ := s.ListKeys(ctx, a.ID); len(l) != 1 {
-		t.Error("A's key was deleted by B")
-	}
-	if err := s.DeleteKey(ctx, a.ID, "ka"); err != nil {
-		t.Errorf("own delete: %v", err)
-	}
-	if err := s.DeleteKey(ctx, a.ID, "ka"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("double delete: %v", err)
-	}
-	if _, err := s.ResolveKey(ctx, a.ID, "openai"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("resolve after delete: %v", err)
-	}
-}
-
-func TestResolveKey_MostRecentWins(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	u := mkUser(t, s, "r@x.io")
-	for i, sec := range []string{"old", "mid", "new"} {
-		id := fmt.Sprintf("k%d", i)
-		if err := s.SaveKey(ctx, contracts.APIKey{ID: id, UserID: u.ID, Kind: "byok", Provider: "openai", EncSecret: []byte(sec)}); err != nil {
-			t.Fatal(err)
-		}
-		// created_at has 1s resolution; pin distinct timestamps.
-		s.control.Exec(`UPDATE api_keys SET created_at=? WHERE id=?`, 1000+i, id)
-	}
-	g, err := s.ResolveKey(ctx, u.ID, "openai")
-	if err != nil || string(g.EncSecret) != "new" {
-		t.Fatalf("got %q %v", g.EncSecret, err)
-	}
-	l, _ := s.ListKeys(ctx, u.ID)
-	if len(l) != 3 || l[0].ID != "k2" || l[2].ID != "k0" {
-		t.Errorf("list order = %v", l)
-	}
-}
-
-// Keys saved within the same second tie on created_at; the rowid DESC
-// tiebreaker makes the later insert win deterministically.
-func TestResolveKey_SameSecondTieIsDeterministic(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	u := mkUser(t, s, "tie@x.io")
-	for _, k := range []struct{ id, sec string }{{"k-z", "first"}, {"k-a", "second"}, {"k-m", "third"}} {
-		if err := s.SaveKey(ctx, contracts.APIKey{ID: k.id, UserID: u.ID, Kind: "byok", Provider: "p", EncSecret: []byte(k.sec)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s.control.Exec(`UPDATE api_keys SET created_at=5`)
-	for i := 0; i < 5; i++ {
-		g, err := s.ResolveKey(ctx, u.ID, "p")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(g.EncSecret) != "third" {
-			t.Fatalf("tie resolved to %q, want most recently inserted %q", g.EncSecret, "third")
-		}
-	}
-	l, err := s.ListKeys(ctx, u.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ids []string
-	for _, k := range l {
-		ids = append(ids, k.ID)
-	}
-	if want := []string{"k-m", "k-a", "k-z"}; !reflect.DeepEqual(ids, want) {
-		t.Errorf("ListKeys tie order = %v, want %v", ids, want)
 	}
 }
 
@@ -551,22 +205,6 @@ func TestCrypto(t *testing.T) {
 			t.Error("collision")
 		}
 	})
-}
-
-func TestKeys_WrongMasterKeyFailsResolve(t *testing.T) {
-	dir := t.TempDir()
-	cs, _ := New(dir, []byte("key-one"))
-	s := cs.(*Store)
-	ctx := context.Background()
-	u, _ := s.CreateUser(ctx, "w@x.io", "h")
-	s.SaveKey(ctx, contracts.APIKey{ID: "k", UserID: u.ID, Kind: "byok", Provider: "p", EncSecret: []byte("sec")})
-	s.Close()
-	cs2, _ := New(dir, []byte("key-two"))
-	s2 := cs2.(*Store)
-	defer s2.Close()
-	if _, err := s2.ResolveKey(ctx, u.ID, "p"); err == nil || errors.Is(err, ErrNotFound) {
-		t.Errorf("want decrypt error, got %v", err)
-	}
 }
 
 func TestNewID(t *testing.T) {
@@ -722,46 +360,13 @@ func TestControl_InvalidUserIDRejected(t *testing.T) {
 	ctx := context.Background()
 	id := "../x"
 	checks := map[string]error{}
-	_, checks["CreditBalance"] = s.CreditBalance(ctx, id)
-	checks["Debit"] = s.Debit(ctx, id, 1)
-	checks["AddCredit"] = s.AddCredit(ctx, id, 1)
-	_, checks["ListKeys"] = s.ListKeys(ctx, id)
-	checks["DeleteKey"] = s.DeleteKey(ctx, id, "k")
-	checks["SaveKey"] = s.SaveKey(ctx, contracts.APIKey{UserID: id, Kind: "byok", Provider: "p", EncSecret: []byte("s")})
-	_, checks["ResolveKey"] = s.ResolveKey(ctx, id, "p")
-	checks["RecordUsage"] = s.RecordUsage(ctx, contracts.Usage{UserID: id, Model: "m"})
+	_, checks["UserByID"] = s.UserByID(ctx, id)
+	_, checks["GetAgentProfile"] = s.GetAgentProfile(ctx, id)
+	checks["SaveAgentProfile"] = s.SaveAgentProfile(ctx, id, contracts.AgentProfile{})
 	for name, err := range checks {
 		if !errors.Is(err, ErrInvalidUserID) {
 			t.Errorf("%s err = %v, want ErrInvalidUserID", name, err)
 		}
-	}
-}
-
-// AddCredit must never let a balance overflow int64 (SQLite would silently
-// promote the sum to REAL).
-func TestAddCredit_OverflowRejected(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	u := mkUser(t, s, "ovf@x.io")
-	near := int64(math.MaxInt64) - MaxCreditPerCall/2
-	if _, err := s.control.Exec(`UPDATE credits SET balance_microusd=? WHERE user_id=?`, near, u.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddCredit(ctx, u.ID, MaxCreditPerCall); !errors.Is(err, ErrCreditOverflow) {
-		t.Errorf("overflowing AddCredit err = %v, want ErrCreditOverflow", err)
-	}
-	if bal, err := s.CreditBalance(ctx, u.ID); err != nil || bal != near {
-		t.Errorf("balance after rejected overflow = %d, %v; want %d", bal, err, near)
-	}
-	// Reaching exactly MaxInt64 is allowed; one more micro-USD is not.
-	if err := s.AddCredit(ctx, u.ID, MaxCreditPerCall/2); err != nil {
-		t.Fatalf("AddCredit to exactly MaxInt64: %v", err)
-	}
-	if bal, _ := s.CreditBalance(ctx, u.ID); bal != math.MaxInt64 {
-		t.Errorf("balance = %d, want MaxInt64", bal)
-	}
-	if err := s.AddCredit(ctx, u.ID, 1); !errors.Is(err, ErrCreditOverflow) {
-		t.Errorf("AddCredit past MaxInt64 err = %v", err)
 	}
 }
 
@@ -1107,7 +712,7 @@ func TestClose(t *testing.T) {
 	if len(s.vaults) != 0 {
 		t.Error("vault cache not cleared")
 	}
-	if _, err := s.CreditBalance(context.Background(), "x"); err == nil {
+	if _, err := s.UserByID(context.Background(), "x"); err == nil {
 		t.Error("use after close should error")
 	}
 }
@@ -1122,5 +727,71 @@ func TestVecExtensionCandidates(t *testing.T) {
 	c := vecExtensionCandidates()
 	if c[0] != "/opt/vec.so" || len(c) != len(base)+1 {
 		t.Errorf("env override not first: %v", c)
+	}
+}
+
+func TestThreads_CreateListMessagesDelete(t *testing.T) {
+	s := newVaultStore(t)
+	ctx := context.Background()
+	const u = "u1"
+	th, err := s.CreateThread(ctx, u, contracts.Thread{Title: "hello", NodeID: "n1"})
+	if err != nil || th.ID == "" || th.NodeID != "n1" {
+		t.Fatalf("CreateThread = %+v, %v", th, err)
+	}
+	th2, _ := s.CreateThread(ctx, u, contracts.Thread{Title: "second", CreatedAt: time.Unix(1700000000, 0)})
+	if err := s.SaveMessage(ctx, u, contracts.Message{ThreadID: th2.ID, Role: "user", Content: "hi", CreatedAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListThreads(ctx, u)
+	if err != nil || len(list) != 2 || list[0].ID != th2.ID {
+		t.Fatalf("ListThreads = %+v, %v (message should bump th2 to top)", list, err)
+	}
+	if err := s.SaveMessage(ctx, u, contracts.Message{ThreadID: th2.ID, Role: "assistant", Content: "yo", TaskID: "t9", CreatedAt: time.Now().Add(2 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.ListMessages(ctx, u, th2.ID)
+	if err != nil || len(msgs) != 2 || msgs[0].Role != "user" || msgs[1].TaskID != "t9" {
+		t.Fatalf("ListMessages = %+v, %v", msgs, err)
+	}
+	if _, err := s.ListMessages(ctx, u, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing thread err = %v", err)
+	}
+	if _, err := s.AppendEvent(ctx, u, contracts.SyncEvent{ThreadID: th2.ID, Kind: "message", Payload: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteThread(ctx, u, th2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteThread(ctx, u, th2.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second delete err = %v", err)
+	}
+	if evs, _ := s.EventsSince(ctx, u, 0); len(evs) != 0 {
+		t.Fatalf("events survived thread delete: %v", evs)
+	}
+	if list, _ := s.ListThreads(ctx, u); len(list) != 1 || list[0].ID != th.ID {
+		t.Fatalf("after delete: %+v", list)
+	}
+	// Tenant isolation: another user's vault does not see the thread.
+	if _, err := s.ListMessages(ctx, "u2", th.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant err = %v", err)
+	}
+}
+
+func TestAgentProfile_Upsert(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	u := mkUser(t, s, "p@x.io")
+	for _, name := range []string{"A", "B"} {
+		if err := s.SaveAgentProfile(ctx, u.ID, contracts.AgentProfile{Name: name, Shape: "spark", Color: "#abcdef"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, _ := s.GetAgentProfile(ctx, u.ID)
+	if p.Name != "B" || p.Shape != "spark" || !p.Exists {
+		t.Fatalf("profile = %+v", p)
+	}
+	got, err := s.UserByID(ctx, u.ID)
+	if err != nil || got.Email != "p@x.io" {
+		t.Fatalf("UserByID = %+v, %v", got, err)
 	}
 }

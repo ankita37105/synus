@@ -20,7 +20,7 @@ import (
 	"math"
 	"os"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
 )
 
 // Dim is the embedding dimensionality. Fixed by the model (all-MiniLM-L6-v2)

@@ -1,22 +1,23 @@
-# Single-service Nexus stack: the nx-hub container plus one persistent volume.
-# This is all a modest VPS needs — no Redis, no external database, no sidecars.
+# Single-service Synus stack: the synus-hub container plus one persistent volume.
+# This is all a modest VPS needs. Postgres and Valkey are optional (see the
+# commented services at the bottom) and only needed for production-scale setups.
 #
 # Usage:
-#   cp .env.example .env     # then fill in NX_MASTER_KEY (and NX_WHOLESALE_KEY)
+#   cp .env.example .env     # then fill in SYNUS_TOKEN_SECRET
 #   docker compose up -d --build
 #
 # Coolify users: point the resource at this repo with Build Pack "Docker Compose"
 # (or just the Dockerfile). See deploy/README.md.
 
 services:
-  nx-hub:
+  synus-hub:
     build:
       context: .
       dockerfile: Dockerfile
-    image: nexus:latest
-    container_name: nx-hub
+    image: synus-hub:latest
+    container_name: synus-hub
     restart: unless-stopped
-    # Host:container. NX_ADDR must keep the same container port (8642).
+    # Host:container. SYNUS_ADDR must keep the same container port (8642).
     ports:
       - "127.0.0.1:8642:8642"   # localhost only: public traffic must go through the TLS proxy
     # Secrets and tunables come from .env (never committed). See .env.example.
@@ -24,16 +25,16 @@ services:
       - path: .env
         required: false   # Coolify injects env vars itself
     environment:
-      # Safe defaults; .env may override. NX_DATA_DIR must stay on the volume.
-      NX_ADDR: ":8642"
-      NX_DATA_DIR: "/data"
+      # Safe defaults; .env may override. SYNUS_DATA_DIR must stay on the volume.
+      SYNUS_ADDR: ":8642"
+      SYNUS_DATA_DIR: "/data"
       # Optional sqlite-vec (vector search). Drop a Linux vec0.so into the
       # volume at /data/ext/ and uncomment; without it the hub still runs.
       # SQLITE_VEC_PATH: "/data/ext/vec0.so"
     # control.db + per-user vaults live here. Without this volume every
     # redeploy wipes all data.
     volumes:
-      - nx-data:/data
+      - synus-data:/data
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8642/api/health"]
       interval: 30s
@@ -41,5 +42,46 @@ services:
       start_period: 15s
       retries: 3
 
+  # ---------------------------------------------------------------------------
+  # OPTIONAL: Postgres + pgvector. Uncomment this service and the volume below,
+  # then set in .env (the hub switches from SQLite to Postgres automatically):
+  #   DATABASE_URL=postgres://synus:${POSTGRES_PASSWORD}@postgres:5432/synus?sslmode=disable
+  # and add under synus-hub:  depends_on: { postgres: { condition: service_healthy } }
+  # Existing SQLite data is NOT migrated automatically.
+  # ---------------------------------------------------------------------------
+  # postgres:
+  #   image: pgvector/pgvector:pg17
+  #   container_name: synus-postgres
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_USER: synus
+  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  #     POSTGRES_DB: synus
+  #   volumes:
+  #     - synus-pg:/var/lib/postgresql/data
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U synus -d synus"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+  #   # No published ports: only the hub reaches it over the compose network.
+
+  # ---------------------------------------------------------------------------
+  # OPTIONAL: Valkey, for running more than one hub replica (sync fan-out and
+  # shared rate limiting). Uncomment and set VALKEY_URL=valkey://valkey:6379 in
+  # .env. A single hub does not need it.
+  # ---------------------------------------------------------------------------
+  # valkey:
+  #   image: valkey/valkey:8-alpine
+  #   container_name: synus-valkey
+  #   restart: unless-stopped
+  #   command: ["valkey-server", "--save", "", "--appendonly", "no"]  # pub/sub + counters only; nothing to persist
+  #   healthcheck:
+  #     test: ["CMD", "valkey-cli", "ping"]
+  #     interval: 10s
+  #     timeout: 3s
+  #     retries: 5
+
 volumes:
-  nx-data:
+  synus-data:
+  # synus-pg:   # uncomment together with the postgres service

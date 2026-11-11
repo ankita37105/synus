@@ -1,0 +1,330 @@
+package linkhub
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/wire"
+)
+
+const (
+	maxEventPayload = 1 << 20 // 1 MiB per node event
+	maxSchedules    = 200
+	maxMessageBytes = 512 << 10
+	resourceEvery   = 10 * time.Second
+)
+
+var msgIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+func randomUUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
+
+func (h *Hub) dispatch(c *conn, f wire.Frame) {
+	ctx := h.bgCtx
+	switch f.Type {
+	case wire.FrameAck:
+		var a Ack
+		if err := json.Unmarshal(f.Data, &a); err != nil || a.RefID == "" {
+			return
+		}
+		a.Raw = f.Data
+		c.resolveAck(a)
+	case wire.FrameEvent:
+		h.handleEvent(ctx, c, f.Data)
+	case wire.FrameHello:
+		h.handleHello(ctx, c, f.Data)
+	case wire.FrameResources:
+		h.handleResources(ctx, c, f.Data)
+	case wire.FrameSchedules:
+		h.handleSchedules(ctx, c, f.Data)
+	case wire.FramePong:
+		// Any inbound frame already reset the idle timer.
+	default:
+		log.Printf("linkhub: node %s sent unknown frame type %q", c.nodeID, f.Type)
+	}
+}
+
+type helloIn struct {
+	NodeID       string          `json:"node_id"`
+	AgentVersion string          `json:"agent_version"`
+	RawResources json.RawMessage `json:"resources"`
+}
+
+type resIn struct {
+	CPUPct      float64 `json:"cpu_pct"`
+	MemUsedMB   int64   `json:"mem_used_mb"`
+	MemTotalMB  int64   `json:"mem_total_mb"`
+	DiskUsedGB  float64 `json:"disk_used_gb"`
+	DiskTotalGB float64 `json:"disk_total_gb"`
+}
+
+func (r resIn) res() contracts.NodeResources { return contracts.NodeResources(r) }
+
+func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
+	var in helloIn
+	if err := json.Unmarshal(data, &in); err != nil {
+		return
+	}
+	if in.NodeID != "" && in.NodeID != c.nodeID {
+		log.Printf("linkhub: hello from %s claims node_id %q; ignoring claim", c.nodeID, in.NodeID)
+	}
+	now := time.Now().UTC()
+	p := contracts.NodePatch{LastSeen: &now}
+	if v := clip(in.AgentVersion, 64); v != "" {
+		p.AgentVersion = &v
+	}
+	if len(in.RawResources) > 0 {
+		var r resIn
+		if json.Unmarshal(in.RawResources, &r) == nil {
+			rr := r.res()
+			p.Resources = &rr
+		}
+	}
+	n, err := h.st.GetNode(ctx, c.userID, c.nodeID)
+	if err != nil {
+		return
+	}
+	if n.Status == contracts.NodeStatusUpdating {
+		on := contracts.NodeStatusOnline
+		p.Status = &on
+	}
+	if _, err := h.st.UpdateNode(ctx, c.userID, c.nodeID, p); err != nil {
+		return
+	}
+	if p.Status != nil {
+		h.EmitNodeStatus(ctx, c.userID, c.nodeID, "", "")
+	}
+}
+
+func (h *Hub) handleResources(ctx context.Context, c *conn, data json.RawMessage) {
+	c.mu.Lock()
+	if time.Since(c.lastRes) < resourceEvery {
+		c.mu.Unlock()
+		return
+	}
+	c.lastRes = time.Now()
+	c.mu.Unlock()
+	var r resIn
+	if err := json.Unmarshal(data, &r); err != nil {
+		return
+	}
+	rr := r.res()
+	now := time.Now().UTC()
+	_, _ = h.st.UpdateNode(ctx, c.userID, c.nodeID, contracts.NodePatch{Resources: &rr, LastSeen: &now})
+}
+
+type schedIn struct {
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Cron       string          `json:"cron"`
+	Enabled    bool            `json:"enabled"`
+	NextRun    json.RawMessage `json:"next_run"`
+	LastStatus string          `json:"last_status"`
+}
+
+func (h *Hub) handleSchedules(ctx context.Context, c *conn, data json.RawMessage) {
+	var in struct {
+		Schedules []schedIn `json:"schedules"`
+	}
+	if err := json.Unmarshal(data, &in); err != nil {
+		return
+	}
+	if len(in.Schedules) > maxSchedules {
+		in.Schedules = in.Schedules[:maxSchedules]
+	}
+	out := make([]contracts.Schedule, 0, len(in.Schedules))
+	for _, s := range in.Schedules {
+		if s.ID == "" || len(s.ID) > 128 {
+			continue
+		}
+		out = append(out, contracts.Schedule{
+			ID: s.ID, UserID: c.userID, NodeID: c.nodeID, Name: clip(s.Name, 200), Cron: clip(s.Cron, 100),
+			Enabled: s.Enabled, NextRun: parseTime(s.NextRun), LastStatus: clip(s.LastStatus, 200),
+		})
+	}
+	if err := h.st.ReplaceSchedules(ctx, c.userID, c.nodeID, out); err != nil {
+		log.Printf("linkhub: store schedules of %s: %v", c.nodeID, err)
+	}
+}
+
+// parseTime accepts unix seconds/milliseconds or an RFC3339 string; zero when unknown.
+func parseTime(raw json.RawMessage) time.Time {
+	if len(raw) == 0 || string(raw) == "null" {
+		return time.Time{}
+	}
+	var n float64
+	if json.Unmarshal(raw, &n) == nil {
+		if n <= 0 {
+			return time.Time{}
+		}
+		if n > 1e12 {
+			n /= 1000
+		}
+		return time.Unix(int64(n), 0).UTC()
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func clip(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+// ---- node events ----
+
+type eventIn struct {
+	TaskID  string          `json:"task_id"`
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
+	var in eventIn
+	if err := json.Unmarshal(data, &in); err != nil || in.TaskID == "" {
+		return
+	}
+	if len(in.Payload) > maxEventPayload {
+		log.Printf("linkhub: node %s sent oversized %s event; dropped", c.nodeID, in.Kind)
+		return
+	}
+	task, err := h.st.GetTask(ctx, c.userID, in.TaskID)
+	if err != nil || task.NodeID != c.nodeID {
+		// Unknown task, or a node reporting on a task it was never given.
+		log.Printf("linkhub: node %s sent event for foreign/unknown task; dropped", c.nodeID)
+		return
+	}
+	switch in.Kind {
+	case wire.KindDelta, wire.KindSubagentDelta, wire.KindApproval:
+		h.relay(ctx, c, task, in.Kind, in.Payload)
+	case wire.KindStep:
+		h.relay(ctx, c, task, in.Kind, in.Payload)
+		var s struct {
+			State string `json:"state"`
+		}
+		if json.Unmarshal(in.Payload, &s) == nil && s.State == "done" && !contracts.TaskTerminal(task.Status) {
+			n := task.StepsDone + 1
+			_, _ = h.st.UpdateTask(ctx, c.userID, task.ID, contracts.TaskPatch{StepsDone: &n})
+		}
+	case wire.KindTaskUpdate:
+		h.applyTaskUpdate(ctx, c, task, in.Payload)
+	case wire.KindMessage:
+		h.storeMessage(ctx, c, task, in.Payload)
+	default:
+		log.Printf("linkhub: node %s sent unknown event kind %q", c.nodeID, in.Kind)
+	}
+}
+
+// relay persists a streaming event unchanged except that task_id is forced to
+// the hub's own task id.
+func (h *Hub) relay(ctx context.Context, c *conn, task contracts.Task, kind string, payload json.RawMessage) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &m); err != nil || m == nil {
+		return
+	}
+	id, _ := json.Marshal(task.ID)
+	m["task_id"] = id
+	h.Emit(ctx, c.userID, task.ThreadID, kind, m)
+}
+
+func (h *Hub) applyTaskUpdate(ctx context.Context, c *conn, task contracts.Task, payload json.RawMessage) {
+	// The node sends PARTIAL task objects; only the fields present are merged.
+	var in struct {
+		Status     string          `json:"status"`
+		StepsDone  *int            `json:"steps_done"`
+		Error      string          `json:"error"`
+		Model      string          `json:"model"`
+		FinishedAt json.RawMessage `json:"finished_at"`
+	}
+	if err := json.Unmarshal(payload, &in); err != nil {
+		return
+	}
+	var p contracts.TaskPatch
+	switch in.Status {
+	case "":
+	case contracts.TaskQueued, contracts.TaskRunning, contracts.TaskWaiting,
+		contracts.TaskDone, contracts.TaskFailed, contracts.TaskStopped:
+		p.Status = &in.Status
+	default:
+		return
+	}
+	if in.StepsDone != nil && *in.StepsDone > task.StepsDone && *in.StepsDone < 1_000_000 {
+		p.StepsDone = in.StepsDone
+	}
+	if in.Error != "" {
+		e := clip(in.Error, 2000)
+		p.Error = &e
+	}
+	if contracts.TaskTerminal(in.Status) {
+		// Trust the hub clock; a node-supplied time is only used if it parses and is not in the future.
+		ft := time.Now().UTC()
+		if t := parseTime(in.FinishedAt); !t.IsZero() && t.Before(ft) {
+			ft = t
+		}
+		p.FinishedAt = &ft
+	}
+	if in.Model != "" && task.Model == "" {
+		m := clip(in.Model, 200)
+		p.Model = &m
+	}
+	t, err := h.st.UpdateTask(ctx, c.userID, task.ID, p)
+	if err != nil {
+		if !errors.Is(err, contracts.ErrInvalidTransition) {
+			log.Printf("linkhub: update task %s: %v", task.ID, err)
+		}
+		return
+	}
+	h.Emit(ctx, c.userID, t.ThreadID, wire.KindTaskUpdate, wire.TaskOf(t))
+}
+
+func (h *Hub) storeMessage(ctx context.Context, c *conn, task contracts.Task, payload json.RawMessage) {
+	var in struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(payload, &in); err != nil || len(in.Content) > maxMessageBytes {
+		return
+	}
+	id := in.ID
+	if !msgIDPattern.MatchString(id) {
+		id = randomUUID()
+	}
+	// A node may only (re)write assistant messages of its own task: refuse an id
+	// that already names some other message in the thread.
+	existing, err := h.st.ListMessages(ctx, c.userID, task.ThreadID)
+	if err != nil {
+		return
+	}
+	for _, m := range existing {
+		if m.ID == id && (m.Role != "assistant" || m.TaskID != task.ID) {
+			log.Printf("linkhub: node %s tried to overwrite message %s; dropped", c.nodeID, id)
+			return
+		}
+	}
+	m := contracts.Message{ID: id, ThreadID: task.ThreadID, Role: "assistant", Content: in.Content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	if err := h.st.SaveMessage(ctx, c.userID, m); err != nil {
+		log.Printf("linkhub: save assistant message: %v", err)
+		return
+	}
+	h.Emit(ctx, c.userID, task.ThreadID, wire.KindMessage, wire.MessageOf(m))
+}

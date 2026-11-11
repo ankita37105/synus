@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nexus/engine/internal/contracts"
+	"github.com/synus/hub/internal/contracts"
 )
 
 // AppendEvent inserts an append-only sync event into the user's vault and
@@ -83,14 +83,15 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 		created = time.Now().UTC()
 	}
 	_, err = v.db.ExecContext(ctx,
-		`INSERT INTO messages(id, thread_id, role, content, created_at)
-		 VALUES(?,?,?,?,?)
+		`INSERT INTO messages(id, thread_id, role, content, task_id, created_at)
+		 VALUES(?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
-		   thread_id=excluded.thread_id, role=excluded.role, content=excluded.content`,
-		m.ID, m.ThreadID, m.Role, m.Content, created.Unix(),
+		   thread_id=excluded.thread_id, role=excluded.role, content=excluded.content, task_id=excluded.task_id`,
+		m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created.Unix(),
 	)
 	if err != nil {
 		return fmt.Errorf("store: save message: %w", err)
 	}
+	_, _ = v.db.ExecContext(ctx, `UPDATE threads SET updated_at = ? WHERE id = ? AND updated_at < ?`, created.Unix(), m.ThreadID, created.Unix())
 	return nil
 }

@@ -1,4 +1,4 @@
-# deploy/ — shipping nx-hub
+# deploy/ — shipping synus-hub
 
 These notes cover the deploy artifacts at the repo root. For the full,
 step-by-step Coolify walkthrough (master key, backups, worker), see
@@ -9,9 +9,9 @@ files themselves.
 
 | File | Purpose |
 | --- | --- |
-| `Dockerfile` | Multi-stage build: SvelteKit panel → static assets → embedded into the Go `nx-hub` binary → slim Debian runtime. One image, port `8642`, data in `/data`. |
-| `docker-compose.yml` | One service (`nx-hub`) + one named volume (`nx-data`). All a single VPS needs. |
-| `.env.example` | Copy to `.env`; holds `NX_ADDR`, `NX_DATA_DIR`, `NX_MASTER_KEY`, `NX_WHOLESALE_KEY`. |
+| `Dockerfile` | Multi-stage build: SvelteKit web app → static assets → embedded into the Go `synus-hub` binary → slim Debian runtime. One image, port `8642`, data in `/data`. |
+| `docker-compose.yml` | One service (`synus-hub`) + one named volume (`synus-data`). All a single VPS needs. |
+| `.env.example` | Copy to `.env`; holds `SYNUS_ADDR`, `SYNUS_DATA_DIR`, `SYNUS_TOKEN_SECRET`. |
 | `.dockerignore` | Trims the build context to `web-panel/` + `engine-go/`. |
 
 ## How the image is built
@@ -25,7 +25,7 @@ Three stages, so the final image carries only the binary and CA certs:
    `//go:embed all:webdist` — then builds with `CGO_ENABLED=1` (required by
    `mattn/go-sqlite3`), `-trimpath -ldflags="-s -w"`.
 3. **runtime** (`debian:bookworm-slim`) adds only `ca-certificates`, a non-root
-   `nx` user, and `/data` as a volume. `bookworm` on both build and runtime so
+   `synus` user, and `/data` as a volume. `bookworm` on both build and runtime so
    the CGO/glibc linkage matches.
 
 The web assets land in the binary, so there is no separate web container and no
@@ -35,7 +35,7 @@ asset directory to mount.
 
 ```sh
 cp .env.example .env
-# edit .env: set NX_MASTER_KEY (sh scripts/genkey.sh), optionally NX_WHOLESALE_KEY
+# edit .env: set SYNUS_TOKEN_SECRET
 docker compose up -d --build
 curl -s http://localhost:8642/api/health
 ```
@@ -46,13 +46,13 @@ sync WebSocket (`/ws`) are all served from `:8642`.
 ## Coolify (single VPS)
 
 - **Build Pack:** Dockerfile (context = repo root) or Docker Compose — either
-  produces the one `nx-hub` service.
-- **Exposed port:** `8642` (must equal the port in `NX_ADDR`). Traefik
+  produces the one `synus-hub` service.
+- **Exposed port:** `8642` (must equal the port in `SYNUS_ADDR`). Traefik
   terminates TLS and passes WebSockets/SSE through with no extra config.
-- **Volume:** mount `/data` (the compose volume is `nx-data`). Required — it
+- **Volume:** mount `/data` (the compose volume is `synus-data`). Required — it
   holds `control.db` and the per-user vaults.
-- **Env:** set `NX_MASTER_KEY` (required) and `NX_WHOLESALE_KEY` (only if you
-  resell credits). Leave `NX_ADDR` / `NX_DATA_DIR` at their defaults.
+- **Env:** set `SYNUS_TOKEN_SECRET` (required)
+  resell credits). Leave `SYNUS_ADDR` / `SYNUS_DATA_DIR` at their defaults.
 - **Health check:** `GET /api/health` on `8642`.
 - **Replicas:** one. SQLite WAL is single-writer per file — scale the box up,
   not out.
