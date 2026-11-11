@@ -70,6 +70,8 @@ type e2e struct {
 type e2eOpts struct {
 	allowPrivate bool
 	noPublicURL  bool
+	// tweak edits the Deps before the handler is built (cloud tests).
+	tweak func(*Deps)
 }
 
 func newE2E(t *testing.T, o e2eOpts) *e2e {
@@ -83,6 +85,7 @@ func newE2E(t *testing.T, o e2eOpts) *e2e {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("SYNUS_BUILTIN_BUNDLE_DIR", t.TempDir()) // never pick up a real /app/releases
 	e := &e2e{t: t, st: st, dataDir: dir, bundleDir: t.TempDir(), logs: logs, published: make(chan contracts.SyncEvent, 4096)}
 	syn := syncpkg.New()
 	publish := func(uid string, ev contracts.SyncEvent) {
@@ -98,7 +101,7 @@ func newE2E(t *testing.T, o e2eOpts) *e2e {
 		public = ""
 	}
 	script := filepath.Join(t.TempDir(), "install.sh")
-	if err := os.WriteFile(script, []byte(stampedInstaller("echo hub=__SYNUS_HUB_URL__\n")), 0o600); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/bash\necho hub=__SYNUS_HUB_URL__\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if public != "" {
@@ -107,10 +110,14 @@ func newE2E(t *testing.T, o e2eOpts) *e2e {
 			PollOnlineEach: 20 * time.Millisecond, WaitOnline: 10 * time.Second,
 		}, script, e.bundleDir, provision.NewGoQueue(2, time.Minute))
 	}
-	h := New(Deps{
+	deps := Deps{
 		Store: st, WS: syn, Publish: publish, TokenSecret: testSecret,
 		Link: e.link, Prov: e.prov, PublicURL: public, BundleDir: e.bundleDir, InstallScriptPath: script,
-	})
+	}
+	if o.tweak != nil {
+		o.tweak(&deps)
+	}
+	h := New(deps)
 	e.ts = httptest.NewServer(h)
 	t.Cleanup(func() {
 		e.ts.Close()
@@ -778,23 +785,18 @@ loop:
 	writeFile(t, filepath.Join(e.bundleDir, "synus-agent-1.2.3.tar.gz"), bundle)
 	writeFile(t, filepath.Join(e.bundleDir, "synus-link-linux-amd64"), []byte("ELF-amd64"))
 	writeFile(t, filepath.Join(e.bundleDir, "manifest.json"), mustJSON(map[string]any{
-		"latest": "1.2.3", "versions": map[string]any{
-			"1.2.3": map[string]any{"file": "synus-agent-1.2.3.tar.gz"},
-			"9.9.9": map[string]any{"file": "../../etc/passwd"},
-		}}))
+		"agent": map[string]any{"version": "1.2.3", "file": "synus-agent-1.2.3.tar.gz"},
+		"link":  map[string]any{"version": "0.4.0", "linux-amd64": map[string]any{"file": "synus-link-linux-amd64"}},
+	}))
 	code, m = e.do("POST", "/api/nodes/"+node.id+"/update", tokA, map[string]any{"version": "../x"})
 	e.expectStatus(400, "invalid_version", code, m, "bad version")
 	code, m = e.do("POST", "/api/nodes/"+node.id+"/update", tokA, map[string]any{"version": "0.0.1"})
 	e.expectStatus(404, "unknown_version", code, m, "unknown version")
-	code, m = e.do("POST", "/api/nodes/"+node.id+"/update", tokA, map[string]any{"version": "9.9.9"})
-	if code == 202 {
-		t.Fatal("manifest entry escaping the bundle dir must be refused")
-	}
 	code, m = e.do("POST", "/api/nodes/"+node.id+"/update", tokA, nil)
 	e.expectStatus(202, "", code, m, "update")
 	uf := node.expect(wire.FrameUpdate)
 	up := decodeData[wire.UpdateData](t, uf)
-	if up.Version != "1.2.3" || up.SHA256 != hex.EncodeToString(sum[:]) {
+	if up.Component != "agent" || up.Version != "1.2.3" || up.SHA256 != hex.EncodeToString(sum[:]) {
 		t.Fatalf("update frame = %+v", up)
 	}
 	if nodeStatusOf(e, tokA, node.id) != "updating" {
@@ -1161,9 +1163,13 @@ func TestE2E_ProvisionFlowAndCredentialsNeverPersisted(t *testing.T) {
 		case cmd == "id -u":
 			fmt.Fprintln(out, "0")
 		case strings.Contains(cmd, "bash -s --"):
-			m := tokenInCmd.FindStringSubmatch(cmd)
+			if strings.Contains(cmd, "SYNUS_JOIN_TOKEN") || strings.Contains(cmd, "snj_") {
+				connErr <- fmt.Errorf("join token visible in argv %q", cmd)
+				return 1
+			}
+			m := tokenInCmd.FindStringSubmatch(string(stdin))
 			if m == nil {
-				connErr <- fmt.Errorf("no join token in command %q", cmd)
+				connErr <- fmt.Errorf("no join token on stdin (cmd %q)", cmd)
 				return 1
 			}
 			fmt.Fprintln(out, "[synus-install] SYNUS_PHASE installing_deps")
@@ -1257,8 +1263,7 @@ func TestE2E_ProvisionFlowAndCredentialsNeverPersisted(t *testing.T) {
 	if prov := e.prov.PendingCount(); prov != 1 { // the key-auth probe is still waiting
 		t.Fatalf("pending credential sets = %d, want 1 (the unconfirmed key probe)", prov)
 	}
-	if cmds := srv.commands(); len(cmds) != 2 || !strings.HasPrefix(cmds[1], "exec env SYNUS_JOIN_TOKEN='snj_") ||
-		!strings.HasSuffix(cmds[1], "' bash -s -- --hub '"+testPublicURL+"'") {
+	if cmds := srv.commands(); len(cmds) != 2 || cmds[1] != "exec bash -s -- --hub '"+testPublicURL+"'" {
 		t.Fatalf("commands = %q", cmds)
 	}
 	// Progress events: phases + redacted log lines.
@@ -1446,4 +1451,43 @@ func (e *e2e) rawHeaders(path, bearer string) (int, http.Header) {
 	defer resp.Body.Close()
 	io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode, resp.Header
+}
+
+func TestE2E_StopTaskOnOfflineNode(t *testing.T) {
+	e := newE2E(t, e2eOpts{})
+	tok := e.user("a@example.com")
+	node, join := e.joinNode(tok, "my vps")
+	node.mustRegister(join)
+	code, m := e.do("POST", "/api/secrets", tok, map[string]any{
+		"kind": "model", "label": "OpenAI", "meta": map[string]any{"provider": "openai", "default_model": "gpt-test"},
+		"sealed": map[string]string{node.id: node.seal("sk-test-key-123456")},
+	})
+	e.expectStatus(201, "", code, m, "create secret")
+	node.connect()
+	eventually(t, "node online", func() bool { return nodeStatusOf(e, tok, node.id) == "online" })
+	node.ack(node.expect(wire.FramePushSecret), true, "")
+
+	code, m = e.do("POST", "/api/threads", tok, map[string]any{"title": "t", "node_id": node.id})
+	e.expectStatus(201, "", code, m, "thread")
+	threadID := m["thread"].(map[string]any)["id"].(string)
+	node.ws.CloseNow()
+	eventually(t, "node offline", func() bool { return nodeStatusOf(e, tok, node.id) != "online" })
+	// A task row the hub still believes is running (e.g. created just before the drop).
+	tk, err := e.st.CreateTask(context.Background(), contracts.Task{
+		UserID: userIDOf(t, e, tok), ThreadID: threadID, NodeID: node.id, Status: contracts.TaskRunning, Title: "work",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID := tk.ID
+
+	code, m = e.do("POST", "/api/tasks/"+taskID+"/stop", tok, nil)
+	e.expectStatus(202, "", code, m, "stop offline task")
+	_, l := e.do("GET", "/api/tasks?status=stopped", tok, nil)
+	ts := l["tasks"].([]any)
+	if len(ts) != 1 || ts[0].(map[string]any)["id"] != taskID || ts[0].(map[string]any)["finished_at"] == nil {
+		t.Fatalf("stopped tasks = %v", ts)
+	}
+	code, m = e.do("POST", "/api/tasks/"+taskID+"/stop", tok, nil)
+	e.expectStatus(409, "task_finished", code, m, "stop again")
 }

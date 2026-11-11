@@ -5,7 +5,7 @@ secrets: the browser seals each secret to this node's X25519 public key, the hub
 synus-link opens it locally and hands it to the agent (Synus Agent, a Hermes Agent fork).
 
 Standalone module: `github.com/synus/link`. Protocol: `docs/SYNUS-API.md` ("Sealed envelope", "Node key pinning",
-"Signed releases", "Node daemon").
+"Updates v3", "Node daemon").
 
 ## Commands
 
@@ -15,13 +15,12 @@ synus-link run [--debug]
 synus-link pubkey [--fingerprint]
 synus-link secrets list | run <label> -- <command> [args...]      # also installed as /usr/local/bin/synus-secrets
 synus-link delegate [--task ID] [--target auto|ID] [--project SLUG] [--wait] <goal> | wait <child>   # also installed as /usr/local/bin/synus-delegate
-synus-link version | release-pubkey
+synus-link version
 
 # installer / systemd helpers
 synus-link apply [--spool DIR]                                      # synus-apply.service, as the agent user
 synus-link install-bundle --file F --version V --sha256 HEX         # first install, as the agent user
-synus-link verify-artifact --file F --manifest M --sig S --name N [--min-seq N] [--active-version V]
-synus-link set-local [--agent-version V --agent-seq N] [--agent-key-stdin]
+synus-link set-local [--agent-version V] [--agent-key-stdin]
 ```
 
 - `register` is the only command that creates the X25519 key (`$SYNUS_LINK_STATE/key`, hex, 0600). It POSTs
@@ -45,19 +44,19 @@ synus-link set-local [--agent-version V --agent-seq N] [--agent-key-stdin]
 |---|---|---|
 | agent home (`SYNUS_HOME`) | `/home/synus/.synus` | `synus`, 0700 |
 | link state (`SYNUS_LINK_STATE`): key, state.json, replay.json, release.json, agent-api-key, rules.json, ctl/, tmp/ | `/var/lib/synus-link` | `synus-link`, 0700 |
-| spool (`SYNUS_SPOOL`): jobs/, results/, blobs/, tmp/ | `/var/spool/synus` | `synus-link:synus-spool`, 2770 |
-| pinned release key / installed link seq | `/etc/synus/release.pub`, `/etc/synus/link-release` | root, 0644 |
+| spool (`SYNUS_SPOOL`): jobs/, processing/, results/, blobs/, tmp/ | `/var/spool/synus` | `synus-link:synus-spool`, 2770 |
+| link self-update helper + previous binary | `/usr/local/sbin/synus-link-swap`, `/usr/local/bin/synus-link.prev` | root, 0755 |
 
 synus-link runs as its own system user and never writes the agent home itself. It cannot read it either
 (`ProtectHome=true`). Every change inside the agent home is a spool job: link writes `jobs/<seq>-<id>.json`
 (0640), the root-defined `synus-apply.path` (`DirectoryNotEmpty=`) starts `synus-apply.service`, which runs
-`synus-link apply` **as `synus`**. Apply performs the job with the agent's own permissions and writes `results/<id>.json`.
+Jobs are FIFO, claimed by apply with an atomic rename into `processing/`, removed even when they fail, and withdrawn on timeout by the same kind of rename (so a job is either withdrawn and never runs, or claimed and its real result is awaited for a short grace period). Files are opened with `O_NOFOLLOW|O_NONBLOCK` and type-checked on the descriptor, so a swapped-in FIFO or symlink cannot hang link. This avoids any confused-deputy file access
 Jobs are FIFO, removed even when they fail, and withdrawn on timeout. This avoids any confused-deputy file access
 by one account inside a directory the other controls. It also survives the agent's overlay installer, which
 `chmod 700`s the agent home on every run.
 
 The agent unit has `InaccessiblePaths=/var/lib/synus-link /var/spool/synus`, so a prompt-injected agent cannot read
-the node key, node token, replay or release state. Neither account has sudo. synus-link restarts or stops the agent
+the node key, node token, replay or update state. Neither account has sudo. synus-link restarts or stops the agent
 by writing `ctl/restart-agent` / `ctl/stop-agent`; root-owned `synus-agent-{restart,stop}.path` units run exactly
 `systemctl restart|stop synus-agent.service`. A restart counts as done when `/health/detailed` reports a new `pid`.
 That is why link can run with `NoNewPrivileges=true` and an empty capability set. Polkit JS rules were not used:
@@ -80,7 +79,7 @@ close to root on that machine; it also requires `NoNewPrivileges=false` and no `
 | `stop {task_id}` | `POST /v1/runs/{id}/stop` | ack |
 | `respond {task_id, approval_id, decision, text?}` | `POST /v1/runs/{id}/approval` (`approve` -> `once`, `deny` -> `deny`) | ack |
 | `schedule_set {schedule_id, enabled}` | `POST /api/jobs/{id}/resume` (enabled) or `/pause` on the agent; id must match `^[a-f0-9]{12}$`; then re-sends `schedules` | `{ref_id, ok, error?, schedule_id, enabled}` |
-| `update {version, sha256}` | see "Updates" | `{ref_id, ok, error?, version, previous, rolled_back}`; `error` is a generic `update failed: <code>`; on success a fresh `hello` follows |
+| `update {component:"agent"|"link", version, sha256, sha256_by_platform?}` | see "Updates" | `{ref_id, ok, error?, code?, component, version, previous, rolled_back, restarting?, target_version?}`; `error` is a generic `update failed: <code>`; after an agent update a fresh `hello` follows, after a link update the restarted binary sends its own |
 | `uninstall` | stops the agent, wipes all secret material and link state (key, state, replay, release, agent key), then exits; `ConditionPathExists=state.json` keeps the unit down | ack |
 | `ping` | `pong` | none |
 
@@ -210,7 +209,7 @@ synus-delegate wait [--timeout 60m] <child_task_id>      # prints "status: <s>" 
 `delegate_result` (results that arrived earlier are kept, last 256). `--task` defaults to `$SYNUS_TASK_ID`; if both are
 absent and exactly one task runs on this node it is used, otherwise the call is refused. The run header tells the agent its
 task id, because the agent API has no per-run environment. link only accepts task ids that are running on this node.
-Frames: `delegate {task_id, goal, target, project_slug?}` (the frame `id` is the correlation id: the hub should echo it as
+Frames: `delegate {task_id, goal, target, project_slug?, request_id}` (`request_id` is an idempotency key: stable across retries of a delegation that timed out or was cancelled after the frame was sent, so the hub should return the existing child for a repeated `request_id` instead of creating another; link also adopts a late `delegate_ack` for an abandoned attempt, keeps the id for 15 minutes, and drops it once the hub answered; the frame `id` is the correlation id: the hub should echo it as
 `ref_id` in `delegate_ack` or an `ack {ok:false, error}`; without `ref_id` the oldest pending delegation of that
 `task_id` is matched), `delegate_ack {task_id, child_task_id, node_id}`, `delegate_result {task_id, child_task_id,
 status, summary}`. A lost hub connection fails pending `delegate` calls; `wait` keeps waiting.
@@ -233,20 +232,54 @@ state (`InaccessiblePaths=`), so the contract's `$SYNUS_HOME/run/link.sock` is o
 - Installer needs (not done by this module): `RuntimeDirectory=synus-link`, `RuntimeDirectoryMode=0750`,
   `synus-link` in group `synus-spool`, and `ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-delegate`.
 
-## Updates (signed, no downgrade)
+## Updates (automatic, trust = hub over HTTPS + sha256)
 
-`update {version, sha256}`:
+There are no release signing keys. The node trusts the hub over HTTPS (https only; plain http only with
+`--insecure-dev` for localhost, redirects must stay on https and never forward the token to another host) and
+verifies every download against the sha256 the hub announces. A compromised hub could push code to nodes; protect
+the hub, Coolify and GitHub accounts. Updates are automatic: the hub compares the `agent_version` / `link_version`
+of `hello` with its manifest and sends `update`.
 
-1. refuse immediately if no release key is pinned;
-2. download `/api/node/bundle?version=` (node token) into `$SYNUS_LINK_STATE/tmp`, capped at 1 GiB;
-3. verify `X-Synus-Signature` over the exact `X-Synus-Manifest` bytes with the pinned Ed25519 key. The manifest
-   must be canonical (sorted keys, compact), `version == frame.version`, `file == synus-agent-<version>.tar.gz`,
-   `sha256 == frame.sha256 == sha256(file)`, and `seq > last installed seq` (equal only to re-confirm the active
-   version);
-4. spool jobs as the agent user: extract (re-checks the sha256), installer hook, switch `current`;
-5. restart the agent (trigger + new pid), poll `GET /health` (30 x 2 s). On failure the previous version is
-   re-activated and restarted and the failed version removed (`rolled_back:true`);
-6. on success record `{agent_version, agent_seq}` in `$SYNUS_LINK_STATE/release.json`. A rollback does not advance it.
+`hello` = `{node_id, agent_version, link_version, arch, resources, update_failed?}`. `arch` is `amd64` or `arm64`;
+`update_failed` (`{"agent":V,"link":V}`, only when set) lists versions that failed on this node.
+
+`update {component, version, sha256, sha256_by_platform?}` (`component` empty = `agent`; for `link` an empty `sha256`
+is taken from `sha256_by_platform["linux-<arch>"]`):
+
+- Both components: a version that failed here before is refused at once (`error: update failed: version_failed_before`,
+  `code: version_failed_before`) until the hub announces a different version. The failed version is kept in
+  `$SYNUS_LINK_STATE/release.json` (`failed_agent`, `failed_link`); a successful update clears it. Download errors
+  (network) are not remembered. Failure codes are in `ack.code`.
+- Downloads check `X-Synus-SHA256` and `X-Synus-Version` (when present) against the frame, and the sha256 of the
+  bytes against the frame (`sha256_mismatch`, `version_mismatch`).
+
+### Agent
+
+1. download `/api/node/bundle?version=` (node token) into `$SYNUS_LINK_STATE/tmp`, capped at 1 GiB, verify sha256;
+2. spool jobs as the agent user: extract (re-checks the sha256), installer hook, switch `current`;
+3. restart the agent (trigger + new pid), poll `GET /health` (30 x 2 s). On failure the previous version is
+   re-activated and restarted and the failed version removed (`rolled_back:true`, remembered as failed);
+4. on success record `agent_version` in `release.json` and send a fresh `hello`.
+
+### synus-link
+
+1. download `/api/node/link-binary?os=linux&arch=<GOARCH>` (node token) into `tmp/`, capped at 256 MiB, verify sha256
+   and stage it as `$SYNUS_LINK_STATE/tmp/synus-link.new` (0600);
+2. ack `{ok:true, component:"link", restarting:true, target_version}`, then write `ctl/swap-link-request`
+   `{"version","sha256"}` (link has no privileges and no sudo);
+3. the root-owned `synus-link-swap.path` (installed by install.sh) starts `synus-link-swap.service`, which runs
+   `/usr/local/sbin/synus-link-swap`: it validates the request, refuses symlinks, copies the staged file (no
+   dereference) into a root-owned directory next to `/usr/local/bin`, **re-checks the sha256** on that copy, keeps
+   the running binary as `/usr/local/bin/synus-link.prev`, atomically `mv`s the new one into place and restarts
+   `synus-link.service`;
+4. the new binary writes the sha256 of its own executable to `ctl/link-ok` once it is connected to the hub (and has
+   sent `hello`). If that does not happen within 60 s the helper restores `.prev`, restarts the service and records
+   `rolled_back` in `ctl/swap-link-result`; on startup link turns a `rolled_back` result into a remembered failed
+   version. Because the ack is sent before the swap, the hub learns the outcome from the next `hello`
+   (`link_version`, `update_failed.link`).
+
+The link version the hub announces must equal the binary's own `config.Version` (build with
+`-ldflags "-X github.com/synus/link/internal/config.Version=<link version>"`).
 
 Extraction goes through `os.OpenRoot`. Only directories and regular files are allowed: symlinks, hard links,
 devices and FIFOs are rejected outright, as are absolute paths, `..`, backslashes and duplicate entries.
@@ -266,26 +299,6 @@ the bundle's `scripts/synus/REQUIREMENTS.md` (the agent only works on CPython 3.
 3. if present (regular file): `bash scripts/synus/install_overlay.sh` with `SYNUS_PYTHON=<venv>/bin/python`;
 4. smoke test `<venv>/bin/synus --version`.
 
-### Release key custody
-
-- Generate the key once, on an offline machine: `synus-release keygen --out ./release-keys`. It writes
-  `release.key` (PKCS#8 PEM, 0600; **never copy it to the hub, CI or any server**), `release.pub`
-  (base64 raw key) and `release.pub.pem`. It prints the fingerprint; publish it somewhere independent of the
-  hub (README, website) so users can compare it with the one install.sh prints.
-- Build synus-link with the key compiled in:
-  `go build -ldflags "-X github.com/synus/link/internal/release.PublicKeyB64=$(cat release.pub)" ./cmd/synus-link`.
-- Stamp the installer: `synus-release stamp-installer --pub release.pub deploy/node/install.sh dist/install.sh`
-  (replaces `__SYNUS_RELEASE_PUBKEY__`; the hub only substitutes the hub URL).
-- Sign every artifact on the offline machine. Seq must strictly increase per artifact kind (agent bundles and
-  synus-link binaries have independent counters):
-  `synus-release sign --key release.key --version 1.2.3 --seq 42 synus-agent-1.2.3.tar.gz`
-  `synus-release sign --key release.key --version 0.2.0 --seq 7 synus-link-linux-amd64` (and arm64).
-  This writes `<file>.manifest.json` and `<file>.sig`; copy both next to the artifact in the hub's bundle dir.
-  `synus-release verify --pub release.pub FILE` re-checks them.
-- Losing the key means no further updates reach existing nodes (they keep running). Rotation needs a new installer
-  run on each node (`--release-pubkey`, or a re-stamped install.sh). A leaked key must be treated as a compromise of
-  every node that pins it.
-
 ## Logging
 
 Structured `slog` to stderr (journald). Only frame types and ids, secret ids and labels are logged. Secret values,
@@ -295,16 +308,14 @@ the node token and the API key are never logged (covered by a test that runs at 
 
 ```
 cmd/synus-link        CLI entry point (run, register, apply, installer helpers)
-cmd/synus-release     offline release key tool (keygen, sign, verify, stamp-installer)
 internal/link         websocket client, backoff, frame handlers, run mapping, config push, Store (direct/spool)
 internal/envelope     v1 sealed envelope parsing, id rules, replay state
-internal/release      signed manifests (canonical JSON, Ed25519), pinned key
 internal/spool        link <-> agent-user job queue
 internal/delegate     local delegation socket server/client and the synus-delegate CLI (unix sockets, peer-credential auth)
 internal/hermes       client for the local agent API (/v1/runs, SSE, approval, stop, health, /api/jobs)
 internal/vault        writes .env managed block, config.yaml providers, secrets/env.json
 internal/seal         X25519 key + sealed box opening + fingerprint
-internal/update       verified bundle install, os.Root extraction, rollback; trigger-based service control
+internal/update       sha256-verified agent bundle install + link self-update, os.Root extraction, rollback; trigger-based service control
 internal/httpx        hub HTTP client (https-only redirects, Authorization dropped on host change)
 internal/sysinfo      CPU/mem/disk (Linux; zero stub elsewhere so tests run on Windows/macOS)
 internal/envfile, fsutil, fingerprint, config, hubapi, secretscli
@@ -324,10 +335,8 @@ GOOS=linux GOARCH=arm64 go build -o synus-link-linux-arm64 ./cmd/synus-link
 
 ## Hub contract used by the installer and updater
 
-- `GET /install.sh`: served with `__SYNUS_HUB_URL__` substituted; the release key placeholder must already be stamped.
-- `GET /api/node/link-binary?os=linux&arch=amd64|arm64`: public; headers `X-Synus-Manifest`, `X-Synus-Signature`
-  (manifest `file` = `synus-link-linux-<arch>`), `X-Synus-SHA256` (informational).
-- `GET /api/node/bundle?version=<v|latest>`: node token; headers `X-Synus-Version` (concrete version),
-  `X-Synus-Manifest`, `X-Synus-Signature` (manifest `file` = `synus-agent-<version>.tar.gz`), `X-Synus-SHA256`.
-- `update {version, sha256}`: `sha256` must equal the signed manifest's.
+- `GET /install.sh`: served with only `__SYNUS_HUB_URL__` substituted (no key stamping).
+- `GET /api/node/link-binary?os=linux&arch=amd64|arm64`: headers `X-Synus-Version`, `X-Synus-SHA256`.
+- `GET /api/node/bundle?version=<v|latest>`: node token; headers `X-Synus-Version` (concrete version), `X-Synus-SHA256`.
+- `update {component, version, sha256, sha256_by_platform?}`: `sha256` is what the downloaded file must hash to.
 - Redirects, if any, must stay on https; the node token is not forwarded to another host.

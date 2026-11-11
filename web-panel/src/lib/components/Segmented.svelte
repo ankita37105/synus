@@ -11,15 +11,14 @@
 </script>
 
 <div
-	role="tablist"
+	role="group"
 	aria-label={label}
 	class="inline-flex max-w-full gap-0.5 overflow-x-auto rounded-full border border-border bg-transparent p-0.5"
 >
 	{#each options as o (o.value)}
 		<button
 			type="button"
-			role="tab"
-			aria-selected={value === o.value}
+			aria-pressed={value === o.value}
 			class="pressable inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 {size === 'sm'
 				? 'h-7 text-sm'
 				: 'h-8 text-label'} {value === o.value

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"runtime"
 )
 
 // Frame is the envelope in both directions.
@@ -155,16 +156,32 @@ type Rule struct {
 type PushConfigData struct {
 	Rules     []Rule `json:"rules"`
 	AgentName string `json:"agent_name"`
+	// MCP is the hub connector endpoint for this node; nil (or null) removes the synus-connectors entry.
+	MCP *MCPConfig `json:"mcp"`
 }
 
 // UpdateData is the payload of an update frame.
 type UpdateData struct {
-	Version string `json:"version"`
-	SHA256  string `json:"sha256"`
+	// Component is "agent" or "link"; empty means "agent" (older hubs).
+	Component string `json:"component,omitempty"`
+	Version   string `json:"version"`
+	SHA256    string `json:"sha256"`
+	// SHA256ByPlatform lists every build of a link update ("linux-amd64", "linux-arm64"); when
+	// SHA256 is empty (or differs) the node uses its own platform entry.
+	SHA256ByPlatform map[string]string `json:"sha256_by_platform,omitempty"`
 }
 
 // ScheduleSetData is the payload of a schedule_set frame.
 type ScheduleSetData struct {
 	ScheduleID string `json:"schedule_id"`
 	Enabled    bool   `json:"enabled"`
+}
+
+// platformKey is this binary's key in UpdateData.SHA256ByPlatform ("linux-amd64"); tests override it.
+var platformKey = runtime.GOOS + "-" + runtime.GOARCH
+
+// MCPConfig is the hub's connector MCP endpoint (Streamable HTTP) and this node's token.
+type MCPConfig struct {
+	URL   string `json:"url"`
+	Token string `json:"token"`
 }

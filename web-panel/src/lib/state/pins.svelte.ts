@@ -31,12 +31,16 @@ class PinStore {
 			/* storage unavailable: pins last for this tab only */
 		}
 	}
+	/**
+	 * Read-modify-write against what is stored right now, never against this tab's possibly stale
+	 * copy, so a pin another tab revoked cannot come back (and one it added is not lost).
+	 */
 	pin(nodeId: string, pubkey: string) {
-		this.map = { ...this.map, [nodeId]: pubkey };
+		this.map = { ...load(), [nodeId]: pubkey };
 		this.save();
 	}
 	unpin(nodeId: string) {
-		const { [nodeId]: _gone, ...rest } = this.map;
+		const { [nodeId]: _gone, ...rest } = load();
 		this.map = rest;
 		this.save();
 	}
@@ -47,3 +51,10 @@ class PinStore {
 
 export const pins = new PinStore();
 pins.init();
+
+// Another tab changed the pins: follow it (a null key means storage was cleared).
+if (typeof window !== 'undefined') {
+	window.addEventListener('storage', (e) => {
+		if (e.key === PINS_KEY || e.key === null) pins.init();
+	});
+}

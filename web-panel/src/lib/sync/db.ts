@@ -37,6 +37,10 @@ export class SynusDB extends Dexie {
 		});
 	}
 
+	async getEvent(seqId: number): Promise<StoredEvent | undefined> {
+		return this.events.get(seqId);
+	}
+
 	async loadAll(): Promise<StoredEvent[]> {
 		return this.events.orderBy('seqId').toArray();
 	}

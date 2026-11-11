@@ -22,7 +22,8 @@ LINK_STATE="/var/lib/synus-link"
 SPOOL="/var/spool/synus"
 ETC_DIR="/etc/synus"
 UNITS="synus-link.service synus-agent.service synus-apply.path synus-apply.service
-  synus-agent-restart.path synus-agent-restart.service synus-agent-stop.path synus-agent-stop.service"
+  synus-agent-restart.path synus-agent-restart.service synus-agent-stop.path synus-agent-stop.service
+  synus-link-swap.path synus-link-swap.service"
 
 log() { printf '[synus-uninstall] %s\n' "$*"; }
 die() { printf '[synus-uninstall] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -73,7 +74,8 @@ main() {
 
   log "removing sudoers entry, apt wrapper and binaries"
   rm -f /etc/sudoers.d/synus /usr/local/sbin/synus-apt-install
-  rm -f /usr/local/bin/synus-link /usr/local/bin/synus-secrets /usr/local/bin/synus-delegate
+  rm -f /usr/local/bin/synus-link /usr/local/bin/synus-link.prev /usr/local/bin/synus-secrets /usr/local/bin/synus-delegate /usr/local/sbin/synus-link-swap
+  rm -rf /usr/local/bin/synus-link.swap.*
 
   # Stray processes must not keep files open.
   local u

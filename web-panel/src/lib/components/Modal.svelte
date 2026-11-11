@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
+	import { dur, isTopModal, portal, registerModal, trapTab, unregisterModal } from '$lib/util/a11y';
 	import Icon from './Icon.svelte';
 
 	interface Props {
@@ -14,52 +15,50 @@
 	}
 	let { open, title, description, width = 'max-w-lg', onclose, children, footer }: Props = $props();
 
+	const uid = `m${Math.random().toString(36).slice(2, 9)}`;
+	let root = $state<HTMLDivElement | null>(null);
 	let panel = $state<HTMLDivElement | null>(null);
 	let previous: HTMLElement | null = null;
 
 	$effect(() => {
-		if (open) {
+		if (open && root) {
+			const layer = root;
 			previous = document.activeElement as HTMLElement | null;
+			registerModal(layer);
 			queueMicrotask(() => {
 				const focusable = panel?.querySelector<HTMLElement>(
 					'input,textarea,select,button:not([data-close])'
 				);
 				(focusable ?? panel)?.focus();
 			});
-			return () => previous?.focus?.();
+			return () => {
+				// release the inert background first so focus can go back to where it was
+				unregisterModal(layer);
+				previous?.focus?.();
+			};
 		}
 	});
 
 	function onkey(e: KeyboardEvent) {
-		if (!open) return;
+		// with stacked modals only the topmost one reacts
+		if (!open || !isTopModal(root)) return;
 		if (e.key === 'Escape') {
 			e.stopPropagation();
 			onclose();
 		}
-		if (e.key === 'Tab' && panel) {
-			const els = [
-				...panel.querySelectorAll<HTMLElement>(
-					'a[href],button:not([disabled]),input:not([disabled]),textarea,select,[tabindex]:not([tabindex="-1"])'
-				)
-			];
-			const first = els[0];
-			const last = els[els.length - 1];
-			if (!first || !last) return;
-			if (e.shiftKey && document.activeElement === first) {
-				e.preventDefault();
-				last.focus();
-			} else if (!e.shiftKey && document.activeElement === last) {
-				e.preventDefault();
-				first.focus();
-			}
-		}
+		trapTab(e, panel);
 	}
 </script>
 
 <svelte:window onkeydown={onkey} />
 
 {#if open}
-	<div class="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-6">
+	<!-- Moved to <body> so everything behind it can be made inert while it is open. -->
+	<div
+		bind:this={root}
+		use:portal
+		class="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-6"
+	>
 		<button
 			type="button"
 			tabindex="-1"
@@ -67,21 +66,22 @@
 			class="absolute inset-0 cursor-default"
 			style="background: var(--overlay)"
 			onclick={onclose}
-			transition:fade={{ duration: 150 }}
+			transition:fade={{ duration: dur(150) }}
 		></button>
 		<div
 			bind:this={panel}
 			role="dialog"
 			aria-modal="true"
-			aria-label={title}
+			aria-labelledby="{uid}-title"
+			aria-describedby={description ? `${uid}-desc` : undefined}
 			tabindex="-1"
 			class="relative flex max-h-[92vh] w-full {width} flex-col rounded-t-xl border border-border bg-bg shadow-pop outline-none sm:rounded-xl"
-			transition:fly={{ y: 12, duration: 180 }}
+			transition:fly={{ y: 12, duration: dur(180) }}
 		>
 			<header class="flex items-start justify-between gap-4 px-6 pb-2 pt-5">
 				<div class="min-w-0">
-					<h2 class="text-title">{title}</h2>
-					{#if description}<p class="mt-1 text-sm text-muted">{description}</p>{/if}
+					<h2 class="text-title" id="{uid}-title">{title}</h2>
+					{#if description}<p class="mt-1 text-sm text-muted" id="{uid}-desc">{description}</p>{/if}
 				</div>
 				<button
 					type="button"

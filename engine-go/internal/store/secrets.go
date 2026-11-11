@@ -135,9 +135,16 @@ func (s *Store) CreateSecret(ctx context.Context, sec contracts.Secret, sealed m
 		}
 		return contracts.Secret{}, fmt.Errorf("store: insert secret: %w", err)
 	}
-	// A re-used id supersedes any delete still queued for it.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM secret_deletes WHERE secret_id = ?`, sec.ID); err != nil {
-		return contracts.Secret{}, err
+	// A re-used id supersedes a delete still queued for it, but only on the
+	// caller's nodes that receive the new ciphertext (secret_deletes has no user
+	// column: an unscoped delete would cancel another tenant's, or another of
+	// the caller's nodes', pending removal of an old key).
+	for nid := range sealed {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM secret_deletes WHERE secret_id = ? AND node_id = ? AND node_id IN (SELECT id FROM nodes WHERE user_id = ?)`,
+			sec.ID, nid, sec.UserID); err != nil {
+			return contracts.Secret{}, err
+		}
 	}
 	if err := putSealed(ctx, tx, sec.UserID, sec.ID, sealed, now); err != nil {
 		return contracts.Secret{}, err
@@ -278,7 +285,11 @@ func (s *Store) DeleteSecret(ctx context.Context, userID, secretID string) ([]st
 	if _, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE id = ?`, secretID); err != nil {
 		return nil, err
 	}
-	return nodes, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.checkpointControl(ctx)
+	return nodes, nil
 }
 
 // PendingSecrets lists un-acked sealed blobs for a node.
@@ -332,8 +343,15 @@ func (s *Store) AckSecret(ctx context.Context, userID, nodeID, secretID string, 
 	}
 	// The ciphertext was blanked (secure_delete zeroes freed pages); fold the WAL
 	// back into the main file so the old bytes do not linger in control.db-wal.
-	_, _ = s.control.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	s.checkpointControl(ctx)
 	return nil
+}
+
+// checkpointControl folds the WAL into control.db (best effort) so that pages
+// freed (and zeroed by secure_delete) by a delete of sealed ciphertext do not
+// linger in control.db-wal.
+func (s *Store) checkpointControl(ctx context.Context) {
+	_, _ = s.control.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 }
 
 // HasAckedModel reports whether any model secret is acked on some node.
@@ -393,4 +411,31 @@ func (s *Store) PendingDeletes(ctx context.Context, nodeID string) ([]string, er
 func (s *Store) AckDelete(ctx context.Context, nodeID, secretID string) error {
 	_, err := s.control.ExecContext(ctx, `DELETE FROM secret_deletes WHERE node_id = ? AND secret_id = ?`, nodeID, secretID)
 	return err
+}
+
+// PutHubSecret upserts the envelope-encrypted blob of a hub-stored secret.
+func (s *Store) PutHubSecret(ctx context.Context, userID, secretID string, blob []byte) error {
+	res, err := s.control.ExecContext(ctx,
+		`INSERT INTO secret_blobs(secret_id, user_id, blob, updated_at)
+		 SELECT id, user_id, ?, ? FROM secrets WHERE id = ? AND user_id = ?
+		 ON CONFLICT(secret_id) DO UPDATE SET blob = excluded.blob, updated_at = excluded.updated_at`,
+		blob, time.Now().Unix(), secretID, userID)
+	if err != nil {
+		return fmt.Errorf("store: put hub secret: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetHubSecret returns the stored blob of a hub-stored secret.
+func (s *Store) GetHubSecret(ctx context.Context, userID, secretID string) ([]byte, error) {
+	var blob []byte
+	err := s.control.QueryRowContext(ctx,
+		`SELECT blob FROM secret_blobs WHERE secret_id = ? AND user_id = ?`, secretID, userID).Scan(&blob)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return blob, err
 }

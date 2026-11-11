@@ -101,3 +101,57 @@ func TestProcessRejectsJunkAndMismatchedIDs(t *testing.T) {
 		t.Fatal("blob traversal accepted")
 	}
 }
+
+func TestWithdrawLosesToClaim(t *testing.T) {
+	dir := t.TempDir()
+	_ = Init(dir)
+	c := &Client{Dir: dir, Poll: 10 * time.Millisecond, ClaimGrace: 3 * time.Second}
+	ran := make(chan struct{}, 1)
+	// A slow applier: claims the job, then outlives Do's timeout before answering.
+	go func() {
+		for i := 0; i < 400; i++ {
+			if ents, _ := os.ReadDir(jobsDir(dir)); len(ents) > 0 {
+				_ = Process(dir, nil, func(Job) Result {
+					time.Sleep(300 * time.Millisecond)
+					ran <- struct{}{}
+					return Result{OK: true}
+				})
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	err := c.Do(context.Background(), Job{Op: OpPutModel, SecretID: "k"}, 100*time.Millisecond)
+	if err != nil {
+		t.Fatalf("a claimed job's real result must win over the timeout, got %v", err)
+	}
+	select {
+	case <-ran:
+	default:
+		t.Fatal("job did not run")
+	}
+}
+
+func TestProcessSkipsWithdrawnJob(t *testing.T) {
+	dir := t.TempDir()
+	_ = Init(dir)
+	c := &Client{Dir: dir}
+	name := "00000000000000000001-0123456789abcdef0123456789abcdef.json"
+	_ = os.WriteFile(filepath.Join(jobsDir(dir), name), []byte(`{"id":"0123456789abcdef0123456789abcdef","op":"wipe_all"}`), 0o600)
+	if !c.withdraw(name) {
+		t.Fatal("withdraw of an unclaimed job must succeed")
+	}
+	if c.withdraw(name) {
+		t.Fatal("second withdraw must report false")
+	}
+	called := false
+	if err := Process(dir, nil, func(Job) Result { called = true; return Result{OK: true} }); err != nil || called {
+		t.Fatalf("withdrawn job ran: %v %v", err, called)
+	}
+	// And a claimed job cannot be withdrawn.
+	_ = os.WriteFile(filepath.Join(jobsDir(dir), name), []byte(`x`), 0o600)
+	_ = os.Rename(filepath.Join(jobsDir(dir), name), filepath.Join(processingDir(dir), name))
+	if c.withdraw(name) {
+		t.Fatal("withdraw of a claimed job must fail")
+	}
+}

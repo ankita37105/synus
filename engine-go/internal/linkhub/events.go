@@ -67,6 +67,8 @@ func (h *Hub) dispatch(c *conn, f wire.Frame) {
 type helloIn struct {
 	NodeID       string          `json:"node_id"`
 	AgentVersion string          `json:"agent_version"`
+	LinkVersion  string          `json:"link_version"`
+	Arch         string          `json:"arch"`
 	RawResources json.RawMessage `json:"resources"`
 }
 
@@ -81,6 +83,13 @@ type resIn struct {
 func (r resIn) res() contracts.NodeResources { return contracts.NodeResources(r) }
 
 func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
+	c.mu.Lock()
+	if !c.lastHello.IsZero() && time.Since(c.lastHello) < helloEvery {
+		c.mu.Unlock()
+		return // a flood of hellos must not cost a DB write and a goroutine each
+	}
+	c.lastHello = time.Now()
+	c.mu.Unlock()
 	var in helloIn
 	if err := json.Unmarshal(data, &in); err != nil {
 		return
@@ -104,7 +113,7 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
 	if err != nil {
 		return
 	}
-	if n.Status == contracts.NodeStatusUpdating {
+	if n.Status == contracts.NodeStatusUpdating || n.Status == contracts.NodeStatusOffline {
 		on := contracts.NodeStatusOnline
 		p.Status = &on
 	}
@@ -113,6 +122,17 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
 	}
 	if p.Status != nil {
 		h.EmitNodeStatus(ctx, c.userID, c.nodeID, "", "")
+	}
+	if hook := h.helloHook.Load(); hook != nil {
+		info := HelloInfo{
+			AgentVersion: clip(in.AgentVersion, 64), LinkVersion: clip(in.LinkVersion, 64), Arch: clip(in.Arch, 16),
+		}
+		uid, nid := c.userID, c.nodeID
+		h.bg.Add(1)
+		go func() {
+			defer h.bg.Done()
+			(*hook)(uid, nid, info)
+		}()
 	}
 }
 
@@ -372,3 +392,6 @@ func (h *Hub) storeSummary(ctx context.Context, c *conn, task contracts.Task, pa
 		x.TaskSummary(ctx, c.userID, t)
 	}
 }
+
+// helloEvery bounds how often one connection's hello frames are processed.
+var helloEvery = 10 * time.Second

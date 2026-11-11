@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -435,10 +436,16 @@ type fakeUpdater struct {
 	calls atomic.Int32
 	res   update.Result
 	err   error
+
+	mu                sync.Mutex
+	comp, version, sh string
 }
 
-func (f *fakeUpdater) Apply(_ context.Context, v, sha string) (update.Result, error) {
+func (f *fakeUpdater) Apply(_ context.Context, comp, v, sha string) (update.Result, error) {
 	f.calls.Add(1)
+	f.mu.Lock()
+	f.comp, f.version, f.sh = comp, v, sha
+	f.mu.Unlock()
 	return f.res, f.err
 }
 

@@ -22,6 +22,7 @@ import (
 // Errors surfaced to the HTTP layer.
 var (
 	ErrNoPending           = errors.New("provision: no pending connection for this node (credentials expired?)")
+	ErrAlreadyConfirmed    = errors.New("provision: this node's install was already confirmed and is running")
 	ErrFingerprintMismatch = errors.New("provision: fingerprint does not match the host key shown")
 	ErrNoScript            = errors.New("provision: install script unavailable")
 	ErrBadCredentials      = errors.New("provision: invalid credentials")
@@ -340,6 +341,12 @@ func parseSigner(c Credentials) (ssh.Signer, error) {
 func (p *Provisioner) Confirm(ctx context.Context, userID, nodeID, fingerprint string) error {
 	p.mu.Lock()
 	pe, ok := p.pending[nodeID]
+	if !ok {
+		if _, running := p.running[nodeID]; running {
+			p.mu.Unlock()
+			return ErrAlreadyConfirmed // a double click: leave the running install alone
+		}
+	}
 	if !ok || pe.userID != userID {
 		p.mu.Unlock()
 		return ErrNoPending
@@ -400,8 +407,14 @@ func (j *installJob) Run(parent context.Context) error {
 	stop := context.AfterFunc(j.ctx, cancel)
 	defer stop()
 
-	red := NewRedactor(string(pe.creds.Password), string(pe.creds.Passphrase), string(pe.creds.PrivateKey))
+	// The redactor works on private byte copies (no immutable string of the
+	// credentials is made here); they are zeroed when the job ends.
+	red := &Redactor{}
+	red.AddBytes(pe.creds.Password)
+	red.AddBytes(pe.creds.Passphrase)
+	red.AddBytes(pe.creds.PrivateKey)
 	defer func() {
+		red.Wipe()
 		pe.creds.wipe()
 		p.mu.Lock()
 		delete(p.running, pe.nodeID)
@@ -443,10 +456,13 @@ func (j *installJob) Run(parent context.Context) error {
 	if !argSafe.MatchString(token) || !argSafe.MatchString(hub) {
 		return fail("Refusing to run: unsafe installer arguments", nil)
 	}
-	// The join token is set in an environment, never in argv: `exec env` replaces
-	// the remote shell (so the shell's command line no longer carries the token),
-	// and sudo keeps the variable with --preserve-env. The script arrives on stdin.
-	tokenEnv := "SYNUS_JOIN_TOKEN=" + shellQuote(token)
+	// The join token never appears in any remote argv (not even briefly in the
+	// login shell's `-c` or in `env`): it is the first line of the stdin stream
+	// (after the sudo password line, if any), exported by the very bash that then
+	// runs the script. That bash is started by sudo when needed, so sudo needs no
+	// --preserve-env either.
+	tokenLine := []byte("export SYNUS_JOIN_TOKEN=" + shellQuote(token) + "\n")
+	payload := func() []byte { return append(append([]byte{}, tokenLine...), j.script...) }
 	tail := " bash -s -- --hub " + shellQuote(hub)
 
 	var (
@@ -455,7 +471,7 @@ func (j *installJob) Run(parent context.Context) error {
 	)
 	switch {
 	case isRoot:
-		cmd, stdin = "exec env "+tokenEnv+tail, bytes.NewReader(j.script)
+		cmd, stdin = "exec"+tail, bytes.NewReader(payload())
 	default:
 		// Non-root: prefer passwordless sudo; else feed the password to
 		// `sudo -S` on stdin (never argv), followed by the script.
@@ -465,7 +481,7 @@ func (j *installJob) Run(parent context.Context) error {
 		}
 		switch {
 		case code == 0:
-			cmd, stdin = "exec env "+tokenEnv+" sudo -n --preserve-env=SYNUS_JOIN_TOKEN"+tail, bytes.NewReader(j.script)
+			cmd, stdin = "exec sudo -n"+tail, bytes.NewReader(payload())
 		case len(pe.creds.Password) > 0:
 			pw := append(append([]byte{}, pe.creds.Password...), '\n')
 			defer func() {
@@ -473,8 +489,8 @@ func (j *installJob) Run(parent context.Context) error {
 					pw[i] = 0
 				}
 			}()
-			cmd = "exec env " + tokenEnv + " sudo -S -p '' -k --preserve-env=SYNUS_JOIN_TOKEN" + tail
-			stdin = io.MultiReader(bytes.NewReader(pw), bytes.NewReader(j.script))
+			cmd = "exec sudo -S -p '' -k" + tail
+			stdin = io.MultiReader(bytes.NewReader(pw), bytes.NewReader(payload()))
 		default:
 			return fail("This user needs a password for sudo. Connect as root, use a user with passwordless sudo, or use the manual install command", nil)
 		}
@@ -534,14 +550,18 @@ func (p *Provisioner) dialPinned(ctx context.Context, pe *pending) (*ssh.Client,
 		auth = append(auth, ssh.PublicKeys(signer))
 	}
 	if len(pe.creds.Password) > 0 {
-		pw := string(pe.creds.Password)
-		auth = append(auth, ssh.Password(pw), ssh.KeyboardInteractive(func(_, _ string, qs []string, _ []bool) ([]string, error) {
-			ans := make([]string, len(qs))
-			for i := range ans {
-				ans[i] = pw
-			}
-			return ans, nil
-		}))
+		// The ssh API needs strings; make them only at the moment of use (during
+		// the handshake) instead of holding one for the whole job. The slice is
+		// the credentials' own, so it is zeroed with them.
+		pwb := pe.creds.Password
+		auth = append(auth, ssh.PasswordCallback(func() (string, error) { return string(pwb), nil }),
+			ssh.KeyboardInteractive(func(_, _ string, qs []string, _ []bool) ([]string, error) {
+				ans := make([]string, len(qs))
+				for i := range ans {
+					ans[i] = string(pwb)
+				}
+				return ans, nil
+			}))
 	}
 	addr := net.JoinHostPort(pe.ip.String(), strconv.Itoa(pe.target.Port))
 	nc, err := p.dial(ctx, pe.ip, pe.target.Port)

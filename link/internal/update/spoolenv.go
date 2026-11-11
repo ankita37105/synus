@@ -13,7 +13,7 @@ import (
 	"github.com/synus/link/internal/spool"
 )
 
-// SpoolEnv is the Env synus-link uses on installed nodes: downloads and signature
+// SpoolEnv is the Env synus-link uses on installed nodes: downloads and sha256
 // checks happen in link (its own user and state dir), while every change inside
 // the agent home is a spool job executed as the agent user.
 type SpoolEnv struct {
@@ -22,7 +22,7 @@ type SpoolEnv struct {
 	HTTP      *http.Client
 	TmpDir    string // link-private download dir
 	Spool     *spool.Client
-	Seq       SeqStore
+	State     StateStore
 	Agent     *hermes.Client
 	Services  *Services
 }
@@ -35,11 +35,10 @@ const (
 
 // CurrentVersion is the version link last installed (link cannot read the agent home).
 func (s *SpoolEnv) CurrentVersion() (string, error) {
-	if s.Seq == nil {
+	if s.State == nil {
 		return "", nil
 	}
-	v, _, err := s.Seq.AgentRelease()
-	return v, err
+	return s.State.AgentVersion()
 }
 
 // Fetch downloads into the link-private tmp dir.

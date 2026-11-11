@@ -32,6 +32,8 @@ type Client struct {
 	HTTP *http.Client
 	// ScheduleEvery is the agent schedule poll interval (default 60s).
 	ScheduleEvery time.Duration
+	// OnConnected runs after every successful hello (the link self-update health signal).
+	OnConnected func()
 }
 
 // session is one live websocket connection; it implements Sender.
@@ -125,16 +127,15 @@ func (c *Client) runOnce(ctx context.Context) error {
 	sess := &session{conn: conn}
 	c.H.SetSession(sess)
 	defer c.H.SetSession(nil)
-
-	if err := sess.Send(TypeHello, map[string]any{
-		"node_id":       c.H.NodeID,
-		"agent_version": c.H.AgentVersion(),
-		"link_version":  c.H.LinkVersion,
-		"resources":     c.sample(),
-	}); err != nil {
+	hello := c.H.HelloData()
+	hello["resources"] = c.sample()
+	if err := sess.Send(TypeHello, hello); err != nil {
 		return fmt.Errorf("send hello: %w", err)
 	}
 	c.Log.Info("connected to hub")
+	if c.OnConnected != nil {
+		c.OnConnected()
+	}
 	c.H.FlushPending()
 
 	hb := c.HeartbeatEvery

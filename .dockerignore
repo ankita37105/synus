@@ -1,8 +1,10 @@
-# Keep the build context small and the image clean. The Dockerfile only needs
-# web-panel/ and engine-go/ sources; everything else is noise or state.
+# Keep the build context small and the image clean. The image builds the hub from
+# web-panel/ and engine-go/, and the node release from agent/ and link/.
+# Everything else is noise or state.
 
 # VCS / editor
 .git
+**/.git
 .github
 .gitignore
 .idea
@@ -11,7 +13,10 @@
 # Secrets & local env (never bake into an image layer)
 .env
 .env.*
+**/.env
 *.key
+.secrets/
+**/.secrets/
 
 # Data / SQLite state
 /data/
@@ -25,16 +30,24 @@
 web-panel/build/
 web-panel/.svelte-kit/
 
+# Python build and cache state (agent/ is in the context; its bundle is built in the image)
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+agent/dist/
+
 # Go build output
 bin/
 engine-go/synus-hub
 engine-go/synus-hub.exe
+link/synus-link
+link/synus-link.exe
 
-# Parts of the monorepo not part of the hub image
+# Parts of the monorepo not part of the image
 archive/
 landing/
-link/
-agent/
 docs/
 examples/
 
@@ -44,4 +57,3 @@ examples/
 # OS cruft
 .DS_Store
 Thumbs.db
-.secrets/

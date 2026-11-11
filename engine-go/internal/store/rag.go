@@ -87,6 +87,38 @@ func (s *Store) UpsertChunk(ctx context.Context, userID, chunkID, threadID, body
 	return tx.Commit()
 }
 
+// DeleteChunk removes one chunk and its index rows; absent is not an error.
+func (s *Store) DeleteChunk(ctx context.Context, userID, chunkID string) error {
+	v, err := s.vault(userID)
+	if err != nil {
+		return err
+	}
+	tx, err := v.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var rowid int64
+	err = tx.QueryRowContext(ctx, `SELECT rowid FROM chunks WHERE id = ?`, chunkID).Scan(&rowid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: lookup chunk: %w", err)
+	}
+	stmts := []string{`DELETE FROM fts_chunks WHERE rowid = ?`}
+	if v.vec {
+		stmts = append(stmts, `DELETE FROM vec_chunks WHERE rowid = ?`)
+	}
+	stmts = append(stmts, `DELETE FROM chunks WHERE rowid = ?`)
+	for _, q := range stmts {
+		if _, err := tx.ExecContext(ctx, q, rowid); err != nil {
+			return fmt.Errorf("store: delete chunk: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
 // HybridSearch runs a sqlite-vec KNN and an FTS5 BM25 query, merges the two
 // ranked lists with Reciprocal Rank Fusion, and returns the top-k chunks. If the
 // vector half is unavailable (extension not loaded or no query embedding) it

@@ -32,7 +32,8 @@ const (
 var allCodes = map[string]bool{
 	string(CodeBaseURLMustBeHTTPS): true, string(CodeBaseURLInvalid): true, string(CodeBaseURLRequired): true,
 	string(CodeBaseURLCredentials): true, string(CodeBaseURLQuery): true, string(CodeProviderUnknown): true,
-	string(CodeAPIKeyEmpty): true,
+	string(CodeAPIKeyEmpty):       true,
+	string(CodeConnectorsInvalid): true,
 }
 
 // PublicCode returns the reason code carried by err (directly, or as the whole text of an

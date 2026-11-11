@@ -1,0 +1,55 @@
+{
+  "version": "2026-11-11b",
+  "note": "Unverified candidates awaiting review; not loaded by Synus.",
+  "connectors": [
+    {
+      "id": "wise-readonly",
+      "name": "Wise (community, read-only)",
+      "category": "Commerce & Finance",
+      "description": "Read-only access to Wise profiles, balances, exchange rates, transfers, and recipients.",
+      "kind": "node_local",
+      "package": "@aiwerk/mcp-server-wise",
+      "command": "npx -y @aiwerk/mcp-server-wise",
+      "env": [
+        "WISE_API_TOKEN"
+      ],
+      "docs_url": "https://glama.ai/mcp/servers/AIWerk/mcp-server-wise",
+      "maintainer": "community (AIWerk)",
+      "verified": false,
+      "notes": "Wise has no official account MCP server, only a Docs MCP server for its API documentation. I found this read-only community server through directory listings but did not confirm the package, the env var name, or the license on npm. Check them before enabling. Do not use community servers that can send transfers."
+    },
+    {
+      "id": "mailchimp-marketing",
+      "name": "Intuit Mailchimp (Marketing)",
+      "category": "Communication",
+      "description": "Plan, build, theme and save email marketing campaigns to a Mailchimp account (does not send or segment).",
+      "kind": "remote_oauth",
+      "mcp_url": "https://ai-inc.mailchimp.com/claude/mcp/v2",
+      "docs_url": "https://mailchimp.com/help/use-mailchimp-connector-claude",
+      "maintainer": "official vendor (Intuit Mailchimp)",
+      "license": "vendor-hosted",
+      "verified": false,
+      "notes": "Endpoint is listed on Anthropic's Claude connector directory as the official Intuit Mailchimp connector; the path is Claude-specific and OAuth/DCR support for third-party clients is not confirmed. Only Owner/Admin can connect; Standard/Premium plans. Treat as experimental for Synus."
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram (Bot API)",
+      "category": "Communication",
+      "description": "Send and edit messages, media, polls and buttons, manage chats and forum topics via a Telegram bot.",
+      "kind": "node_local",
+      "package": "telegram-api-mcp",
+      "command": "npx -y telegram-api-mcp",
+      "env": [
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_DEFAULT_CHAT_ID",
+        "TELEGRAM_META_MODE"
+      ],
+      "key_label": "Telegram bot token from @BotFather (/newbot)",
+      "docs_url": "https://github.com/timoncool/telegram-api-mcp",
+      "maintainer": "community (timoncool)",
+      "license": "MIT",
+      "verified": false,
+      "notes": "No official Telegram MCP server. Community server covering the full Bot API with rate limiting and circuit breaker; only TELEGRAM_BOT_TOKEN required, TELEGRAM_META_MODE=true exposes 2 tools instead of 185 to save context. npm page could not be fetched today; confirmed via GitHub README. Alternative in MCP Registry: dynamic-telegram-bot-api-mcp (MIT)."
+    }
+  ]
+}

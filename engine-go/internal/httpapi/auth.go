@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,8 +35,15 @@ const scopeUser = "u"
 // verification time as defence in depth against path traversal.
 var validUserID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
+// bcryptSem caps concurrent bcrypt work (login/register/password change) at
+// NumCPU so a burst of logins cannot occupy every core and starve ordinary
+// requests; excess callers queue.
+var bcryptSem = make(chan struct{}, max(1, runtime.NumCPU()))
+
 // hashPassword returns a bcrypt hash suitable for storage in users.pw_hash.
 func hashPassword(plain string) (string, error) {
+	bcryptSem <- struct{}{}
+	defer func() { <-bcryptSem }()
 	h, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
 	if err != nil {
 		return "", err
@@ -45,6 +53,8 @@ func hashPassword(plain string) (string, error) {
 
 // checkPassword reports whether plain matches the stored bcrypt hash.
 func checkPassword(hash, plain string) bool {
+	bcryptSem <- struct{}{}
+	defer func() { <-bcryptSem }()
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
 }
 

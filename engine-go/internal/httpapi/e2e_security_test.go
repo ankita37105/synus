@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/updates"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -175,7 +177,7 @@ func TestE2E_RunFrameCarriesOnlySecretIDAndModel(t *testing.T) {
 	}
 }
 
-func TestE2E_SignatureHeadersAndJoinCommand(t *testing.T) {
+func TestE2E_NoSignatureHeadersAndJoinCommand(t *testing.T) {
 	e := newE2E(t, e2eOpts{})
 	tok := e.user("a@example.com")
 	code, m := e.do("POST", "/api/nodes/join-token", tok, map[string]any{"name": "n"})
@@ -195,31 +197,58 @@ func TestE2E_SignatureHeadersAndJoinCommand(t *testing.T) {
 		}
 	}
 	must("synus-agent-1.0.0.tar.gz", []byte("bundle"))
-	must("synus-agent-1.0.0.tar.gz.manifest.json", []byte(`{"version":"1.0.0","seq":3}`))
-	must("synus-agent-1.0.0.tar.gz.sig", []byte(base64.StdEncoding.EncodeToString([]byte("sig-bytes"))+"\n"))
-	must("manifest.json", mustJSON(map[string]any{"latest": "1.0.0", "versions": map[string]any{"1.0.0": map[string]any{"file": "synus-agent-1.0.0.tar.gz"}}}))
 	must("synus-link-linux-arm64", []byte("ELF"))
-	must("synus-link-linux-arm64.manifest.json", []byte(`{"seq":1}`))
-	must("synus-link-linux-arm64.sig", []byte("\x01\x02\x03raw-binary-signature"))
+	must("manifest.json", mustJSON(map[string]any{
+		"agent": map[string]any{"version": "1.0.0+abc", "file": "synus-agent-1.0.0.tar.gz"},
+		"link":  map[string]any{"version": "0.2.0+abc", "linux-arm64": map[string]any{"file": "synus-link-linux-arm64"}},
+	}))
+	// Leftover sidecars from the old signed-release scheme are ignored, never relayed.
+	must("synus-agent-1.0.0.tar.gz.sig", []byte("c2ln"))
+	must("synus-agent-1.0.0.tar.gz.manifest.json", []byte(`{"seq":3}`))
 
 	_, hdr := e.rawHeaders("/api/node/bundle?version=latest", jt)
-	if got, _ := base64.StdEncoding.DecodeString(hdr.Get("X-Synus-Manifest")); string(got) != `{"version":"1.0.0","seq":3}` {
-		t.Fatalf("manifest header = %q", hdr.Get("X-Synus-Manifest"))
+	if hdr.Get("X-Synus-Version") != "1.0.0+abc" || hdr.Get("X-Synus-SHA256") == "" {
+		t.Fatalf("bundle headers = %v", hdr)
 	}
-	if got, _ := base64.StdEncoding.DecodeString(hdr.Get("X-Synus-Signature")); string(got) != "sig-bytes" {
-		t.Fatalf("signature header = %q", hdr.Get("X-Synus-Signature"))
+	if hdr.Get("X-Synus-Signature") != "" || hdr.Get("X-Synus-Manifest") != "" {
+		t.Fatalf("signature headers must not be relayed: %v", hdr)
 	}
 	_, hdr = e.rawHeaders("/api/node/link-binary?os=linux&arch=arm64", "")
-	if got, _ := base64.StdEncoding.DecodeString(hdr.Get("X-Synus-Signature")); string(got) != "\x01\x02\x03raw-binary-signature" {
-		t.Fatalf("raw .sig must be base64-wrapped: %q", hdr.Get("X-Synus-Signature"))
+	if hdr.Get("X-Synus-Version") != "0.2.0+abc" || hdr.Get("X-Synus-SHA256") == "" {
+		t.Fatalf("link-binary headers = %v", hdr)
 	}
-	if hdr.Get("X-Synus-Manifest") == "" {
-		t.Fatal("link-binary lacks the manifest header")
-	}
-	// Unsigned artifacts: no headers (the node rejects them).
-	must("synus-link-linux-amd64", []byte("ELF"))
-	_, hdr = e.rawHeaders("/api/node/link-binary?os=linux&arch=amd64", "")
 	if hdr.Get("X-Synus-Signature") != "" || hdr.Get("X-Synus-Manifest") != "" {
-		t.Fatal("headers invented for an unsigned artifact")
+		t.Fatalf("signature headers must not be relayed: %v", hdr)
+	}
+}
+
+func TestE2E_ReleaseEndpointAuth(t *testing.T) {
+	e := newE2E(t, e2eOpts{})
+	tok := e.user("a@example.com")
+	_, join := e.joinNode(tok, "n")
+	if err := os.WriteFile(filepath.Join(e.bundleDir, "synus-agent-1.0.0.tar.gz"), []byte("bundle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.bundleDir, "manifest.json"), mustJSON(map[string]any{
+		"agent": map[string]any{"version": "1.0.0", "file": "synus-agent-1.0.0.tar.gz"},
+	}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := e.rawHeaders("/api/node/release", ""); c != 401 {
+		t.Fatalf("no token: %d", c)
+	}
+	if c, _ := e.rawHeaders("/api/node/release", tok); c != 401 {
+		t.Fatalf("a user session must not read the release: %d", c)
+	}
+	if c, _ := e.rawHeaders("/api/node/release", "snj_bogus"); c != 401 {
+		t.Fatalf("bogus token: %d", c)
+	}
+	c, raw := e.doRaw("GET", "/api/node/release", join, nil, nil)
+	if c != 200 {
+		t.Fatalf("join token: %d %s", c, raw)
+	}
+	var m updates.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil || m.Agent.Version != "1.0.0" || m.Agent.File != "synus-agent-1.0.0.tar.gz" || len(m.Agent.SHA256) != 64 {
+		t.Fatalf("manifest = %s (%v)", raw, err)
 	}
 }

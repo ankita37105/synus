@@ -18,7 +18,16 @@ export interface SyncClientOptions {
 	/** Called with normalised events in seq order (already de-duplicated). */
 	onEvents: (events: StoredEvent[]) => void;
 	onStatus: (s: ConnectionStatus) => void;
+	/**
+	 * The hub's event log is behind ours (its database was reset or restored), so the local log and
+	 * everything derived from it was dropped; the app should clear its in-memory state too.
+	 */
+	onReset?: () => void;
 	maxBackoffMs?: number;
+	/** first reconnect delay; doubles per failed attempt (default 500 ms) */
+	baseBackoffMs?: number;
+	/** how long a connection must stay up before the reconnect backoff starts over (default 30 s) */
+	stableMs?: number;
 }
 
 export function normalizeEvent(input: unknown): StoredEvent | null {
@@ -55,9 +64,17 @@ export class SyncClient {
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private lastSeq = 0;
 	private readonly max: number;
+	private readonly base: number;
+	private readonly stable: number;
+	private stableTimer: ReturnType<typeof setTimeout> | null = null;
+	private resetting = false;
+	/** serialises frame handling so a reset cannot interleave with a persist */
+	private chain: Promise<void> = Promise.resolve();
 
 	constructor(private readonly o: SyncClientOptions) {
 		this.max = o.maxBackoffMs ?? 15_000;
+		this.base = o.baseBackoffMs ?? 500;
+		this.stable = o.stableMs ?? 30_000;
 	}
 
 	async open(): Promise<void> {
@@ -70,6 +87,8 @@ export class SyncClient {
 		this.closed = true;
 		if (this.timer) clearTimeout(this.timer);
 		this.timer = null;
+		if (this.stableTimer) clearTimeout(this.stableTimer);
+		this.stableTimer = null;
 		this.o.onStatus('closed');
 		this.ws?.close(1000, 'client-close');
 		this.ws = null;
@@ -87,26 +106,41 @@ export class SyncClient {
 		}
 		this.ws = ws;
 		ws.onopen = () => {
-			this.attempt = 0;
+			// The backoff only starts over once this connection has proven stable: a hub that accepts
+			// the socket and then closes it must not be retried every half second.
+			if (this.stableTimer) clearTimeout(this.stableTimer);
+			this.stableTimer = setTimeout(() => (this.attempt = 0), this.stable);
 			this.o.onStatus('open');
 			ws.send(JSON.stringify({ last_seq_id: this.lastSeq }));
 		};
-		ws.onmessage = (ev) => void this.onFrame(ev.data);
+		ws.onmessage = (ev) => {
+			this.chain = this.chain.then(() => this.onFrame(ev.data)).catch(() => {});
+		};
 		ws.onerror = () => {
 			/* onclose drives reconnect */
 		};
 		ws.onclose = () => {
-			this.ws = null;
+			if (this.ws === ws) this.ws = null;
+			if (this.stableTimer) clearTimeout(this.stableTimer);
+			this.stableTimer = null;
 			if (this.closed) return;
 			this.o.onStatus('reconnecting');
 			this.o.onDisconnect?.();
-			const backoff = Math.min(this.max, 500 * 2 ** this.attempt);
+			if (this.resetting) {
+				// local log was just cleared: ask for the full replay right away
+				this.resetting = false;
+				this.attempt = 0;
+				this.timer = setTimeout(() => void this.connect(), 0);
+				return;
+			}
+			const backoff = Math.min(this.max, this.base * 2 ** this.attempt);
 			this.attempt += 1;
 			this.timer = setTimeout(() => void this.connect(), backoff + Math.random() * 0.3 * backoff);
 		};
 	}
 
 	private async onFrame(data: unknown): Promise<void> {
+		if (this.resetting) return; // the log is being reset: everything resyncs on the next connection
 		let parsed: unknown;
 		try {
 			parsed = typeof data === 'string' ? JSON.parse(data) : data;
@@ -116,10 +150,19 @@ export class SyncClient {
 		const frames = Array.isArray(parsed) ? parsed : [parsed];
 		const fresh: StoredEvent[] = [];
 		for (const f of frames) {
+			// a hub that announces its head: behind our watermark means its log was reset
+			const head = headOf(f);
+			if (head !== null && head < this.lastSeq) return void (await this.resetLocal());
 			const ev = normalizeEvent(f);
 			if (!ev) continue;
 			if (ev.seqId > 0) {
-				if (ev.seqId <= this.lastSeq) continue; // duplicate from replay overlap
+				if (ev.seqId <= this.lastSeq) {
+					// A conforming hub only sends seq_ids above our watermark, so a low one is either a
+					// harmless duplicate (we hold that very event) or proof the hub restarted its log.
+					const stamped = !!f && typeof f === 'object' && (f as { created_at?: unknown }).created_at != null;
+					if (await this.isForeign(ev, stamped)) return void (await this.resetLocal());
+					continue; // duplicate from replay overlap
+				}
 				this.lastSeq = ev.seqId;
 			}
 			fresh.push(ev);
@@ -132,4 +175,42 @@ export class SyncClient {
 			/* storage full or unavailable: live state still works */
 		}
 	}
+
+	/** True when we have a different event stored under this seq_id (or none at all): not a replay duplicate. */
+	private async isForeign(ev: StoredEvent, stamped: boolean): Promise<boolean> {
+		try {
+			const mine = await this.o.db.getEvent(ev.seqId);
+			if (!mine) return true;
+			return mine.kind !== ev.kind || mine.threadId !== ev.threadId || (stamped && mine.createdAt !== ev.createdAt);
+		} catch {
+			return false; // cannot tell: keep the old behaviour (ignore it)
+		}
+	}
+
+	/** The hub's log is behind ours: forget the local log and resync from the start. */
+	private async resetLocal(): Promise<void> {
+		if (this.resetting) return;
+		this.resetting = true;
+		this.lastSeq = 0;
+		try {
+			await this.o.db.clearAll();
+		} catch {
+			/* storage unavailable: the in-memory watermark is reset anyway */
+		}
+		this.o.onReset?.();
+		// reconnect so the hub replays everything from seq 0
+		this.ws?.close();
+	}
+}
+
+/** The hub's current head seq_id when a frame announces one (not an event). */
+function headOf(frame: unknown): number | null {
+	if (!frame || typeof frame !== 'object') return null;
+	const o = frame as Record<string, unknown>;
+	if ('kind' in o) return null;
+	for (const k of ['head_seq_id', 'head_seq', 'max_seq_id']) {
+		const v = o[k];
+		if (typeof v === 'number' && Number.isFinite(v)) return v;
+	}
+	return null;
 }

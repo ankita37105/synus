@@ -79,12 +79,51 @@ export type Provider =
 	| 'groq'
 	| 'deepseek'
 	| 'mistral'
+	| 'together'
+	| 'fireworks'
+	| 'ollama'
 	| 'custom';
+
+/** Where a model key lives: "hub" = encrypted on Synus (no server needed), "node" = sealed to the user's server. */
+export type KeyStorage = 'hub' | 'node';
+export type ApiStyle = 'openai_chat' | 'openai_responses' | 'anthropic_messages';
 
 export interface ModelMeta {
 	provider: Provider;
 	base_url?: string;
 	default_model?: string;
+	/** absent = "node" (older keys) */
+	storage?: KeyStorage;
+	api_style?: ApiStyle;
+}
+
+/** One selectable model from GET /api/models. */
+export interface HubModel {
+	secret_id: string;
+	provider: Provider | string;
+	model: string;
+	label: string;
+	storage: KeyStorage;
+}
+export interface KeyTestResult {
+	ok: boolean;
+	models?: string[];
+	error?: string;
+}
+
+/** A file the user uploaded or the agent created (GET /api/files). */
+export interface FileInfo {
+	id: string;
+	name: string;
+	mime: string;
+	size: number;
+	created_at: string | number;
+	task_id?: string;
+	thread_id?: string;
+}
+export interface FilePayload {
+	task_id?: string;
+	file: FileInfo;
 }
 export interface EnvMeta {
 	site_url: string;
@@ -172,7 +211,7 @@ export interface Rule {
 
 export interface SendMessageBody {
 	content: string;
-	/** a server id or "auto" (default) */
+	/** a server id, "cloud" (Synus cloud) or "auto" (default) */
 	node_id?: string;
 	model_secret_id?: string;
 	model?: string;
@@ -206,6 +245,10 @@ export interface ApprovalPayload {
 	approval_id: string;
 	summary: string;
 	command?: string;
+	/** set for connector side-effect tools (gmail_send, calendar_create_event, ...) */
+	tool?: string;
+	/** the connector tool's arguments, shown so the user sees exactly what will happen */
+	args?: Record<string, unknown>;
 }
 export interface NodeStatusPayload {
 	node: SynusNode | string;
@@ -227,7 +270,8 @@ export type SyncKind =
 	| 'approval_request'
 	| 'task_update'
 	| 'node_status'
-	| 'secret_ack';
+	| 'secret_ack'
+	| 'file';
 
 export interface SyncEvent {
 	seq_id: number;
@@ -240,13 +284,15 @@ export interface SyncEvent {
 /** What the composer hands to the page when the user sends. */
 export interface SendPayload {
 	content: string;
-	/** a server id or "auto" */
+	/** a server id, "cloud" (runs on Synus) or "auto" */
 	nodeId: string;
 	/** project for a new chat (null/'' = quick chat) */
 	projectId?: string | null;
 	secretId: string;
 	model: string;
 	mode: Mode;
+	/** attachments: uploaded to /api/files right before the message is sent */
+	files?: File[];
 }
 
 // ---- account, admin, announcements ----
@@ -292,4 +338,67 @@ export interface AnnouncementInput {
 	body: string;
 	level: AnnouncementLevel;
 	active: boolean;
+}
+
+// ---- connectors (v3.2) ----
+export type ConnectorType = 'google' | 'github' | 'mcp';
+export type ConnectorStatus = 'connected' | 'expired' | 'error';
+export interface Connector {
+	id: string;
+	type: ConnectorType | string;
+	label: string;
+	status: ConnectorStatus;
+	account?: string;
+	scopes: string[];
+	created_at: string | number;
+	/** number of tools the connector exposes (when the hub reports it) */
+	tools?: string[];
+	tool_count?: number;
+	/** set when it was added from the catalog */
+	catalog_id?: string;
+}
+export interface ConnectorAvailability {
+	type: ConnectorType | string;
+	enabled: boolean;
+	scopes_available?: string[];
+}
+export interface ConnectorList {
+	connectors: Connector[];
+	available: ConnectorAvailability[];
+}
+export interface ConnectorTestResult {
+	ok: boolean;
+	tools?: string[];
+	error?: string;
+}
+export type CatalogKind = 'remote_oauth' | 'remote_key' | 'node_local';
+export interface CatalogEntry {
+	id: string;
+	name: string;
+	category: string;
+	description: string;
+	icon_url?: string;
+	kind: CatalogKind;
+	mcp_url?: string;
+	auth_header?: string;
+	key_label?: string;
+	docs_url: string;
+	package?: string;
+	command?: string;
+	env?: string[];
+	maintainer: string;
+	license?: string;
+	/** mcp_url has <placeholders> / {placeholders} the user must fill in */
+	url_template?: boolean;
+	/** other product names served by the same connector (search only) */
+	aliases?: string[];
+	notes?: string;
+}
+export interface McpConnectorBody {
+	label: string;
+	url: string;
+	auth: 'none' | 'bearer' | 'header' | 'oauth';
+	secret?: string;
+	/** header name when auth is "header" */
+	header?: string;
 }

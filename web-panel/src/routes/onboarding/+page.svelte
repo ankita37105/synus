@@ -10,8 +10,8 @@
 
 	// Every step is optional. A step is "settled" when it is done or the user skipped it; the
 	// current step is the first unsettled one. When all three are settled we land in the app.
-	// Order matters for a reason: a model key is sealed to a server's public key, so the server
-	// has to exist AND be verified (key fingerprint confirmed and pinned) before a key can be added.
+	// A server is optional: a model key stored on Synus is enough to start. A key locked to a server is
+	// sealed to its public key, so that choice needs the server to exist AND be verified first.
 	const hasServer = $derived(app.sealableNodes.length > 0);
 	const hasKey = $derived(app.secrets.some((s) => s.kind === 'model'));
 	const hasAgent = $derived(app.setup.agent);
@@ -28,12 +28,12 @@
 		{
 			title: 'Connect your server',
 			short: 'Server',
-			body: 'Your agent works on a Linux VPS you control. Synus installs it for you, and you keep root access. You’ll confirm the server’s key fingerprint once, so only it can unlock your keys.'
+			body: 'Optional. Connect a Linux VPS you control to run longer jobs there. Synus installs it for you, and you keep root access. You’ll confirm the server’s key fingerprint once. You can skip this and use Synus without a server.'
 		},
 		{
 			title: 'Add a model key',
 			short: 'Model key',
-			body: 'Bring a key from any provider. It’s encrypted here and locked to your server, so Synus can’t read it.'
+			body: 'Bring a key from any provider. Use it on Synus right away, or lock it to your server so only that server can read it.'
 		},
 		{
 			title: 'Name your agent',
@@ -41,6 +41,13 @@
 			body: 'Pick a name and a look. This is who you’ll be chatting with.'
 		}
 	];
+
+	// moving to the next step moves focus to its heading (not on the very first step)
+	let headingShown = false;
+	function heading(node: HTMLElement) {
+		if (headingShown) node.focus();
+		headingShown = true;
+	}
 
 	function skip() {
 		if (step < 0) return;
@@ -87,7 +94,7 @@
 		{:else}
 			{#key step}
 				<div class="rise">
-					<h1 class="text-[26px] font-semibold leading-tight tracking-tighter">{steps[step]?.title}</h1>
+					<h1 use:heading tabindex="-1" class="text-[26px] font-semibold leading-tight tracking-tighter outline-none">{steps[step]?.title}</h1>
 					<p class="mb-8 mt-2 text-base text-muted">{steps[step]?.body}</p>
 
 					{#if step === 0}

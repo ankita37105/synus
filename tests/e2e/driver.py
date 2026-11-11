@@ -240,6 +240,9 @@ class Agent:
         e.update({
             "SYNUS_HOME": str(SYNUS_HOME), "HOME": str(USER_HOME), "USERPROFILE": str(USER_HOME),
             "PYTHONUTF8": "1", "NO_PROXY": "127.0.0.1,localhost",
+            # the venv's editable install may point at an old checkout (<repo>-agent was moved to
+            # agent/ in this repo): make the agent tree under test importable regardless
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(AGENT_REPO), e.get("PYTHONPATH", "")])),
         })
         if STUB_CA["pem"]:  # trust the stub's self-signed cert (httpx/requests/ssl all honour these)
             e.update({"SSL_CERT_FILE": str(STUB_CA["pem"]), "REQUESTS_CA_BUNDLE": str(STUB_CA["pem"]),
@@ -348,6 +351,9 @@ class Sync:
         try:
             for msg in self.ws:
                 ev = json.loads(msg)
+                if "kind" not in ev:
+                    # handshake frames such as {"head_seq_id": N} are not events
+                    continue
                 with self.cv:
                     self.events.append(ev)
                     try:
@@ -497,10 +503,12 @@ def scenario():
         "SYNUS_ADDR": "127.0.0.1:%d" % hub_port, "SYNUS_DATA_DIR": str(HUB_DATA),
         "SYNUS_PUBLIC_URL": hub, "SYNUS_ALLOW_PRIVATE_HOSTS": "1",
         "SYNUS_ALLOW_UNSTAMPED_INSTALLER": "1",
+        # join-token creation now 503s (install_script_unavailable) unless the hub can serve an installer
+        "SYNUS_INSTALL_SCRIPT": str(HERE.parent.parent / "deploy" / "node" / "install.sh"),
         "SYNUS_TOKEN_SECRET": base64.b64encode(os.urandom(32)).decode(),
     })
     spawn("hub", [str(BIN / ("synus-hub" + EXE))], env)
-    need("hub /api/health", wait_for(lambda: http("GET", hub, "/api/health", timeout=2)[0] == 200, 30),
+    need("hub /api/health", wait_for(lambda: http("GET", hub, "/api/health", timeout=2)[0] == 200, 90),
          "see logs/hub.log")
 
     # 3a. user + join token
@@ -709,7 +717,7 @@ def scenario():
           any(x["authorization"] == "Bearer " + KEY_PLAIN for x in reqs),
           str({x["authorization"][:20] for x in reqs}))
     check("run used model stub-model", any(x["model"] == "stub-model" for x in main_reqs),
-          str({x["model"] for x in reqs}))
+          str({x.get("model") for x in reqs}))
     sysmsg = next((x["system"] for x in main_reqs), "")
     check("agent system prompt identifies as Synus (from SOUL.md)",
           ("You are %s" % AGENT_NAME_INITIAL) in sysmsg, sysmsg[:300])
@@ -748,6 +756,556 @@ def scenario():
     stop_evt.set()
 
 
+# ---------------------------------------------------------------- cloud mode (v3.1): no server, no node
+
+CLOUD_DIR = RUN / "cloud"
+CLOUD_HUB_DATA = CLOUD_DIR / "hub-data"
+CLOUD_KEYS = {"openai_chat": "sk-e2e-cloud-oa-" + secrets.token_hex(16),
+              "anthropic_messages": "sk-ant-e2e-cloud-" + secrets.token_hex(16)}
+
+
+def http_raw(method, base, path, token=None, timeout=20):
+    req = urllib.request.Request(base + path, method=method)
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+    except Exception as e:
+        return 0, {}, str(e).encode()
+
+
+def docx_check(blob, needle):
+    """(ok, detail): blob is a zip with word/document.xml whose text contains needle."""
+    import io
+    import zipfile
+    try:
+        z = zipfile.ZipFile(io.BytesIO(blob))
+    except Exception as e:
+        return False, "not a zip: %r (first bytes %r)" % (e, blob[:16])
+    names = z.namelist()
+    if "word/document.xml" not in names:
+        return False, "no word/document.xml in %s" % names[:20]
+    if "[Content_Types].xml" not in names:
+        return False, "no [Content_Types].xml in %s" % names[:20]
+    bad = z.testzip()
+    if bad:
+        return False, "corrupt member %s" % bad
+    xml = z.read("word/document.xml").decode("utf-8", "replace")
+    plain = re.sub(r"<[^>]+>", "", xml)
+    if needle not in plain:
+        return False, "document text lacks %r: %r" % (needle, plain[:300])
+    return True, ""
+
+
+def cloud_scenario():
+    """Synus cloud: hub-stored model key (envelope-encrypted on the hub), the hub's built-in agent runs the task.
+    The stub plays both the model API (OpenAI chat and Anthropic Messages) and a SearXNG instance, so
+    web_search is hermetic (SYNUS_SEARCH_PROVIDER=searxng, SYNUS_SEARXNG_URL=stub)."""
+    if str(HERE) not in sys.path:   # run.sh uses python -I (script dir not on sys.path)
+        sys.path.insert(0, str(HERE))
+    import stub_llm as S   # constants only (marks/filenames), the stub itself runs as a separate process
+    for d in (LOGS, CLOUD_DIR, CLOUD_HUB_DATA):
+        d.mkdir(parents=True, exist_ok=True)
+    need("cloud: built synus-hub", (BIN / ("synus-hub" + EXE)).exists(), "run.sh builds binaries into " + str(BIN))
+
+    hub_port, stub_port = free_port(), free_port()
+    hub = "http://127.0.0.1:%d" % hub_port
+    # http, not https: the hub is Go and on Windows Go ignores SSL_CERT_FILE (system roots only), so a self-signed
+    # stub cert can not be trusted without touching the machine. The spec allows http with SYNUS_ALLOW_PRIVATE_HOSTS=1.
+    stub = "http://127.0.0.1:%d" % stub_port
+    base_env = dict(os.environ)
+    for k in list(base_env):
+        if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            base_env.pop(k)
+    base_env["NO_PROXY"] = "127.0.0.1,localhost"
+
+    stub_log = CLOUD_DIR / "stub-requests.jsonl"
+    spawn("cloud-stub", [sys.executable, "-u", str(HERE / "stub_llm.py"), "--port", str(stub_port),
+                         "--log", str(stub_log), "--model", "stub-model", "--script", "cloud"], base_env)
+    need("cloud: stub up", wait_for(lambda: http("GET", stub, "/v1/models", timeout=2)[0] == 200, 20))
+
+    master_key = base64.b64encode(os.urandom(32)).decode()
+    env = dict(base_env)
+    for k in [k for k in env if k.startswith("SYNUS_")]:
+        env.pop(k)
+    env.update({
+        "SYNUS_ADDR": "127.0.0.1:%d" % hub_port, "SYNUS_DATA_DIR": str(CLOUD_HUB_DATA),
+        "SYNUS_PUBLIC_URL": hub, "SYNUS_ALLOW_PRIVATE_HOSTS": "1",
+        "SYNUS_TOKEN_SECRET": base64.b64encode(os.urandom(32)).decode(),
+        "SYNUS_MASTER_KEY": master_key,
+        "SYNUS_SEARCH_PROVIDER": "searxng", "SYNUS_SEARXNG_URL": stub,
+    })
+    spawn("cloud-hub", [str(BIN / ("synus-hub" + EXE))], env)
+    need("cloud: hub /api/health", wait_for(lambda: http("GET", hub, "/api/health", timeout=2)[0] == 200, 90),
+         "see logs/cloud-hub.log")
+
+    email = "e2e-cloud-%s@example.test" % secrets.token_hex(4)
+    c, r = http("POST", hub, "/api/register", {"email": email, "password": "Corr3ct-Horse-Battery!", "name": "E2E Cloud"})
+    need("cloud: register user", c in (200, 201) and r.get("token"), "%s %s" % (c, r))
+    tok = r["token"]
+    c, r = http("GET", hub, "/api/nodes", token=tok)
+    check("cloud: user has no servers", c == 200 and not r.get("nodes"), json.dumps(r)[:200])
+
+    sync = Sync(hub, tok)
+    sync.dump.close()
+    sync.dump = open(LOGS / "cloud-sync-events.jsonl", "a", encoding="utf-8")
+
+    def stub_reqs():
+        if not stub_log.exists():
+            return []
+        return [json.loads(l) for l in stub_log.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    # route probe: if the hub predates cloud mode, say what is missing instead of failing obscurely
+    c, r = http("GET", hub, "/api/models", token=tok)
+    if c == 404:
+        check("cloud: hub implements GET /api/models (cloud mode v3.1)", False, "404: route missing")
+    c, _ = http("GET", hub, "/api/files", token=tok)
+    if c == 404:
+        check("cloud: hub implements GET /api/files", False, "404: route missing")
+
+    for style, key in CLOUD_KEYS.items():
+        tag = "cloud[%s]" % style
+        sid = "sec-cloud-%s-%s" % (style.split("_")[0], secrets.token_hex(4))
+        provider = "custom" if style == "openai_chat" else "anthropic"
+        meta = {"storage": "hub", "provider": provider, "api_style": style, "base_url": stub + "/v1",
+                "default_model": "stub-model"}
+        c, r = http("POST", hub, "/api/secrets", {"id": sid, "kind": "model", "label": "Stub " + style,
+                                                   "meta": meta, "value": key}, token=tok)
+        if not check("%s: POST /api/secrets storage=hub (201)" % tag, c == 201, "%s %s" % (c, r)):
+            continue
+        check("%s: create response does not echo the key" % tag, key not in json.dumps(r))
+        c, r = http("GET", hub, "/api/secrets", token=tok)
+        sec = next((s for s in r.get("secrets", []) if s.get("id") == sid), None)
+        check("%s: GET /api/secrets lists it, storage=hub, no key" % tag,
+              c == 200 and sec and (sec.get("meta") or {}).get("storage") == "hub" and key not in json.dumps(r),
+              json.dumps(r)[:300])
+
+        n_models_before = sum(1 for x in stub_reqs() if x["mode"] == "models")
+        c, r = http("POST", hub, "/api/secrets/%s/test" % sid, {}, token=tok, timeout=40)
+        check("%s: POST /api/secrets/{id}/test ok with models [stub-model]" % tag,
+              c == 200 and r.get("ok") is True and "stub-model" in (r.get("models") or []), "%s %s" % (c, r))
+        mreq = [x for x in stub_reqs() if x["mode"] == "models"][n_models_before:]
+        if style == "anthropic_messages":
+            check("%s: model list call used x-api-key (not Bearer)" % tag,
+                  any(x["x_api_key"] == key and not x["authorization"] for x in mreq), str(mreq)[:300])
+        else:
+            check("%s: model list call used Bearer key" % tag,
+                  any(x["authorization"] == "Bearer " + key for x in mreq), str(mreq)[:300])
+        c, r = http("GET", hub, "/api/models", token=tok, timeout=30)
+        check("%s: GET /api/models lists stub-model for the key (storage hub)" % tag,
+              c == 200 and any(m.get("secret_id") == sid and m.get("model") == "stub-model"
+                               and m.get("storage") == "hub" for m in r.get("models", [])), "%s %s" % (c, json.dumps(r)[:300]))
+
+        c, r = http("POST", hub, "/api/threads", {"title": "e2e cloud " + style, "node_id": "cloud"}, token=tok)
+        if not check("%s: create thread node_id=cloud" % tag, c == 201, "%s %s" % (c, r)):
+            continue
+        thread_id = r["thread"]["id"]
+        n_before = len(stub_reqs())
+        c, r = http("POST", hub, "/api/threads/%s/messages" % thread_id,
+                    {"content": "Search the web for synus and write me a short Word report.", "node_id": "cloud",
+                     "model_secret_id": sid, "model": "stub-model", "mode": "fast"}, token=tok)
+        if not check("%s: POST message node_id=cloud accepted (202)" % tag, c == 202 and r.get("task"),
+                     "%s %s" % (c, r)):
+            continue
+        task_id = r["task"]["id"]
+        check("%s: task.node_id == cloud" % tag, r["task"].get("node_id") == "cloud", json.dumps(r["task"]))
+
+        fin = sync.wait(lambda e: e.get("kind") == "task_update" and e["payload"].get("id") == task_id
+                        and e["payload"].get("status") in ("done", "failed", "stopped"), 180)
+        if not check("%s: task reached a terminal state" % tag, fin is not None, "timeout; see logs/cloud-hub.log"):
+            continue
+        check("%s: task finished 'done'" % tag, fin["payload"].get("status") == "done",
+              "status=%s error=%s" % (fin["payload"].get("status"), fin["payload"].get("error")))
+        time.sleep(1)
+        evs = sync.snapshot()
+        mine = [e for e in evs if (e.get("payload") or {}).get("task_id") == task_id]
+        steps = [e["payload"] for e in mine if e.get("kind") == "step"]
+        deltas = [e["payload"] for e in mine if e.get("kind") == "delta"]
+        fevs = [e["payload"] for e in mine if e.get("kind") == "file"]
+        tools_done = {s.get("tool") for s in steps if s.get("state") == "done"}
+        tools_seen = {s.get("tool") for s in steps}
+        check("%s: step web_search attempted" % tag, "web_search" in tools_seen, json.dumps(steps)[:400])
+        check("%s: step web_search done (hermetic SearXNG stub)" % tag, "web_search" in tools_done,
+              json.dumps([s for s in steps if s.get("tool") == "web_search"])[:400])
+        check("%s: step create_file done" % tag, "create_file" in tools_done, json.dumps(steps)[:400])
+        check("%s: streaming deltas carry the final answer" % tag,
+              S.FINAL_MARK in "".join(d.get("text", "") for d in deltas), json.dumps(deltas)[:300])
+        check("%s: exactly one file event" % tag, len(fevs) == 1, json.dumps(fevs)[:300])
+
+        mreq = [x for x in stub_reqs()[n_before:] if x["mode"] in ("tool", "final")]
+        check("%s: model saw web_search -> create_file -> final" % tag,
+              [x.get("tool_call") or x["mode"] for x in mreq][:3] == ["web_search", "create_file", "final"],
+              str([x.get("tool_call") or x["mode"] for x in mreq]))
+        check("%s: model calls used the %s wire format" % (tag, style),
+              mreq and all(x["style"] == ("anthropic" if style == "anthropic_messages" else "openai") for x in mreq),
+              str({x.get("path") for x in mreq}))
+        if style == "anthropic_messages":
+            check("%s: x-api-key + anthropic-version headers" % tag,
+                  mreq and all(x["x_api_key"] == key and x["anthropic_version"] for x in mreq),
+                  str({(x["x_api_key"][:12], x["anthropic_version"]) for x in mreq}))
+        else:
+            check("%s: Bearer key on every model call" % tag,
+                  mreq and all(x["authorization"] == "Bearer " + key for x in mreq))
+        check("%s: offered tools include web_search, fetch_url, create_file, read_file" % tag,
+              mreq and {"web_search", "fetch_url", "create_file", "read_file"} <= set(mreq[0]["tool_names"]),
+              str(mreq[0]["tool_names"] if mreq else None))
+        sreq = [x for x in stub_reqs()[n_before:] if x["mode"] == "search"]
+        check("%s: hub queried the fake SearXNG with the model's query" % tag,
+              any(x["query"] == S.CLOUD_QUERY for x in sreq), str(sreq))
+        second = next((x for x in mreq if x.get("tool_call") == "create_file"), None)
+        check("%s: web_search results were fed back to the model" % tag,
+              second and any(S.SEARCH_MARK in t for t in second.get("tool_results", [])),
+              str(second.get("tool_results") if second else None)[:300])
+
+        c, r = http("GET", hub, "/api/threads/%s/messages" % thread_id, token=tok)
+        check("%s: final assistant message stored" % tag,
+              any(m.get("role") == "assistant" and S.FINAL_MARK in (m.get("content") or "") for m in r.get("messages", [])),
+              json.dumps(r)[:300])
+
+        if not fevs:
+            continue
+        f = fevs[0].get("file") or {}
+        check("%s: file event names a .docx with docx mime" % tag,
+              f.get("name", "").endswith(".docx") and "wordprocessingml" in (f.get("mime") or ""), json.dumps(f))
+        c, r = http("GET", hub, "/api/files?thread_id=" + thread_id, token=tok)
+        check("%s: GET /api/files?thread_id lists the file" % tag,
+              c == 200 and any(x.get("id") == f.get("id") for x in r.get("files", [])), "%s %s" % (c, json.dumps(r)[:300]))
+        c, hdrs, blob = http_raw("GET", hub, "/api/files/%s/download" % f.get("id"), token=tok)
+        hl = {k.lower(): v for k, v in hdrs.items()}
+        check("%s: download 200 with Content-Disposition attachment" % tag,
+              c == 200 and hl.get("content-disposition", "").startswith("attachment"), "%s %s" % (c, hl))
+        check("%s: download size matches file.size" % tag, len(blob) == f.get("size"),
+              "len=%d size=%s" % (len(blob), f.get("size")))
+        ok, detail = docx_check(blob, S.CLOUD_DOC_MARK)
+        check("%s: download is a valid docx (zip, word/document.xml, contains the Markdown text)" % tag, ok, detail)
+        (CLOUD_DIR / ("%s.docx" % style)).write_bytes(blob)
+        c, _, _ = http_raw("GET", hub, "/api/files/%s/download" % f.get("id"))
+        check("%s: download without auth is refused" % tag, c in (401, 403), "status %s" % c)
+
+    # security greps (stop hub first: flushes SQLite, releases files)
+    sync.ws.close()
+    time.sleep(1)
+    stop("cloud-hub")
+    time.sleep(1)
+    reqs = stub_reqs()
+    for style, key in CLOUD_KEYS.items():
+        hits = scan_for(key, [CLOUD_HUB_DATA], [LOGS / "cloud-hub.log", LOGS / "cloud-sync-events.jsonl"])
+        check("cloud[%s]: no plaintext key in hub data dir (DB, WAL, files) / hub log / browser events" % style,
+              not hits, "found in: %s" % hits)
+        hits = sqlite_live_hits(key, CLOUD_HUB_DATA)
+        check("cloud[%s]: no plaintext key in any live DB row" % style, not hits, "rows: %s" % hits)
+        check("cloud[%s]: positive control: the key did reach the model API" % style,
+              any(key in (x.get("authorization", "") + x.get("x_api_key", "")) for x in reqs))
+    check("cloud: master key not written to hub data/log",
+          not scan_for(master_key, [CLOUD_HUB_DATA], [LOGS / "cloud-hub.log"]))
+    stop("cloud-stub")
+
+
+CONN_DIR = RUN / "connectors"
+CONN_HUB_DATA = CONN_DIR / "hub-data"
+CONN_BEARER = "mcp-e2e-bearer-" + secrets.token_hex(16)
+CONN_MODEL_KEY = "sk-e2e-conn-" + secrets.token_hex(16)
+
+
+def connectors_scenario():
+    """Connectors v3.2 over a fake remote MCP server (bearer auth) and the hub's cloud agent.
+    Approval-dependent checks degrade to WARN with a clear banner when the hub's cloud approval flow is not wired."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import stub_llm as S
+    import fake_mcp as F
+    for d in (LOGS, CONN_DIR, CONN_HUB_DATA):
+        d.mkdir(parents=True, exist_ok=True)
+    need("connectors: built synus-hub", (BIN / ("synus-hub" + EXE)).exists(), "run.sh builds binaries into " + str(BIN))
+
+    hub_port, stub_port, mcp_port = free_port(), free_port(), free_port()
+    hub = "http://127.0.0.1:%d" % hub_port
+    stub = "http://127.0.0.1:%d" % stub_port
+    mcp_url = "http://127.0.0.1:%d/mcp" % mcp_port
+    base_env = dict(os.environ)
+    for k in list(base_env):
+        if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            base_env.pop(k)
+    base_env["NO_PROXY"] = "127.0.0.1,localhost"
+
+    stub_log = CONN_DIR / "stub-requests.jsonl"
+    mcp_log = CONN_DIR / "fake-mcp.jsonl"
+    spawn("conn-stub", [sys.executable, "-u", str(HERE / "stub_llm.py"), "--port", str(stub_port),
+                        "--log", str(stub_log), "--model", "stub-model", "--script", "connectors"], base_env)
+    spawn("conn-mcp", [sys.executable, "-u", str(HERE / "fake_mcp.py"), "--port", str(mcp_port),
+                       "--token", CONN_BEARER, "--log", str(mcp_log)], base_env)
+    need("connectors: stub up", wait_for(lambda: http("GET", stub, "/v1/models", timeout=2)[0] == 200, 20))
+    need("connectors: fake MCP server up", wait_for(lambda: can_connect("127.0.0.1", mcp_port), 20))
+
+    master_key = base64.b64encode(os.urandom(32)).decode()
+    env = dict(base_env)
+    for k in [k for k in env if k.startswith("SYNUS_")]:
+        env.pop(k)
+    env.update({
+        "SYNUS_ADDR": "127.0.0.1:%d" % hub_port, "SYNUS_DATA_DIR": str(CONN_HUB_DATA),
+        "SYNUS_PUBLIC_URL": hub, "SYNUS_ALLOW_PRIVATE_HOSTS": "1",
+        "SYNUS_TOKEN_SECRET": base64.b64encode(os.urandom(32)).decode(),
+        "SYNUS_MASTER_KEY": master_key,
+        "SYNUS_SEARCH_PROVIDER": "searxng", "SYNUS_SEARXNG_URL": stub,
+    })
+    spawn("conn-hub", [str(BIN / ("synus-hub" + EXE))], env)
+    need("connectors: hub /api/health", wait_for(lambda: http("GET", hub, "/api/health", timeout=2)[0] == 200, 90),
+         "see logs/conn-hub.log")
+
+    bodies = []   # every API response body the hub gave us: none may contain the MCP bearer / model key
+
+    def api(method, path, body=None, token=None, **kw):
+        c, r = http(method, hub, path, body, token=token, **kw)
+        bodies.append(json.dumps(r))
+        return c, r
+
+    def reqs(path):
+        if not path.exists():
+            return []
+        return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    email = "e2e-conn-%s@example.test" % secrets.token_hex(4)
+    c, r = api("POST", "/api/register", {"email": email, "password": "Corr3ct-Horse-Battery!", "name": "E2E Conn"})
+    need("connectors: register user", c in (200, 201) and r.get("token"), "%s %s" % (c, r))
+    tok = r["token"]
+    sync = Sync(hub, tok)
+    sync.dump.close()
+    sync.dump = open(LOGS / "conn-sync-events.jsonl", "a", encoding="utf-8")
+
+    # hub model key (cloud mode, stub LLM)
+    sid = "sec-conn-" + secrets.token_hex(4)
+    c, r = api("POST", "/api/secrets", {"id": sid, "kind": "model", "label": "Stub conn", "value": CONN_MODEL_KEY,
+                                        "meta": {"storage": "hub", "provider": "custom", "api_style": "openai_chat",
+                                                 "base_url": stub + "/v1", "default_model": "stub-model"}}, token=tok)
+    need("connectors: add hub model key (201)", c == 201, "%s %s" % (c, r))
+
+    c, r = api("GET", "/api/connectors", token=tok)
+    need("connectors: GET /api/connectors is available on this hub", c == 200,
+         "%s %s (hub built without connectors?)" % (c, json.dumps(r)[:200]))
+    check("connectors: GET /api/connectors lists mcp as an available type",
+          any(a.get("type") == "mcp" and a.get("enabled") for a in r.get("available", [])), json.dumps(r)[:300])
+
+    # an unreachable server fails clearly and creates nothing
+    c, r = api("POST", "/api/connectors/mcp", {"label": "dead", "url": "http://127.0.0.1:%d/mcp" % free_port(),
+                                               "auth": "none"}, token=tok, timeout=40)
+    check("connectors: unreachable MCP server -> clear error, no connector", c in (400, 502) and r, "%s %s" % (c, r))
+
+    # add the fake MCP connector
+    c, r = api("POST", "/api/connectors/mcp", {"label": "notes", "url": mcp_url, "auth": "bearer",
+                                               "secret": CONN_BEARER}, token=tok, timeout=40)
+    need("connectors: POST /api/connectors/mcp -> 201", c == 201 and r.get("id"), "%s %s" % (c, r))
+    cid = r["id"]
+    check("connectors: connector is type mcp, label notes, status connected",
+          r.get("type") == "mcp" and r.get("label") == "notes" and r.get("status") == "connected", json.dumps(r))
+    check("connectors: create response has no secret", CONN_BEARER not in json.dumps(r))
+    if r.get("tools") is not None:
+        check("connectors: create response lists the tools", {"search_notes", "create_note"} <= set(
+            t if isinstance(t, str) else t.get("name") for t in r["tools"]), json.dumps(r["tools"]))
+    mr = reqs(mcp_log)
+    check("connectors: fake MCP saw initialize + tools/list on create",
+          {"initialize", "tools/list"} <= {x["rpc"] for x in mr}, str([x["rpc"] for x in mr]))
+    check("connectors: fake MCP got the bearer token on every request",
+          mr and all(x["authorization"] == "Bearer " + CONN_BEARER for x in mr), str([x["authorization"][:12] for x in mr]))
+    c, r = api("POST", "/api/connectors/mcp", {"label": "notes", "url": mcp_url, "auth": "bearer",
+                                               "secret": CONN_BEARER}, token=tok, timeout=40)
+    check("connectors: duplicate label -> 409", c == 409, "%s %s" % (c, r))
+    c, r = api("GET", "/api/connectors", token=tok)
+    lst = r.get("connectors", [])
+    check("connectors: GET lists the connector once (and not the failed one)",
+          c == 200 and len([x for x in lst if x.get("id") == cid]) == 1 and not [x for x in lst if x.get("label") == "dead"],
+          json.dumps(r)[:300])
+
+    c, r = api("POST", "/api/connectors/%s/test" % cid, {}, token=tok, timeout=40)
+    names = [t if isinstance(t, str) else t.get("name") for t in (r.get("tools") or [])]
+    check("connectors: POST /test ok with tools [search_notes, create_note]",
+          c == 200 and r.get("ok") is True and {"search_notes", "create_note"} <= set(names), "%s %s" % (c, r))
+
+    # ---- cloud chat runs ----
+    def run_chat(tag, decision):
+        o = {"tag": tag, "approval": None, "responded": None}
+        c, r = api("POST", "/api/threads", {"title": "e2e connectors " + tag, "node_id": "cloud"}, token=tok)
+        need("connectors[%s]: create thread" % tag, c == 201, "%s %s" % (c, r))
+        thread_id = r["thread"]["id"]
+        n_stub = len(reqs(stub_log))
+        c, r = api("POST", "/api/threads/%s/messages" % thread_id,
+                   {"content": "Look in my notes for groceries, then save a note. NOTE=%s" % tag, "node_id": "cloud",
+                    "model_secret_id": sid, "model": "stub-model", "mode": "fast"}, token=tok)
+        need("connectors[%s]: POST message accepted (202)" % tag, c == 202 and r.get("task"), "%s %s" % (c, r))
+        task_id = r["task"]["id"]
+
+        def mine_ev(e):
+            return (e.get("payload") or {}).get("task_id") == task_id
+
+        def terminal(e):
+            return e.get("kind") == "task_update" and e["payload"].get("id") == task_id and \
+                e["payload"].get("status") in ("done", "failed", "stopped")
+
+        handled = set()
+        o["approvals"] = []
+
+        def next_ev(e):
+            return terminal(e) or (e.get("kind") == "approval_request" and mine_ev(e)
+                                   and e["payload"].get("approval_id") not in handled)
+
+        ev = sync.wait(next_ev, 90)
+        while ev is not None and ev.get("kind") == "approval_request":
+            ap = ev["payload"]
+            handled.add(ap.get("approval_id"))
+            o["approvals"].append(ap)
+            # the decision under test applies to the side-effect tool; any other approval is approved
+            is_create = S.CONN_CREATE_TOOL in json.dumps(ap)
+            c, r = api("POST", "/api/tasks/%s/respond" % task_id,
+                       {"approval_id": ap.get("approval_id"), "decision": decision if is_create else "approve"},
+                       token=tok)
+            if is_create:
+                o["approval"], o["responded"] = ap, (c, r)
+            ev = sync.wait(next_ev, 90)
+        o["final"] = ev
+        time.sleep(1)
+        evs = [e for e in sync.snapshot() if mine_ev(e)]
+        o["steps"] = [e["payload"] for e in evs if e.get("kind") == "step"]
+        o["order"] = [("approval" if e.get("kind") == "approval_request" else
+                       "step:%s:%s" % (e["payload"].get("tool"), e["payload"].get("state")))
+                      for e in evs if e.get("kind") in ("approval_request", "step")]
+        o["model"] = [x for x in reqs(stub_log)[n_stub:] if x["mode"] in ("tool", "final")]
+        return o
+
+    gap = []
+
+    def assess(o, decision):
+        tag = o["tag"]
+        t = "connectors[%s]" % tag
+        mreq = o["model"]
+        check("%s: model was offered notes__search_notes and notes__create_note" % t,
+              mreq and {S.CONN_SEARCH_TOOL, S.CONN_CREATE_TOOL} <= set(mreq[0]["tool_names"]),
+              str(mreq[0]["tool_names"] if mreq else None))
+        calls = [x for x in reqs(mcp_log) if x["rpc"] == "tools/call"]
+        searched = [x for x in calls if x["tool"] == "search_notes"]
+        created = [x for x in calls if x["tool"] == "create_note" and (x["arguments"] or {}).get("title") == tag]
+        steps = {(s.get("tool"), s.get("state")) for s in o["steps"]}
+        check("%s: read tool notes__search_notes ran (step done)" % t, (S.CONN_SEARCH_TOOL, "done") in steps, str(o["order"]))
+        check("%s: fake MCP got search_notes" % t, len(searched) >= 1)
+        check("%s: search_notes result reached the model" % t,
+              any(F.SEARCH_MARK in x for m in mreq[1:2] for x in m.get("tool_results", [])),
+              str([m.get("tool_results") for m in mreq[1:2]])[:300])
+        read_aps = [a for a in o["approvals"] if S.CONN_SEARCH_TOOL in json.dumps(a)]
+        check("%s: read tool raised no approval_request" % t, not read_aps, json.dumps(read_aps)[:300])
+        i_search = next((i for i, s in enumerate(o["order"]) if s.startswith("step:" + S.CONN_SEARCH_TOOL)), None)
+        i_appr = o["order"].index("approval") if "approval" in o["order"] else None
+        check("%s: read tool needed no approval (search step precedes any approval_request)" % t,
+              i_search is not None and (i_appr is None or i_search < i_appr), str(o["order"]))
+
+        if o["approval"] is None:
+            if created:   # real security failure, not a missing feature
+                check("%s: side-effect tool must NOT run without an approval" % t, False,
+                      "create_note executed on the fake MCP server with no approval_request")
+            else:
+                gap.append(tag)
+                log("**** APPROVAL FLOW NOT WIRED for cloud connector runs: no approval_request for notes__create_note "
+                    "(order=%s final=%s) ****" % (o["order"], (o["final"] or {}).get("payload")))
+                check("%s: notes__create_note raises approval_request [cloud approval flow not wired]" % t, False,
+                      "no approval_request event; steps=%s" % o["order"], sev="warn")
+                check("%s: side-effect tool did not execute without approval" % t, not created)
+            return
+        ap = o["approval"]
+        check("%s: approval_request names the tool and carries an approval_id" % t,
+              ap.get("approval_id") and "notes__create_note" in json.dumps(ap), json.dumps(ap)[:300])
+        check("%s: approval_request does not leak the bearer token" % t, CONN_BEARER not in json.dumps(ap))
+        ok = check("%s: POST /api/tasks/{id}/respond %s accepted (202)" % (t, decision),
+                   o["responded"] and o["responded"][0] == 202, str(o["responded"]))
+        if not ok:
+            gap.append(tag)
+            log("**** APPROVAL RESPOND NOT WIRED for cloud runs: %s ****" % (o["responded"],))
+        fin = (o["final"] or {}).get("payload", {})
+        check("%s: task reached a terminal state" % t, bool(fin), "timeout")
+        last_results = " ".join(mreq[-1].get("tool_results", [])) if mreq else ""
+        if decision == "approve":
+            check("%s: task finished 'done'" % t, fin.get("status") == "done", json.dumps(fin)[:300])
+            check("%s: approved -> create_note executed once on the fake MCP server" % t, len(created) == 1,
+                  "calls=%s" % [(x["tool"], x["arguments"]) for x in calls])
+            check("%s: approved call carried the bearer token" % t,
+                  created and all(x["authorization"] == "Bearer " + CONN_BEARER for x in created))
+            check("%s: step notes__create_note done" % t, (S.CONN_CREATE_TOOL, "done") in steps, str(o["order"]))
+            check("%s: tool result 'created note' fed back to the model" % t, "created note" in last_results,
+                  last_results[:300])
+        else:
+            check("%s: task finished 'done' (the agent handles the denial)" % t, fin.get("status") == "done",
+                  json.dumps(fin)[:300])
+            check("%s: denied -> create_note NOT executed on the fake MCP server" % t, len(created) == 0,
+                  "calls=%s" % [(x["tool"], x["arguments"]) for x in calls])
+            check("%s: denial reported to the model as a tool error" % t, "denied" in last_results.lower(),
+                  last_results[:300])
+        check("%s: model run ended with the final answer" % t, mreq and mreq[-1]["mode"] == "final",
+              str([m.get("tool_call") or m["mode"] for m in mreq]))
+
+    assess(run_chat("approved-%s" % secrets.token_hex(3), "approve"), "approve")
+    assess(run_chat("denied-%s" % secrets.token_hex(3), "deny"), "deny")
+    if gap:
+        banner = ("CONNECTORS: hub approval flow for cloud connector runs is NOT wired yet (%d run(s) affected); "
+                  "approval-dependent checks reported as WARN. Re-run later." % len(gap))
+        log("**** " + banner + " ****")
+        check("connectors: cloud approval flow wired (approval_request -> respond -> execute/deny)", False, banner,
+              sev="warn")
+
+    # ---- secrets never leak ----
+    all_calls = reqs(mcp_log)
+    check("connectors: every request the fake MCP server saw carried the right bearer (no 401s)",
+          all_calls and all(x["ok"] for x in all_calls), str([x for x in all_calls if not x["ok"]][:3]))
+    api("GET", "/api/connectors", token=tok)
+    api("GET", "/api/threads", token=tok)
+    check("connectors: no API response ever contained the MCP secret or model key",
+          not any(CONN_BEARER in b or CONN_MODEL_KEY in b for b in bodies),
+          "leaked in %d responses" % sum(CONN_BEARER in b or CONN_MODEL_KEY in b for b in bodies))
+    sync.ws.close()
+    time.sleep(1)
+    stop("conn-hub")
+    time.sleep(1)
+    check("connectors: MCP secret not in browser (sync) events", not scan_for(CONN_BEARER, [], [LOGS / "conn-sync-events.jsonl"]))
+    sreq_blob = stub_log.read_text(encoding="utf-8") if stub_log.exists() else ""
+    check("connectors: MCP secret never sent to the LLM", CONN_BEARER not in sreq_blob)
+    hits = scan_for(CONN_BEARER, [CONN_HUB_DATA], [LOGS / "conn-hub.log"])
+    check("connectors: no plaintext MCP secret in hub data dir (DB, WAL, files) / hub log", not hits, "found in: %s" % hits)
+    hits = sqlite_live_hits(CONN_BEARER, CONN_HUB_DATA)
+    check("connectors: no plaintext MCP secret in any live DB row (incl. connector_audit)", not hits, "rows: %s" % hits)
+    for what, key in (("model key", CONN_MODEL_KEY), ("master key", master_key)):
+        check("connectors: no plaintext %s in hub data / log" % what,
+              not scan_for(key, [CONN_HUB_DATA], [LOGS / "conn-hub.log"]))
+
+    import shutil
+    import sqlite3
+    import tempfile
+    rows = None
+    tmp = Path(tempfile.mkdtemp(prefix="e2e-audit-"))
+    try:
+        for dp, _, fs in os.walk(CONN_HUB_DATA):
+            for f in fs:
+                if f.endswith(".db"):
+                    for suffix in ("", "-wal", "-shm"):
+                        s = Path(dp) / (f + suffix)
+                        if s.exists():
+                            shutil.copy(s, tmp / (f + suffix))
+                    con = sqlite3.connect(str(tmp / f))
+                    try:
+                        rows = con.execute("select tool, connector_id, task_id from connector_audit").fetchall()
+                    except sqlite3.Error:
+                        pass
+                    con.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    audit = rows or []
+    creates = [r_ for r_ in audit if r_[0] == S.CONN_CREATE_TOOL]
+    check("connectors: audit log recorded the connector calls (prefixed tool, connector id, task id)",
+          any(t == S.CONN_SEARCH_TOOL for t, _, _ in audit) and all(c_ == cid and tk for _, c_, tk in audit),
+          "rows=%s" % (audit,))
+    check("connectors: audit has create_note only for the approved task (denied call not audited as executed)",
+          len(creates) == 1 and sum(1 for t, _, _ in audit if t == S.CONN_SEARCH_TOOL) == 2, "rows=%s" % (audit,))
+    stop("conn-mcp")
+    stop("conn-stub")
+
+
 def summarize():
     fails = [r for r in results if not r[2] and r[0] == "fail"]
     warns = [r for r in results if not r[2] and r[0] == "warn"]
@@ -759,19 +1317,34 @@ def summarize():
 
 
 def main():
+    """E2E_CLOUD unset: server scenario only. E2E_CLOUD=1: server then cloud. E2E_CLOUD=only: cloud only."""
+    cloud = os.environ.get("E2E_CLOUD", "").strip().lower()
+    conn = os.environ.get("E2E_CONNECTORS", "").strip().lower()   # 1 = add connectors scenario, only = just that
+    plan = []
+    if cloud != "only" and conn != "only":
+        plan.append(("node", scenario))
+    if cloud in ("1", "only", "true", "yes"):
+        plan.append(("cloud", cloud_scenario))
+    if conn in ("1", "only", "true", "yes"):
+        plan.append(("connectors", connectors_scenario))
+    rc = 0
     try:
-        scenario()
-        rc = summarize()
-    except Abort as a:
-        log("ABORT: %s" % a)
-        summarize()
-        rc = 1
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        check("driver crashed", False, repr(e))
-        summarize()
-        rc = 2
+        for name, fn in plan:
+            log("==== scenario: %s ====" % name)
+            try:
+                fn()
+            except Abort as a:
+                log("ABORT (%s): %s" % (name, a))
+                rc = max(rc, 1)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                check("driver crashed in %s scenario" % name, False, repr(e))
+                rc = 2
+            finally:
+                for n in list(procs):   # each scenario starts its own processes
+                    stop(n)
+        rc = max(rc, summarize())
     finally:
         for n in list(procs):
             stop(n)

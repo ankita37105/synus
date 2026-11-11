@@ -37,6 +37,7 @@ func RunProjects(t *testing.T, st contracts.Store) {
 	t.Run("ProjectLockQueue", func(t *testing.T) { lockQueue(t, st, user(t)) })
 	t.Run("ProjectLockRace", func(t *testing.T) { lockRace(t, st, user(t)) })
 	t.Run("MemorySearch", func(t *testing.T) { memory(t, st, user(t), user(t)) })
+	t.Run("ReviewFixes", func(t *testing.T) { reviewFixes(t, st, user(t)) })
 }
 
 func mustProject(t *testing.T, st contracts.Store, uid, name, slug, node string) contracts.Project {

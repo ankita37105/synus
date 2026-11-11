@@ -120,14 +120,14 @@ After install, synus-link registers with the hub. The hub returns a node ID and 
 
 ### 6. Agent updates
 
-1. Someone asks for an update on one node: `POST /api/nodes/{id}/update`.
-2. The hub sends `update {version, sha256}` to that node.
-3. synus-link downloads the bundle from `/api/node/bundle` with its node token. It checks the sha256 against the value the hub sent. Note that the hub chose that value, so this is an integrity check, not proof of origin.
-4. It unpacks the bundle into `~/.synus/versions/<version>`, runs the installer hook, and switches the `current` link to the new version.
-5. It restarts the agent and checks `/health` (up to 30 tries, 2 seconds apart).
-6. If any step fails, it restores the previous version and reports `rolled_back: true`.
+1. A push to `main` makes Coolify rebuild the hub image. The image builds the agent bundle and the synus-link binaries, and writes their manifest (`/app/releases/manifest.json`).
+2. When a server connects (`hello`), or the hub starts with a new version, the hub compares the server's agent and synus-link versions with the manifest. If they differ, it sends `update {component, version, sha256}`. An operator can also start one with `POST /api/nodes/{id}/update`. At most 5 servers update at once.
+3. synus-link downloads the file with its node token and checks the sha256 against the value the hub sent. The hub chose that value, so this is an integrity check, not proof of origin.
+4. The agent is unpacked into `~/.synus/versions/<version>`, the `current` link is switched, and the agent restarts. synus-link writes its new binary to its state folder and asks a root-owned systemd path unit to swap `/usr/local/bin/synus-link` and restart.
+5. The agent is checked on `/health` (up to 30 tries, 2 seconds apart).
+6. If any step fails, the previous version is restored and the node reports `rolled_back: true`.
 
-**Specified, not built:** signed releases (an offline Ed25519 key; nodes reject unsigned bundles and any older version). **Coming:** a canary rollout (one test node first, then the rest). Today each node updates on its own.
+There is no release signing. The hub is the update source (see [SECURITY.md](SECURITY.md) section 2). **Not built:** a canary rollout. Every push reaches every connected server.
 
 ### 7. Live sync and replay
 

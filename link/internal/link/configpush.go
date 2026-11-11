@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/synus/link/internal/fsutil"
+	"github.com/synus/link/internal/vault"
 )
 
 const agentNamePlaceholder = "{{AGENT_NAME}}"
@@ -36,8 +37,9 @@ func (h *Handler) handlePushConfig(f Frame) {
 			h.Log.Warn("caching rules failed", "error", err)
 		}
 	}
-	h.Log.Info("config applied", "rules", len(d.Rules))
+	h.Log.Info("config applied", "rules", len(d.Rules), "connectors", d.MCP != nil)
 	h.ack(f, nil, nil)
+	h.mcpChanged(d.MCP)
 }
 
 // cleanText strips control characters and bounds the length (in runes).
@@ -60,6 +62,9 @@ func cleanName(s string) string { return cleanText(s, 64) }
 
 // ApplyConfig writes synus-rules.md and re-renders SOUL.md from its template.
 func ApplyConfig(home string, d PushConfigData) error {
+	if err := applyMCP(home, d.MCP); err != nil {
+		return err
+	}
 	name := cleanName(d.AgentName)
 	if err := fsutil.WriteFileAtomic(filepath.Join(home, "synus-rules.md"), []byte(renderRules(name, d.Rules)), 0o644); err != nil {
 		return fmt.Errorf("write rules: %w", err)
@@ -181,4 +186,35 @@ func renderSoul(home, name string) error {
 	}
 	out := strings.ReplaceAll(string(tmpl), agentNamePlaceholder, name)
 	return fsutil.WriteFileAtomic(soul, []byte(out), 0o644)
+}
+
+// applyMCP writes (or, for nil, removes) the synus-connectors MCP server entry and its token.
+func applyMCP(home string, m *MCPConfig) error {
+	v := &vault.Vault{Home: home}
+	if m == nil {
+		if err := v.RemoveConnectors(); err != nil {
+			return fmt.Errorf("remove connectors: %w", err)
+		}
+		return nil
+	}
+	return v.PutConnectors(m.URL, m.Token)
+}
+
+// mcpChanged restarts the agent (it reads config.yaml and .env at startup) when the
+// connector endpoint or token differs from the last one applied by this process. The
+// first push after a link start with connectors always restarts (tokens rotate per connect).
+func (h *Handler) mcpChanged(m *MCPConfig) {
+	var cur MCPConfig
+	if m != nil {
+		cur = *m
+	}
+	h.mu.Lock()
+	// The first push after a link start with no connectors changes nothing the agent loaded.
+	changed := cur != h.mcpLast || (!h.mcpApplied && m != nil)
+	h.mcpApplied = true
+	h.mcpLast = cur
+	h.mu.Unlock()
+	if changed {
+		h.agentEnvChanged()
+	}
 }

@@ -4,14 +4,13 @@
 //	synus-link run
 //	synus-link pubkey [--fingerprint]
 //	synus-link secrets list | run <label> -- cmd...   (also installed as synus-secrets)
-//	synus-link version | release-pubkey
+//	synus-link version
 //
-// Installer/systemd helpers: apply, install-bundle, verify-artifact, set-local.
+// Installer/systemd helpers: apply, install-bundle, set-local.
 package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -31,7 +30,6 @@ import (
 	"github.com/synus/link/internal/httpx"
 	"github.com/synus/link/internal/hubapi"
 	"github.com/synus/link/internal/link"
-	"github.com/synus/link/internal/release"
 	"github.com/synus/link/internal/seal"
 	"github.com/synus/link/internal/secretscli"
 	"github.com/synus/link/internal/spool"
@@ -79,12 +77,8 @@ func realMain(argv []string) int {
 		err = cmdApply(paths, args[1:])
 	case "install-bundle":
 		err = cmdInstallBundle(paths, args[1:])
-	case "verify-artifact":
-		err = cmdVerifyArtifact(args[1:], os.Stdout)
 	case "set-local":
 		err = cmdSetLocal(paths, args[1:], os.Stdin)
-	case "release-pubkey":
-		fmt.Println(strings.TrimSpace(release.PublicKeyB64))
 	case "version", "--version":
 		fmt.Println("synus-link", config.Version)
 	case "help", "-h", "--help":
@@ -107,13 +101,12 @@ func usage() {
   synus-link pubkey [--fingerprint]
   synus-link secrets list | run <label> -- <command> [args...]
   synus-link delegate [--task ID] [--target auto|ID] [--project SLUG] [--wait] <goal...> | wait <child_task_id>   (also synus-delegate)
-  synus-link version | release-pubkey
+  synus-link version
 
 installer/systemd helpers:
   synus-link apply [--spool DIR]
   synus-link install-bundle --file F --version V --sha256 HEX
-  synus-link verify-artifact --file F --manifest M --sig S --name NAME [--min-seq N] [--active-version V]
-  synus-link set-local [--agent-version V --agent-seq N] [--agent-key-stdin]
+  synus-link set-local [--agent-version V] [--agent-key-stdin]
 
 Environment: SYNUS_HOME (agent home, default ~/.synus), SYNUS_LINK_STATE (link state,
 default $SYNUS_HOME/link), SYNUS_SPOOL (apply spool; unset = write the agent home directly).`)
@@ -229,11 +222,6 @@ func cmdRun(paths config.Paths, args []string) error {
 	if err != nil {
 		return err
 	}
-	releaseKey, err := release.PinnedKey("")
-	if err != nil {
-		log.Warn("no release key pinned; agent updates are disabled", "error", err)
-		releaseKey = nil
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -244,15 +232,22 @@ func cmdRun(paths config.Paths, args []string) error {
 	if err := svc.Init(); err != nil {
 		return err
 	}
-	seq := config.ReleaseStore{P: paths}
+	state := config.ReleaseStore{P: paths}
 
+	// A rolled-back link swap (root helper result) marks that version as failed.
+	update.ReconcileSwap(paths.SwapResultFile(), state, log)
+	// Link self-update needs the root-owned synus-link-swap helper the installer sets up,
+	// which only exists together with the spool layout.
+	var linkEnv update.LinkEnv
 	var store link.Store
 	var env update.Env
 	if paths.Spool != "" {
 		sc := &spool.Client{Dir: paths.Spool}
 		store = &link.SpoolStore{Spool: sc}
+		linkEnv = &update.OSLinkEnv{Version: config.Version, HubURL: hubURL.String(), NodeToken: st.NodeToken, HTTP: hc,
+			DownloadTo: paths.TmpDir(), StagedPath: paths.StagedLinkFile(), RequestPath: paths.SwapRequestFile()}
 		env = &update.SpoolEnv{HubURL: hubURL.String(), NodeToken: st.NodeToken, HTTP: hc, TmpDir: paths.TmpDir(),
-			Spool: sc, Seq: seq, Agent: agent, Services: svc}
+			Spool: sc, State: state, Agent: agent, Services: svc}
 	} else {
 		log.Warn("SYNUS_SPOOL is not set: writing the agent home directly (development mode)")
 		store = &link.DirectStore{Vault: &vault.Vault{Home: paths.Home}, Home: paths.Home}
@@ -261,22 +256,25 @@ func cmdRun(paths config.Paths, args []string) error {
 	}
 	h := &link.Handler{
 		Log: log, NodeID: st.NodeID, LinkVersion: config.Version,
-		AgentVersion: func() string { return agentVersion(paths) },
-		Seal:         kp, Store: store, Replay: &envelope.Replay{Path: paths.ReplayFile()},
+		AgentVersion:  func() string { return agentVersion(paths) },
+		FailedVersion: state.Failed,
+		Seal:          kp, Store: store, Replay: &envelope.Replay{Path: paths.ReplayFile()},
 		Agent: agent, Home: paths.Home, RulesFile: paths.RulesFile(),
 		LinkFiles: []string{paths.StateFile(), paths.KeyFile(), paths.ReleaseFile(), paths.RulesFile(), paths.AgentKeyFile()},
-		Updater:   &update.Updater{Env: env, Key: releaseKey, Seq: seq, Log: log},
+		Updater:   &update.Updater{Env: env, Link: linkEnv, State: state, Log: log},
 		Services:  svc,
 		Base:      ctx,
 	}
 	sampler := &sysinfo.Sampler{}
 	c := &link.Client{
 		URL: config.WSURL(hubURL), Token: st.NodeToken, Log: log, H: h, Sample: sampler.Sample, HTTP: hc,
+		OnConnected: func() {
+			if err := update.WriteLinkOK(paths.LinkOKFile()); err != nil {
+				log.Debug("could not write link-ok", "error", err)
+			}
+		},
 	}
 	attrs := []any{"version", config.Version, "node_id", st.NodeID, "hub", hubURL.Host, "key_fingerprint", kp.Fingerprint()}
-	if releaseKey != nil {
-		attrs = append(attrs, "release_key", release.Fingerprint(releaseKey))
-	}
 	startDelegationSocket(ctx, log, paths, h)
 	log.Info("synus-link starting", attrs...)
 	return c.Run(ctx)
@@ -309,7 +307,7 @@ func cmdInstallBundle(paths config.Paths, args []string) error {
 	fs := flag.NewFlagSet("install-bundle", flag.ContinueOnError)
 	file := fs.String("file", "", "bundle tarball")
 	version := fs.String("version", "", "bundle version")
-	sha := fs.String("sha256", "", "expected sha256 (from the verified manifest)")
+	sha := fs.String("sha256", "", "expected sha256 (announced by the hub, already verified)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -328,87 +326,19 @@ func cmdInstallBundle(paths config.Paths, args []string) error {
 	return o.Activate(*version)
 }
 
-// cmdVerifyArtifact checks a downloaded artifact against its release manifest and
-// signature with the pinned key and prints "version seq sha256".
-func cmdVerifyArtifact(args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("verify-artifact", flag.ContinueOnError)
-	file := fs.String("file", "", "artifact")
-	manifest := fs.String("manifest", "", "manifest file (raw bytes) or - for base64 in --manifest-b64")
-	manifestB64 := fs.String("manifest-b64", "", "base64 manifest (X-Synus-Manifest)")
-	sigPath := fs.String("sig", "", "file holding the base64 signature")
-	sigB64 := fs.String("sig-b64", "", "base64 signature (X-Synus-Signature)")
-	name := fs.String("name", "", "required manifest file name")
-	minSeq := fs.Uint64("min-seq", 0, "last installed seq (the artifact must be newer)")
-	active := fs.String("active-version", "", "currently installed version (same seq allowed for it)")
-	keyFile := fs.String("pubkey-file", "", "release key file when none is compiled in (default /etc/synus/release.pub)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	key, err := release.PinnedKey(*keyFile)
-	if err != nil {
-		return err
-	}
-	var raw, sig []byte
-	switch {
-	case *manifest != "":
-		if raw, err = os.ReadFile(*manifest); err != nil {
-			return err
-		}
-	case *manifestB64 != "":
-		if raw, err = base64.StdEncoding.DecodeString(strings.TrimSpace(*manifestB64)); err != nil {
-			return errors.New("manifest is not base64")
-		}
-	default:
-		return release.ErrUnsigned
-	}
-	s := *sigB64
-	if *sigPath != "" {
-		b, err := os.ReadFile(*sigPath)
-		if err != nil {
-			return err
-		}
-		s = string(b)
-	}
-	if sig, err = base64.StdEncoding.DecodeString(strings.TrimSpace(s)); err != nil || len(sig) == 0 {
-		return release.ErrUnsigned
-	}
-	m, err := release.Verify(key, raw, sig)
-	if err != nil {
-		return err
-	}
-	if *name != "" && m.File != *name {
-		return fmt.Errorf("manifest is for %q, expected %q", m.File, *name)
-	}
-	if err := release.CheckSeq(m, *minSeq, *active); err != nil {
-		return err
-	}
-	if *file != "" {
-		got, err := update.FileSHA256(*file)
-		if err != nil {
-			return err
-		}
-		if got != m.SHA256 {
-			return errors.New("artifact sha256 does not match the signed manifest")
-		}
-	}
-	fmt.Fprintf(out, "%s %d %s\n", m.Version, m.Seq, m.SHA256)
-	return nil
-}
-
 // cmdSetLocal records installer-provided local state in the link state dir.
 func cmdSetLocal(paths config.Paths, args []string, stdin io.Reader) error {
 	fs := flag.NewFlagSet("set-local", flag.ContinueOnError)
 	version := fs.String("agent-version", "", "installed agent version")
-	seq := fs.Uint64("agent-seq", 0, "installed agent release seq")
 	keyStdin := fs.Bool("agent-key-stdin", false, "read the agent API_SERVER_KEY from stdin")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *version != "" {
-		if !update.ValidVersion(*version) || *seq == 0 {
-			return errors.New("--agent-version needs a valid version and --agent-seq >= 1")
+		if !update.ValidVersion(*version) {
+			return errors.New("--agent-version needs a valid version")
 		}
-		if err := paths.SaveRelease(config.Release{AgentVersion: *version, AgentSeq: *seq}); err != nil {
+		if err := (config.ReleaseStore{P: paths}).SetAgentVersion(*version); err != nil {
 			return err
 		}
 	}

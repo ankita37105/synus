@@ -503,8 +503,12 @@ func TestSaveMessage(t *testing.T) {
 	if err := s.SaveMessage(ctx, "u", contracts.Message{ID: "m1", ThreadID: "t1", Role: "user", Content: "hi"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveMessage(ctx, "u", contracts.Message{ID: "m1", ThreadID: "t1", Role: "assistant", Content: "edited"}); err != nil {
+	if err := s.SaveMessage(ctx, "u", contracts.Message{ID: "m1", ThreadID: "t1", Role: "user", Content: "edited"}); err != nil {
 		t.Fatal(err)
+	}
+	// An id can no longer change role (or thread/task): that would hijack the row.
+	if err := s.SaveMessage(ctx, "u", contracts.Message{ID: "m1", ThreadID: "t1", Role: "assistant", Content: "x"}); !errors.Is(err, contracts.ErrConflict) {
+		t.Fatalf("role change err = %v", err)
 	}
 	if err := s.SaveMessage(ctx, "u", contracts.Message{ThreadID: "t1", Role: "user", Content: "auto id"}); err != nil {
 		t.Fatal(err)
@@ -517,7 +521,7 @@ func TestSaveMessage(t *testing.T) {
 	}
 	var role, content string
 	v.db.QueryRow(`SELECT role, content FROM messages WHERE id='m1'`).Scan(&role, &content)
-	if role != "assistant" || content != "edited" {
+	if role != "user" || content != "edited" {
 		t.Errorf("upsert: %s/%s", role, content)
 	}
 	var emptyIDs int

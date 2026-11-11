@@ -78,7 +78,7 @@ test.describe('skippable setup', () => {
 		await hooks(page);
 		await call(page, 'setInstallerStamped', false);
 		await page.getByRole('button', { name: 'Add server' }).first().click();
-		await page.getByRole('tab', { name: 'Run one command' }).click();
+		await page.getByRole('button', { name: 'Run one command', exact: true }).click();
 		await page.getByLabel('Name', { exact: true }).fill('Later VPS');
 		await page.getByRole('button', { name: 'Get install command' }).click();
 		const alert = page.getByRole('alert');
@@ -174,13 +174,13 @@ test.describe('projects and multiple servers', () => {
 		// ---- a busy project cannot be moved ----
 		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Projects' }).click();
 		await expect(alpha.getByTestId('project-server')).toContainText('Fast VPS');
-		await expect(alpha.getByRole('button', { name: 'Move to another server' })).toBeDisabled();
+		await expect(alpha.getByRole('button', { name: /^Move .* to another server$/ })).toBeDisabled();
 		await expect(alpha).toContainText('Working');
 		// ... until the task finishes
-		await expect(alpha.getByRole('button', { name: 'Move to another server' })).toBeEnabled({ timeout: 60_000 });
+		await expect(alpha.getByRole('button', { name: /^Move .* to another server$/ })).toBeEnabled({ timeout: 60_000 });
 		await expect(alpha).not.toContainText('Working');
 
-		await alpha.getByRole('button', { name: 'Move to another server' }).click();
+		await alpha.getByRole('button', { name: /^Move .* to another server$/ }).click();
 		const dialog = page.getByRole('dialog');
 		await expect(dialog.getByLabel('Move to')).toHaveValue(/.+/);
 		await dialog.getByRole('button', { name: 'Move project' }).click();

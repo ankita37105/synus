@@ -133,7 +133,7 @@ test.describe('Announcements', () => {
 		const evil = '<img src=x onerror="window.__xss=1"> <b>not bold</b>';
 		await page.getByLabel('Title').fill('Maintenance tonight');
 		await page.getByLabel(/Message/).fill(evil);
-		await page.getByRole('tab', { name: 'Warning' }).click();
+		await page.getByRole('button', { name: 'Warning', exact: true }).click();
 		await page.getByRole('button', { name: 'Publish' }).click();
 		await expect(page.getByText('Announcement published.')).toBeVisible();
 

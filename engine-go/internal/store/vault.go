@@ -69,6 +69,19 @@ func (s *Store) EventsSince(ctx context.Context, userID string, sinceSeq int64) 
 	return out, rows.Err()
 }
 
+// HeadSeq returns the user's highest seq_id (0 when the log is empty).
+func (s *Store) HeadSeq(ctx context.Context, userID string) (int64, error) {
+	v, err := s.vault(userID)
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	if err := v.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq_id), 0) FROM sync_events`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: head seq: %w", err)
+	}
+	return n, nil
+}
+
 // SaveMessage upserts a chat message into the user's vault.
 func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Message) error {
 	v, err := s.vault(userID)
@@ -82,15 +95,20 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 	if created.IsZero() {
 		created = time.Now().UTC()
 	}
-	_, err = v.db.ExecContext(ctx,
+	// An existing id may only be rewritten in place (same thread, role and task).
+	res, err := v.db.ExecContext(ctx,
 		`INSERT INTO messages(id, thread_id, role, content, task_id, created_at)
 		 VALUES(?,?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET
-		   thread_id=excluded.thread_id, role=excluded.role, content=excluded.content, task_id=excluded.task_id`,
+		 ON CONFLICT(id) DO UPDATE SET content=excluded.content
+		 WHERE messages.thread_id=excluded.thread_id AND messages.role=excluded.role
+		   AND messages.task_id=excluded.task_id`,
 		m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created.Unix(),
 	)
 	if err != nil {
 		return fmt.Errorf("store: save message: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("store: save message: %w: id belongs to another message", contracts.ErrConflict)
 	}
 	_, _ = v.db.ExecContext(ctx, `UPDATE threads SET updated_at = ? WHERE id = ? AND updated_at < ?`, created.Unix(), m.ThreadID, created.Unix())
 	return nil

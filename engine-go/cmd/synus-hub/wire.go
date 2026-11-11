@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/synus/hub/internal/connectors"
+	"github.com/synus/hub/internal/connectortools"
 	"github.com/synus/hub/internal/embed"
 	"github.com/synus/hub/internal/envcfg"
 	"github.com/synus/hub/internal/httpapi"
+	"github.com/synus/hub/internal/hubkeys"
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/provision"
 	"github.com/valkey-io/valkey-go"
@@ -120,7 +123,17 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 	}
 	closers = append(closers, runtime.Close)
 	logBackends(opened.Backend, vk != nil, runtime.Mode)
-	link := linkhub.New(st, linkhub.Options{Publish: hub.Publish})
+	// Per-node connector tokens: issued by the link hub on every node
+	// (re)connect, verified by /api/mcp. Only when connectors and a public URL exist.
+	tokens := connectortools.NewTokens()
+	_, connectorsOn := st.(connectors.Store)
+	linkOpts := linkhub.Options{Publish: hub.Publish}
+	if connectorsOn && cfg.PublicURL != "" {
+		linkOpts.IssueMCPToken = tokens.IssueNodeToken
+		linkOpts.RevokeMCPToken = tokens.Revoke
+		linkOpts.MCPURL = strings.TrimRight(cfg.PublicURL, "/") + "/api/mcp"
+	}
+	link := linkhub.New(st, linkOpts)
 	closers = append(closers, link.Close)
 	var prov *provision.Provisioner
 	if cfg.PublicURL != "" {
@@ -136,6 +149,33 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 	// The hub is passed as both the websocket server (WS) and the live
 	// publisher (Publish), so a freshly appended event fans out to connected
 	// clients immediately while still being replayable from the vault log.
+	hubKeys, err := hubkeys.New(st, masterKey)
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("wire: hub keys: %w", err)
+	}
+	// Connectors (Gmail/Calendar/Drive/GitHub/MCP): needs a store with the
+	// connector tables (SQLite and Postgres both have them).
+	var connMgr *connectors.Manager
+	if cs, ok := st.(connectors.Store); ok {
+		connMgr, err = connectors.New(cs, masterKey, connectors.Config{
+			PublicURL:          cfg.PublicURL,
+			GoogleClientID:     envcfg.Get("SYNUS_GOOGLE_CLIENT_ID"),
+			GoogleClientSecret: envcfg.Get("SYNUS_GOOGLE_CLIENT_SECRET"),
+			GitHubClientID:     envcfg.Get("SYNUS_GITHUB_CLIENT_ID"),
+			GitHubClientSecret: envcfg.Get("SYNUS_GITHUB_CLIENT_SECRET"),
+			AllowPrivate:       cfg.AllowPrivateHosts,
+			CatalogPath:        envcfg.Get("SYNUS_CATALOG_PATH"),
+		})
+		if err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("wire: connectors: %w", err)
+		}
+	}
+	var connSvc connectors.Service // stays a nil interface when connectors are off
+	if connMgr != nil {
+		connSvc = connMgr
+	}
 	handler := httpapi.New(httpapi.Deps{
 		Store:       st,
 		Embedder:    emb,
@@ -149,6 +189,11 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 		BundleDir:         cfg.BundleDir,
 		InstallScriptPath: cfg.InstallScript,
 		NewLimiter:        valkeyLimiters(vk),
+		HubKeys:           hubKeys,
+		ConnectorManager:  connMgr,
+		Connectors:        connSvc,
+		NodeTokens:        tokens,
+		Files:             fileStore(opened, cfg),
 	})
 
 	return handler, cleanup, nil

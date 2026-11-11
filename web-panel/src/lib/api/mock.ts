@@ -7,6 +7,12 @@
 // 409 no_server_available / project_busy, a per-project task lock), threads, and a scripted
 // streaming task that can delegate a child task to another server.
 //
+// Cloud mode (v3.1): keys with meta.storage "hub" are accepted as plain values over the
+// "HTTPS" call and kept ONLY IN MEMORY (never in localStorage); GET /api/models, POST
+// /api/secrets/{id}/test, runs with node_id "cloud" (also the fallback of "auto" when no server
+// qualifies) that stream text, run a fake web_search and create a fake .docx (a `file` event),
+// and files CRUD. File contents live in memory; only their metadata is persisted.
+//
 // State persists in localStorage under synus.mock.state and stands in for the hub DB:
 // passwords are stored as PBKDF2 hashes, session tokens as SHA-256 hashes, and it never
 // contains secret values. The session cookie (`synus_session`) is a plain JS-visible
@@ -15,10 +21,15 @@
 // Admin rule (same as the hub): the first account ever registered is an admin.
 // Test hooks live on window.__synusMock (see bottom of the file).
 import { isValidSecretId, mockNodeKeys, pubkeyFingerprint, sha256Hex } from '$lib/crypto/seal';
+import { validateBaseUrl } from '$lib/util/url';
+import { urlPlaceholders } from '$lib/util/connectors';
 import type {
 	AdminUser,
 	Agent,
 	Announcement,
+	CatalogEntry,
+	Connector,
+	FileInfo,
 	Message,
 	Project,
 	Rule,
@@ -56,9 +67,13 @@ interface MockState {
 	threads: Owned<Thread>[];
 	messages: Owned<Message>[];
 	tasks: Owned<Task>[];
+	/** file metadata only; contents are kept in memory */
+	files: Owned<FileInfo>[];
 	schedules: Owned<Schedule>[];
 	rules: Record<string, Rule[]>;
 	agents: Record<string, Agent>;
+	/** connector metadata only: tokens and keys are never stored */
+	connectors: Owned<Connector>[];
 }
 interface MockEvent {
 	user_id: string;
@@ -87,6 +102,8 @@ function load(): MockState {
 					t.finished_at = Date.now();
 				}
 			for (const n of s.nodes) if (n.status === 'installing') n.status = 'error';
+			s.files ??= [];
+			s.connectors ??= [];
 			return s;
 		}
 	} catch {
@@ -105,9 +122,11 @@ function load(): MockState {
 		threads: [],
 		messages: [],
 		tasks: [],
+		files: [],
 		schedules: [],
 		rules: {},
-		agents: {}
+		agents: {},
+		connectors: []
 	};
 }
 const S: MockState = load();
@@ -359,6 +378,56 @@ async function wait(ctx: Ctx, n: number) {
 	return !ctx.stopped;
 }
 
+// A scripted connector run: when the user mentions email and has Google connected, the agent
+// searches Gmail, then asks before sending (gmail_send is a side-effect tool).
+async function connectorFlow(uid: string, task: Owned<Task>, prompt: string, ctx: Ctx): Promise<boolean | null> {
+	if (!/e-?mail|gmail/i.test(prompt)) return null;
+	if (!S.connectors.some((c) => c.user_id === uid && c.type === 'google' && c.status === 'connected')) return null;
+	const tid = task.thread_id;
+	const update = (patch: Partial<Task>) => {
+		Object.assign(task, patch);
+		emit(uid, 'task_update', strip(task), tid);
+	};
+	const step = async (id: string, title: string, tool: string, args: Record<string, unknown>, dur: number) => {
+		const detail = JSON.stringify(args);
+		emit(uid, 'step', { task_id: task.id, step_id: id, title, state: 'running', tool, detail, elapsed_ms: 0 }, tid);
+		if (!(await wait(ctx, dur))) return false;
+		task.steps_done += 1;
+		emit(uid, 'step', { task_id: task.id, step_id: id, title, state: 'done', tool, detail, elapsed_ms: dur }, tid);
+		emit(uid, 'task_update', strip(task), tid);
+		return true;
+	};
+	const halt = () => {
+		update({ status: 'stopped', finished_at: Date.now() });
+		ctxs.delete(task.id);
+		return false;
+	};
+	if (!(await step('g1', 'Searching Gmail', 'gmail_search', { query: 'from:me newer_than:7d' }, 700))) return halt();
+	const args = { to: 'sam@example.com', subject: 'Weekly update', body: 'Hi Sam, here is the weekly update you asked for. Best, Synus' };
+	emit(uid, 'approval_request', {
+		task_id: task.id,
+		approval_id: rid('apr'),
+		summary: 'Send the weekly update to sam@example.com',
+		tool: 'gmail_send',
+		args
+	}, tid);
+	update({ status: 'waiting' });
+	await new Promise<void>((r) => (ctx.wake = r));
+	if (ctx.stopped) return halt();
+	update({ status: 'running' });
+	const sent = ctx.decision === 'approve';
+	if (sent && !(await step('g2', 'Sending an email', 'gmail_send', args, 600))) return halt();
+	const reply = sent ? 'Done. I sent the weekly update to sam@example.com.' : 'Okay, I did not send anything. The draft is ready whenever you want it.';
+	const mid = rid('msg');
+	const msg: Owned<Message> = { id: mid, user_id: uid, thread_id: tid, role: 'assistant', content: reply, task_id: task.id, created_at: Date.now() };
+	emit(uid, 'delta', { task_id: task.id, message_id: mid, text: reply }, tid);
+	S.messages.push(msg);
+	emit(uid, 'message', strip(msg), tid);
+	update({ status: 'done', finished_at: Date.now() });
+	ctxs.delete(task.id);
+	return true;
+}
+
 async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 	const ctx: Ctx = { stopped: false, wake: null, decision: null };
 	ctxs.set(task.id, ctx);
@@ -385,6 +454,7 @@ async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 
 	await sleep(500);
 	update({ status: 'running' });
+	if ((await connectorFlow(uid, task, prompt, ctx)) !== null) return;
 	if (!(await wait(ctx, 1200))) return stop();
 
 	if (!(await step('s1', 'Reading your request and planning the work', 'plan', `Goal: ${prompt.slice(0, 120)}`, 1400)))
@@ -483,6 +553,87 @@ async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 	ctxs.delete(task.id);
 }
 
+// ---- cloud task (runs "on Synus": built-in agent with web_search / fetch_url / create_file) ----
+const FILE_KINDS: { re: RegExp; kind: 'docx' | 'pdf' | 'xlsx'; mime: string; label: string }[] = [
+	{ re: /excel|xlsx|spreadsheet/i, kind: 'xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', label: 'spreadsheet' },
+	{ re: /\bpdf\b/i, kind: 'pdf', mime: 'application/pdf', label: 'PDF' },
+	{ re: /word|docx|document|report|memo|letter/i, kind: 'docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', label: 'document' }
+];
+async function runCloudTask(uid: string, task: Owned<Task>, prompt: string, secretId: string) {
+	const ctx: Ctx = { stopped: false, wake: null, decision: null };
+	ctxs.set(task.id, ctx);
+	const tid = task.thread_id;
+	const update = (patch: Partial<Task>) => {
+		Object.assign(task, patch);
+		emit(uid, 'task_update', strip(task), tid);
+	};
+	const stop = () => {
+		update({ status: 'stopped', finished_at: Date.now() });
+		ctxs.delete(task.id);
+	};
+	const step = async (id: string, title: string, tool: string, detail: string, dur: number) => {
+		emit(uid, 'step', { task_id: task.id, step_id: id, title, state: 'running', tool, detail, elapsed_ms: 0 }, tid);
+		if (!(await wait(ctx, dur))) return false;
+		task.steps_done += 1;
+		emit(uid, 'step', { task_id: task.id, step_id: id, title, state: 'done', tool, detail, elapsed_ms: dur }, tid);
+		emit(uid, 'task_update', strip(task), tid);
+		return true;
+	};
+	await sleep(300);
+	update({ status: 'running' });
+
+	if (badKey(hubKeys.get(secretId))) {
+		emit(uid, 'step', { task_id: task.id, step_id: 'm1', title: 'Calling the model', state: 'error', tool: 'model', detail: 'The provider rejected this key (401 Unauthorized).', elapsed_ms: 200 }, tid);
+		update({ status: 'failed', finished_at: Date.now(), error: 'The model provider rejected your key. Check it in Settings → Models.' });
+		ctxs.delete(task.id);
+		return;
+	}
+
+	if ((await connectorFlow(uid, task, prompt, ctx)) !== null) return;
+	const wantsSearch = /search|research|find|latest|news|compare|look up/i.test(prompt);
+	const kind = FILE_KINDS.find((k) => k.re.test(prompt));
+	let sources: string[] = [];
+	if (wantsSearch) {
+		const query = prompt.replace(/\[Attached file:[^\]]*\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+		if (!(await step('c1', 'Searching the web', 'web_search', JSON.stringify({ query, max_results: 5 }), 900))) return stop();
+		sources = ['https://example.com/pricing-guide', 'https://example.org/cloud-comparison'];
+		if (!(await step('c2', 'Reading a page', 'fetch_url', JSON.stringify({ url: sources[0] }), 700))) return stop();
+	}
+	const created: Owned<FileInfo>[] = [];
+	if (kind) {
+		const filename = kind.kind === 'docx' ? 'report.docx' : kind.kind === 'pdf' ? 'report.pdf' : 'data.xlsx';
+		if (!(await step('c3', 'Creating a file', 'create_file', JSON.stringify({ kind: kind.kind, filename }), 800))) return stop();
+		const text = `Mock ${kind.label} generated by Synus cloud.\n\nRequest: ${prompt}\n${sources.length ? `\nSources:\n${sources.map((x) => `- ${x}`).join('\n')}\n` : ''}`;
+		const blob = new Blob([text], { type: kind.mime });
+		const file: Owned<FileInfo> = {
+			id: rid('fil'), user_id: uid, name: filename, mime: kind.mime, size: blob.size,
+			created_at: new Date().toISOString(), task_id: task.id, thread_id: tid
+		};
+		fileData.set(file.id, blob);
+		S.files.push(file);
+		created.push(file);
+		save();
+		emit(uid, 'file', { task_id: task.id, file: strip(file) }, tid);
+	}
+
+	const reply =
+		`Done, this ran on Synus cloud.\n\n` +
+		(wantsSearch ? `I searched the web and read **${sources[0]}**.\n\n` : '') +
+		(created.length ? `I created **${created[0]!.name}** for you. You can download it below.\n\n` : `Here is a short answer to: ${prompt.slice(0, 120)}\n\n`) +
+		`Want me to change anything?`;
+	const mid = rid('msg');
+	const chunks = reply.match(/\S+\s*/g) ?? [reply];
+	for (let i = 0; i < chunks.length; i += 2) {
+		if (!(await wait(ctx, 35))) return stop();
+		emit(uid, 'delta', { task_id: task.id, message_id: mid, text: chunks.slice(i, i + 2).join('') }, tid);
+	}
+	const msg: Owned<Message> = { id: mid, user_id: uid, thread_id: tid, role: 'assistant', content: reply, task_id: task.id, created_at: Date.now() };
+	S.messages.push(msg);
+	emit(uid, 'message', strip(msg), tid);
+	update({ status: 'done', finished_at: Date.now() });
+	ctxs.delete(task.id);
+}
+
 // Test hook: simulate a hub whose installer has not been stamped yet.
 let installerStamped = true;
 
@@ -492,6 +643,8 @@ type Handler = (a: {
 	/** id of the session making the request */
 	sid: string;
 	body: Record<string, any>;
+	/** set for multipart uploads */
+	form?: FormData;
 	m: RegExpMatchArray;
 	q: URLSearchParams;
 }) => Promise<Response> | Response;
@@ -748,11 +901,59 @@ function ackLater(uid: string, secretId: string, nodeIds: string[]) {
 }
 
 route('GET', '/api/secrets', true, ({ uid }) => json(200, { secrets: mine(S.secrets, uid).map(strip) }));
+// ---- hub-stored model keys (cloud mode). Plain values live in memory only. ----
+const PROVIDERS = ['openai', 'anthropic', 'openrouter', 'google', 'xai', 'groq', 'deepseek', 'mistral', 'together', 'fireworks', 'ollama', 'custom'];
+const STYLES = ['openai_chat', 'openai_responses', 'anthropic_messages'];
+const hubKeys = new Map<string, string>();
+const hubModelLists = new Map<string, string[]>();
+const badKey = (v: string | undefined) => !!v && /bad|invalid/i.test(v);
+const isHub = (s: { meta: unknown }) => (s.meta as { storage?: string })?.storage === 'hub';
+const MODEL_LISTS: Record<string, string[]> = {
+	openai: ['gpt-4.1', 'gpt-4.1-mini', 'o4-mini'],
+	anthropic: ['claude-sonnet-4-5', 'claude-haiku-4-5', 'claude-opus-4-1'],
+	openrouter: ['anthropic/claude-sonnet-4.5', 'openai/gpt-4.1'],
+	google: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+	xai: ['grok-4'],
+	groq: ['llama-3.3-70b-versatile'],
+	deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+	mistral: ['mistral-large-latest'],
+	together: ['meta-llama/Llama-3.3-70B-Instruct-Turbo'],
+	fireworks: ['accounts/fireworks/models/llama-v3p3-70b-instruct'],
+	ollama: ['llama3.2', 'qwen2.5'],
+	custom: ['custom-model-1', 'custom-model-2']
+};
+function createHubSecret(uid: string, body: Record<string, any>): Response {
+	if (body.kind !== 'model') return fail(400, 'invalid_kind', 'Only model keys can be stored on Synus.');
+	const meta = (body.meta ?? {}) as Record<string, any>;
+	if (typeof body.value !== 'string' || !body.value.trim()) return fail(400, 'invalid_request', 'Paste your API key.');
+	if (!PROVIDERS.includes(meta.provider)) return fail(400, 'invalid_provider', 'Unknown provider.');
+	if (meta.api_style && !STYLES.includes(meta.api_style)) return fail(400, 'invalid_api_style', 'Unknown API style.');
+	if (meta.provider === 'custom' || meta.base_url) {
+		const bad = validateBaseUrl(String(meta.base_url ?? ''));
+		if (bad) return fail(400, 'invalid_base_url', bad);
+	}
+	const now = new Date().toISOString();
+	const s: Owned<Secret> = {
+		id: body.id, user_id: uid, kind: 'model', label: String(body.label), nodes: [], created_at: now, updated_at: now,
+		meta: {
+			storage: 'hub', provider: meta.provider,
+			api_style: meta.api_style ?? (meta.provider === 'anthropic' ? 'anthropic_messages' : 'openai_chat'),
+			...(meta.base_url ? { base_url: meta.base_url } : {}),
+			...(meta.default_model ? { default_model: meta.default_model } : {})
+		}
+	};
+	hubKeys.set(s.id, body.value.trim());
+	S.secrets.push(s);
+	save();
+	return json(201, { secret: strip(s) });
+}
+
 route('POST', '/api/secrets', true, async ({ uid, body }) => {
 	if (body.kind !== 'model' && body.kind !== 'env') return fail(400, 'invalid_kind', 'Unknown secret kind.');
 	if (!String(body.label ?? '').trim()) return fail(400, 'invalid_request', 'A label is required.');
 	if (typeof body.id !== 'string' || !isValidSecretId(body.id)) return fail(400, 'invalid_id', 'A secret id generated by the browser is required.');
 	if (S.secrets.some((x) => x.id === body.id)) return fail(409, 'id_taken', 'That secret id already exists.');
+	if (body.meta?.storage === 'hub') return createHubSecret(uid, body);
 	const bad = await openSealed(uid, body.kind, body.id, String(body.label), body.meta ?? {}, body.sealed);
 	if (bad) return bad;
 	const now = new Date().toISOString();
@@ -762,9 +963,41 @@ route('POST', '/api/secrets', true, async ({ uid, body }) => {
 	ackLater(uid, s.id, s.nodes);
 	return json(201, { secret: strip(s) });
 });
+route('POST', '/api/secrets/([^/]+)/test', true, ({ uid, m }) => {
+	const s = S.secrets.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!s) return fail(404, 'not_found', 'Not found.');
+	if (!isHub(s)) return fail(400, 'not_hub_key', 'Only keys stored on Synus can be tested here.');
+	if (badKey(hubKeys.get(s.id))) return json(200, { ok: false, error: 'The provider rejected this key (401 Unauthorized).' });
+	const provider = (s.meta as { provider: string }).provider;
+	const models = MODEL_LISTS[provider] ?? [];
+	hubModelLists.set(s.id, models);
+	return json(200, { ok: true, models });
+});
+route('GET', '/api/models', true, ({ uid }) => {
+	const out: { secret_id: string; provider: string; model: string; label: string; storage: 'hub' | 'node' }[] = [];
+	for (const s of mine(S.secrets, uid)) {
+		if (s.kind !== 'model') continue;
+		const meta = s.meta as { provider: string; default_model?: string };
+		const storage = isHub(s) ? 'hub' : 'node';
+		const list = [...(storage === 'hub' ? (hubModelLists.get(s.id) ?? []) : [])];
+		if (meta.default_model && !list.includes(meta.default_model)) list.unshift(meta.default_model);
+		for (const model of list) out.push({ secret_id: s.id, provider: meta.provider, model, label: s.label, storage });
+	}
+	return json(200, { models: out });
+});
 route('PUT', '/api/secrets/([^/]+)', true, async ({ uid, body, m }) => {
 	const s = S.secrets.find((x) => x.id === m[1] && x.user_id === uid);
 	if (!s) return fail(404, 'not_found', 'Not found.');
+	if (isHub(s) && body.meta && !(typeof body.value === 'string' && body.value.trim())) {
+		const o = (s.meta ?? {}) as Record<string, any>;
+		const n = body.meta as Record<string, any>;
+		if (['provider', 'base_url', 'api_style'].some((k) => (o[k] ?? '') !== (n[k] ?? '')))
+			return fail(400, 'value_required', 'Re-enter the API key to change the provider, base URL or API style.');
+	}
+	if (isHub(s) && typeof body.value === 'string' && body.value.trim()) {
+		hubKeys.set(s.id, body.value.trim());
+		hubModelLists.delete(s.id);
+	}
 	if (body.sealed) {
 		const bad = await openSealed(uid, s.kind, s.id, String(body.label ?? s.label), (body.meta ?? s.meta) as Record<string, any>, body.sealed);
 		if (bad) return bad;
@@ -780,6 +1013,8 @@ route('PUT', '/api/secrets/([^/]+)', true, async ({ uid, body, m }) => {
 });
 route('DELETE', '/api/secrets/([^/]+)', true, ({ uid, m }) => {
 	S.secrets = S.secrets.filter((x) => !(x.id === m[1] && x.user_id === uid));
+	hubKeys.delete(m[1] as string);
+	hubModelLists.delete(m[1] as string);
 	save();
 	return json(204);
 });
@@ -885,31 +1120,41 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 	const proj = t.project_id ? S.projects.find((p) => p.id === t.project_id) : undefined;
 	const choice = !body.node_id || body.node_id === 'auto' ? 'auto' : String(body.node_id);
 	let n: Owned<SynusNode> | undefined;
-	if (choice === 'auto') {
+	let cloud = false;
+	const hubKey = (body.model_secret_id ? S.secrets.filter((x) => x.id === body.model_secret_id) : mine(S.secrets, uid)).find(
+		(x) => x.user_id === uid && x.kind === 'model' && isHub(x)
+	);
+	if (choice === 'cloud') {
+		if (!hubKey) return fail(409, 'no_server_available', 'Add a model key stored on Synus to use Synus cloud.');
+		cloud = true;
+	} else if (choice === 'auto') {
 		// like the hub: the project's pinned server first, else the best available one
 		if (proj?.node_id) {
 			n = node(uid, proj.node_id);
 			if (!n || n.status !== 'online') return fail(409, 'node_offline', 'This project\'s server is offline. Wait for it to reconnect or move the project.');
 		} else {
 			n = bestNode(uid);
-			if (!n) return fail(409, 'no_server_available', 'No server is available. Connect a server in Settings → Servers.');
+			if (!n) {
+				if (!hubKey) return fail(409, 'no_server_available', 'No server is available. Connect a server in Settings → Servers.');
+				cloud = true; // no usable server: run on Synus cloud with the key stored on Synus
+			}
 		}
 	} else {
 		n = node(uid, choice);
 		if (!n || n.status !== 'online') return fail(409, 'node_offline', 'That server is offline. Pick another or wait for it to reconnect.');
 	}
-	if (proj && !proj.node_id) {
+	if (proj && !proj.node_id && n) {
 		proj.node_id = n.id; // "Auto" projects are pinned when their first task starts
 		proj.updated_at = new Date().toISOString();
 	}
-	t.node_id = n.id;
+	t.node_id = cloud ? 'cloud' : (n?.id ?? null);
 	if (S.tasks.some((x) => x.thread_id === t.id && ['running', 'waiting', 'queued'].includes(x.status)))
 		return fail(409, 'task_running', 'Synus is still working on the previous message. Stop it or wait for it to finish.');
 	if (t.title === 'New chat') t.title = content.slice(0, 48);
 	t.updated_at = Date.now();
 	const msg: Owned<Message> = { id: rid('msg'), user_id: uid, thread_id: t.id, role: 'user', content, created_at: Date.now() };
 	const task: Owned<Task> = {
-		id: rid('tsk'), user_id: uid, thread_id: t.id, node_id: n.id, title: content.slice(0, 80),
+		id: rid('tsk'), user_id: uid, thread_id: t.id, node_id: cloud ? 'cloud' : (n?.id ?? ''), title: content.slice(0, 80),
 		status: 'queued', mode: body.mode ?? 'fast', model: body.model || 'mock-model',
 		started_at: Date.now(), finished_at: null, steps_done: 0
 	};
@@ -921,11 +1166,53 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 	emit(uid, 'task_update', strip(task), t.id);
 	// one running task per project: later ones queue until the project is free
 	void (async () => {
-		while (proj && projectBusy(proj.id, task.id)) await sleep(300);
-		await runTask(uid, task, content);
+		while (proj && !cloud && projectBusy(proj.id, task.id)) await sleep(300);
+		if (cloud) await runCloudTask(uid, task, content, hubKey?.id ?? '');
+		else await runTask(uid, task, content);
 	})();
 	return json(202, { message: strip(msg), task: strip(task) });
 });
+// ---- files ----
+const fileData = new Map<string, Blob>();
+const FILE_MAX = 20 * 1024 * 1024;
+const FILE_QUOTA = 500 * 1024 * 1024;
+route('GET', '/api/files', true, ({ uid, q }) => {
+	const tid = q.get('thread_id');
+	return json(200, { files: mine(S.files, uid).filter((f) => !tid || f.thread_id === tid).map(strip) });
+});
+route('POST', '/api/files', true, ({ uid, form }) => {
+	const f = form?.get('file');
+	if (!(f instanceof File)) return fail(400, 'invalid_request', 'Attach a file.');
+	if (f.size > FILE_MAX) return fail(413, 'file_too_large', 'Files can be up to 20 MB.');
+	const used = mine(S.files, uid).reduce((n, x) => n + x.size, 0);
+	if (used + f.size > FILE_QUOTA) return fail(413, 'quota_exceeded', 'You have used all of your file storage.');
+	const threadId = form?.get('thread_id');
+	const file: Owned<FileInfo> = {
+		id: rid('fil'), user_id: uid, name: f.name || 'file', mime: f.type || 'application/octet-stream', size: f.size,
+		created_at: new Date().toISOString(), ...(typeof threadId === 'string' && threadId ? { thread_id: threadId } : {})
+	};
+	fileData.set(file.id, f);
+	S.files.push(file);
+	save();
+	return json(201, { file: strip(file) });
+});
+route('GET', '/api/files/([^/]+)/download', true, ({ uid, m }) => {
+	const f = S.files.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!f) return fail(404, 'not_found', 'File not found.');
+	const blob = fileData.get(f.id) ?? new Blob(['(The mock server keeps file contents in memory only, so this was lost on reload.)'], { type: 'text/plain' });
+	return new Response(blob, {
+		status: 200,
+		headers: { 'Content-Type': f.mime, 'Content-Disposition': `attachment; filename="${f.name.replace(/"/g, '')}"` }
+	});
+});
+route('DELETE', '/api/files/([^/]+)', true, ({ uid, m }) => {
+	if (!S.files.some((x) => x.id === m[1] && x.user_id === uid)) return fail(404, 'not_found', 'File not found.');
+	S.files = S.files.filter((x) => x.id !== m[1]);
+	fileData.delete(m[1] as string);
+	save();
+	return json(204);
+});
+
 route('GET', '/api/tasks', true, ({ uid, q }) => {
 	const st = q.get('status');
 	return json(200, { tasks: mine(S.tasks, uid).filter((t) => !st || t.status === st).map(strip) });
@@ -944,6 +1231,132 @@ route('POST', '/api/tasks/([^/]+)/respond', true, ({ body, m }) => {
 	c.decision = body.decision === 'approve' ? 'approve' : 'deny';
 	c.wake?.();
 	return json(202);
+});
+
+// ---- connectors (v3.2): fake OAuth (instant success), remote MCP servers, catalog ----
+// Like the hub, tokens and keys are never kept: only metadata. Google is "configured" in the mock,
+// GitHub is not (so the UI's "Not configured on this Synus yet" state is visible).
+// The real catalog (connectors-catalog/catalog.json at the repo root). A glob (not a plain import) so a
+// checkout that only has web-panel/ (the Docker build) still builds; the mock then has an empty catalog.
+const catalogFiles = import.meta.glob('../../../../connectors-catalog/catalog.json', {
+	eager: true,
+	import: 'default'
+}) as Record<string, { connectors?: CatalogEntry[] }>;
+const MOCK_CATALOG: CatalogEntry[] = Object.values(catalogFiles)[0]?.connectors ?? [];
+// which providers the "hub" has OAuth credentials for; kept across reloads so a test can flip it
+const ENABLED_KEY = 'synus.mock.connectors';
+const connectorsEnabled: Record<string, boolean> = (() => {
+	const base: Record<string, boolean> = { google: true, github: false };
+	try {
+		return { ...base, ...(JSON.parse(localStorage.getItem(ENABLED_KEY) ?? '{}') as Record<string, boolean>) };
+	} catch {
+		return base;
+	}
+})();
+const GOOGLE_SCOPES = ['gmail.read', 'gmail.draft', 'gmail.send', 'calendar.read', 'calendar.events', 'drive.read', 'drive.upload'];
+const TOOLS_BY_TYPE: Record<string, string[]> = {
+	google: ['gmail_search', 'gmail_read', 'gmail_draft', 'gmail_send', 'calendar_list', 'calendar_create_event', 'calendar_update_event', 'drive_search', 'drive_read', 'drive_upload'],
+	github: ['github_search', 'github_read', 'github_create_issue', 'github_comment']
+};
+const pubConnector = (c: Owned<Connector>) => {
+	const out = strip(c);
+	return { ...out, tool_count: (out.tools ?? []).length };
+};
+const unreachable = (url: string) => /unreachable|down\.|offline/i.test(url);
+
+function addConnector(uid: string, c: Omit<Connector, 'id' | 'created_at' | 'status'>): Owned<Connector> {
+	const row: Owned<Connector> = { id: rid('con'), user_id: uid, status: 'connected', created_at: new Date().toISOString(), ...c };
+	S.connectors.push(row);
+	save();
+	return row;
+}
+
+route('GET', '/api/connectors', true, ({ uid }) =>
+	json(200, {
+		connectors: mine(S.connectors, uid).map(pubConnector),
+		available: [
+			{ type: 'google', enabled: connectorsEnabled.google, scopes_available: GOOGLE_SCOPES },
+			{ type: 'github', enabled: connectorsEnabled.github, scopes_available: ['repo', 'issues'] },
+			{ type: 'mcp', enabled: true }
+		]
+	})
+);
+route('GET', '/api/connectors/catalog', true, () => json(200, { version: 1, connectors: MOCK_CATALOG }));
+route('POST', '/api/connectors/catalog/([^/]+)/connect', true, ({ uid, body, m }) => {
+	const entry = MOCK_CATALOG.find((x) => x.id === m[1]);
+	if (!entry) return fail(404, 'not_found', 'Unknown connector.');
+	if (entry.kind === 'node_local') return fail(400, 'not_remote', 'This connector runs on your server, not through Synus.');
+	if (S.connectors.some((c) => c.user_id === uid && c.catalog_id === entry.id))
+		return fail(409, 'already_connected', `${entry.name} is already connected.`);
+	const params = (body.params && typeof body.params === 'object' ? body.params : {}) as Record<string, unknown>;
+	for (const name of urlPlaceholders(entry)) {
+		const v = String(params[name] ?? '').trim();
+		if (!v || /[\s<>{}]/.test(v)) return fail(400, 'invalid_param', `Enter a valid value for ${name}.`);
+	}
+	if (entry.kind === 'remote_key') {
+		const secret = String(body.secret ?? '').trim();
+		if (!secret) return fail(400, 'missing_key', `Enter your ${entry.key_label ?? 'API key'}.`);
+		if (badKey(secret)) return fail(400, 'connector_unreachable', `${entry.name} rejected this key.`);
+	}
+	const row = addConnector(uid, {
+		type: 'mcp',
+		label: entry.name,
+		scopes: [],
+		account: entry.kind === 'remote_oauth' ? 'you@example.com' : '',
+		tools: ['search', 'read', 'create'].map((t) => `${entry.id}__${t}`),
+		catalog_id: entry.id
+	});
+	if (entry.kind === 'remote_oauth') return json(200, { auth_url: `/settings/connectors?connected=${encodeURIComponent(entry.id)}` });
+	return json(201, { connector: pubConnector(row) });
+});
+route('POST', '/api/connectors/mcp', true, ({ uid, body }) => {
+	const label = String(body.label ?? '').trim();
+	const url = String(body.url ?? '').trim();
+	const auth = String(body.auth ?? 'none');
+	if (!label) return fail(400, 'invalid_label', 'Give this server a name.');
+	if (!/^https:\/\/[^/\s]+/i.test(url)) return fail(400, 'invalid_url', 'The server URL must start with https://.');
+	if (!['none', 'bearer', 'header', 'oauth'].includes(auth)) return fail(400, 'invalid_auth', 'Unknown auth type.');
+	if ((auth === 'bearer' || auth === 'header') && !String(body.secret ?? '').trim()) return fail(400, 'missing_key', 'Enter the key or token.');
+	if (S.connectors.some((c) => c.user_id === uid && c.label === label)) return fail(409, 'duplicate_label', 'You already have a connector with that name.');
+	if (unreachable(url)) return fail(502, 'connector_unreachable', 'Could not reach that server. Check the URL and try again.');
+	const row = addConnector(uid, {
+		type: 'mcp',
+		label,
+		scopes: [],
+		account: auth === 'oauth' ? 'you@example.com' : '',
+		tools: ['list', 'get', 'create'].map((t) => `${label}__${t}`)
+	});
+	// the real hub redirects to the server's sign-in; the mock "signs in" instantly
+	if (auth === 'oauth') return json(200, { auth_url: `/settings/connectors?connected=mcp` });
+	return json(201, { connector: pubConnector(row) });
+});
+route('POST', '/api/connectors/([^/]+)/start', true, ({ uid, body, m }) => {
+	const type = m[1] as string;
+	if (type !== 'google' && type !== 'github') return fail(404, 'not_found', 'Unknown connector type.');
+	if (!connectorsEnabled[type]) return fail(409, 'not_configured', 'This connector is not configured on this Synus yet.');
+	const scopes: string[] = Array.isArray(body.scopes) && body.scopes.length ? body.scopes : type === 'google' ? GOOGLE_SCOPES.filter((x) => !x.endsWith('send')) : ['repo'];
+	// the real hub redirects to the provider; the mock "signs in" instantly
+	addConnector(uid, {
+		type,
+		label: String(body.label ?? '').trim() || (type === 'google' ? 'Google' : 'GitHub'),
+		account: type === 'google' ? 'you@gmail.example' : 'octo-you',
+		scopes,
+		tools: TOOLS_BY_TYPE[type] ?? []
+	});
+	return json(200, { auth_url: `/settings/connectors?connected=${type}` });
+});
+route('POST', '/api/connectors/([^/]+)/test', true, ({ uid, m }) => {
+	const c = S.connectors.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!c) return fail(404, 'not_found', 'Connector not found.');
+	if (c.status !== 'connected') return json(200, { ok: false, error: 'Sign in again to use this connector.' });
+	return json(200, { ok: true, tools: c.tools ?? [] });
+});
+route('DELETE', '/api/connectors/([^/]+)', true, ({ uid, m }) => {
+	const i = S.connectors.findIndex((x) => x.id === m[1] && x.user_id === uid);
+	if (i < 0) return fail(404, 'not_found', 'Connector not found.');
+	S.connectors.splice(i, 1);
+	save();
+	return json(204);
 });
 
 route('GET', '/api/schedules', true, ({ uid }) => json(200, { schedules: mine(S.schedules, uid).map(strip) }));
@@ -1013,6 +1426,7 @@ route('DELETE', '/api/account', true, async ({ uid, body }) => {
 	S.projects = S.projects.filter((x) => x.user_id !== uid);
 	S.messages = S.messages.filter((x) => !tids.has(x.thread_id));
 	S.tasks = S.tasks.filter((x) => x.user_id !== uid);
+	S.files = S.files.filter((x) => x.user_id !== uid);
 	S.schedules = S.schedules.filter((x) => x.user_id !== uid);
 	delete S.rules[uid];
 	delete S.agents[uid];
@@ -1116,6 +1530,7 @@ export async function mockFetch(input: string, init: RequestInit = {}): Promise<
 	// Cookie auth only: the session comes from the synus_session cookie.
 	const auth = await authenticate();
 	let body: Record<string, any> = {};
+	const form = init.body instanceof FormData ? init.body : undefined;
 	if (typeof init.body === 'string') {
 		try {
 			body = JSON.parse(init.body);
@@ -1135,7 +1550,7 @@ export async function mockFetch(input: string, init: RequestInit = {}): Promise<
 				return fail(403, 'csrf_rejected', 'Missing CSRF header.');
 			auth.session.last_seen_at = Date.now();
 		}
-		return r.h({ uid: auth?.user.id ?? '', sid: auth?.session.id ?? '', body, m, q: url.searchParams });
+		return r.h({ uid: auth?.user.id ?? '', sid: auth?.session.id ?? '', body, ...(form ? { form } : {}), m, q: url.searchParams });
 	}
 	return fail(404, 'not_found', `No route for ${method} ${url.pathname}`);
 }
@@ -1245,6 +1660,17 @@ if (typeof window !== 'undefined') {
 		setInstallerStamped(v: boolean) {
 			installerStamped = v;
 		},
+		/** turn Google / GitHub sign-in on or off (the hub needs OAuth client credentials for it) */
+		setConnectorEnabled(type: string, on: boolean) {
+			connectorsEnabled[type] = on;
+			try {
+				localStorage.setItem(ENABLED_KEY, JSON.stringify(connectorsEnabled));
+			} catch {
+				/* ignore */
+			}
+		},
+		connectors: () => S.connectors.map((c) => ({ id: c.id, type: c.type, label: c.label, catalog_id: c.catalog_id })),
+		files: () => S.files.map((f) => ({ id: f.id, name: f.name, size: f.size, thread_id: f.thread_id })),
 		projects: () => S.projects.map((p) => ({ id: p.id, name: p.name, node_id: p.node_id, status: p.status })),
 		/** what the mock "database" holds for passwords/sessions (must be hashes) */
 		dbDump: () => JSON.stringify({ users: S.users, sessions: S.sessions })

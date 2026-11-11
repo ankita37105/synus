@@ -20,6 +20,7 @@ import (
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/provision"
+	"github.com/synus/hub/internal/updates"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -291,9 +292,16 @@ func (s *server) handleConfirmHost(w http.ResponseWriter, r *http.Request) {
 	err := s.deps.Prov.Confirm(r.Context(), n.UserID, n.ID, in.Fingerprint)
 	switch {
 	case err == nil:
+	case errors.Is(err, provision.ErrAlreadyConfirmed):
+		writeErrCode(w, http.StatusConflict, "already_installing", "the install for this server is already running")
+		return
 	case errors.Is(err, provision.ErrNoPending):
 		errStatus := contracts.NodeStatusError
-		_, _ = s.deps.Store.UpdateNode(r.Context(), n.UserID, n.ID, contracts.NodePatch{Status: &errStatus})
+		// Only a node still waiting for confirmation expires; a racing confirm may
+		// already have moved it on (installing/online).
+		if cur, gerr := s.deps.Store.GetNode(r.Context(), n.UserID, n.ID); gerr == nil && cur.Status == contracts.NodeStatusPendingHostConfirm {
+			_, _ = s.deps.Store.UpdateNode(r.Context(), n.UserID, n.ID, contracts.NodePatch{Status: &errStatus})
+		}
 		writeErrCode(w, http.StatusGone, "credentials_expired", "the connection details expired; remove this server and add it again")
 		return
 	case errors.Is(err, provision.ErrFingerprintMismatch):
@@ -393,6 +401,11 @@ func (s *server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not delete server")
 		return
 	}
+	// The server's connector token dies with it.
+	s.deps.NodeTokens.Revoke(n.ID)
+	if s.mcp != nil {
+		s.mcp.tokens.Revoke(n.ID)
+	}
 	if s.deps.Link != nil {
 		s.deps.Link.Drop(n.ID)
 	}
@@ -408,7 +421,8 @@ func (s *server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Version string `json:"version"`
+		Version   string `json:"version"`
+		Component string `json:"component"`
 	}
 	if !decodeJSONOptional(w, r, &in) {
 		return
@@ -421,57 +435,34 @@ func (s *server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
 		return
 	}
-	if in.Version != "" && !versionPattern.MatchString(in.Version) {
+	if in.Version != "" && in.Version != "latest" && !versionPattern.MatchString(in.Version) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_version", "invalid version")
 		return
 	}
-	ver, sum, err := s.bundles.resolve(s.deps.BundleDir, in.Version)
-	if err != nil {
+	if in.Component != "" && in.Component != updates.ComponentAgent && in.Component != updates.ComponentLink {
+		writeErrCode(w, http.StatusBadRequest, "invalid_component", "component must be agent or link")
+		return
+	}
+	if _, err := s.updates.Request(n.UserID, n.ID, in.Component, in.Version); err != nil {
 		switch {
-		case errors.Is(err, errNoBundles):
+		case errors.Is(err, linkhub.ErrOffline):
+			writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+		case errors.Is(err, updates.ErrNoRelease):
 			writeErrCode(w, http.StatusServiceUnavailable, "no_bundle", "no agent bundles are published on this hub")
-		case errors.Is(err, errUnknownVersion):
+		case errors.Is(err, updates.ErrUnknownVersion):
 			writeErrCode(w, http.StatusNotFound, "unknown_version", "no such agent version")
 		default:
-			log.Printf("httpapi: bundle manifest: %v", err)
-			writeErr(w, http.StatusInternalServerError, "could not read bundle manifest")
+			log.Printf("httpapi: update node: %v", err)
+			writeErr(w, http.StatusInternalServerError, "could not start the update")
 		}
 		return
 	}
-	updating := contracts.NodeStatusUpdating
-	n, err = s.deps.Store.UpdateNode(r.Context(), n.UserID, n.ID, contracts.NodePatch{Status: &updating})
+	// The scheduler marks the node updating once a slot is free.
+	n, err := s.deps.Store.GetNode(r.Context(), n.UserID, n.ID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not start the update")
+		writeErr(w, http.StatusInternalServerError, "could not load server")
 		return
 	}
-	userID, nodeID := n.UserID, n.ID
-	done := func(ack linkhub.Ack, err error) {
-		// The node answers once the update is applied (or rolled back); either
-		// way it is serving again. A hello with the new version follows.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		line := "Update to " + ver + " finished"
-		switch {
-		case err != nil:
-			line = "Update did not complete (the server stopped answering)"
-		case !ack.OK:
-			// Node-supplied update output is deliberately not forwarded.
-			line = "Update failed and was rolled back"
-		}
-		st := contracts.NodeStatusOnline
-		if err != nil && !s.deps.Link.IsOnline(nodeID) {
-			st = contracts.NodeStatusOffline
-		}
-		_, _ = s.deps.Store.UpdateNode(ctx, userID, nodeID, contracts.NodePatch{Status: &st})
-		s.deps.Link.EmitNodeStatus(ctx, userID, nodeID, "", line)
-	}
-	if err := s.deps.Link.RequestAsync(nodeID, wire.FrameUpdate, wire.UpdateData{Version: ver, SHA256: sum}, 10*time.Minute, done); err != nil {
-		online := contracts.NodeStatusOnline
-		_, _ = s.deps.Store.UpdateNode(r.Context(), userID, nodeID, contracts.NodePatch{Status: &online})
-		writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
-		return
-	}
-	s.deps.Link.EmitNodeStatus(r.Context(), userID, nodeID, "", "Updating to "+ver)
 	writeJSON(w, http.StatusAccepted, map[string]any{"node": s.nodeView(n)})
 }
 

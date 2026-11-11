@@ -111,7 +111,7 @@ func (s *Store) UpdateProject(ctx context.Context, userID, projectID string, p c
 		if p.NodeID != nil && *p.NodeID != cur.NodeID {
 			var busy int
 			if err := tx.QueryRow(ctx,
-				`SELECT count(*) FROM tasks WHERE user_id = $1 AND project_id = $2 AND status IN ('running','waiting')`,
+				`SELECT count(*) FROM tasks WHERE user_id = $1 AND project_id = $2 AND status IN ('running','waiting','queued')`,
 				userID, projectID).Scan(&busy); err != nil {
 				return err
 			}
@@ -152,12 +152,22 @@ func (s *Store) DeleteProject(ctx context.Context, userID, projectID string) err
 		return err
 	}
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		// Serialise with ClaimNextProjectTask, then stop what is still waiting
+		// for the lock so no task is left queued without a project.
+		if err := lockProject(ctx, tx, userID, projectID); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `DELETE FROM projects WHERE id = $1 AND user_id = $2`, projectID, userID)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
 			return contracts.ErrNotFound
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE tasks SET status = 'stopped', finished_at = $3, error = 'the project was deleted'
+			 WHERE user_id = $1 AND project_id = $2 AND status = 'queued'`, userID, projectID, time.Now().UTC()); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE threads SET project_id = '' WHERE user_id = $1 AND project_id = $2`, userID, projectID); err != nil {
 			return err
@@ -267,6 +277,15 @@ func (s *Store) ListChildTasks(ctx context.Context, userID, parentID string) ([]
 	}
 	return s.queryTasks(ctx, `SELECT `+taskCols+` FROM tasks WHERE user_id = $1 AND parent_task_id = $2
 		ORDER BY ord ASC LIMIT 500`, userID, parentID)
+}
+
+// ListActiveChildTasks returns the parent's non-terminal children, oldest first.
+func (s *Store) ListActiveChildTasks(ctx context.Context, userID, parentID string) ([]contracts.Task, error) {
+	if parentID == "" {
+		return nil, nil
+	}
+	return s.queryTasks(ctx, `SELECT `+taskCols+` FROM tasks WHERE user_id = $1 AND parent_task_id = $2
+		AND status NOT IN ('done','failed','stopped') ORDER BY ord ASC`, userID, parentID)
 }
 
 // RunningTasksByNode counts the tasks currently loading each node.

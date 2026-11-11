@@ -14,6 +14,7 @@ Target: one Coolify server runs the hub container, with a volume for data and a 
 - A test VPS: Ubuntu 22.04 or 24.04, amd64 or arm64, 2 GB RAM or more, systemd, and root or sudo access. Outbound HTTPS only.
 - Optional: an Uptime Kuma service.
 - Optional now, needed for backups: a Cloudflare R2 or Backblaze B2 bucket.
+- Two-factor login on your GitHub and Coolify accounts. A push to `main` reaches every connected server (step 6).
 
 ## Step 1: Make two secrets (on your PC)
 
@@ -45,11 +46,11 @@ Add two persistent storage volumes to the app:
 | Name | Mount path | Holds |
 | --- | --- | --- |
 | `synus-data` | `/data` | SQLite databases. Must persist. |
-| `synus-bundles` | `/data/bundles` (inside the `/data` volume) | Agent bundle, synus-link binaries, `manifest.json`, `install.sh` |
+| `synus-bundles` | `/data/bundles` (inside the `/data` volume) | Optional override. A `manifest.json` or `install.sh` here replaces the image's build. Normally empty. |
 
 Without `/data`, every redeploy wipes all users. Keep one replica. SQLite allows one writer.
 
-The image also ships a signed release in `/app/releases`, so servers can connect right after a deploy. Files in the bundles volume override it. See step 6.
+Every deploy builds the agent bundle and the synus-link binaries into the image (`/app/releases`), so servers can update right after a deploy. Files in the bundles volume override that build. See step 6.
 
 ## Step 4: Environment variables
 
@@ -68,7 +69,7 @@ Only one variable is required in Coolify. The image sets the paths and the proxy
 | `SYNUS_MASTER_KEY` | from step 1 | Recommended. If unset, it is derived from the token secret. |
 | `DATABASE_URL` | Postgres URL (recommended) | Set it to your Coolify Postgres internal URL. The hub then stores everything in Postgres (pgvector optional) and runs background jobs there. Unset = SQLite in `/data` (fine for testing). |
 | `SYNUS_MODEL_PATH` | *(empty)* | Path to an ONNX MiniLM model for better chat search. Empty uses a simple built-in embedder. |
-| `SYNUS_INSTALL_SCRIPT` | *(unset)* | Serve a custom installer. Otherwise the hub serves the first stamped `install.sh` it finds: in the bundles volume, then the image's release. With none stamped it answers 503 `installer_not_stamped`. See step 6. |
+| `SYNUS_INSTALL_SCRIPT` | *(unset)* | Serve a custom installer. Otherwise the hub serves `install.sh` from the bundles volume if present, else from the image's build. It replaces only the hub URL placeholder. |
 
 **Set by the image (leave unset in Coolify):**
 
@@ -76,19 +77,19 @@ Only one variable is required in Coolify. The image sets the paths and the proxy
 | --- | --- | --- |
 | `SYNUS_ADDR` | `:8642` | Matches the exposed port. |
 | `SYNUS_DATA_DIR` | `/data` | The data volume. |
-| `SYNUS_BUNDLE_DIR` | `/data/bundles` | The bundles volume. Files here override the built-in release. |
-| `SYNUS_BUILTIN_BUNDLE_DIR` | `/app/releases` | The signed release built into the image (`releases/current/`). |
+| `SYNUS_BUNDLE_DIR` | `/data/bundles` | The bundles volume. Files here override the build. |
+| `SYNUS_BUILTIN_BUNDLE_DIR` | `/app/releases` | The files the image builds on each deploy: agent bundle, synus-link binaries, `install.sh`, `manifest.json`. |
 | `SYNUS_TRUST_PROXY` | `1` | Coolify's proxy is the only way in. Set it empty only if the port is exposed directly. |
 
 **Public URL.** You do not set `SYNUS_PUBLIC_URL` on Coolify. The hub reads Coolify's `COOLIFY_URL`, then `COOLIFY_FQDN`. Set `SYNUS_PUBLIC_URL` (https, no trailing slash) only if you run the hub somewhere else.
 
-Never set `SYNUS_ALLOW_PRIVATE_HOSTS` or `SYNUS_ALLOW_UNSTAMPED_INSTALLER` in production. The first turns off the address checks. The second serves an installer that is not stamped.
+Never set `SYNUS_ALLOW_PRIVATE_HOSTS` in production. It turns off the address checks.
 
 Older `NX_*` names still work, with a warning in the log. Use `SYNUS_*`.
 
 ## Step 5: Deploy and check
 
-1. Deploy. The first build takes a few minutes. It builds the web app and the Go binary.
+1. Deploy. The first build takes a few minutes. It builds the web app, the Go binary, the agent bundle and the synus-link binaries.
 2. Check the health endpoint:
 
    ```sh
@@ -97,74 +98,50 @@ Older `NX_*` names still work, with a warning in the log. Use `SYNUS_*`.
 
    Expected: `{"ok":true,"version":"..."}`.
 3. Open `https://synus.example.com` in a browser and sign up. The first account becomes the admin.
-4. Check the installer is served: `curl -I https://synus.example.com/install.sh`. It should answer 200 from the release built into the image. A 503 `installer_not_stamped` means `releases/current/` was missing or unstamped when the image was built; see step 6.
+4. Check the installer is served: `curl -I https://synus.example.com/install.sh`. It should answer 200.
 
-## Step 6: Publish a release (signed)
+## Step 6: Updates (no release step)
 
-Releases are signed on an offline machine. The hub stores and serves the signed files and never holds the release key. A node installs or updates only artifacts whose signature checks against the public key it pinned at install time.
+There is no signing and no publish step. **Pushing to `main` is the release.** For the trust model, see [SECURITY.md](SECURITY.md) section 2.
 
-**The release that ships with the image (the default).** `releases/current/` in the repo holds a signed release, described in `releases/README.md`. The Dockerfile copies it to `/app/releases`, and the hub serves it whenever the bundles volume has no `manifest.json` or `install.sh` of its own. So server connections work right after a deploy, with no upload. To publish a new release this way, sign into `releases/current/` with `sign_local.sh --out releases/current` (see "Each release" below), commit that folder, and deploy. Uploading files to the bundles volume (step 4 below) is only needed to publish without a redeploy. Volume files take precedence over the image's release.
+1. Push to `main`. Coolify rebuilds the hub image. The image builds:
+   - the agent bundle `synus-agent-<version>.tar.gz`, from `agent/` (`agent/scripts/synus/build_bundle.sh`);
+   - the synus-link binaries for linux amd64 and arm64, from `link/`;
+   - `/app/releases/manifest.json` and `install.sh` (`scripts/release/write_manifest.sh`).
+2. The version is `<agent/SYNUS_VERSION>+<first 12 characters of the commit>`. Every push gets a new version. Bump `agent/SYNUS_VERSION` (format `vX.Y.Z-synus.N`) when you want a new version name. synus-link uses the same version string.
+3. The hub serves the new files. When a server connects, the hub compares its agent and synus-link versions with the manifest. If the server is behind, the hub sends an update. The server downloads the file, checks the sha256 the hub announced, installs it side by side, runs a health check, and rolls back if the check fails. At most 5 servers update at once.
 
-**One time: create the release key (an offline machine, never the hub or CI)**
+**Local dry run (optional).** To see what the image will build, without Docker:
 
 ```sh
-(cd link && go build -o "../dist/synus-release$(go env GOEXE)" ./cmd/synus-release)
-"dist/synus-release$(go env GOEXE)" keygen --out .secrets/release
+scripts/release/build_local.sh --out dist/release
 ```
 
-- `release.key` is the private key (mode 0600). Keep it offline, on an encrypted disk or in your password manager, and outside the repo.
-- `release.pub` is the public key. `keygen` prints its fingerprint. Publish the fingerprint somewhere independent of the hub (the README or your website). The installer prints the fingerprint of the key it pins, and users compare the two.
-- Losing the key means existing nodes get no further updates (they keep running). A leaked key lets whoever holds it feed malicious bundles to every node that trusts it, until you rotate.
+The output is the same set of files the image puts in `/app/releases`. Check the script header for options. Do not upload this output anywhere. Nothing reads it except your own inspection.
 
-**Each release**
+**Override (optional).** To publish a file without a redeploy, copy it into the bundles volume (`synus-bundles`). Files there take precedence over the build. **Warning:** a file left in the bundles volume keeps overriding the build, so later pushes will not reach servers. Delete the override when you are done. If you copy a `manifest.json` there, it must describe the files next to it.
 
-1. Bump the versions: `agent/SYNUS_VERSION` (format `vX.Y.Z-synus.N`), and tag `link-vX.Y.Z` if synus-link changed. Commit.
-2. On your PC, sign and lay out the release:
+**Checks after a deploy:**
 
-   ```sh
-   bash scripts/release/sign_local.sh --key .secrets/release/release.key --out dist/release
-   ```
+```sh
+curl -fsS https://synus.example.com/install.sh | grep -c '__SYNUS_HUB_URL__'     # expect 0
+curl -fsSI 'https://synus.example.com/api/node/link-binary?os=linux&arch=amd64' | grep -i '^x-synus-'
+```
 
-   This builds synus-link for linux/amd64 and arm64 with the public key compiled in. It builds the agent bundle from `agent/`, signs all three artifacts, verifies every signature against `release.pub`, stamps `install.sh`, and writes `dist/release/` with `manifest.json`. Options: `--bundle FILE` (a tarball you already built), `--agent-dir DIR`, `--link-version V`, `--bundle-seq N` and `--link-seq N`. The seq defaults to the current unix time, which always increases. `--help` lists everything.
-3. Keep older versions listed. Before the first publish into a new `dist/release`, copy the hub's current `manifest.json` into that folder. The publish step merges into the existing file.
-4. Upload to the hub (optional: skip it if the release is committed as `releases/current/` and you redeploy). Copy everything in `dist/release/` into the bundles volume (`synus-bundles`, the `SYNUS_BUNDLE_DIR` from step 3). Old files are not deleted, so nodes that are mid-download are not affected. The hub reads the folder on each request, so no restart is needed.
+The second command should show `X-Synus-Version` and `X-Synus-SHA256`.
 
-   ```sh
-   scp dist/release/* root@SERVER:/tmp/synus-release/
-   ssh root@SERVER 'D=$(docker volume inspect -f "{{ .Mountpoint }}" "$(docker volume ls -q | grep synus-bundles | head -1)") && cp -p /tmp/synus-release/* "$D"/ && chmod 644 "$D"/* && chmod 755 "$D"/synus-link-linux-*'
-   ```
+**How servers update**
 
-5. Check. The installer must be stamped (no placeholder left), and the link binary must carry its signature headers:
-
-   ```sh
-   curl -fsS https://synus.example.com/install.sh | grep -c '__SYNUS_RELEASE_PUBKEY__'     # expect 0
-   curl -fsSI 'https://synus.example.com/api/node/link-binary?os=linux&arch=amd64' | grep -i '^x-synus-'
-   ```
-
-   A 503 `installer_not_stamped` means the installer in the bundles folder still has the template placeholder. Sign again with `sign_local.sh`; do not copy `deploy/node/install.sh` in by hand. If the volume's `install.sh` is the trouble, delete it to fall back to the image's release.
-
-**How nodes update**
-
-- Agent: in the web app, open **Servers** and press **Update** on an online server. The node downloads the bundle, checks the manifest signature and the seq, installs, restarts the agent, and rolls back if the health check fails. It refuses any seq that is not newer than the one it has, so downgrades are impossible. There is no canary yet: update one test node first.
-- synus-link: re-run the installer on the node. This upgrades the link binary and keeps the registration. No token is needed for an existing node:
+- **Agent:** automatic. The hub sends an update when a server connects and sees a newer version. You can also press **Update** on an online server in the web app to start one now. The server checks the sha256, installs, restarts the agent, and rolls back if the health check fails. A server does not retry a version that failed, until the next version.
+- **synus-link:** automatic. The hub sends the update, and synus-link swaps its own binary and restarts. No re-run of the installer is needed. As a fallback, you can re-run the installer on the node. It keeps the registration, and no token is needed:
 
   ```sh
   curl -fsSL --proto '=https' https://synus.example.com/install.sh | sudo bash -s -- --hub https://synus.example.com
   ```
 
-- A node that refuses a file logs `release signature check FAILED` (or a downgrade message) to the journal: `journalctl -u synus-link -n 100`.
+- A failed update rolls back and reports a failure code to the hub. Check the link journal on the node: `journalctl -u synus-link -n 100`.
 
-**CI and signing**
-
-Release CI (`.github/workflows/release-link.yml`) builds synus-link unsigned with checksums. It signs only if you add the repository secret `SYNUS_RELEASE_KEY` (and the variable `SYNUS_RELEASE_PUBKEY`). That is a trade-off: the private key then lives in GitHub, and anyone who can change workflows or read secrets in the repo can sign releases. The default keeps the key offline. The agent bundle is built and signed locally, so there is no agent release workflow.
-
-**Key rotation**
-
-Create a new key in a new directory, sign a release with it, and upload it. Then re-run the installer on every node. A node takes the pinned key from the installer it downloads, so the hub must serve the new stamped installer before you re-run. Until a node is re-run, it refuses artifacts signed with the new key. Check the fingerprint the installer prints against the one you published. After a suspected leak, rotate at once: until then, anyone with the old key can publish a higher seq that nodes will install.
-
-**Not signed:** `install.sh` itself. A node trusts the installer it fetched over TLS from your hub. The fingerprint comparison is the defence against a hub that serves another key.
-
-**Development only:** `SYNUS_ALLOW_UNSTAMPED_INSTALLER=1` makes a development hub serve the repo's unstamped `deploy/node/install.sh` with a warning. That installer works only with `--release-pubkey`. Never set it in production.
+**No canary.** Every push reaches every connected server. Test before you push: run the tests in `agent/` (`tests/synus`) and `link/`, and run the local dry run if you changed the build. Watch the first servers after each deploy.
 
 ## Step 7: Backups (SQLite now)
 
@@ -242,4 +219,5 @@ Send these through a password manager or an env file on your PC. Do not paste th
 - [ ] Backup bucket details for R2 or B2: bucket name, endpoint, and a write-only key for backups.
 - [ ] Uptime Kuma URL, if you set it up.
 - [ ] Later, when Postgres and Valkey land: their internal URLs.
+- [ ] Confirmation that GitHub and Coolify both have two-factor login on.
 - [ ] The two secrets from step 1. Set them in Coolify yourself rather than sending them.

@@ -93,6 +93,12 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	cm := cloudMsg{thread: thread, project: project, content: content, mode: mode, secretID: in.ModelSecretID, model: in.Model}
+	if cloudRequested(in.NodeID, thread) {
+		s.cloudPost(w, r, cm, false)
+		return
+	}
+
 	// Server + model key + model: explicit node, the project's node, the
 	// thread's node (quick chats) or the best server ("auto", the default).
 	res, err := s.orch.ResolveServer(r.Context(), orch.ResolveIn{
@@ -100,6 +106,9 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		SecretID: in.ModelSecretID, Model: in.Model,
 	})
 	if err != nil {
+		if s.cloudFallback(w, r, cm, err) {
+			return
+		}
 		var oe *orch.Error
 		if errors.As(err, &oe) {
 			writeErrCode(w, oe.Status, oe.Code, oe.Message)
@@ -215,6 +224,9 @@ func relayAck(w http.ResponseWriter, ack linkhub.Ack, err error) bool {
 }
 
 func (s *server) handleStopTask(w http.ResponseWriter, r *http.Request) {
+	if s.stopCloud(w, r) {
+		return
+	}
 	// A project task still waiting for the project lock was never sent to its
 	// server: stop it here.
 	if s.deps.Link != nil {
@@ -228,6 +240,16 @@ func (s *server) handleStopTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The task's server is offline: nothing can run or answer there, so close the
+	// task here and release its project lock instead of failing.
+	if s.requireLink(w) {
+		if ot, err := s.deps.Store.GetTask(r.Context(), userIDFrom(r.Context()), r.PathValue("id")); err == nil &&
+			!contracts.TaskTerminal(ot.Status) && !s.deps.Link.IsOnline(ot.NodeID) {
+			s.stopLocally(r, ot)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+	}
 	t, ok := s.liveTask(w, r)
 	if !ok {
 		return
@@ -235,12 +257,7 @@ func (s *server) handleStopTask(w http.ResponseWriter, r *http.Request) {
 	ack, err := s.deps.Link.Request(r.Context(), t.NodeID, wire.FrameStop, wire.StopData{TaskID: t.ID}, ackWait)
 	if err == nil && !ack.OK && strings.Contains(ack.Error, "not running") {
 		// The node lost the run (e.g. it restarted): close the task here.
-		stopped := contracts.TaskStopped
-		now := time.Now().UTC()
-		if nt, uerr := s.deps.Store.UpdateTask(r.Context(), t.UserID, t.ID, contracts.TaskPatch{Status: &stopped, FinishedAt: &now}); uerr == nil {
-			s.deps.Link.Emit(r.Context(), t.UserID, nt.ThreadID, wire.KindTaskUpdate, wire.TaskOf(nt))
-			s.orch.Finished(nt)
-		}
+		s.stopLocally(r, t)
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -248,6 +265,17 @@ func (s *server) handleStopTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// stopLocally marks a task stopped on the hub (no server involved) and runs the
+// consequences of a final state, which releases its project lock.
+func (s *server) stopLocally(r *http.Request, t contracts.Task) {
+	stopped := contracts.TaskStopped
+	now := time.Now().UTC()
+	if nt, err := s.deps.Store.UpdateTask(r.Context(), t.UserID, t.ID, contracts.TaskPatch{Status: &stopped, FinishedAt: &now}); err == nil {
+		s.deps.Link.Emit(r.Context(), t.UserID, nt.ThreadID, wire.KindTaskUpdate, wire.TaskOf(nt))
+		s.orch.Finished(nt)
+	}
 }
 
 var approvalIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
@@ -271,6 +299,12 @@ func (s *server) handleRespondTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if utf8.RuneCountInString(in.Text) > 2000 {
 		writeErrCode(w, http.StatusBadRequest, "invalid_text", "text is too long")
+		return
+	}
+	// Approvals raised by a server's connector tool call (hub MCP endpoint) are
+	// answered here, not by the node.
+	if s.resolveMCPApproval(userIDFrom(r.Context()), r.PathValue("id"), in.ApprovalID, in.Decision) {
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	t, ok := s.liveTask(w, r)

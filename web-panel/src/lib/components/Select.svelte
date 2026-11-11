@@ -11,6 +11,7 @@
 	}
 	let { label, hint, value = $bindable(''), options, class: cls = '', onchange }: Props = $props();
 	const fid = `s${Math.random().toString(36).slice(2, 9)}`;
+	const descId = `${fid}-desc`;
 </script>
 
 <div class="flex flex-col gap-1.5 {cls}">
@@ -20,7 +21,8 @@
 			id={fid}
 			bind:value
 			onchange={() => onchange?.(value)}
-			class="pressable h-10 w-full appearance-none rounded-md border border-border bg-bg pl-3 pr-9 text-base text-fg hover:border-border-strong focus:border-accent focus:outline-none"
+			aria-describedby={hint ? descId : undefined}
+			class="pressable h-10 w-full appearance-none rounded-md border border-[var(--input-border)] bg-bg pl-3 pr-9 text-base text-fg hover:border-fg focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
 		>
 			{#each options as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
 		</select>
@@ -30,5 +32,5 @@
 			class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-subtle"
 		/>
 	</div>
-	{#if hint}<p class="text-sm text-subtle">{hint}</p>{/if}
+	{#if hint}<p class="text-sm text-subtle" id={descId}>{hint}</p>{/if}
 </div>

@@ -1,0 +1,212 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+)
+
+type openAIResponses struct{ *base_ }
+
+func (c *openAIResponses) ListModels(ctx context.Context) ([]string, error) {
+	return c.listModels(ctx, "/models")
+}
+
+func (c *openAIResponses) buildBody(req Request) ([]byte, error) {
+	var instr []string
+	input := []map[string]any{}
+	for _, m := range req.Messages {
+		switch m.Role {
+		case "system":
+			instr = append(instr, m.Content)
+		case "assistant":
+			if m.Content != "" {
+				input = append(input, map[string]any{"role": "assistant", "content": m.Content})
+			}
+			for _, tc := range m.ToolCalls {
+				input = append(input, map[string]any{"type": "function_call", "call_id": tc.ID,
+					"name": tc.Name, "arguments": string(rawOrEmpty(tc.Arguments))})
+			}
+		case "tool":
+			input = append(input, map[string]any{"type": "function_call_output", "call_id": m.ToolCallID, "output": m.Content})
+		default:
+			input = append(input, map[string]any{"role": "user", "content": m.Content})
+		}
+	}
+	body := map[string]any{"model": req.Model, "input": input, "stream": true, "store": false}
+	if len(instr) > 0 {
+		body["instructions"] = strings.Join(instr, "\n\n")
+	}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			tools = append(tools, map[string]any{"type": "function", "name": t.Name,
+				"description": t.Description, "parameters": toolSchema(t)})
+		}
+		body["tools"] = tools
+	}
+	if req.MaxTokens > 0 {
+		body["max_output_tokens"] = req.MaxTokens
+	}
+	if req.Temperature != nil {
+		body["temperature"] = *req.Temperature
+	}
+	return json.Marshal(body)
+}
+
+func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(Delta) error) (Message, Usage, error) {
+	body, err := c.buildBody(req)
+	if err != nil {
+		return Message{}, Usage{}, c.errorf(0, "%s: could not encode request: %v", c.provider, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, streamLimit)
+	defer cancel()
+	resp, err := c.do(ctx, http.MethodPost, "/responses", body, true)
+	if err != nil {
+		return Message{}, Usage{}, err
+	}
+	defer resp.Body.Close()
+
+	var (
+		text   strings.Builder
+		calls  = map[int]*pendingCall{}
+		byItem = map[string]int{}
+		final  = map[int]bool{}
+		usage  Usage
+		room   budget
+		done   bool // response.completed / response.incomplete seen
+	)
+	err = readSSE(resp.Body, func(ev sseEvent) error {
+		if done || ev.Data == "" {
+			return nil
+		}
+		var e struct {
+			Type        string `json:"type"`
+			Delta       string `json:"delta"`
+			ItemID      string `json:"item_id"`
+			OutputIndex int    `json:"output_index"`
+			Message     string `json:"message"`
+			Item        struct {
+				Type      string `json:"type"`
+				ID        string `json:"id"`
+				CallID    string `json:"call_id"`
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+			} `json:"item"`
+			Response struct {
+				Usage *struct {
+					InputTokens  int `json:"input_tokens"`
+					OutputTokens int `json:"output_tokens"`
+				} `json:"usage"`
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+				IncompleteDetails *struct {
+					Reason string `json:"reason"`
+				} `json:"incomplete_details"`
+			} `json:"response"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(ev.Data), &e); err != nil {
+			return nil
+		}
+		typ := e.Type
+		if typ == "" {
+			typ = ev.Event
+		}
+		switch typ {
+		case "response.output_text.delta":
+			if e.Delta != "" {
+				if err := room.take(len(e.Delta)); err != nil {
+					return err
+				}
+				text.WriteString(e.Delta)
+				if err := onDelta(Delta{Text: e.Delta}); err != nil {
+					return &cbError{err}
+				}
+			}
+		case "response.output_item.added":
+			if e.Item.Type == "function_call" {
+				p, err := getCall(calls, e.OutputIndex)
+				if err != nil {
+					return err
+				}
+				p.id, p.name = e.Item.CallID, e.Item.Name
+				if p.id == "" {
+					p.id = e.Item.ID
+				}
+				p.args.Reset()
+				byItem[e.Item.ID] = e.OutputIndex
+			}
+		case "response.function_call_arguments.delta":
+			idx, ok := byItem[e.ItemID]
+			if !ok {
+				idx = e.OutputIndex
+			}
+			if p := calls[idx]; p != nil && !final[idx] {
+				if err := room.take(len(e.Delta)); err != nil {
+					return err
+				}
+				p.args.WriteString(e.Delta)
+			}
+		case "response.output_item.done":
+			if e.Item.Type == "function_call" {
+				idx := e.OutputIndex
+				p, err := getCall(calls, idx)
+				if err != nil {
+					return err
+				}
+				if e.Item.CallID != "" {
+					p.id = e.Item.CallID
+				}
+				if e.Item.Name != "" {
+					p.name = e.Item.Name
+				}
+				if e.Item.Arguments != "" {
+					if err := room.take(len(e.Item.Arguments)); err != nil {
+						return err
+					}
+					p.args.Reset()
+					p.args.WriteString(e.Item.Arguments)
+				}
+				final[idx] = true
+			}
+		case "response.completed", "response.incomplete":
+			if u := e.Response.Usage; u != nil {
+				usage = Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens}
+			}
+			done = true
+		case "response.failed":
+			msg := "the response failed"
+			if e.Response.Error != nil && e.Response.Error.Message != "" {
+				msg = e.Response.Error.Message
+			}
+			return c.errorf(0, "%s: %s", c.provider, truncate(msg, 400))
+		case "error":
+			msg := e.Message
+			if e.Error != nil && e.Error.Message != "" {
+				msg = e.Error.Message
+			}
+			return c.errorf(0, "%s: %s", c.provider, truncate(msg, 400))
+		}
+		return nil
+	})
+	if err != nil {
+		if e, ok := unwrapCB(err); ok {
+			return Message{}, usage, e
+		}
+		return Message{}, usage, c.streamErr(ctx, err)
+	}
+	if !done {
+		return Message{}, usage, c.streamErr(ctx, errStreamEarly)
+	}
+	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls)}
+	u := usage
+	if err := onDelta(Delta{ToolCalls: msg.ToolCalls, Done: true, Usage: &u}); err != nil {
+		return Message{}, usage, err
+	}
+	return msg, usage, nil
+}

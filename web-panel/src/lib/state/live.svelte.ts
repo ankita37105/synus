@@ -3,6 +3,8 @@
 import type {
 	ApprovalPayload,
 	DeltaPayload,
+	FileInfo,
+	FilePayload,
 	Message,
 	NodeStatusPayload,
 	SecretAckPayload,
@@ -32,6 +34,9 @@ export interface ApprovalRow {
 	approval_id: string;
 	summary: string;
 	command?: string;
+	/** connector side-effect tool (gmail_send ...) and its arguments */
+	tool?: string;
+	args?: Record<string, unknown>;
 	status: 'pending' | 'approved' | 'denied' | 'closed';
 }
 export interface NodeProgress {
@@ -52,6 +57,8 @@ class Live {
 	subagents = $state<Record<string, SubagentRow[]>>({});
 	approvals = $state<Record<string, ApprovalRow[]>>({});
 	messages = $state<Record<string, Message[]>>({});
+	/** files the agent created, by task id */
+	files = $state<Record<string, FileInfo[]>>({});
 	progress = $state<Record<string, NodeProgress>>({});
 	acks = $state<Record<string, Record<string, { ok: boolean; error?: string }>>>({});
 	status = $state<ConnectionStatus>('idle');
@@ -63,6 +70,7 @@ class Live {
 		this.subagents = {};
 		this.approvals = {};
 		this.messages = {};
+		this.files = {};
 		this.progress = {};
 		this.acks = {};
 		this.status = 'idle';
@@ -92,6 +100,30 @@ class Live {
 
 	upsertMessage(m: Message) {
 		this.mergeMessages(m.thread_id, [m]);
+	}
+
+	/** files loaded from the REST list that the agent created (so cards survive pruned history) */
+	mergeFiles(list: FileInfo[]) {
+		for (const f of list) {
+			if (!f.task_id) continue;
+			const cur = this.files[f.task_id] ?? [];
+			if (!cur.some((x) => x.id === f.id)) this.files[f.task_id] = [...cur, f];
+		}
+	}
+
+	removeFile(fileId: string) {
+		for (const k of Object.keys(this.files)) {
+			const list = this.files[k] ?? [];
+			if (list.some((f) => f.id === fileId)) this.files[k] = list.filter((f) => f.id !== fileId);
+		}
+	}
+
+	/** every file the agent created in one chat, newest last */
+	filesOfThread(threadId: string): FileInfo[] {
+		const out: FileInfo[] = [];
+		for (const list of Object.values(this.files))
+			for (const f of list) if (f.thread_id === threadId) out.push(f);
+		return out.sort((a, b) => ms(a.created_at) - ms(b.created_at));
 	}
 
 	removeThread(threadId: string) {
@@ -193,7 +225,9 @@ class Live {
 						approval_id: p.approval_id,
 						summary: p.summary,
 						status: 'pending',
-						...(p.command ? { command: p.command } : {})
+						...(p.command ? { command: p.command } : {}),
+						...(p.tool ? { tool: p.tool } : {}),
+						...(p.args && typeof p.args === 'object' ? { args: p.args } : {})
 					}
 				];
 				break;
@@ -221,6 +255,19 @@ class Live {
 					};
 				}
 				this.hooks.node?.(p.node);
+				break;
+			}
+			case 'file': {
+				const p = ev.payload as FilePayload;
+				const f = p?.file;
+				if (!f?.id) return;
+				const taskId = p.task_id || f.task_id || '';
+				const threadId = f.thread_id || ev.threadId || (taskId ? this.tasks[taskId]?.thread_id : '') || '';
+				const file: FileInfo = { ...f, ...(threadId ? { thread_id: threadId } : {}), ...(taskId ? { task_id: taskId } : {}) };
+				const list = this.files[taskId] ?? [];
+				this.files[taskId] = list.some((x) => x.id === file.id)
+					? list.map((x) => (x.id === file.id ? file : x))
+					: [...list, file];
 				break;
 			}
 			case 'secret_ack': {

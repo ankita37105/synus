@@ -8,6 +8,9 @@
 #   E2E_BUILD_TRIES=N   rebuild attempts if the tree is mid-edit (default 4, 20 s apart)
 #   E2E_WORKAROUNDS=default-provider
 #                       get past known bug F1 (see FINDINGS.md) so the rest of the pipeline is still exercised
+#   E2E_CLOUD=1         also run the cloud-mode scenario (hub-stored key, hub agent, no server/node)
+#   E2E_CLOUD=only      run only the cloud-mode scenario (no synus-link build, no agent; ~1 minute)
+#   E2E_CONNECTORS=1    also run the connectors scenario (fake remote MCP server + approvals); =only runs just that
 #   E2E_AGENT_REPO      default agent/ in this repo
 #   E2E_AGENT_VENV      default <dev>/.venvs/synus-agent
 # Logs of the last run are copied to tests/e2e/.last-run/ (git-ignored).
@@ -55,6 +58,7 @@ cleanup() {
   rm -rf "$HERE/.last-run/logs" 2>/dev/null
   cp -r "$RUN_DIR/logs" "$HERE/.last-run/logs" 2>/dev/null
   cp "$RUN_DIR/stub-requests.jsonl" "$HERE/.last-run/" 2>/dev/null
+  cp "$RUN_DIR/cloud/stub-requests.jsonl" "$HERE/.last-run/cloud-stub-requests.jsonl" 2>/dev/null
   cp "$RUN_DIR/node/synus-home/config.yaml" "$HERE/.last-run/node-config.yaml" 2>/dev/null
   cp "$RUN_DIR/node/synus-home/logs/agent.log" "$HERE/.last-run/logs/agent-internal.log" 2>/dev/null
   if [ "$RC" = 0 ] && [ -z "${E2E_KEEP:-}" ]; then
@@ -80,7 +84,9 @@ if [ -z "${E2E_SKIP_BUILD:-}" ]; then
     return 1
   }
   build engine-go ./cmd/synus-hub "$E2E_BIN_DIR/synus-hub.exe" || { echo "e2e: hub does not build -> FINDING"; RC=3; exit 3; }
-  build link ./cmd/synus-link "$E2E_BIN_DIR/synus-link.exe" || { echo "e2e: link does not build -> FINDING"; RC=3; exit 3; }
+  if [ "${E2E_CLOUD:-}" != "only" ] && [ "${E2E_CONNECTORS:-}" != "only" ]; then
+    build link ./cmd/synus-link "$E2E_BIN_DIR/synus-link.exe" || { echo "e2e: link does not build -> FINDING"; RC=3; exit 3; }
+  fi
 fi
 
 # ---- drive ----

@@ -5,13 +5,14 @@
 	import { prefs } from '$lib/state/prefs.svelte';
 	import Icon from './Icon.svelte';
 
+	// A model key is enough to start (it can run on Synus without a server), so the server is optional.
 	const items = $derived([
-		{ id: 'server', label: 'Connect a server', href: '/settings/servers', done: app.setup.server },
-		{ id: 'key', label: 'Add a model key', href: '/settings/models', done: app.setup.key },
-		{ id: 'agent', label: 'Name your agent', href: '/settings/account', done: app.setup.agent }
+		{ id: 'key', label: 'Add a model key', href: '/settings/models', done: app.setup.key, optional: false },
+		{ id: 'server', label: 'Connect a server', href: '/settings/servers', done: app.setup.server, optional: true },
+		{ id: 'agent', label: 'Name your agent', href: '/settings/account', done: app.setup.agent, optional: false }
 	]);
 	const doneCount = $derived(items.filter((i) => i.done).length);
-	const complete = $derived(doneCount === items.length);
+	const complete = $derived(items.every((i) => i.done || i.optional));
 
 	// Remember that the user actually saw an incomplete checklist, so people who set
 	// everything up long ago never see a "all done" card.
@@ -52,10 +53,10 @@
 						data-done={i.done}
 						class="pressable flex items-center gap-2.5 rounded-md border border-border px-3 py-2 text-sm hover:border-border-strong hover:bg-hover {i.done ? 'text-muted' : 'text-fg'}"
 					>
-						<span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border {i.done ? 'border-transparent bg-done text-[#0a0a0a]' : 'border-border-strong'}">
+						<span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border {i.done ? 'border-transparent bg-done text-[var(--on-waiting)]' : 'border-border-strong'}">
 							{#if i.done}<Icon name="check" size={12} />{/if}
 						</span>
-						<span class="min-w-0 flex-1 truncate {i.done ? 'line-through decoration-border-strong' : ''}">{i.label}</span>
+						<span class="min-w-0 flex-1 truncate {i.done ? 'line-through decoration-border-strong' : ''}">{i.label}{#if i.optional && !i.done}<span class="ml-1.5 text-xs text-subtle no-underline">(optional)</span>{/if}</span>
 						<span class="sr-only">{i.done ? '(done)' : '(to do)'}</span>
 					</a>
 				</li>

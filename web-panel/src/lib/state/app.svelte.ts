@@ -5,6 +5,8 @@ import {
 	setUnauthorizedHandler,
 	type SignOutReason,
 	type Agent,
+	type HubModel,
+	type ModelMeta,
 	type Onboarding,
 	type Project,
 	type Secret,
@@ -38,6 +40,8 @@ class App {
 	agent = $state<Agent>(DEFAULT_AGENT);
 	nodes = $state<SynusNode[]>([]);
 	secrets = $state<Secret[]>([]);
+	/** selectable models from GET /api/models (hub-stored keys and server keys) */
+	models = $state<HubModel[]>([]);
 	threads = $state<Thread[]>([]);
 	projects = $state<Project[]>([]);
 	dataLoaded = $state(false);
@@ -59,6 +63,10 @@ class App {
 			key: this.secrets.some((s) => s.kind === 'model'),
 			agent: !!this.agent.name
 		};
+	}
+	/** the user has a model key stored on Synus, so chats can run in the cloud without a server */
+	get hasCloudKey(): boolean {
+		return this.secrets.some((s) => s.kind === 'model' && (s.meta as ModelMeta).storage === 'hub');
 	}
 	get onlineNodes(): SynusNode[] {
 		return this.nodes.filter((n) => n.status === 'online');
@@ -149,6 +157,7 @@ class App {
 		this.agent = DEFAULT_AGENT;
 		this.nodes = [];
 		this.secrets = [];
+		this.models = [];
 		this.threads = [];
 		this.projects = [];
 		this.dataLoaded = false;
@@ -169,6 +178,9 @@ class App {
 	async refreshSecrets() {
 		this.secrets = await api.secrets();
 	}
+	async refreshModels() {
+		this.models = await api.models();
+	}
 	async refreshThreads() {
 		this.threads = (await api.threads()).sort((a, b) => ms(b.updated_at) - ms(a.updated_at));
 	}
@@ -179,7 +191,10 @@ class App {
 		this.agent = await api.getAgent();
 	}
 	refreshNodesSoon = debounce(() => void this.refreshNodes().catch(() => {}), 250);
-	refreshSecretsSoon = debounce(() => void this.refreshSecrets().catch(() => {}), 250);
+	refreshSecretsSoon = debounce(() => {
+		void this.refreshSecrets().catch(() => {});
+		void this.refreshModels().catch(() => {});
+	}, 250);
 	refreshThreadsSoon = debounce(() => void this.refreshThreads().catch(() => {}), 400);
 
 	upsertNode(n: SynusNode) {
@@ -191,6 +206,8 @@ class App {
 		const results = await Promise.allSettled([
 			this.refreshNodes(),
 			this.refreshSecrets(),
+			// an older hub without /api/models just yields an empty list (the composer falls back to secrets)
+			this.refreshModels().catch(() => {}),
 			this.refreshThreads(),
 			this.refreshProjects(),
 			this.refreshAgent(),
@@ -207,6 +224,7 @@ class App {
 			this.refreshMe(),
 			this.refreshNodes(),
 			this.refreshSecrets(),
+			this.refreshModels(),
 			this.refreshAgent()
 		]);
 	}
@@ -229,7 +247,15 @@ class App {
 			db,
 			onDisconnect: () => void api.me().catch(() => {}), // a 401 here signs us out
 			onEvents: (evs) => live.applyEvents(evs),
-			onStatus: (s) => (live.status = s)
+			onStatus: (s) => (live.status = s),
+			// the hub's log was reset or restored: drop what we derived from the old one and resync
+			onReset: () => {
+				const st = live.status;
+				live.reset();
+				live.status = st;
+				void api.tasks().then((t) => live.setTasks(t)).catch(() => {});
+				this.refreshThreadsSoon();
+			}
 		});
 		void this.client.open();
 	}

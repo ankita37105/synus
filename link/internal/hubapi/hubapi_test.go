@@ -2,7 +2,6 @@ package hubapi
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -49,8 +48,6 @@ func TestDownloadHeadersAndCap(t *testing.T) {
 		}
 		w.Header().Set("X-Synus-SHA256", "abc123")
 		w.Header().Set("X-Synus-Version", "1.2.3")
-		w.Header().Set("X-Synus-Manifest", base64.StdEncoding.EncodeToString([]byte(`{"m":1}`)))
-		w.Header().Set("X-Synus-Signature", base64.StdEncoding.EncodeToString([]byte("sig")))
 		_, _ = w.Write([]byte("tarball-bytes"))
 	}))
 	defer srv.Close()
@@ -61,7 +58,7 @@ func TestDownloadHeadersAndCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(dest)
-	if a.SHA256 != "abc123" || a.Version != "1.2.3" || string(a.Manifest) != `{"m":1}` || string(a.Signature) != "sig" || string(b) != "tarball-bytes" {
+	if a.SHA256 != "abc123" || a.Version != "1.2.3" || string(b) != "tarball-bytes" {
 		t.Fatalf("%+v %q", a, b)
 	}
 	if _, err := Download(context.Background(), hc, BundleURL(srv.URL, "1.2.3"), "wrong", dest, 1<<20); err == nil {

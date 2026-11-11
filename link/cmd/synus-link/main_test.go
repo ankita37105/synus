@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -16,9 +14,7 @@ import (
 
 	"github.com/synus/link/internal/config"
 	"github.com/synus/link/internal/fingerprint"
-	"github.com/synus/link/internal/release"
 	"github.com/synus/link/internal/seal"
-	"github.com/synus/link/internal/update"
 )
 
 func TestRegisterFlow(t *testing.T) {
@@ -99,58 +95,17 @@ func TestRegisterFlow(t *testing.T) {
 	}
 }
 
-func TestVerifyArtifact(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	dir := t.TempDir()
-	keyFile := filepath.Join(dir, "release.pub")
-	_ = os.WriteFile(keyFile, []byte(base64.StdEncoding.EncodeToString(pub)), 0o644)
-	art := filepath.Join(dir, "synus-agent-2.0.0.tar.gz")
-	_ = os.WriteFile(art, []byte("bundle"), 0o644)
-	sum, _ := update.FileSHA256(art)
-	m := release.Manifest{Version: "2.0.0", SHA256: sum, Seq: 4, Created: 1, File: "synus-agent-2.0.0.tar.gz"}
-	raw, sig, _ := release.Sign(priv, m)
-	_ = os.WriteFile(art+".manifest.json", raw, 0o644)
-	_ = os.WriteFile(art+".sig", []byte(base64.StdEncoding.EncodeToString(sig)), 0o644)
-	base := []string{"--pubkey-file", keyFile, "--file", art, "--manifest", art + ".manifest.json", "--sig", art + ".sig", "--name", "synus-agent-2.0.0.tar.gz"}
-
-	var out bytes.Buffer
-	if err := cmdVerifyArtifact(append(base, "--min-seq", "3"), &out); err != nil || out.String() != "2.0.0 4 "+sum+"\n" {
-		t.Fatalf("%v %q", err, out.String())
-	}
-	if err := cmdVerifyArtifact(append(base, "--min-seq", "4"), &out); err == nil {
-		t.Fatal("downgrade (seq == last, other version) accepted")
-	}
-	if err := cmdVerifyArtifact(append(base, "--min-seq", "4", "--active-version", "2.0.0"), &out); err != nil {
-		t.Fatalf("re-install of the active release refused: %v", err)
-	}
-	bad := append([]string{}, base...)
-	bad[len(bad)-1] = "synus-link-linux-amd64"
-	if err := cmdVerifyArtifact(bad, &out); err == nil {
-		t.Fatal("wrong artifact name accepted")
-	}
-	_ = os.WriteFile(art, []byte("tampered"), 0o644)
-	if err := cmdVerifyArtifact(base, &out); err == nil {
-		t.Fatal("tampered artifact accepted")
-	}
-	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
-	_ = os.WriteFile(keyFile, []byte(base64.StdEncoding.EncodeToString(otherPub)), 0o644)
-	_ = os.WriteFile(art, []byte("bundle"), 0o644)
-	if err := cmdVerifyArtifact(base, &out); err == nil {
-		t.Fatal("signature by another key accepted")
-	}
-}
-
 func TestSetLocal(t *testing.T) {
 	paths := config.Paths{Home: t.TempDir(), State: t.TempDir()}
-	if err := cmdSetLocal(paths, []string{"--agent-version", "1.0.0", "--agent-seq", "7", "--agent-key-stdin"}, strings.NewReader("abc123\n")); err != nil {
+	if err := cmdSetLocal(paths, []string{"--agent-version", "1.0.0", "--agent-key-stdin"}, strings.NewReader("abc123\n")); err != nil {
 		t.Fatal(err)
 	}
 	r, _ := paths.LoadRelease()
 	b, _ := os.ReadFile(paths.AgentKeyFile())
-	if r.AgentVersion != "1.0.0" || r.AgentSeq != 7 || string(b) != "abc123\n" {
+	if r.AgentVersion != "1.0.0" || string(b) != "abc123\n" {
 		t.Fatalf("%+v %q", r, b)
 	}
-	if err := cmdSetLocal(paths, []string{"--agent-version", "../x", "--agent-seq", "1"}, nil); err == nil {
+	if err := cmdSetLocal(paths, []string{"--agent-version", "../x"}, nil); err == nil {
 		t.Fatal("bad version accepted")
 	}
 }

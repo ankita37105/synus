@@ -10,7 +10,8 @@
 	--border-strong: rgba(255, 255, 255, 0.16);
 	--text: #fafafa;
 	--muted: #a1a1a1;
-	--subtle: #6b6b6b;
+	--subtle: #8a8a8a;
+	--input-border: #6e6e6e; /* form control outlines: 3:1 against the page */
 	--accent: #2f7bff;
 	--accent-soft: rgba(47, 123, 255, 0.14);
 	--on-accent: #ffffff;
@@ -22,6 +23,7 @@
 	--st-waiting: #f59e0b;
 	--st-done: #22c55e;
 	--st-error: #ef4444;
+	--on-waiting: #0a0a0a;
 	color-scheme: dark;
 }
 
@@ -35,7 +37,13 @@
 	--border-strong: rgba(0, 0, 0, 0.16);
 	--text: #0d0d0d;
 	--muted: #636363;
-	--subtle: #8d8d8d;
+	--subtle: #666666;
+	--input-border: #8a8a8a;
+	--accent: #1d66d9;
+	--st-error: #c62828;
+	--st-waiting: #b45309;
+	--st-done: #15803d;
+	--on-waiting: #ffffff;
 	--accent-soft: rgba(47, 123, 255, 0.1);
 	--inverse: #0d0d0d;
 	--on-inverse: #fafafa;

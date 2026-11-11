@@ -21,7 +21,7 @@ a `base_url` is honoured only if present in the envelope.
 fingerprint once, seals only to pinned nodes, and blocks + warns if the hub ever reports a different pubkey.
 `node.pubkey_fingerprint` is included in node objects.
 
-**Signed releases.** Agent bundles and synus-link binaries are listed in a manifest
+**Signed releases.** Superseded by Updates v3 (see below). Agent bundles and synus-link binaries are listed in a manifest
 `{version, sha256, seq, created, file}` signed with an offline Ed25519 release key; nodes pin the public key at install
 and reject unsigned, mismatched, or `seq <= last_installed_seq` (no downgrade). Served with header
 `X-Synus-Signature` (base64 sig over the canonical manifest JSON) and `X-Synus-Manifest` (base64 manifest).
@@ -211,7 +211,7 @@ node sends `event task_summary {task_id, summary}` (≤ 2 KB) which the hub stor
 Each memory snippet has a `source`: `"message"` (a chat message) or `"task_summary"` (a finished task's summary). Snippets are at most 1200 characters each, and the memory section is about 6 KB in total.
 
 **Cross-server delegation.** A running agent can hand a sub-task to another of the user's servers:
-node → hub `delegate {task_id, goal, target:"auto"|"<node_id>", project_slug?}` → hub creates a child task
+node → hub `delegate {task_id, goal, target:"auto"|"<node_id>", project_slug?, request_id}` (`request_id` is an idempotency key, same value on a retry of an unanswered request; the hub should dedupe on it per node) → hub creates a child task
 (`parent_task_id`) on the chosen server and replies `delegate_ack {task_id, child_task_id, node_id}`; when the child
 finishes the hub sends `delegate_result {task_id, child_task_id, status, summary}` to the parent's node.
 Child tasks appear in the UI under the parent. Delegation never moves a project: the child works in its own
@@ -274,3 +274,113 @@ A success is a `delegate_ack {task_id, child_task_id, node_id, ref_id, ok:true}`
 **Known gaps (v2.1).**
 - **An offline server can hold the project lock.** If the server running a task goes offline, the task stays `running`. Nothing fails it on disconnect, and a stop cannot reach the node. The project stays locked: new tasks queue, and moving the project returns 409 `project_busy`. The lock clears when the node reconnects and reports the task's end, or when a stop reaches the node.
 - **Queued tasks wait after a hub restart.** The hub does not start queued project tasks at boot. A queued task starts when the running task of its project finishes, or when another task is sent to that project.
+
+## Updates v3 (supersedes "Signed releases" above)
+
+Owner decision (2026-11-11): no release signing keys. **Push to `main` → Coolify rebuilds the hub image → the
+image builds the agent package and synus-link binaries itself → every connected server updates automatically.**
+Trust model: the hub (over HTTPS) is the source of updates; integrity is a sha256 checked against what the hub
+announces. A compromised hub could push code to nodes — accepted trade-off; protect the hub/Coolify/GitHub accounts.
+
+- **Build:** the hub Dockerfile builds `synus-agent-<version>.tar.gz` (from `agent/` via
+  `agent/scripts/synus/build_bundle.sh`) and `synus-link-linux-{amd64,arm64}` and writes `/app/releases/manifest.json`
+  `{agent:{version, file, sha256}, link:{version, "linux-amd64":{file,sha256}, "linux-arm64":{file,sha256}}}`.
+  `version` = `<SYNUS_VERSION>+<short git commit or content hash>` so every push produces a new version.
+  No `releases/` folder in git, no `.sig`/`.manifest.json` sidecars, no `__SYNUS_RELEASE_PUBKEY__` stamping.
+- **Serving:** `GET /api/node/bundle?version=latest` and `GET /api/node/link-binary?os=linux&arch=…` return the file
+  with `X-Synus-Version` + `X-Synus-SHA256`. `GET /api/node/release` (node token or join token) returns the manifest.
+  `/install.sh` is served as-is with only `__SYNUS_HUB_URL__` substituted. A `/data/bundles/manifest.json` (same
+  format) overrides the built-in one if present.
+- **Auto-update:** on each node `hello` (and when the hub starts with a new version) the hub compares the node's
+  `agent_version` / `link_version` with the manifest and sends `update {component:"agent"|"link", version, sha256}`.
+  At most 5 nodes update at once; others wait. The node downloads, checks sha256, installs side by side, health-checks,
+  and rolls back automatically on failure (reports `ack ok:false` with a code). A node that failed a version doesn't
+  retry it until the next version.
+- **Link self-update:** `update {component:"link"}` → link downloads + verifies the binary into its state dir and asks a
+  root-owned systemd path unit to swap `/usr/local/bin/synus-link` and restart the service (no sudo for link).
+- **`hello`** carries `agent_version` and `link_version`.
+
+## Cloud mode: use your own model keys without a server (v3.1)
+
+Owner decision (2026-11-11): users can add model keys and use Synus **without any server**. Those keys are stored
+**encrypted on the hub** and the hub runs a built-in agent. (Keys added "for my server" keep the sealed,
+server-only path above.) Honest copy for users: "Stored encrypted on Synus so it can run your requests. Prefer
+that only your own server can unlock it? Connect a server and choose 'Locked to my server'."
+
+### Hub-stored model keys
+`secret.meta.storage = "hub" | "node"` (default "node" for existing). For `storage:"hub"`:
+`POST /api/secrets {id, kind:"model", label, meta:{storage:"hub", provider, api_style, base_url?, default_model?, extra_headers?}, value:"<api key>"}`
+— plaintext over HTTPS only; hub encrypts with envelope encryption (random 256-bit data key per secret, AES-256-GCM,
+data key wrapped by a KEK derived from SYNUS_MASTER_KEY via HKDF; AAD = user_id|secret_id). Never returned, never
+logged. `PUT` accepts a new `value`. Decrypted only in memory for a request.
+- `provider`: openai | anthropic | openrouter | google | xai | groq | deepseek | mistral | together | fireworks | ollama | custom
+- `api_style`: `openai_chat` (/v1/chat/completions) | `openai_responses` (/v1/responses) | `anthropic_messages` (/v1/messages) — default by provider; custom requires base_url (https; http allowed only if SYNUS_ALLOW_PRIVATE_HOSTS=1).
+- `POST /api/secrets/{id}/test` → `{ok, models?:[...], error?}` (lists models when the API supports it).
+- `GET /api/models` → `{models:[{secret_id, provider, model, label, storage}]}` (hub-stored: live/cached model list or default_model; node-stored: default_model).
+
+### Hub agent ("Synus cloud")
+- `POST /api/threads/{id}/messages` with `node_id:"cloud"` → runs on the hub. With `node_id` omitted/"auto": servers first (if any usable), else cloud if the user has a hub-stored key, else 409 `no_server_available`.
+- Same task + sync events as server runs (`delta`, `step`, `task_update`, `message`, `approval_request`), `task.node_id = "cloud"`.
+- Tool loop (max 12 steps, 10 min wall clock, per-user concurrency 2). Tools:
+  - `web_search {query, max_results≤8}` — default provider DuckDuckGo HTML (no key); optional `SYNUS_SEARCH_PROVIDER` = brave|tavily|searxng with key/URL env.
+  - `fetch_url {url}` — HTTPS/HTTP GET, SSRF-guarded (no private/loopback/metadata IPs, re-check after redirects), 2 MB cap, HTML→text.
+  - `create_file {kind:"docx"|"pdf"|"xlsx"|"md"|"csv"|"txt"|"html", filename, content}` — content is Markdown for docx/pdf/html/md, rows for xlsx/csv; produces a downloadable file.
+  - `read_file {file_id}` — read back a user's uploaded/generated file (text extraction for txt/md/csv/docx/pdf).
+- Memory: same unified memory context as server runs.
+- Model call errors surface as a readable `step` error + failed task (no key material in messages).
+
+### Files
+`file = {id, name, mime, size, created_at, task_id?, thread_id?}`
+| Method | Path | Notes |
+|---|---|---|
+| GET | /api/files?thread_id= | list |
+| POST | /api/files | multipart upload (≤ 20 MB, per-user quota 500 MB) — usable as chat attachments |
+| GET | /api/files/{id}/download | `Content-Disposition: attachment` |
+| DELETE | /api/files/{id} | 204 |
+Storage: Postgres `bytea` when DATABASE_URL is set, else `/data/files/<user>/<id>` (`SYNUS_FILES_DIR` overrides). Event kind `file` `{task_id, file}` when the agent creates one.
+Upload: multipart field `file` (+ optional field `thread_id`). Errors: 413 `file_too_large` (20 MB) / `quota_exceeded` (500 MB per user), 400 `empty_file`, 404 `not_found` (unknown thread), 503 `files_unavailable`. Downloads always send `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and a sandboxing CSP.
+Cloud runs: 429 `too_many_runs` when the user already has 2 in flight; 503 `cloud_unavailable` when the hub has no model-key service; 400 `no_model` / `model_required` / `model_unavailable`. A thread created with `node_id:"cloud"` keeps running in the cloud when later messages omit `node_id`. Cloud tasks carry no `project_id` (they hold no project lock); the thread's project still feeds the memory context. Stop: `POST /api/tasks/{id}/stop` works the same (202; a task orphaned by a hub restart is closed as `stopped`). Search env: `SYNUS_SEARCH_PROVIDER` (brave|tavily|searxng), `SYNUS_SEARCH_API_KEY` (brave, tavily), `SYNUS_SEARXNG_URL`; `SYNUS_ALLOW_PRIVATE_HOSTS=1` lifts the fetch_url SSRF deny-list (dev only).
+
+## Connectors (v3.2): Gmail, Calendar, Drive, GitHub, any MCP server
+
+Users connect their accounts once; both the **cloud agent** and **agents on their servers** can use them.
+OAuth tokens never leave the hub: servers reach connectors through the hub's MCP endpoint.
+
+`connector = {id, type, label, status:"connected"|"expired"|"error", account?, scopes:[...], created_at}`
+Types:
+- `google` (one OAuth grant, user picks scopes): Gmail (read, draft, send), Calendar (read, create/update events),
+  Drive (search, read, upload). Enabled only when the hub has `SYNUS_GOOGLE_CLIENT_ID` / `SYNUS_GOOGLE_CLIENT_SECRET`.
+- `github` (OAuth app: repos, issues, PRs) — `SYNUS_GITHUB_CLIENT_ID` / `SYNUS_GITHUB_CLIENT_SECRET`.
+- `mcp` (remote MCP server, Streamable HTTP or SSE): `{url (https), auth: none|bearer|header, secret}` — covers Notion,
+  Linear, Slack, etc. that publish hosted MCP servers.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | /api/connectors | list + `available:[{type, enabled, scopes_available}]` |
+| POST | /api/connectors/{type}/start | `{scopes?, label?}` → `{auth_url}` (OAuth: PKCE + state, redirect to `${public_url}/api/connectors/oauth/callback`) |
+| GET | /api/connectors/oauth/callback | finishes OAuth, stores tokens encrypted (same envelope scheme as hub keys), redirects to `/settings/connectors?connected=<type>` |
+| POST | /api/connectors/mcp | `{label, url, auth, secret?}` → 201 connector (lists tools on create; fails clearly if unreachable) |
+| DELETE | /api/connectors/{id} | revoke at provider when possible + delete tokens |
+| POST | /api/connectors/{id}/test | `{ok, tools:[name]}` |
+| GET | /api/connectors/catalog | `{version, catalog:[entry]}` from `connectors-catalog/catalog.json` (entries with a templated `mcp_url` carry `url_template:true` and `params:[placeholder names]`) |
+| POST | /api/connectors/catalog/{id}/connect | `{secret?, label?, scopes?, params?}`. `remote_oauth` → 200 `{auth_url}` (generic MCP OAuth: protected-resource + authorization-server discovery, dynamic client registration, PKCE; same callback). `remote_key` → 201 connector (key sent per the entry's `auth_header`/`key_label`). `node_local` → 501 `node_local_not_supported`. `params` fills `{x}`/`<x>` placeholders; host placeholders accept hostnames only, path placeholders slugs only, then the normal https + SSRF checks run |
+| POST | /api/connectors/mcp | with `auth:"oauth"` answers 200 `{auth_url}` instead (also `POST /api/connectors/mcp/start {url,label?,scopes?}`) |
+
+Connector errors use the standard error shape; codes include `provider_disabled` (503), `public_url_required` (503),
+`invalid_request` (400, incl. SSRF-blocked URLs), `label_taken` (409), `mcp_unreachable` (502), `discovery_failed` (502),
+`dcr_unsupported` (422), `connector_not_found` (404). The OAuth callback redirects to `/settings/connectors?connected=<type>`
+or `?error=<code>` (`invalid_state`, `access_denied`, `exchange_failed`, ...). Responses never contain tokens or secrets;
+`mcp_url` is returned without its query string.
+
+**Tools exposed** (names are stable): `gmail_search`, `gmail_read`, `gmail_draft`, `gmail_send`*, `calendar_list`,
+`calendar_create_event`*, `calendar_update_event`*, `drive_search`, `drive_read`, `drive_upload`*, `github_search`,
+`github_read`, `github_create_issue`*, `github_comment`* plus every tool of connected `mcp` connectors (prefixed
+`<label>__<tool>`). *Side-effect tools require an approval (`approval_request`) unless the user's permission rules say
+"auto" for that action.
+
+**For servers:** the hub serves an MCP endpoint `POST /api/mcp` (Streamable HTTP) authenticated with a per-node
+connector token (`Authorization: Bearer <token>`), scoped to that node's user. synus-link receives
+`push_config {..., mcp:{url, token}}` and writes an `mcp_servers.synus-connectors` entry (HTTP transport) into the
+agent's config.yaml, token stored in `.env` (0600) referenced by env var. Rotating: hub issues a new token on each
+link (re)connect. The cloud agent calls the same tool registry in-process.
+Every connector call is audit-logged (user, tool, connector, task, time — never message bodies).

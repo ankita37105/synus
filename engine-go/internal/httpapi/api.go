@@ -11,12 +11,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/synus/hub/internal/cloudagent"
+	"github.com/synus/hub/internal/connectors"
+	"github.com/synus/hub/internal/connectortools"
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/envcfg"
+	"github.com/synus/hub/internal/files"
 	"github.com/synus/hub/internal/httpapi/accountstore"
+	"github.com/synus/hub/internal/hubkeys"
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/provision"
+	"github.com/synus/hub/internal/updates"
 )
 
 // WSServer is the sync websocket seam. It is declared locally (rather than
@@ -71,6 +77,30 @@ type Deps struct {
 	// as "login"). Nil = in-process fixed-window limiters.
 	// TODO(ratelimit): set from internal/ratelimit once it lands.
 	NewLimiter func(name string, limit int, window time.Duration) Limiter
+
+	// HubKeys encrypts/decrypts hub-stored model keys (secret storage "hub") and
+	// resolves them to model clients. Nil: hub storage answers 503.
+	HubKeys hubkeys.Service
+
+	// Files stores uploaded and agent-created files (/api/files, cloud mode).
+	// Nil: the files routes answer 503 and cloud runs cannot create files.
+	Files files.Store
+	// CloudTools overrides the built-in agent's toolbox (tests). Nil = tools.NewSet.
+	CloudTools cloudagent.Toolbox
+
+	// Connectors backs the connector tools and the hub MCP endpoint (POST
+	// /api/mcp). Nil: /api/mcp answers 503.
+	Connectors connectors.Service
+	// ConnectorManager runs the /api/connectors routes (accounts, OAuth, catalog).
+	// Nil: they answer 503. When unset and Connectors is a *connectors.Manager, that is used.
+	ConnectorManager *connectors.Manager
+	// NodeTokens is the registry of per-node bearer tokens for /api/mcp. Create
+	// it with connectortools.NewTokens, share it with the link hub (which calls
+	// IssueNodeToken on node connect). Nil: a private registry nobody can issue
+	// into (every call is then 401).
+	NodeTokens *connectortools.Tokens
+	// ConnectorToolOpts overrides provider endpoints/clients (tests).
+	ConnectorToolOpts connectortools.Options
 }
 
 // server carries resolved dependencies for the handlers.
@@ -88,8 +118,11 @@ type server struct {
 	nodeCreateLimiter Limiter
 	registerLimiter   Limiter
 	bundleLimiter     Limiter
+	secretTestLimiter Limiter
 
-	bundles bundleCache
+	releases updates.Source
+	// updates rolls releases out to connected nodes. Non-nil whenever Deps.Link is set.
+	updates *updates.Scheduler
 
 	// acct is the session/account/admin store (nil = stateless tokens).
 	acct        accountstore.Store
@@ -102,6 +135,12 @@ type server struct {
 	// spaCSP is the Content-Security-Policy for the web app, including the
 	// sha256 of every inline script in the embedded index.html.
 	spaCSP string
+
+	// cloud is the hub's built-in agent (nil unless Deps.HubKeys and Deps.Link are set).
+	cloud *cloudagent.Agent
+
+	// mcp is the hub MCP endpoint state (see mcp.go).
+	mcp *mcpState
 }
 
 // Version is the hub build version reported by GET /api/health. Override at
@@ -131,12 +170,16 @@ func New(deps Deps) http.Handler {
 		nodeCreateLimiter: mk("node_create", nodeCreateMax, nodeCreateWindow),
 		registerLimiter:   mk("node_register", registerMax, registerWindow),
 		bundleLimiter:     mk("node_bundle", bundleMax, registerWindow),
+		secretTestLimiter: mk("secret_test", secretTestMax, time.Minute),
 	}
 	s.acct = deps.Accounts
 	if s.acct == nil {
 		if a, ok := deps.Store.(accountstore.Store); ok {
 			s.acct = a
 		}
+	}
+	if s.acct != nil {
+		s.acct = newCachedAccounts(s.acct) // 10 s session cache; see sessioncache.go
 	}
 	if s.acct == nil {
 		log.Printf("httpapi: no account store; using stateless session tokens (no revocation, no admin console)")
@@ -145,7 +188,17 @@ func New(deps Deps) http.Handler {
 	if deps.Link != nil {
 		s.orch = orch.New(deps.Store, deps.Link, deps.Embedder)
 		deps.Link.SetHandler(s.orch) // the link hub closes it with itself
+		s.updates = updates.New(updates.Config{
+			Link: deps.Link, Store: deps.Store, Release: s.loadRelease,
+		})
+		deps.Link.SetHelloHook(s.updates.Hello)
+		go func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() { <-deps.Link.Done(); cancel() }()
+			s.updates.Run(ctx)
+		}()
 	}
+	s.initCloud()
 	s.spaCSP = buildSPACSP(inlineScriptHashes())
 
 	mux := http.NewServeMux()
@@ -209,6 +262,14 @@ func New(deps Deps) http.Handler {
 	mux.Handle("POST /api/secrets", s.auth(http.HandlerFunc(s.handleCreateSecret)))
 	mux.Handle("PUT /api/secrets/{id}", s.auth(http.HandlerFunc(s.handleUpdateSecret)))
 	mux.Handle("DELETE /api/secrets/{id}", s.auth(http.HandlerFunc(s.handleDeleteSecret)))
+	mux.Handle("POST /api/secrets/{id}/test", s.auth(http.HandlerFunc(s.handleTestSecret)))
+	mux.Handle("GET /api/models", s.auth(http.HandlerFunc(s.handleListModels)))
+
+	// Files (uploads and agent-created documents).
+	s.registerFiles(mux)
+
+	// Connectors (v3.2): OAuth accounts and MCP servers.
+	s.registerConnectors(mux)
 
 	// Tasks, schedules, rules.
 	mux.Handle("GET /api/tasks", s.auth(http.HandlerFunc(s.handleListTasks)))
@@ -225,7 +286,11 @@ func New(deps Deps) http.Handler {
 	mux.Handle("GET /api/node/link", s.nodeAuth(http.HandlerFunc(s.handleNodeLink)))
 	mux.HandleFunc("GET /api/node/bundle", s.handleNodeBundle)
 	mux.HandleFunc("GET /api/node/link-binary", s.handleLinkBinary)
+	mux.HandleFunc("GET /api/node/release", s.handleNodeRelease)
 	mux.HandleFunc("GET /install.sh", s.handleInstallScript)
+
+	// Hub MCP server for servers' agents (connector tools); see mcp.go.
+	s.registerMCP(mux)
 
 	// Sync replay over HTTP and the sync websocket (auth, then hand off to
 	// the hub). /ws is kept as an alias of /api/sync.

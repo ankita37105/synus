@@ -74,8 +74,8 @@ func (o *Orch) delegate(ctx context.Context, userID, nodeID, frameID string, d w
 	if target == "" {
 		target = autoNodeID
 	}
-	if len(target) > maxNodeIDChars || len(d.ProjectSlug) > 128 {
-		deny(errf(http.StatusBadRequest, "invalid_request", "target or project_slug is too long"))
+	if len(target) > maxNodeIDChars || len(d.ProjectSlug) > 128 || len(d.RequestID) > 128 {
+		deny(errf(http.StatusBadRequest, "invalid_request", "target, project_slug or request_id is too long"))
 		return
 	}
 
@@ -83,6 +83,16 @@ func (o *Orch) delegate(ctx context.Context, userID, nodeID, frameID string, d w
 	parent, err := o.st.GetTask(ctx, userID, taskID)
 	if err != nil || parent.NodeID != nodeID {
 		deny(errf(http.StatusNotFound, "task_not_found", "no such task on this server"))
+		return
+	}
+	// A retry of a delegation that was already accepted gets the original child
+	// back, whatever has happened to the parent since.
+	akey := acceptKey(userID, nodeID, taskID, d.RequestID)
+	o.delegateMu.Lock()
+	prev, dup := o.acceptedChild(ctx, userID, akey)
+	o.delegateMu.Unlock()
+	if dup {
+		o.ackAccepted(ctx, nodeID, frameID, parent.ID, prev)
 		return
 	}
 	if contracts.TaskTerminal(parent.Status) {
@@ -99,9 +109,17 @@ func (o *Orch) delegate(ctx context.Context, userID, nodeID, frameID string, d w
 		return
 	}
 
-	// Child limit check and creation are one critical section.
+	// Child limit check, creation and the idempotency record are one critical section.
 	o.delegateMu.Lock()
+	if prev, ok := o.acceptedChild(ctx, userID, akey); ok {
+		o.delegateMu.Unlock()
+		o.ackAccepted(ctx, nodeID, frameID, parent.ID, prev)
+		return
+	}
 	child, perr := o.createChild(ctx, userID, parent, goal, target, d.ProjectSlug)
+	if perr == nil {
+		o.rememberAccepted(akey, child.ID)
+	}
 	o.delegateMu.Unlock()
 	if perr != nil {
 		deny(perr)
@@ -118,17 +136,13 @@ func (o *Orch) delegate(ctx context.Context, userID, nodeID, frameID string, d w
 
 // createChild validates the request and inserts the child task (queued).
 func (o *Orch) createChild(ctx context.Context, userID string, parent contracts.Task, goal, target, slug string) (contracts.Task, *Error) {
-	kids, err := o.st.ListChildTasks(ctx, userID, parent.ID)
+	// Dedicated query: ListChildTasks is capped, which would undercount a parent
+	// with hundreds of children.
+	kids, err := o.st.ListActiveChildTasks(ctx, userID, parent.ID)
 	if err != nil {
 		return contracts.Task{}, errf(http.StatusInternalServerError, "internal", "could not load child tasks")
 	}
-	active := 0
-	for _, k := range kids {
-		if !contracts.TaskTerminal(k.Status) {
-			active++
-		}
-	}
-	if active >= MaxActiveChildren {
+	if len(kids) >= MaxActiveChildren {
 		return contracts.Task{}, errf(http.StatusConflict, "too_many_children", "at most 8 delegated tasks may run at once")
 	}
 
@@ -214,31 +228,91 @@ func (o *Orch) childFinished(t contracts.Task) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(o.ctx, 5*time.Second)
-	defer cancel()
-	o.sendChildResult(ctx, t.UserID, t.ID, false)
+	o.deliverChildResult(t.UserID, t.ID)
 }
 
-// sendChildResult sends delegate_result once per child.
-func (o *Orch) sendChildResult(ctx context.Context, userID, childID string, _ bool) {
-	child, err := o.st.GetTask(ctx, userID, childID)
-	if err != nil || child.ParentTaskID == "" || !contracts.TaskTerminal(child.Status) {
-		return
+// deliverChildResult sends the child's delegate_result, retrying with the
+// configured waits while the parent's node cannot be reached.
+func (o *Orch) deliverChildResult(userID, childID string) {
+	for i := 0; ; i++ {
+		ctx, cancel := context.WithTimeout(o.ctx, 5*time.Second)
+		retry := o.sendChildResult(ctx, userID, childID, false)
+		cancel()
+		if !retry || i >= len(o.resultRetry) {
+			return
+		}
+		select {
+		case <-time.After(o.resultRetry[i]):
+		case <-o.ctx.Done():
+			return
+		}
 	}
+}
+
+// claimResult marks the child's result as being sent. It is false when the
+// result was delivered already or another goroutine is delivering it right now.
+func (o *Orch) claimResult(childID string) bool {
 	o.mu.Lock()
-	if o.resultSent[child.ID] {
+	defer o.mu.Unlock()
+	if _, ok := o.resultSent[childID]; ok {
+		return false
+	}
+	// Make room by forgetting the OLDEST delivered entries only; in-flight ones
+	// and recent ones keep deduplicating.
+	for len(o.resultSent) >= maxResultSentEntries && len(o.resultFIFO) > 0 {
+		old := o.resultFIFO[0]
+		o.resultFIFO = o.resultFIFO[1:]
+		if o.resultSent[old] == resultDone {
+			delete(o.resultSent, old)
+		}
+	}
+	o.resultSent[childID] = resultInflight
+	o.resultFIFO = append(o.resultFIFO, childID)
+	return true
+}
+
+// finishResult records the outcome of an attempt: delivered (or not needed any
+// more) is final; a failure forgets the claim so a retry can send again.
+func (o *Orch) finishResult(childID string, delivered bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if delivered {
+		o.resultSent[childID] = resultDone
+	} else {
+		delete(o.resultSent, childID)
+	}
+}
+
+// sendChildResult tries to send delegate_result once per child. It returns true
+// when the attempt failed (or is in flight elsewhere) and should be retried.
+func (o *Orch) sendChildResult(ctx context.Context, userID, childID string, _ bool) (retry bool) {
+	child, err := o.st.GetTask(ctx, userID, childID)
+	if errors.Is(err, contracts.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	if child.ParentTaskID == "" || !contracts.TaskTerminal(child.Status) {
+		return false
+	}
+	if !o.claimResult(child.ID) {
+		o.mu.Lock()
+		inflight := o.resultSent[child.ID] == resultInflight
 		o.mu.Unlock()
-		return
+		return inflight // delivered already, or the other sender decides
 	}
-	if len(o.resultSent) >= maxResultSentEntries {
-		o.resultSent = map[string]bool{}
-	}
-	o.resultSent[child.ID] = true
-	o.mu.Unlock()
+	delivered := false
+	defer func() { o.finishResult(child.ID, delivered) }()
 
 	parent, err := o.st.GetTask(ctx, userID, child.ParentTaskID)
-	if err != nil || contracts.TaskTerminal(parent.Status) {
-		return // nobody is waiting any more
+	if err != nil {
+		delivered = errors.Is(err, contracts.ErrNotFound) // parent gone: nobody waits
+		return !delivered
+	}
+	if contracts.TaskTerminal(parent.Status) {
+		delivered = true // nobody is waiting any more
+		return false
 	}
 	summary := child.Summary
 	if summary == "" {
@@ -252,7 +326,10 @@ func (o *Orch) sendChildResult(ctx context.Context, userID, childID string, _ bo
 	})
 	if err != nil {
 		log.Printf("orch: delegate_result to %s: %v", parent.NodeID, err)
+		return true
 	}
+	delivered = true
+	return false
 }
 
 // stopChildren cancels the unfinished children of a parent that was stopped or
@@ -261,7 +338,7 @@ func (o *Orch) stopChildren(ctx context.Context, parent contracts.Task) {
 	if parent.Status != contracts.TaskStopped && parent.Status != contracts.TaskFailed {
 		return
 	}
-	kids, err := o.st.ListChildTasks(ctx, parent.UserID, parent.ID)
+	kids, err := o.st.ListActiveChildTasks(ctx, parent.UserID, parent.ID)
 	if err != nil {
 		return
 	}
@@ -278,3 +355,71 @@ func (o *Orch) stopChildren(ctx context.Context, parent contracts.Task) {
 }
 
 func newTaskID() string { return randomHex(16) }
+
+// ---- idempotent delegation (request_id) ----
+
+const (
+	acceptedTTL = 15 * time.Minute
+	maxAccepted = 10000
+)
+
+type acceptedDelegation struct {
+	childID string
+	at      time.Time
+}
+
+// acceptKey scopes a request_id to the user, calling node and parent task, so
+// one node can never collide with (or probe) another's keys. "" = no key.
+func acceptKey(userID, nodeID, taskID, requestID string) string {
+	if requestID == "" {
+		return ""
+	}
+	return userID + "\x00" + nodeID + "\x00" + taskID + "\x00" + requestID
+}
+
+// acceptedChild returns the child created for key within acceptedTTL (caller
+// holds delegateMu). A child that no longer exists is forgotten.
+func (o *Orch) acceptedChild(ctx context.Context, userID, key string) (contracts.Task, bool) {
+	if key == "" {
+		return contracts.Task{}, false
+	}
+	a, ok := o.accepted[key]
+	if !ok {
+		return contracts.Task{}, false
+	}
+	if time.Since(a.at) > acceptedTTL {
+		delete(o.accepted, key)
+		return contracts.Task{}, false
+	}
+	child, err := o.st.GetTask(ctx, userID, a.childID)
+	if err != nil {
+		if errors.Is(err, contracts.ErrNotFound) {
+			delete(o.accepted, key)
+		}
+		return contracts.Task{}, false
+	}
+	return child, true
+}
+
+// rememberAccepted records an accepted delegation (caller holds delegateMu).
+func (o *Orch) rememberAccepted(key, childID string) {
+	if key == "" {
+		return
+	}
+	if len(o.accepted) >= maxAccepted {
+		for k, a := range o.accepted {
+			if time.Since(a.at) > acceptedTTL {
+				delete(o.accepted, k)
+			}
+		}
+		if len(o.accepted) >= maxAccepted {
+			return // full of live keys: skip dedupe for this one rather than grow
+		}
+	}
+	o.accepted[key] = acceptedDelegation{childID: childID, at: time.Now()}
+}
+
+// ackAccepted answers a repeated delegate frame with the original child.
+func (o *Orch) ackAccepted(ctx context.Context, nodeID, frameID, parentID string, child contracts.Task) {
+	o.sendAck(ctx, nodeID, wire.DelegateAckData{RefID: frameID, TaskID: parentID, ChildTaskID: child.ID, NodeID: child.NodeID, OK: true})
+}

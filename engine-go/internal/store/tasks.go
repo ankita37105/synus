@@ -107,6 +107,9 @@ func (s *Store) UpdateTask(ctx context.Context, userID, taskID string, p contrac
 	if err != nil {
 		return contracts.Task{}, err
 	}
+	if p.IfStatus != nil && cur.Status != *p.IfStatus {
+		return contracts.Task{}, fmt.Errorf("%w: task is %s, not %s", contracts.ErrInvalidTransition, cur.Status, *p.IfStatus)
+	}
 	var sets []string
 	var args []any
 	add := func(col string, v any) {
@@ -248,6 +251,15 @@ func (s *Store) ListChildTasks(ctx context.Context, userID, parentID string) ([]
 	}
 	return s.queryTasks(ctx,
 		`SELECT `+taskCols+` FROM tasks WHERE user_id = ? AND parent_task_id = ? ORDER BY rowid ASC LIMIT 500`, userID, parentID)
+}
+
+// ListActiveChildTasks returns the parent's non-terminal children, oldest first.
+func (s *Store) ListActiveChildTasks(ctx context.Context, userID, parentID string) ([]contracts.Task, error) {
+	if parentID == "" {
+		return nil, nil
+	}
+	return s.queryTasks(ctx,
+		`SELECT `+taskCols+` FROM tasks WHERE user_id = ? AND parent_task_id = ? AND status NOT IN ('done','failed','stopped') ORDER BY rowid ASC`, userID, parentID)
 }
 
 // RunningTasksByNode counts the tasks currently loading each node.

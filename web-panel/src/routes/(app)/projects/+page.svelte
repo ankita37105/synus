@@ -135,7 +135,7 @@
 		<p class="mt-4 flex items-center gap-2 text-sm" data-testid="project-server">
 			<Icon name="server" size={14} class="text-subtle" />
 			{#if srv}
-				<Dot state={srv.status === 'online' ? 'done' : 'idle'} size={7} />
+				<Dot state={srv.status === 'online' ? 'done' : 'idle'} size={7} label={srv.status === 'online' ? 'Online:' : 'Offline:'} />
 				<span>{srv.name}</span>
 				<span class="text-subtle">· {srv.status === 'online' ? 'online' : srv.status === 'offline' ? 'offline' : srv.status.replace('_', ' ')}</span>
 			{:else if p.node_id}
@@ -148,15 +148,15 @@
 
 		<div class="mt-4 flex flex-wrap items-center gap-1 border-t border-border pt-3">
 			{#if p.status === 'active'}
-				<Button variant="secondary" size="sm" href="/chat?project={p.id}">New chat</Button>
+				<Button variant="secondary" size="sm" href="/chat?project={p.id}" label="New chat in {p.name}">New chat</Button>
 				<span title={isBusy ? 'A task is running. You can move this project when it finishes.' : ''}>
-					<Button variant="ghost" size="sm" disabled={isBusy || app.nodes.length < 1} onclick={() => openMove(p)}>Move to another server</Button>
+					<Button variant="ghost" size="sm" label="Move {p.name} to another server" disabled={isBusy || app.nodes.length < 1} onclick={() => openMove(p)}>Move to another server</Button>
 				</span>
-				<Button variant="ghost" size="sm" onclick={() => setStatus(p, 'archived')}>Archive</Button>
+				<Button variant="ghost" size="sm" label="Archive {p.name}" onclick={() => setStatus(p, 'archived')}>Archive</Button>
 			{:else}
-				<Button variant="ghost" size="sm" onclick={() => setStatus(p, 'active')}>Restore</Button>
+				<Button variant="ghost" size="sm" label="Restore {p.name}" onclick={() => setStatus(p, 'active')}>Restore</Button>
 			{/if}
-			<Button variant="ghost" size="sm" class="ml-auto" onclick={() => (deleting = p)}>Delete</Button>
+			<Button variant="ghost" size="sm" class="ml-auto" label="Delete {p.name}" onclick={() => (deleting = p)}>Delete</Button>
 		</div>
 	</li>
 {/snippet}

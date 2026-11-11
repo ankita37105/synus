@@ -120,8 +120,14 @@ func (s *Store) CreateSecret(ctx context.Context, sec contracts.Secret, sealed m
 			sec.ID, sec.UserID, sec.Kind, sec.Label, string(sec.Meta), now); err != nil {
 			return err
 		}
-		// A re-used id supersedes any delete still queued for it.
-		if _, err := tx.Exec(ctx, `DELETE FROM secret_deletes WHERE secret_id = $1 AND user_id = $2`, sec.ID, sec.UserID); err != nil {
+		// A re-used id supersedes a delete still queued for it, but only on the
+		// nodes that receive the new ciphertext: other nodes still hold the old
+		// (revoked) key and must still be told to remove it.
+		sealedNodes := make([]string, 0, len(sealed))
+		for nid := range sealed {
+			sealedNodes = append(sealedNodes, nid)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM secret_deletes WHERE secret_id = $1 AND user_id = $2 AND node_id = ANY($3)`, sec.ID, sec.UserID, sealedNodes); err != nil {
 			return err
 		}
 		if err := putSealed(ctx, tx, sec.UserID, sec.ID, sealed, now); err != nil {
@@ -365,4 +371,31 @@ func (s *Store) PendingDeletes(ctx context.Context, nodeID string) ([]string, er
 func (s *Store) AckDelete(ctx context.Context, nodeID, secretID string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM secret_deletes WHERE node_id = $1 AND secret_id = $2`, nodeID, secretID)
 	return mapErr("ack delete", err)
+}
+
+// PutHubSecret upserts the envelope-encrypted blob of a hub-stored secret.
+func (s *Store) PutHubSecret(ctx context.Context, userID, secretID string, blob []byte) error {
+	tag, err := s.pool.Exec(ctx,
+		`INSERT INTO secret_blobs(secret_id, user_id, blob)
+		 SELECT id, user_id, $3 FROM secrets WHERE id = $1 AND user_id = $2
+		 ON CONFLICT (secret_id) DO UPDATE SET blob = EXCLUDED.blob, updated_at = now()`,
+		secretID, userID, blob)
+	if err != nil {
+		return mapErr("put hub secret", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return contracts.ErrNotFound
+	}
+	return nil
+}
+
+// GetHubSecret returns the stored blob of a hub-stored secret.
+func (s *Store) GetHubSecret(ctx context.Context, userID, secretID string) ([]byte, error) {
+	var blob []byte
+	err := s.pool.QueryRow(ctx,
+		`SELECT blob FROM secret_blobs WHERE secret_id = $1 AND user_id = $2`, secretID, userID).Scan(&blob)
+	if err != nil {
+		return nil, mapErr("get hub secret", err)
+	}
+	return blob, nil
 }

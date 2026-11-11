@@ -101,12 +101,12 @@
 					</div>
 					<div class="flex shrink-0 gap-1.5">
 						{#if t.status === 'waiting'}
-							<Button variant="secondary" size="sm" href="/chat/{t.thread_id}">Respond</Button>
+							<Button variant="secondary" size="sm" href="/chat/{t.thread_id}" label="Respond to {t.title}">Respond</Button>
 						{/if}
 						{#if t.status === 'running' || t.status === 'queued' || t.status === 'waiting'}
-							<Button variant="ghost" size="sm" onclick={() => stop(t)}>Stop</Button>
+							<Button variant="ghost" size="sm" label="Stop {t.title}" onclick={() => stop(t)}>Stop</Button>
 						{:else}
-							<Button variant="ghost" size="sm" href="/chat/{t.thread_id}">Open</Button>
+							<Button variant="ghost" size="sm" href="/chat/{t.thread_id}" label="Open {t.title}">Open</Button>
 						{/if}
 					</div>
 				</div>

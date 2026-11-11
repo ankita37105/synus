@@ -6,6 +6,7 @@
 	const tabs = [
 		{ href: '/settings/models', label: 'Models' },
 		{ href: '/settings/servers', label: 'Servers' },
+		{ href: '/settings/connectors', label: 'Connectors' },
 		{ href: '/settings/env', label: 'Env vault' },
 		{ href: '/settings/permissions', label: 'Permissions' },
 		{ href: '/settings/account', label: 'Account' }

@@ -7,7 +7,15 @@ import type {
 	Announcement,
 	AnnouncementInput,
 	Avatar,
+	CatalogEntry,
+	Connector,
+	ConnectorList,
+	ConnectorTestResult,
 	CreateNodeBody,
+	FileInfo,
+	HubModel,
+	KeyTestResult,
+	McpConnectorBody,
 	Message,
 	Mode,
 	Onboarding,
@@ -81,13 +89,33 @@ export const api = {
 		kind: 'model' | 'env';
 		label: string;
 		meta: Secret['meta'];
-		sealed: Record<string, string>;
+		/** server-locked keys: base64 sealed envelopes per node */
+		sealed?: Record<string, string>;
+		/** keys stored on Synus (meta.storage "hub"): the plain value, sent over HTTPS only */
+		value?: string;
 	}) => (await request<{ secret: Secret }>('/api/secrets', { method: 'POST', body: b })).secret,
 	updateSecret: async (
 		id: string,
-		b: { label?: string; meta?: Secret['meta']; sealed?: Record<string, string> }
+		b: { label?: string; meta?: Secret['meta']; sealed?: Record<string, string>; value?: string }
 	) => (await request<{ secret: Secret }>(`/api/secrets/${id}`, { method: 'PUT', body: b })).secret,
 	deleteSecret: (id: string) => request<void>(`/api/secrets/${id}`, { method: 'DELETE' }),
+	/** Checks a hub-stored key and lists the models it can use. */
+	testSecret: (id: string) =>
+		request<KeyTestResult>(`/api/secrets/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} }),
+	models: async () => (await request<{ models: HubModel[] }>('/api/models')).models ?? [],
+
+	// ---- files ----
+	files: async (threadId?: string) =>
+		(await request<{ files: FileInfo[] }>(`/api/files${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ''}`))
+			.files ?? [],
+	uploadFile: async (file: File, threadId?: string) => {
+		const form = new FormData();
+		if (threadId) form.append('thread_id', threadId);
+		form.append('file', file, file.name);
+		const r = await request<{ file: FileInfo } | FileInfo>('/api/files', { method: 'POST', form });
+		return 'file' in r ? r.file : r;
+	},
+	deleteFile: (id: string) => request<void>(`/api/files/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
 	// ---- account & sessions ----
 	sessions: async () => (await request<{ sessions: SessionInfo[] }>('/api/sessions')).sessions ?? [],
@@ -161,4 +189,36 @@ export const api = {
 		rules
 };
 
+/** Connectors (v3.2): Google / GitHub OAuth, remote MCP servers and the catalog. */
+export const connectorsApi = {
+	list: async (): Promise<ConnectorList> => {
+		const r = await request<Partial<ConnectorList>>('/api/connectors');
+		return { connectors: r.connectors ?? [], available: r.available ?? [] };
+	},
+	/** OAuth start: returns where to send the browser. */
+	start: (type: string, b: { scopes?: string[]; label?: string } = {}) =>
+		request<{ auth_url: string }>(`/api/connectors/${encodeURIComponent(type)}/start`, { method: 'POST', body: b }),
+	/** auth "oauth" answers {auth_url} (redirect the browser); every other mode answers the new connector. */
+	addMcp: async (b: McpConnectorBody): Promise<{ connector?: Connector; auth_url?: string }> => {
+		const r = await request<{ connector: Connector } | { auth_url: string } | Connector>('/api/connectors/mcp', { method: 'POST', body: b });
+		if ('auth_url' in r && r.auth_url) return { auth_url: r.auth_url };
+		return { connector: 'connector' in r ? r.connector : (r as Connector) };
+	},
+	remove: (id: string) => request<void>(`/api/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+	test: (id: string) =>
+		request<ConnectorTestResult>(`/api/connectors/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} }),
+	catalog: async (): Promise<CatalogEntry[]> => {
+		const r = await request<CatalogEntry[] | { connectors?: CatalogEntry[] }>('/api/connectors/catalog');
+		return Array.isArray(r) ? r : (r.connectors ?? []);
+	},
+	/** remote_key: pass the key; remote_oauth: answer carries auth_url. `params` fills <placeholders> of url_template entries. */
+	connectCatalog: (id: string, b: { secret?: string; params?: Record<string, string> } = {}) =>
+		request<{ auth_url?: string; connector?: Connector }>(
+			`/api/connectors/catalog/${encodeURIComponent(id)}/connect`,
+			{ method: 'POST', body: b }
+		)
+};
+
 export type { Mode };
+
+export const fileUrl = (id: string) => `/api/files/${encodeURIComponent(id)}/download`;

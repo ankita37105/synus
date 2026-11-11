@@ -1,28 +1,22 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/provision"
+	"github.com/synus/hub/internal/updates"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -139,59 +133,11 @@ func (s *server) handleNodeLink(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// ---- bundles ----
+// ---- releases ----
 
-var (
-	errNoBundles      = errors.New("no bundles")
-	errUnknownVersion = errors.New("unknown version")
-)
-
-type manifestEntry struct {
-	File   string `json:"file"`
-	SHA256 string `json:"sha256"`
-}
-
-type manifest struct {
-	Latest   string                   `json:"latest"`
-	Versions map[string]manifestEntry `json:"versions"`
-}
-
-// bundleCache memoises sha256 sums of bundle files that the manifest lists
-// without one (keyed by path, size and mtime).
-type bundleCache struct {
-	mu   sync.Mutex
-	sums map[string]string
-}
-
-func (c *bundleCache) sum(path string, fi os.FileInfo) (string, error) {
-	key := fmt.Sprintf("%s|%d|%d", path, fi.Size(), fi.ModTime().UnixNano())
-	c.mu.Lock()
-	if s, ok := c.sums[key]; ok {
-		c.mu.Unlock()
-		return s, nil
-	}
-	c.mu.Unlock()
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	s := hex.EncodeToString(h.Sum(nil))
-	c.mu.Lock()
-	if c.sums == nil {
-		c.sums = map[string]string{}
-	}
-	c.sums[key] = s
-	c.mu.Unlock()
-	return s, nil
-}
-
-// defaultBuiltinBundleDir is the signed release baked into the hub image (the
-// Dockerfile copies releases/current here). SYNUS_BUILTIN_BUNDLE_DIR overrides it.
+// defaultBuiltinBundleDir is the release built into the hub image (agent
+// tarball, synus-link binaries, install.sh, manifest.json). SYNUS_BUILTIN_BUNDLE_DIR
+// overrides it.
 const defaultBuiltinBundleDir = "/app/releases"
 
 func builtinBundleDir() string {
@@ -201,91 +147,25 @@ func builtinBundleDir() string {
 	return defaultBuiltinBundleDir
 }
 
-func hasManifest(dir string) bool {
-	if dir == "" {
-		return false
-	}
-	fi, err := os.Stat(filepath.Join(dir, "manifest.json"))
-	return err == nil && fi.Mode().IsRegular()
+// loadRelease reads the manifest: /data/bundles/manifest.json (SYNUS_BUNDLE_DIR)
+// when present, else the one in the image.
+func (s *server) loadRelease() (updates.Release, error) {
+	return s.releases.Load(s.deps.BundleDir, builtinBundleDir())
 }
 
-// releaseDir picks the directory whose manifest.json serves the bundles: the
-// bundle volume when it holds one (volume content always wins), else the release
-// built into the image. With neither it returns dir unchanged.
-func releaseDir(dir string) string {
-	if hasManifest(dir) {
-		return dir
+// writeReleaseErr maps release lookup errors to responses.
+func writeReleaseErr(w http.ResponseWriter, err error, what string) {
+	switch {
+	case errors.Is(err, updates.ErrNoRelease):
+		writeErrCode(w, http.StatusServiceUnavailable, "no_bundle", "no agent files are published on this hub")
+	case errors.Is(err, updates.ErrUnknownVersion):
+		writeErrCode(w, http.StatusNotFound, "unknown_version", "no such "+what+" version")
+	case errors.Is(err, updates.ErrNoFile):
+		writeErrCode(w, http.StatusNotFound, "not_found", "no "+what+" build for this platform")
+	default:
+		log.Printf("httpapi: release: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not read the release")
 	}
-	if b := builtinBundleDir(); hasManifest(b) {
-		return b
-	}
-	return dir
-}
-
-// artifactPath resolves a release file (such as synus-link-linux-amd64) to the
-// first regular file found in the bundle volume, then in the built-in release.
-func artifactPath(dir, name string) (string, bool) {
-	for _, d := range []string{dir, builtinBundleDir()} {
-		if d == "" {
-			continue
-		}
-		p := filepath.Join(d, name)
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
-			return p, true
-		}
-	}
-	return "", false
-}
-
-// lookup resolves version ("" = latest) to a file path, its sha256 and the
-// concrete version. File names must be plain base names inside dir.
-func (c *bundleCache) lookup(dir, version string) (path, ver, sum string, err error) {
-	dir = releaseDir(dir)
-	if dir == "" {
-		return "", "", "", errNoBundles
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return "", "", "", errNoBundles
-	}
-	if err != nil {
-		return "", "", "", err
-	}
-	var m manifest
-	if err := json.Unmarshal(b, &m); err != nil {
-		return "", "", "", fmt.Errorf("manifest.json: %w", err)
-	}
-	ver = version
-	if ver == "" {
-		ver = m.Latest
-	}
-	if ver == "" {
-		return "", "", "", errNoBundles
-	}
-	e, ok := m.Versions[ver]
-	if !ok || e.File == "" {
-		return "", "", "", errUnknownVersion
-	}
-	if e.File != filepath.Base(e.File) || strings.ContainsAny(e.File, `/\`) || strings.HasPrefix(e.File, ".") {
-		return "", "", "", fmt.Errorf("manifest.json: unsafe file name for %s", ver)
-	}
-	path = filepath.Join(dir, e.File)
-	fi, err := os.Stat(path)
-	if err != nil || !fi.Mode().IsRegular() {
-		return "", "", "", errUnknownVersion
-	}
-	sum = strings.ToLower(e.SHA256)
-	if sum == "" {
-		if sum, err = c.sum(path, fi); err != nil {
-			return "", "", "", err
-		}
-	}
-	return path, ver, sum, nil
-}
-
-func (c *bundleCache) resolve(dir, version string) (ver, sum string, err error) {
-	_, ver, sum, err = c.lookup(dir, version)
-	return
 }
 
 // bundleAuth accepts a node token, or (for the installer, which downloads the
@@ -316,44 +196,45 @@ func (s *server) handleNodeBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	version := r.URL.Query().Get("version")
-	if version == "latest" {
-		version = ""
-	}
-	if version != "" && !versionPattern.MatchString(version) {
+	if version != "" && version != "latest" && !updates.VersionPattern.MatchString(version) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_version", "invalid version")
 		return
 	}
-	path, ver, sum, err := s.bundles.lookup(s.deps.BundleDir, version)
+	rel, err := s.loadRelease()
 	if err != nil {
-		switch {
-		case errors.Is(err, errNoBundles):
-			writeErrCode(w, http.StatusServiceUnavailable, "no_bundle", "no agent bundles are published on this hub")
-		case errors.Is(err, errUnknownVersion):
-			writeErrCode(w, http.StatusNotFound, "unknown_version", "no such agent version")
-		default:
-			log.Printf("httpapi: bundle: %v", err)
-			writeErr(w, http.StatusInternalServerError, "could not read bundle")
-		}
+		writeReleaseErr(w, err, "agent")
 		return
 	}
-	f, err := os.Open(path)
+	art, err := rel.Agent(version)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not read bundle")
+		writeReleaseErr(w, err, "agent")
+		return
+	}
+	serveArtifact(w, r, art, "application/gzip", "synus-agent.tar.gz")
+}
+
+func serveArtifact(w http.ResponseWriter, r *http.Request, art updates.Artifact, ctype, name string) {
+	f, err := os.Open(art.Path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not read the file")
 		return
 	}
 	defer f.Close()
-	fi, _ := f.Stat()
-	w.Header().Set("X-Synus-SHA256", sum)
-	w.Header().Set("X-Synus-Version", ver)
-	relaySignature(w, path)
-	w.Header().Set("Content-Type", "application/gzip")
+	fi, err := f.Stat()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not read the file")
+		return
+	}
+	w.Header().Set("X-Synus-SHA256", art.SHA256)
+	w.Header().Set("X-Synus-Version", art.Version)
+	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, "synus-agent.tar.gz", fi.ModTime(), f)
+	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
-// handleLinkBinary serves the prebuilt synus-link for the installer (public:
-// the installer integrity-checks it with X-Synus-SHA256 over the same TLS
-// channel as the script itself, and the binary holds no secrets).
+// handleLinkBinary serves the prebuilt synus-link for the installer and for
+// link self-updates (public: the caller integrity-checks it with X-Synus-SHA256
+// over the same TLS channel as the script itself, and the binary holds no secrets).
 func (s *server) handleLinkBinary(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	osName, arch := q.Get("os"), q.Get("arch")
@@ -361,36 +242,31 @@ func (s *server) handleLinkBinary(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "unsupported_platform", "os must be linux and arch amd64 or arm64")
 		return
 	}
-	if s.deps.BundleDir == "" && !hasManifest(builtinBundleDir()) {
-		writeErrCode(w, http.StatusServiceUnavailable, "no_bundle", "no agent files are published on this hub")
-		return
-	}
-	path, ok := artifactPath(s.deps.BundleDir, "synus-link-"+osName+"-"+arch)
-	if !ok {
-		writeErrCode(w, http.StatusNotFound, "not_found", "no synus-link build for this platform")
-		return
-	}
-	fi, err := os.Stat(path)
-	if err != nil || !fi.Mode().IsRegular() {
-		writeErrCode(w, http.StatusNotFound, "not_found", "no synus-link build for this platform")
-		return
-	}
-	sum, err := s.bundles.sum(path, fi)
+	rel, err := s.loadRelease()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not read synus-link")
+		writeReleaseErr(w, err, "synus-link")
 		return
 	}
-	f, err := os.Open(path)
+	art, err := rel.Link(arch)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not read synus-link")
+		writeReleaseErr(w, err, "synus-link")
 		return
 	}
-	defer f.Close()
-	w.Header().Set("X-Synus-SHA256", sum)
-	relaySignature(w, path)
-	w.Header().Set("Content-Type", "application/octet-stream")
+	serveArtifact(w, r, art, "application/octet-stream", "synus-link")
+}
+
+// handleNodeRelease returns the manifest (node token or valid join token).
+func (s *server) handleNodeRelease(w http.ResponseWriter, r *http.Request) {
+	if !s.bundleAuth(w, r) {
+		return
+	}
+	rel, err := s.loadRelease()
+	if err != nil {
+		writeReleaseErr(w, err, "release")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, "synus-link", fi.ModTime(), f)
+	writeJSON(w, http.StatusOK, rel.Manifest)
 }
 
 // ---- install.sh ----
@@ -398,37 +274,14 @@ func (s *server) handleLinkBinary(w http.ResponseWriter, r *http.Request) {
 const (
 	// hubURLPlaceholder is the only placeholder the hub substitutes.
 	hubURLPlaceholder = "__SYNUS_HUB_URL__"
-	// releaseKeyPlaceholder must be gone before the hub serves an installer. It is
-	// replaced offline by `synus-release stamp-installer`; the hub never does it.
-	releaseKeyPlaceholder = "__SYNUS_RELEASE_PUBKEY__"
-	// allowUnstampedEnv opts a development hub into serving the repo's unstamped
-	// deploy/node/install.sh. Never set it in production.
-	allowUnstampedEnv = "SYNUS_ALLOW_UNSTAMPED_INSTALLER"
 	maxInstallerSize  = 1 << 20
 )
 
-var (
-	publicURLPattern = regexp.MustCompile(`^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$`)
-	// stampedKeyLine matches the stamped assignment: std base64 of a 32-byte
-	// Ed25519 key (44 characters, the last one "=").
-	stampedKeyLine = regexp.MustCompile(`(?m)^RELEASE_PUBKEY_B64="[A-Za-z0-9+/]{43}="$`)
-)
+var publicURLPattern = regexp.MustCompile(`^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$`)
 
 // ValidPublicURL reports whether u is a safe SYNUS_PUBLIC_URL (it is templated
 // into a shell script, so only a conservative URL charset is accepted).
 func ValidPublicURL(u string) bool { return publicURLPattern.MatchString(u) }
-
-// ErrInstallerNotStamped: an installer candidate exists but carries no release key.
-var ErrInstallerNotStamped = errors.New("httpapi: installer is not stamped with a release key")
-
-// devInstallScriptPaths is the repo copy, used only with allowUnstampedEnv=1.
-var devInstallScriptPaths = []string{"deploy/node/install.sh", "/app/deploy/node/install.sh"}
-
-// installerStamped reports whether b carries a release key: no placeholder left
-// and the RELEASE_PUBKEY_B64 assignment holds a base64 key.
-func installerStamped(b []byte) bool {
-	return !bytes.Contains(b, []byte(releaseKeyPlaceholder)) && stampedKeyLine.Match(b)
-}
 
 func readInstaller(p string) ([]byte, bool) {
 	fi, err := os.Stat(p)
@@ -442,16 +295,10 @@ func readInstaller(p string) ([]byte, bool) {
 	return b, true
 }
 
-// LoadInstallScript returns the node bootstrap script with the hub URL substituted.
-//
-// Candidates, in order: path (SYNUS_INSTALL_SCRIPT, if set), then
-// <bundleDir>/install.sh, then the built-in release's install.sh
-// (SYNUS_BUILTIN_BUNDLE_DIR). The first stamped candidate is served. Unstamped
-// candidates are skipped. Only when no candidate is stamped and
-// SYNUS_ALLOW_UNSTAMPED_INSTALLER=1 an unstamped one is served, with a warning: the
-// SYNUS_INSTALL_SCRIPT path if set, else the repo copy. It installs only with
-// --release-pubkey. Errors: ErrInstallerNotStamped
-// when a candidate exists but none is stamped; provision.ErrNoScript when none exists.
+// LoadInstallScript returns the node bootstrap script with only the hub URL
+// substituted. Candidates, in order: path (SYNUS_INSTALL_SCRIPT, if set),
+// <bundleDir>/install.sh, then install.sh of the release built into the image.
+// provision.ErrNoScript when none exists.
 func LoadInstallScript(path, bundleDir, publicURL string) ([]byte, error) {
 	var cands []string
 	if path != "" {
@@ -460,37 +307,11 @@ func LoadInstallScript(path, bundleDir, publicURL string) ([]byte, error) {
 	if bundleDir != "" {
 		cands = append(cands, filepath.Join(bundleDir, "install.sh"))
 	}
-	// The release built into the image is the last resort (volume copies win).
 	cands = append(cands, filepath.Join(builtinBundleDir(), "install.sh"))
-	sawUnstamped := false
 	for _, p := range cands {
-		b, ok := readInstaller(p)
-		if !ok {
-			continue
+		if b, ok := readInstaller(p); ok {
+			return substituteHubURL(b, publicURL), nil
 		}
-		if !installerStamped(b) {
-			sawUnstamped = true
-			log.Printf("httpapi: installer %s is not stamped with the release key; skipping it", p)
-			continue
-		}
-		return substituteHubURL(b, publicURL), nil
-	}
-	if os.Getenv(allowUnstampedEnv) == "1" {
-		// The explicitly configured path (if any) is tried before the repo defaults.
-		devCands := append([]string{}, devInstallScriptPaths...)
-		if path != "" {
-			devCands = append([]string{path}, devCands...)
-		}
-		for _, p := range devCands {
-			if b, ok := readInstaller(p); ok {
-				log.Printf("httpapi: WARNING: serving UNSTAMPED installer %s because %s=1. "+
-					"Nodes can only install it with --release-pubkey. Never use this in production.", p, allowUnstampedEnv)
-				return substituteHubURL(b, publicURL), nil
-			}
-		}
-	}
-	if sawUnstamped {
-		return nil, ErrInstallerNotStamped
 	}
 	return nil, provision.ErrNoScript
 }
@@ -500,12 +321,7 @@ func substituteHubURL(b []byte, publicURL string) []byte {
 }
 
 // writeInstallerErr maps LoadInstallScript failures to 503 responses.
-func writeInstallerErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, ErrInstallerNotStamped) {
-		writeErrCode(w, http.StatusServiceUnavailable, "installer_not_stamped",
-			"this hub's node installer has no release key stamped in; publish a signed release (docs/DEPLOY.md, Publishing a release)")
-		return
-	}
+func writeInstallerErr(w http.ResponseWriter, _ error) {
 	writeErrCode(w, http.StatusServiceUnavailable, "install_script_unavailable", "the installer is not available on this hub")
 }
 

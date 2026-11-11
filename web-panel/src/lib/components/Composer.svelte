@@ -1,11 +1,15 @@
 <script lang="ts">
 	// The message composer: big rounded field with + attach, server picker, model
 	// picker, Fast/Deep/Team chips and a round send (Stop while a task runs).
+	// Attachments are uploaded to /api/files by the page right before the message is sent.
 	import { untrack } from 'svelte';
-	import type { Mode, ModelMeta, ModelSecret, SendPayload } from '$lib/api/types';
+	import type { Mode, SendPayload } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
+	import { resolveRun } from '$lib/state/runtarget';
+	import { fileSize } from '$lib/util/files';
 	import { prefs } from '$lib/state/prefs.svelte';
 	import { toast } from '$lib/state/toast.svelte';
+	import { radioKeys } from '$lib/util/a11y';
 	import Icon, { type IconName } from './Icon.svelte';
 	import Menu from './Menu.svelte';
 	import Dot from './Dot.svelte';
@@ -29,7 +33,7 @@
 	let text = $state(untrack(() => initial));
 	let el = $state<HTMLTextAreaElement | null>(null);
 	let fileInput = $state<HTMLInputElement | null>(null);
-	let attachments = $state<{ name: string; text: string }[]>([]);
+	let attachments = $state<File[]>([]);
 	let sending = $state(false);
 	let nodeMenu = $state(false);
 	let projectMenu = $state(false);
@@ -57,27 +61,34 @@
 	);
 	// a pinned project always runs on its server; the picker only matters for "Auto" projects and quick chats
 	const pinnedNode = $derived(project?.node_id ? app.nodes.find((n) => n.id === project.node_id) : undefined);
-	const chosenNode = $derived(
-		pinnedNode ?? (prefs.serverId !== 'auto' ? app.nodes.find((n) => n.id === prefs.serverId) : undefined)
+	// which models can run where, and which node_id goes with the chosen one
+	const target = $derived(
+		resolveRun({
+			models: app.models,
+			secrets: app.secrets,
+			nodes: app.nodes,
+			pinnedNodeId: pinnedNode?.id ?? null,
+			serverPref: prefs.serverId,
+			secretId: prefs.secretId,
+			model: prefs.model
+		})
 	);
-	const candidates = $derived(chosenNode ? [chosenNode] : onlineNodes);
-	const models = $derived(
-		app.secrets.filter(
-			(s): s is ModelSecret => s.kind === 'model' && candidates.some((n) => n.status === 'online' && s.nodes.includes(n.id))
-		)
-	);
-	const model = $derived(models.find((m) => m.id === prefs.secretId) ?? models[0]);
-	const modelName = $derived((model?.meta as ModelMeta | undefined)?.default_model ?? '');
+	const chosenNode = $derived(target.chosenNode);
+	const cloudPicked = $derived(prefs.serverId === 'cloud' && !pinnedNode);
+	const models = $derived(target.usable);
+	const model = $derived(target.selected);
+	const modelName = $derived(model?.model ?? '');
 
 	// Sending is never blocked client-side: the hub decides (409 no_server_available shows a notice).
+	// A key stored on Synus is enough to start, so a missing server is only a hint when nothing can run.
 	const hint = $derived(
-		!app.dataLoaded
+		!app.dataLoaded || model
 			? { text: '', href: '', cta: '' }
-			: onlineNodes.length === 0
-				? { text: 'No server is connected yet.', href: '/settings/servers', cta: 'Connect a server' }
-				: !model
-					? { text: 'No model key is ready on the selected server.', href: '/settings/models', cta: 'Add a model key' }
-					: { text: '', href: '', cta: '' }
+			: cloudPicked
+				? { text: 'No model key is stored on Synus yet.', href: '/settings/models', cta: 'Add a model key' }
+				: onlineNodes.length === 0 && !app.hasCloudKey
+					? { text: 'Add a model key to start. No server needed.', href: '/settings/models', cta: 'Add a model key' }
+					: { text: 'No model key is ready for this choice.', href: '/settings/models', cta: 'Add a model key' }
 	);
 	const canSend = $derived((text.trim().length > 0 || attachments.length > 0) && !running && !sending);
 
@@ -89,18 +100,19 @@
 
 	async function submit() {
 		if (!canSend) return;
-		let content = text.trim();
-		for (const a of attachments) content += `\n\n\`\`\`${a.name}\n${a.text}\n\`\`\``;
+		const content = text.trim();
 		sending = true;
 		try {
 			const ok = await onsend({
 				content,
-				// "auto" lets the hub use the project's server, else the best available one
-				nodeId: pinnedNode ? 'auto' : (chosenNode?.id ?? 'auto'),
+				// "auto" lets the hub use the project's server, else the best server, else Synus cloud;
+				// a key stored on Synus always runs on "cloud"
+				nodeId: target.nodeId,
 				projectId: (projectLocked ? projectId : projectSel) || null,
-				secretId: model?.id ?? '',
+				secretId: model?.secret_id ?? '',
 				model: modelName,
-				mode: prefs.mode
+				mode: prefs.mode,
+				...(attachments.length ? { files: [...attachments] } : {})
 			});
 			if (ok !== false) {
 				text = '';
@@ -119,19 +131,15 @@
 		}
 	}
 
-	async function onfiles(e: Event) {
+	const MAX_FILE = 20 * 1024 * 1024;
+	function onfiles(e: Event) {
 		const input = e.target as HTMLInputElement;
 		for (const f of Array.from(input.files ?? [])) {
-			if (f.size > 200_000) {
-				toast.warn(`${f.name} is larger than 200 KB. Put big files on your server instead.`);
+			if (f.size > MAX_FILE) {
+				toast.warn(`${f.name} is larger than 20 MB.`);
 				continue;
 			}
-			const t = await f.text();
-			if (t.includes('\u0000')) {
-				toast.warn(`${f.name} doesn't look like a text file.`);
-				continue;
-			}
-			attachments = [...attachments, { name: f.name, text: t }];
+			attachments = [...attachments, f];
 		}
 		input.value = '';
 	}
@@ -152,15 +160,16 @@
 		</p>
 	{/if}
 	<div
-		class="rounded-xl border border-border-strong bg-surface transition-colors focus-within:border-[var(--border-strong)] {large ? 'p-2' : 'p-1.5'}"
+		class="rounded-xl border border-border-strong bg-surface transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent {large ? 'p-2' : 'p-1.5'}"
 	>
 		{#if attachments.length}
 			<div class="flex flex-wrap gap-1.5 px-2.5 pt-2">
 				{#each attachments as a, i (a.name + i)}
-					<span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-raised py-0.5 pl-2.5 pr-1 text-sm">
+					<span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-raised py-0.5 pl-2.5 pr-1 text-sm" data-testid="attachment-chip">
 						<Icon name="file" size={13} class="text-subtle" />
-						{a.name}
-						<button type="button" class="pressable flex h-5 w-5 items-center justify-center rounded-full text-subtle hover:bg-hover hover:text-fg" aria-label="Remove {a.name}" onclick={() => (attachments = attachments.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
+						<span class="max-w-[12rem] truncate">{a.name}</span>
+						<span class="text-xs text-subtle">{fileSize(a.size)}</span>
+						<button type="button" class="pressable flex h-6 w-6 items-center justify-center rounded-full text-subtle hover:bg-hover hover:text-fg" aria-label="Remove {a.name}" onclick={() => (attachments = attachments.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
 					</span>
 				{/each}
 			</div>
@@ -177,12 +186,12 @@
 		></textarea>
 
 		<div class="flex flex-wrap items-center gap-1.5 px-1 pb-1 pt-1">
-			<input bind:this={fileInput} type="file" multiple class="hidden" onchange={onfiles} accept="text/*,.md,.json,.yml,.yaml,.toml,.csv,.log,.ts,.js,.py,.go,.rs,.html,.css,.sh" />
+			<input bind:this={fileInput} type="file" multiple class="hidden" onchange={onfiles} data-testid="attach-input" />
 			<button
 				type="button"
 				class="pressable flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted hover:bg-hover hover:text-fg"
-				aria-label="Attach a text file"
-				title="Attach a text file"
+				aria-label="Attach a file"
+				title="Attach a file"
 				onclick={() => fileInput?.click()}><Icon name="plus" size={16} /></button
 			>
 
@@ -196,8 +205,8 @@
 				{/if}
 			{:else}
 				<Menu bind:open={projectMenu} direction="up" width="w-64">
-					{#snippet trigger({ toggle })}
-						<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={projectMenu} aria-label="Project: {project?.name ?? 'Quick chat'}" data-testid="project-picker" onclick={toggle}>
+					{#snippet trigger({ toggle, controls })}
+						<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={projectMenu} aria-controls={projectMenu ? controls : undefined} aria-label="Project: {project?.name ?? 'Quick chat'}" data-testid="project-picker" onclick={toggle}>
 							<Icon name="folder" size={15} />
 							<span class="max-w-[9rem] truncate">{project?.name ?? 'Quick chat'}</span>
 							<Icon name="chevron-down" size={13} class="text-subtle" />
@@ -229,33 +238,41 @@
 			<!-- server picker -->
 			{#if pinnedNode}
 				<span class="inline-flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title="This project is pinned to this server" data-testid="server-picker">
-					<Dot state={pinnedNode.status === 'online' ? 'done' : 'idle'} size={7} />
+					<Dot state={pinnedNode.status === 'online' ? 'done' : 'idle'} size={7} label={pinnedNode.status === 'online' ? 'Online:' : 'Offline:'} />
 					{pinnedNode.name}
 				</span>
 			{:else}
 				<Menu bind:open={nodeMenu} direction="up" width="w-64">
-					{#snippet trigger({ toggle })}
-						<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={nodeMenu} aria-label="Server: {chosenNode?.name ?? 'Auto (best available)'}" data-testid="server-picker" onclick={toggle}>
-							<Icon name="server" size={15} />
-							<span class="max-w-[9rem] truncate">{chosenNode?.name ?? 'Auto'}</span>
+					{#snippet trigger({ toggle, controls })}
+						<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={nodeMenu} aria-controls={nodeMenu ? controls : undefined} aria-label="Server: {chosenNode?.name ?? (cloudPicked ? 'Synus cloud' : 'Auto (best available)')}" data-testid="server-picker" onclick={toggle}>
+							<Icon name={cloudPicked ? 'globe' : 'server'} size={15} />
+							<span class="max-w-[9rem] truncate">{chosenNode?.name ?? (cloudPicked ? 'Synus cloud' : 'Auto')}</span>
 							<Icon name="chevron-down" size={13} class="text-subtle" />
 						</button>
 					{/snippet}
 					{#snippet children({ close })}
 						<p class="eyebrow px-2.5 py-1.5">Run on</p>
-						<button type="button" role="menuitemradio" aria-checked={!chosenNode} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { prefs.serverId = 'auto'; prefs.save(); close(); }}>
+						<button type="button" role="menuitemradio" aria-checked={!chosenNode && !cloudPicked} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { prefs.serverId = 'auto'; prefs.save(); close(); }}>
 							<Icon name="bolt" size={14} class="text-subtle" />
 							<span class="flex-1 truncate">Auto (best available)</span>
-							{#if !chosenNode}<Icon name="check" size={14} class="text-accent" />{/if}
+							{#if !chosenNode && !cloudPicked}<Icon name="check" size={14} class="text-accent" />{/if}
+						</button>
+						<button type="button" role="menuitemradio" aria-checked={cloudPicked} data-testid="server-option-cloud" class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { prefs.serverId = 'cloud'; prefs.save(); close(); }}>
+							<Icon name="globe" size={14} class="text-subtle" />
+							<span class="min-w-0 flex-1">
+								<span class="block truncate">Synus cloud</span>
+								<span class="block truncate text-xs text-subtle">{app.hasCloudKey ? 'No server needed' : 'Needs a key stored on Synus'}</span>
+							</span>
+							{#if cloudPicked}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
 						{#each app.nodes as n (n.id)}
 							<button type="button" role="menuitemradio" aria-checked={chosenNode?.id === n.id} disabled={n.status !== 'online'} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover disabled:opacity-40" onclick={() => { prefs.serverId = n.id; prefs.save(); close(); }}>
-								<Dot state={n.status === 'online' ? 'done' : 'idle'} size={7} />
+								<Dot state={n.status === 'online' ? 'done' : 'idle'} size={7} label={n.status === 'online' ? 'Online:' : ''} />
 								<span class="flex-1 truncate">{n.name}</span>
 								{#if chosenNode?.id === n.id}<Icon name="check" size={14} class="text-accent" />{:else if n.status !== 'online'}<span class="text-xs text-subtle">{n.status === 'offline' ? 'Offline' : n.status.replace('_', ' ')}</span>{/if}
 							</button>
 						{:else}
-							<p class="px-2.5 py-2 text-sm text-muted">No servers yet.</p>
+							<p class="px-2.5 py-2 text-sm text-muted">No servers yet. That is fine: Synus cloud runs without one.</p>
 						{/each}
 						<a href="/settings/servers" class="pressable mt-0.5 flex items-center gap-2 rounded-md border-t border-border px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Add a server</a>
 					{/snippet}
@@ -264,8 +281,8 @@
 
 			<!-- model picker -->
 			<Menu bind:open={modelMenu} direction="up" width="w-72">
-				{#snippet trigger({ toggle })}
-					<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={modelMenu} onclick={toggle}>
+				{#snippet trigger({ toggle, controls })}
+					<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={modelMenu} aria-controls={modelMenu ? controls : undefined} aria-label="Model: {modelName || model?.label || 'none'}" onclick={toggle}>
 						<Icon name="cpu" size={15} />
 						<span class="max-w-[10rem] truncate">{modelName || model?.label || 'No model'}</span>
 						<Icon name="chevron-down" size={13} class="text-subtle" />
@@ -273,28 +290,31 @@
 				{/snippet}
 				{#snippet children({ close })}
 					<p class="eyebrow px-2.5 py-1.5">Model</p>
-					{#each models as m (m.id)}
-						<button type="button" role="menuitemradio" aria-checked={model?.id === m.id} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { prefs.secretId = m.id; prefs.save(); close(); }}>
+					{#each models as m (m.secret_id + '::' + m.model)}
+						<button type="button" role="menuitemradio" aria-checked={model?.secret_id === m.secret_id && model?.model === m.model} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { prefs.secretId = m.secret_id; prefs.model = m.model; prefs.save(); close(); }}>
 							<span class="min-w-0 flex-1">
-								<span class="block truncate">{m.label}</span>
-								<span class="block truncate text-xs text-subtle">{m.meta.provider}{(m.meta as ModelMeta).default_model ? ` · ${(m.meta as ModelMeta).default_model}` : ''}</span>
+								<span class="block truncate">{m.model || m.label}</span>
+								<span class="block truncate text-xs text-subtle">{m.label} · {m.provider} · {m.storage === 'hub' ? 'Synus cloud' : 'Your server'}</span>
 							</span>
-							{#if model?.id === m.id}<Icon name="check" size={14} class="text-accent" />{/if}
+							{#if model?.secret_id === m.secret_id && model?.model === m.model}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
 					{:else}
-						<p class="px-2.5 py-2 text-sm text-muted">No model key on the selected server yet.</p>
+						<p class="px-2.5 py-2 text-sm text-muted">No model key for this choice yet.</p>
 					{/each}
 					<a href="/settings/models" class="pressable mt-0.5 flex items-center gap-2 rounded-md border-t border-border px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="key" size={14} /> Manage model keys</a>
 				{/snippet}
 			</Menu>
 
 			<!-- mode chips -->
-			<div class="ml-0.5 flex items-center gap-0.5" role="radiogroup" aria-label="Mode">
+			<!-- svelte-ignore a11y_interactive_supports_focus -->
+			<div class="ml-0.5 flex items-center gap-0.5" role="radiogroup" aria-label="Mode" onkeydown={radioKeys}>
 				{#each modes as m (m.value)}
 					<button
 						type="button"
 						role="radio"
 						aria-checked={prefs.mode === m.value}
+						aria-label={m.label}
+						tabindex={prefs.mode === m.value ? 0 : -1}
 						title={m.hint}
 						class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm {prefs.mode === m.value ? 'bg-raised text-fg' : 'text-muted hover:bg-hover hover:text-fg'}"
 						onclick={() => { prefs.mode = m.value; prefs.save(); }}

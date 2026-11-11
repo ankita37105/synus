@@ -5,9 +5,11 @@ import type { Mode } from '$lib/api/types';
 const KEY = 'synus.prefs';
 
 class Prefs {
-	/** a server id or "auto" (best available) */
+	/** a server id, "cloud" (Synus cloud) or "auto" (best available) */
 	serverId = $state('auto');
 	secretId = $state('');
+	/** the chosen model name of a key that offers several */
+	model = $state('');
 	mode = $state<Mode>('fast');
 	/** the setup checklist was dismissed after everything was done */
 	setupDismissed = $state(false);
@@ -20,6 +22,7 @@ class Prefs {
 			const p = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs>;
 			this.serverId = p.serverId || 'auto';
 			this.secretId = p.secretId ?? '';
+			this.model = p.model ?? '';
 			this.mode = p.mode ?? 'fast';
 			this.setupDismissed = !!p.setupDismissed;
 			this.setupSeenIncomplete = !!p.setupSeenIncomplete;
@@ -34,6 +37,7 @@ class Prefs {
 				JSON.stringify({
 					serverId: this.serverId,
 					secretId: this.secretId,
+					model: this.model,
 					mode: this.mode,
 					setupDismissed: this.setupDismissed,
 					setupSeenIncomplete: this.setupSeenIncomplete

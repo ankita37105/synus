@@ -3,18 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Synus: an AI agent that works 24/7 on your own server</title>
-<meta name="description" content="Synus is a free web platform. Bring your own AI model key, connect your own VPS, name your agent and tell it what to do. It works around the clock on your server, with keys encrypted in your browser.">
+<title>Synus: an AI agent you can start with just a model key</title>
+<meta name="description" content="Synus is a free web platform. Add your own AI model key and chat with an agent that searches the web, reads pages and creates Word, PDF and Excel files. No server needed. Connect your own VPS when you want agents working 24/7.">
 <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="color-scheme" content="dark light">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Synus">
-<meta property="og:title" content="Synus: an AI agent that works 24/7 on your own server">
-<meta property="og:description" content="Free while in early access. Bring your own model key and your own VPS. Tell your agent what to do and watch it work.">
+<meta property="og:title" content="Synus: an AI agent you can start with just a model key">
+<meta property="og:description" content="Free while in early access. Add your model key and start chatting with an agent that researches and writes files. Add your own servers for 24/7 work.">
 <meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="Synus: an AI agent that works 24/7 on your own server">
-<meta name="twitter:description" content="Free while in early access. Bring your own model key and your own VPS.">
+<meta name="twitter:title" content="Synus: an AI agent you can start with just a model key">
+<meta name="twitter:description" content="Free while in early access. Start with a model key. Add servers when you need 24/7 work.">
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -41,40 +41,32 @@
 
 <section class="hero wrap">
   <p class="eyebrow"><span class="pill">Free while in early access</span></p>
-  <h1>An agent that works<br>while you don't.</h1>
-  <p class="lead">Bring your own model key and your own server. Name your agent, tell it what to do, and it plans, delegates and ships around the clock. Nothing runs on our machines.</p>
+  <h1>Add a key.<br>Get an agent.</h1>
+  <p class="lead">Paste a key from the model provider you already use and start chatting. Your agent searches the web, reads pages and hands back Word, PDF and Excel files. No server needed. Connect your own servers when you want it working 24/7.</p>
   <div class="hero-cta">
     <a class="btn btn-primary" href="/signup">Get started free</a>
     <a class="btn btn-ghost" href="#how">See how it works</a>
   </div>
 
-  <figure class="app" aria-label="Illustration of the Synus chat: an agent named Atlas working on a task, with a timeline, two sub-agents and an approval request.">
+  <figure class="app" aria-label="Illustration of the Synus chat: an agent named Atlas researching on the web and writing a Word report and a spreadsheet, with no server connected.">
     <div class="app-bar">
       <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
       <span class="app-title">Atlas</span>
-      <span class="app-meta"><span class="st st-running" aria-hidden="true"></span>Running on vps-fra-1</span>
+      <span class="app-meta"><span class="st st-running" aria-hidden="true"></span>Built-in agent, no server</span>
     </div>
     <div class="app-body">
-      <div class="msg-user">Build a mobile game inspired by Tetris. Ship a playable web build when it's ready.</div>
+      <div class="msg-user">Compare the five most popular note-taking apps on price and features. Give me a Word report and a spreadsheet.</div>
 
       <div class="tl">
-        <div class="tl-head"><span>Task timeline</span><span class="mono">00:14:32</span></div>
+        <div class="tl-head"><span>Task timeline</span><span class="mono">00:02:47</span></div>
         <ol class="steps">
-          <li class="step done"><span class="ic" aria-hidden="true"></span><div><b>Planned the work</b><span>5 steps: engine, controls, scoring, art, release</span></div><span class="t mono">0:12</span></li>
-          <li class="step done"><span class="ic" aria-hidden="true"></span><div><b>Scaffolded project</b><span class="mono">npm create vite@latest blockfall</span></div><span class="t mono">1:40</span></li>
+          <li class="step done"><span class="ic" aria-hidden="true"></span><div><b>Searched the web</b><span>12 results across vendor sites and reviews</span></div><span class="t mono">0:09</span></li>
+          <li class="step done"><span class="ic" aria-hidden="true"></span><div><b>Read 8 pages</b><span>Pricing pages, feature lists, changelogs</span></div><span class="t mono">1:21</span></li>
           <li class="step run"><span class="ic" aria-hidden="true"></span>
-            <div><b>Building the game</b><span>Two sub-agents working in parallel</span>
-              <div class="subs">
-                <div class="sub"><span class="st st-running" aria-hidden="true"></span><b>engine</b><span>Rotation, line clears, gravity</span><em class="mono">running</em></div>
-                <div class="sub"><span class="st st-done" aria-hidden="true"></span><b>touch-ui</b><span>Swipe and tap controls</span><em class="mono">done</em></div>
-              </div>
-            </div><span class="t mono">9:03</span></li>
-          <li class="step wait"><span class="ic" aria-hidden="true"></span>
-            <div><b>Waiting for your approval</b>
-              <div class="approve">
-                <p>Install a system package on your server</p>
-                <code class="mono">apt-get install -y chromium</code>
-                <div class="approve-act"><span class="btn btn-primary btn-xs">Approve</span><span class="btn btn-ghost btn-xs">Deny</span></div>
+            <div><b>Writing your files</b><span>Report and comparison table</span>
+              <div class="files">
+                <div class="file"><span class="ext ext-doc mono" aria-hidden="true">DOCX</span><b>note-apps-report.docx</b><em class="mono">ready</em></div>
+                <div class="file"><span class="ext ext-xls mono" aria-hidden="true">XLSX</span><b>note-apps-pricing.xlsx</b><em class="mono">writing</em></div>
               </div>
             </div><span class="t mono">now</span></li>
         </ol>
@@ -87,45 +79,57 @@
 
 <section id="how" class="sec wrap">
   <p class="eyebrow">How it works</p>
-  <h2>Three steps. About ten minutes.</h2>
+  <h2>Start with a key. Add servers later.</h2>
   <ol class="how">
-    <li><span class="num mono">01</span><h3>Connect a model</h3><p>Sign up, then paste a key from OpenAI, Anthropic, OpenRouter, Google, xAI, Groq, DeepSeek, Mistral, or any OpenAI-compatible endpoint.</p></li>
-    <li><span class="num mono">02</span><h3>Connect a server</h3><p>Add one or more of your own VPS machines. Synus installs everything over SSH, or you can paste a single command yourself.</p></li>
-    <li><span class="num mono">03</span><h3>Name it, then ask</h3><p>Give your agent a name and tell it what you want. "Audit my site's SEO every morning." It gets to work and keeps going.</p></li>
+    <li><span class="num mono">01</span><h3>Add a model key</h3><p>Sign up, then paste a key from OpenAI, Anthropic, OpenRouter, Google, xAI, Groq, DeepSeek, Mistral, Together, Fireworks or Ollama. Any OpenAI-compatible, Responses or Anthropic Messages API works too.</p></li>
+    <li><span class="num mono">02</span><h3>Chat with your agent</h3><p>Ask for anything. "Research flights to Lisbon and put the options in a spreadsheet." It searches, reads and writes the file for you. No server, no setup.</p></li>
+    <li><span class="num mono">03</span><h3>Add servers for 24/7 work</h3><p>When you want agents that keep going after you close the tab, connect one or more of your own VPS machines. Synus installs everything over SSH, or you paste a single command.</p></li>
   </ol>
 </section>
 
 <section id="features" class="sec wrap">
   <p class="eyebrow">Features</p>
-  <h2>Built to be left alone.</h2>
+  <h2>Useful in a minute. Tireless with a server.</h2>
   <div class="grid">
     <article class="card wide">
-      <h3>Works 24/7 on your server</h3>
-      <p>Tasks run on your own VPS, not in a browser tab. Close your laptop and the work continues. Schedule recurring jobs and come back to results.</p>
+      <h3>Works without a server</h3>
+      <p>Add your model key and chat with the built-in agent straight away. Nothing to install, nothing to host.</p>
     </article>
     <article class="card">
-      <h3>Plans and delegates</h3>
-      <p>Your agent breaks a goal into steps and spawns sub-agents to run them in parallel.</p>
+      <h3>Any model</h3>
+      <p>Bring the provider you already pay for, including local Ollama or any compatible API, and switch whenever you like.</p>
     </article>
     <article class="card">
-      <h3>Live steps</h3>
-      <p>Watch every plan, tool call and sub-agent as it happens. Nothing is a black box.</p>
+      <h3>Searches the web</h3>
+      <p>Your agent looks things up and reads the pages it finds, so answers are current and sourced. You watch every step live.</p>
+    </article>
+    <article class="card">
+      <h3>Creates real files</h3>
+      <p>Ask for a Word document, a PDF or an Excel spreadsheet and download it from the chat.</p>
     </article>
     <article class="card">
       <h3>Asks before risky actions</h3>
       <p>Installing packages, deleting files or spending money pauses for your approval first.</p>
     </article>
+    <article class="card wide">
+      <h3>Works 24/7 on your servers</h3>
+      <p>Connect one or more VPS machines and tasks keep running after you close your laptop. Your agent plans the work, runs sub-agents in parallel and handles recurring jobs while you are away.</p>
+    </article>
+    <article class="card">
+      <h3>Projects</h3>
+      <p>Group work into projects. Synus picks a server and queues tasks so they don't collide.</p>
+    </article>
+    <article class="card">
+      <h3>Shared memory</h3>
+      <p>What your agents learn is shared across all your servers, so nothing has to be explained twice.</p>
+    </article>
+    <article class="card">
+      <h3>Automatic updates</h3>
+      <p>Connected servers keep themselves up to date. No manual upgrades.</p>
+    </article>
     <article class="card">
       <h3>Env vault</h3>
       <p>Save website logins once. Your agent can sign in to services for you without you pasting passwords into chat.</p>
-    </article>
-    <article class="card">
-      <h3>Many servers, many agents</h3>
-      <p>Connect several VPS machines and give each agent its own job and its own name.</p>
-    </article>
-    <article class="card">
-      <h3>Any model</h3>
-      <p>Bring the provider you already pay for and switch whenever you like.</p>
     </article>
   </div>
 </section>
@@ -134,19 +138,19 @@
   <div class="sec-split">
     <div>
       <p class="eyebrow">Security</p>
-      <h2>We only ever see locked ciphertext.</h2>
-      <p class="lead sm">Your model keys and saved logins are encrypted in your browser and locked to your server. They leave your device already sealed, and only your server can open them.</p>
+      <h2>Your keys stay locked.</h2>
+      <p class="lead sm">Keys you use on Synus are stored encrypted on Synus. Keys you lock to a server are sealed in your browser, and only that server can unlock them.</p>
       <ul class="ticks">
-        <li>Encryption happens in your browser, before anything is sent</li>
-        <li>Secrets are locked to your server, not to your account</li>
-        <li>Synus stores ciphertext it cannot read</li>
+        <li>Keys used on Synus are stored encrypted, never in plain text</li>
+        <li>Server-locked keys are encrypted in your browser before they are sent</li>
+        <li>Only the server a key is locked to can unlock it</li>
         <li>Risky actions always wait for your approval</li>
       </ul>
     </div>
-    <figure class="flow" aria-label="Diagram: your browser encrypts secrets, Synus stores only ciphertext, your server decrypts and uses them.">
-      <div class="node"><b>Your browser</b><span>Encrypts key and logins</span><code class="mono">sk-****  to  a9f3...c1</code></div>
+    <figure class="flow" aria-label="Diagram of a key locked to your server: your browser encrypts it, Synus stores and relays only ciphertext, and your server is the only place it is unlocked.">
+      <div class="node"><b>Your browser</b><span>Locks the key to your server</span><code class="mono">sk-****  to  a9f3...c1</code></div>
       <div class="edge" aria-hidden="true"><span>ciphertext</span></div>
-      <div class="node dim"><b>Synus</b><span>Stores and relays. Cannot read.</span><code class="mono">a9f3...c1</code></div>
+      <div class="node dim"><b>Synus</b><span>Stores and relays. Cannot unlock.</span><code class="mono">a9f3...c1</code></div>
       <div class="edge" aria-hidden="true"><span>ciphertext</span></div>
       <div class="node on"><b>Your server</b><span>The only place it opens</span><code class="mono">a9f3...c1  to  sk-****</code></div>
     </figure>
@@ -165,17 +169,18 @@
   <p class="eyebrow">FAQ</p>
   <h2>Questions, answered.</h2>
   <div class="faq">
-    <details><summary>Is it free?</summary><p>Yes. Synus is free while in early access, with no credits and no pricing tiers. You pay your model provider and your server host directly, at their rates.</p></details>
-    <details><summary>Do I need a VPS?</summary><p>Yes, your agent runs on a server you own. Any small Linux VPS works. Add it by giving Synus SSH access and it installs everything for you, or run a single command on the machine yourself.</p></details>
-    <details><summary>Can Synus see my keys?</summary><p>No. Keys and saved logins are encrypted in your browser and locked to your server. Synus's servers only ever hold ciphertext they cannot open.</p></details>
-    <details><summary>What models can I use?</summary><p>OpenAI, Anthropic, OpenRouter, Google, xAI, Groq, DeepSeek and Mistral, plus anything that speaks the OpenAI-compatible API.</p></details>
-    <details><summary>What happens if my server is off?</summary><p>Work pauses, because your agent lives on your machine. When the server comes back online, your agent picks up where it left off and the timeline shows what happened.</p></details>
+    <details><summary>Is it free?</summary><p>Yes. Synus is free while in early access, with no credits and no pricing tiers. You pay your model provider directly, and your server host too if you add one, at their rates.</p></details>
+    <details><summary>Do I need a server?</summary><p>No. Add a model key and you can chat with the built-in agent right away. It searches the web, reads pages and creates Word, PDF and Excel files. Connect a server (any small Linux VPS) only when you want agents working 24/7 with projects, shared memory and automatic updates.</p></details>
+    <details><summary>Where are my keys stored?</summary><p>Keys you use on Synus are stored encrypted on Synus. Keys you lock to your server are encrypted in your browser, and only that server can unlock them.</p></details>
+    <details><summary>What models can I use?</summary><p>OpenAI, Anthropic, OpenRouter, Google, xAI, Groq, DeepSeek, Mistral, Together, Fireworks and Ollama, plus any endpoint that speaks the OpenAI-compatible, Responses or Anthropic Messages API.</p></details>
+    <details><summary>Can I connect more than one server?</summary><p>Yes. Connect as many as you like. Synus can pick a server for each task, and your agents share memory across all of them.</p></details>
+    <details><summary>What happens if my server is off?</summary><p>Work on that server pauses. You can still chat with the built-in agent in the meantime. When the server comes back online, your agent picks up where it left off and the timeline shows what happened.</p></details>
   </div>
 </section>
 
 <section class="cta wrap">
-  <h2>Put an agent to work tonight.</h2>
-  <p class="lead sm">Free while in early access. Bring a model key and a server.</p>
+  <h2>Put an agent to work in a minute.</h2>
+  <p class="lead sm">Free while in early access. All you need is a model key. Add a server whenever you want 24/7 work.</p>
   <div class="hero-cta"><a class="btn btn-primary" href="/signup">Get started free</a><a class="btn btn-ghost" href="/login">Log in</a></div>
 </section>
 

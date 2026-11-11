@@ -49,3 +49,8 @@ engine-go/internal/httpapi/webdist/*
 
 # Local-only secrets (release signing key). Never committed.
 .secrets/
+
+# load-test build outputs
+tests/load/synload.exe
+tests/load/.bin/
+tests/load/results/

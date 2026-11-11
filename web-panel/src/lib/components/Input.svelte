@@ -39,6 +39,7 @@
 
 	const uid = `f${Math.random().toString(36).slice(2, 9)}`;
 	const fid = $derived(id ?? uid);
+	const descId = $derived(`${fid}-desc`);
 </script>
 
 <div class="flex flex-col gap-1.5 {cls}">
@@ -55,15 +56,16 @@
 			bind:value
 			{oninput}
 			aria-invalid={error ? 'true' : undefined}
-			class="pressable h-10 w-full rounded-md border bg-transparent px-3 text-base text-fg placeholder:text-subtle hover:border-border-strong focus:border-accent focus:outline-none disabled:opacity-50 {error
+			aria-describedby={error || hint ? descId : undefined}
+			class="pressable h-10 w-full rounded-md border bg-transparent px-3 text-base text-fg placeholder:text-subtle hover:border-fg focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 {error
 				? 'border-danger'
-				: 'border-border'} {mono ? 'font-mono text-sm' : ''} {trailing ? 'pr-11' : ''}"
+				: 'border-[var(--input-border)]'} {mono ? 'font-mono text-sm' : ''} {trailing ? 'pr-11' : ''}"
 		/>
 		{#if trailing}<div class="absolute inset-y-0 right-1 flex items-center">{@render trailing()}</div>{/if}
 	</div>
 	{#if error}
-		<p class="text-sm text-danger">{error}</p>
+		<p class="text-sm text-danger" id={descId}>{error}</p>
 	{:else if hint}
-		<p class="text-sm text-subtle">{hint}</p>
+		<p class="text-sm text-subtle" id={descId}>{hint}</p>
 	{/if}
 </div>

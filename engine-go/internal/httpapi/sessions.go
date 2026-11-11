@@ -203,6 +203,15 @@ func (s *server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not revoke sessions")
 		return
 	}
+	// Stop in-flight hub runs first so they cannot write after the purge.
+	s.StopUser(r.Context(), userID)
+	if s.deps.Files != nil {
+		if err := s.deps.Files.DeleteUser(r.Context(), userID); err != nil {
+			log.Printf("httpapi: delete account %s: files: %v", userID, err)
+			writeErr(w, http.StatusInternalServerError, "could not delete account files")
+			return
+		}
+	}
 	s.uninstallNodes(r.Context(), nodes)
 	if err := s.acct.DeleteUserData(r.Context(), userID); err != nil && !errors.Is(err, contracts.ErrNotFound) {
 		log.Printf("httpapi: delete account %s: %v", userID, err)

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"runtime"
 	"sync"
 	"time"
 
@@ -24,9 +25,9 @@ type Sender interface {
 	SendFrame(f Frame, data any) error
 }
 
-// Updater applies an agent bundle update (see package update).
+// Updater applies an agent or link update (see package update).
 type Updater interface {
-	Apply(ctx context.Context, version, sha256 string) (update.Result, error)
+	Apply(ctx context.Context, component, version, sha256 string) (update.Result, error)
 }
 
 // Services controls the agent service and this daemon.
@@ -43,10 +44,12 @@ type Handler struct {
 	NodeID       string
 	LinkVersion  string
 	AgentVersion func() string
-	Seal         *seal.Keypair
-	Store        Store
-	Replay       *envelope.Replay
-	Agent        *hermes.Client
+	// FailedVersion returns the version of a component ("agent"/"link") that failed on this node.
+	FailedVersion func(component string) string
+	Seal          *seal.Keypair
+	Store         Store
+	Replay        *envelope.Replay
+	Agent         *hermes.Client
 	// Home is the agent home (only used for development defaults).
 	Home string
 	// RulesFile caches the last pushed rules for the per-run note (link state dir).
@@ -63,9 +66,12 @@ type Handler struct {
 	pending        []pendingFrame
 	restartPending bool
 	restarting     bool
-	tasks          map[string]*taskState
-	schedHash      [32]byte
-	schedSent      bool
+	// mcpLast is the connector config last applied by this process (zero when none).
+	mcpLast    MCPConfig
+	mcpApplied bool
+	tasks      map[string]*taskState
+	schedHash  [32]byte
+	schedSent  bool
 
 	dmu   sync.Mutex // guards deleg
 	deleg delegations
@@ -348,9 +354,36 @@ func (h *Handler) handleDeleteSecret(f Frame) {
 	}
 }
 
+// HelloData is the payload of the hello frame: node id, both component versions and,
+// when an update failed on this node, the failed versions (the hub must not re-announce
+// them): {"node_id","agent_version","link_version","arch","update_failed":{"agent":"..","link":".."}}.
+func (h *Handler) HelloData() map[string]any {
+	d := map[string]any{"node_id": h.NodeID, "agent_version": h.AgentVersion(), "link_version": h.LinkVersion, "arch": runtime.GOARCH}
+	if h.FailedVersion != nil {
+		failed := map[string]string{}
+		for _, c := range []string{update.ComponentAgent, update.ComponentLink} {
+			if v := h.FailedVersion(c); v != "" {
+				failed[c] = v
+			}
+		}
+		if len(failed) > 0 {
+			d["update_failed"] = failed
+		}
+	}
+	return d
+}
+
 func (h *Handler) handleUpdate(f Frame) {
 	var d UpdateData
-	if err := json.Unmarshal(f.Data, &d); err != nil || d.Version == "" || d.SHA256 == "" {
+	if err := json.Unmarshal(f.Data, &d); err != nil || d.Version == "" {
+		h.ack(f, errors.New("update needs version and sha256"), nil)
+		return
+	}
+	// A link update may carry one digest per platform instead of a single sha256.
+	if s := d.SHA256ByPlatform[platformKey]; s != "" {
+		d.SHA256 = s
+	}
+	if d.SHA256 == "" {
 		h.ack(f, errors.New("update needs version and sha256"), nil)
 		return
 	}
@@ -358,19 +391,36 @@ func (h *Handler) handleUpdate(f Frame) {
 		h.ack(f, errors.New("updates are not supported on this node"), nil)
 		return
 	}
-	h.Log.Info("update requested", "version", d.Version)
-	res, err := h.Updater.Apply(h.base(), d.Version, d.SHA256)
-	extra := map[string]any{"version": res.Version, "rolled_back": res.RolledBack, "previous": res.Previous}
+	comp := d.Component
+	if comp == "" {
+		comp = update.ComponentAgent
+	}
+	h.Log.Info("update requested", "component", comp, "version", d.Version)
+	res, err := h.Updater.Apply(h.base(), comp, d.Version, d.SHA256)
+	extra := map[string]any{"component": comp, "version": res.Version, "rolled_back": res.RolledBack, "previous": res.Previous}
 	if err != nil {
 		// L4: details (paths, command output) stay in the journal.
-		h.Log.Error("update failed", "version", d.Version, "rolled_back", res.RolledBack, "error", err)
+		h.Log.Error("update failed", "component", comp, "version", d.Version, "rolled_back", res.RolledBack, "error", err)
+		var ue *update.Error
+		if errors.As(err, &ue) {
+			extra["code"] = ue.Code
+		}
 		h.ack(f, errors.New(update.Public(err)), extra)
 		return
 	}
+	if res.Finish != nil {
+		// Link self-update: the binary is verified and staged. The ack goes out first because
+		// the swap restarts this process; the new binary announces itself with its own hello.
+		extra["restarting"] = true
+		extra["target_version"] = d.Version
+		h.ack(f, nil, extra)
+		if err := res.Finish(); err != nil {
+			h.Log.Error("could not start the synus-link swap", "version", d.Version, "error", err)
+		}
+		return
+	}
 	h.ack(f, nil, extra)
-	h.send(TypeHello, map[string]any{
-		"node_id": h.NodeID, "agent_version": h.AgentVersion(), "link_version": h.LinkVersion,
-	})
+	h.send(TypeHello, h.HelloData())
 }
 
 func (h *Handler) handleUninstall(f Frame) {

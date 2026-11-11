@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -80,6 +81,16 @@ func (s *Store) EventsSince(ctx context.Context, userID string, sinceSeq int64) 
 		out = append(out, e)
 	}
 	return out, mapErr("events since", rows.Err())
+}
+
+// HeadSeq returns the user's highest seq_id (0 when the log is empty).
+func (s *Store) HeadSeq(ctx context.Context, userID string) (int64, error) {
+	if err := validateUserID(userID); err != nil {
+		return 0, err
+	}
+	var n int64
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq_id), 0) FROM sync_events WHERE user_id = $1`, userID).Scan(&n)
+	return n, mapErr("head seq", err)
 }
 
 // ---- threads ----
@@ -228,14 +239,20 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 		created = time.Now()
 	}
 	created = created.UTC().Truncate(time.Second)
-	if _, err := s.pool.Exec(ctx,
+	// An existing id may only be rewritten in place: a different thread, role or
+	// task means the caller is trying to hijack another message.
+	tag, err := s.pool.Exec(ctx,
 		`INSERT INTO messages(user_id, id, thread_id, role, content, task_id, created_at)
 		 VALUES($1,$2,$3,$4,$5,$6,$7)
-		 ON CONFLICT (user_id, id) DO UPDATE SET
-		   thread_id = EXCLUDED.thread_id, role = EXCLUDED.role,
-		   content = EXCLUDED.content, task_id = EXCLUDED.task_id`,
-		userID, m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created); err != nil {
+		 ON CONFLICT (user_id, id) DO UPDATE SET content = EXCLUDED.content
+		 WHERE messages.thread_id = EXCLUDED.thread_id AND messages.role = EXCLUDED.role
+		   AND messages.task_id = EXCLUDED.task_id`,
+		userID, m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created)
+	if err != nil {
 		return mapErr("save message", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("store: save message: %w: id belongs to another message", contracts.ErrConflict)
 	}
 	// Best effort, like the SQLite store.
 	_, _ = s.pool.Exec(ctx,

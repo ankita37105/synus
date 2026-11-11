@@ -15,11 +15,13 @@ import (
 	"time"
 
 	"github.com/synus/link/internal/httpx"
-	"github.com/synus/link/internal/release"
 )
 
 // MaxBundleBytes caps an agent bundle download.
 const MaxBundleBytes = 1 << 30
+
+// MaxLinkBytes caps a synus-link binary download.
+const MaxLinkBytes = 256 << 20
 
 // RegisterRequest is the body of POST /api/node/register.
 type RegisterRequest struct {
@@ -90,20 +92,18 @@ func clip(s string) string {
 	return s
 }
 
-// Artifact is a downloaded file plus the release headers that came with it.
+// Artifact is a downloaded file plus the hub's X-Synus-* headers (trust = https + sha256).
 type Artifact struct {
-	Path      string
-	SHA256    string // X-Synus-SHA256 (informational; the signed manifest is authoritative)
-	Version   string // X-Synus-Version
-	Manifest  []byte // decoded X-Synus-Manifest ("" when unsigned)
-	Signature []byte // decoded X-Synus-Signature
+	Path    string
+	SHA256  string // X-Synus-SHA256 (lowercase hex; "" when absent)
+	Version string // X-Synus-Version
 }
 
 // ErrTooLarge is returned when a download exceeds its cap.
 var ErrTooLarge = errors.New("download exceeds the size limit")
 
 // Download GETs rawURL into destPath (0600), sending the node token when non-empty,
-// refusing more than maxBytes, and returns the release headers.
+// refusing more than maxBytes, and returns the X-Synus-* headers.
 func Download(ctx context.Context, hc *http.Client, rawURL, nodeToken, destPath string, maxBytes int64) (*Artifact, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -142,14 +142,16 @@ func Download(ctx context.Context, hc *http.Client, rawURL, nodeToken, destPath 
 		_ = os.Remove(destPath)
 		return nil, fmt.Errorf("download: %w", err)
 	}
-	a := &Artifact{Path: destPath, SHA256: resp.Header.Get("X-Synus-SHA256"), Version: resp.Header.Get("X-Synus-Version")}
-	if m, s, err := release.DecodeHeaders(resp.Header.Get(release.HeaderManifest), resp.Header.Get(release.HeaderSignature)); err == nil {
-		a.Manifest, a.Signature = m, s
-	}
+	a := &Artifact{Path: destPath, SHA256: strings.ToLower(strings.TrimSpace(resp.Header.Get("X-Synus-SHA256"))), Version: strings.TrimSpace(resp.Header.Get("X-Synus-Version"))}
 	return a, nil
 }
 
 // BundleURL is /api/node/bundle?version=.
 func BundleURL(hubURL, version string) string {
 	return strings.TrimRight(hubURL, "/") + "/api/node/bundle?version=" + url.QueryEscape(version)
+}
+
+// LinkBinaryURL is /api/node/link-binary?os=&arch=.
+func LinkBinaryURL(hubURL, goos, goarch string) string {
+	return strings.TrimRight(hubURL, "/") + "/api/node/link-binary?os=" + url.QueryEscape(goos) + "&arch=" + url.QueryEscape(goarch)
 }

@@ -2,6 +2,8 @@ package link
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -10,7 +12,7 @@ import (
 
 // Cross-server delegation (contract "Projects & multi-server (v2.1)"):
 //
-//	node -> hub  delegate        {task_id, goal, target, project_slug?}
+//	node -> hub  delegate        {task_id, goal, target, project_slug?, request_id}
 //	hub  -> node delegate_ack    {task_id, child_task_id, node_id, ref_id?, error?}
 //	hub  -> node delegate_result {task_id, child_task_id, status, summary}
 //
@@ -19,6 +21,11 @@ import (
 const (
 	maxStoredResults = 256
 	delegateAckWait  = 45 * time.Second
+	// delegateMemoTTL is how long an unanswered request keeps its request_id, so the agent's
+	// retry of the same delegation reuses it and the hub can dedupe instead of creating a
+	// second child.
+	delegateMemoTTL = 15 * time.Minute
+	maxDelegateMemo = 64
 )
 
 // Public errors of the delegation path (they travel over the local socket to the agent).
@@ -43,6 +50,17 @@ type pendingDelegate struct {
 	ch      chan delegateAck // buffered 1
 }
 
+// delegateMemo remembers a delegation whose caller gave up (timeout, cancel, lost
+// connection) after the frame was sent: the hub may still have created the child.
+type delegateMemo struct {
+	requestID string
+	expires   time.Time
+	frameIDs  []string // frames sent under this request_id
+	childID   string   // set when a late delegate_ack arrived
+	nodeID    string
+	waiter    *pendingDelegate // an in-flight retry
+}
+
 type delegateResult struct {
 	Status, Summary string
 }
@@ -50,6 +68,8 @@ type delegateResult struct {
 type delegations struct {
 	mu      sync.Mutex
 	pending map[string]*pendingDelegate // by frame id
+	memos   map[string]*delegateMemo    // by delegation key (task, goal, target, slug)
+	late    map[string]*delegateMemo    // by frame id of an abandoned request
 	fifo    []*pendingDelegate          // oldest first; used when the hub's ack carries no ref_id
 	results map[string]delegateResult
 	order   []string
@@ -77,7 +97,89 @@ func (h *Handler) resolveTask(taskID string) (string, error) {
 	return "", errDelegateAmbig
 }
 
+// delegationKey identifies "the same delegation" across the agent's retries.
+func delegationKey(taskID, goal, target, slug string) string {
+	sum := sha256.Sum256([]byte(taskID + "\x00" + goal + "\x00" + target + "\x00" + slug))
+	return hex.EncodeToString(sum[:])
+}
+
+// beginDelegate returns the request memo to use for p. A retry of a delegation whose
+// earlier attempt was abandoned after the frame was sent reuses the same request_id (and
+// the child id, when a late ack already told us). Two identical calls in flight at once
+// do not share a memo (the second gets a fresh request_id and is not remembered).
+func (h *Handler) beginDelegate(key string, p *pendingDelegate) (m *delegateMemo, tracked bool) {
+	now := time.Now()
+	h.dmu.Lock()
+	defer h.dmu.Unlock()
+	if h.deleg.memos == nil {
+		h.deleg.memos = map[string]*delegateMemo{}
+		h.deleg.late = map[string]*delegateMemo{}
+	}
+	for k, old := range h.deleg.memos {
+		if old.waiter == nil && now.After(old.expires) {
+			h.dropMemoLocked(k, old)
+		}
+	}
+	if m = h.deleg.memos[key]; m != nil {
+		if m.waiter != nil {
+			return &delegateMemo{requestID: NewID()}, false
+		}
+		m.waiter = p
+		return m, true
+	}
+	if len(h.deleg.memos) >= maxDelegateMemo {
+		return &delegateMemo{requestID: NewID()}, false
+	}
+	m = &delegateMemo{requestID: NewID(), waiter: p}
+	h.deleg.memos[key] = m
+	return m, true
+}
+
+func (h *Handler) dropMemoLocked(key string, m *delegateMemo) {
+	delete(h.deleg.memos, key)
+	for _, id := range m.frameIDs {
+		delete(h.deleg.late, id)
+	}
+}
+
+// endDelegate runs when a Delegate call returns. answered means the hub gave a definite
+// answer (child created or refusal), so the request is finished. Otherwise (timeout,
+// cancel, lost connection) the hub may still create the child: keep the request_id for
+// the retry and let a late ack be recorded.
+func (h *Handler) endDelegate(key string, m *delegateMemo, tracked, answered, sent bool, p *pendingDelegate) {
+	h.dmu.Lock()
+	defer h.dmu.Unlock()
+	h.forgetPendingLocked(p)
+	if !tracked {
+		return
+	}
+	m.waiter = nil
+	if !answered && sent {
+		// An answer may have landed in the channel right as the caller gave up.
+		select {
+		case a := <-p.ch:
+			if a.Err == nil && a.ChildID != "" {
+				m.childID, m.nodeID = a.ChildID, a.NodeID
+			} else if !errors.Is(a.Err, errDelegateLost) {
+				answered = true
+			}
+		default:
+		}
+	}
+	if answered || !sent {
+		h.dropMemoLocked(key, m)
+		return
+	}
+	m.expires = time.Now().Add(delegateMemoTTL)
+	m.frameIDs = append(m.frameIDs, p.frameID)
+	h.deleg.late[p.frameID] = m
+}
+
 // Delegate implements delegate.Broker: send the delegate frame and wait for delegate_ack.
+//
+// The frame carries request_id, an idempotency key the hub should dedupe on. It is stable
+// across retries of an abandoned delegation (timeout, cancel, lost connection), so the
+// agent running synus-delegate again does not create a second child.
 func (h *Handler) Delegate(ctx context.Context, taskID, goal, target, slug string) (string, string, error) {
 	taskID, err := h.resolveTask(taskID)
 	if err != nil {
@@ -88,6 +190,16 @@ func (h *Handler) Delegate(ctx context.Context, taskID, goal, target, slug strin
 		return "", "", errDelegateOffline
 	}
 	p := &pendingDelegate{frameID: NewID(), taskID: taskID, ch: make(chan delegateAck, 1)}
+	key := delegationKey(taskID, goal, target, slug)
+	memo, tracked := h.beginDelegate(key, p)
+	if memo.childID != "" { // a late ack for the earlier attempt already told us the child
+		child, node := memo.childID, memo.nodeID
+		h.endDelegate(key, memo, tracked, true, true, p)
+		h.Log.Info("delegation retry matched an earlier request", "task_id", taskID, "child_task_id", child)
+		return child, node, nil
+	}
+	answered, sent := false, false
+	defer h.endDelegate2(key, memo, tracked, &answered, &sent, p)
 	h.dmu.Lock()
 	if h.deleg.pending == nil {
 		h.deleg.pending = map[string]*pendingDelegate{}
@@ -95,9 +207,8 @@ func (h *Handler) Delegate(ctx context.Context, taskID, goal, target, slug strin
 	h.deleg.pending[p.frameID] = p
 	h.deleg.fifo = append(h.deleg.fifo, p)
 	h.dmu.Unlock()
-	defer h.forgetPending(p)
 
-	data := map[string]any{"task_id": taskID, "goal": goal, "target": target}
+	data := map[string]any{"task_id": taskID, "goal": goal, "target": target, "request_id": memo.requestID}
 	if slug != "" {
 		data["project_slug"] = slug
 	}
@@ -105,11 +216,16 @@ func (h *Handler) Delegate(ctx context.Context, taskID, goal, target, slug strin
 		h.Log.Warn("delegate frame not sent", "task_id", taskID, "error", err)
 		return "", "", errDelegateOffline
 	}
-	h.Log.Info("delegation requested", "task_id", taskID, "target", target)
+	sent = true
+	h.Log.Info("delegation requested", "task_id", taskID, "target", target, "request_id", memo.requestID)
 	timer := time.NewTimer(delegateAckWait)
 	defer timer.Stop()
 	select {
 	case a := <-p.ch:
+		if errors.Is(a.Err, errDelegateLost) {
+			return "", "", a.Err
+		}
+		answered = true
 		if a.Err != nil {
 			return "", "", a.Err
 		}
@@ -122,9 +238,11 @@ func (h *Handler) Delegate(ctx context.Context, taskID, goal, target, slug strin
 	}
 }
 
-func (h *Handler) forgetPending(p *pendingDelegate) {
-	h.dmu.Lock()
-	defer h.dmu.Unlock()
+func (h *Handler) endDelegate2(key string, m *delegateMemo, tracked bool, answered, sent *bool, p *pendingDelegate) {
+	h.endDelegate(key, m, tracked, *answered, *sent, p)
+}
+
+func (h *Handler) forgetPendingLocked(p *pendingDelegate) {
 	delete(h.deleg.pending, p.frameID)
 	for i, q := range h.deleg.fifo {
 		if q == p {
@@ -223,6 +341,29 @@ func (h *Handler) handleDelegateAck(f Frame) {
 				p = q
 				break
 			}
+		}
+	}
+	if p == nil {
+		// A late ack for an abandoned request: remember the child so the retry gets it
+		// instead of creating another one, and hand it to a retry that is already waiting.
+		id := d.RefID
+		if id == "" {
+			id = f.ID
+		}
+		if m := h.deleg.late[id]; m != nil {
+			if ack.Err != nil {
+				for k, mm := range h.deleg.memos {
+					if mm == m && m.waiter == nil {
+						h.dropMemoLocked(k, m)
+					}
+				}
+			} else {
+				m.childID, m.nodeID = ack.ChildID, ack.NodeID
+				if m.waiter != nil {
+					p = m.waiter
+				}
+			}
+			h.Log.Info("late delegate_ack for an abandoned request", "task_id", d.TaskID, "child_task_id", d.ChildID)
 		}
 	}
 	h.dmu.Unlock()

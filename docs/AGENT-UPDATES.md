@@ -45,21 +45,27 @@ uv run --no-sync pytest -q tests/synus
 
 CI runs the same job on every pull request. Run the upstream tests for any area you had to merge by hand.
 
-## 4. Build and sign the bundle
+## 4. Build locally (optional) and push
+
+There is no signing step. The hub image builds the agent bundle on every deploy. To see the
+result without Docker:
 
 ```sh
-bash scripts/release/sign_local.sh --key .secrets/release/release.key --out dist/release
+scripts/release/build_local.sh --out dist/release
 ```
 
-This builds the bundle from `agent/`. See [DEPLOY.md](DEPLOY.md), step 6.
+Then merge to `main`. Coolify rebuilds the hub, and the hub offers the new version to every
+connected server. See [DEPLOY.md](DEPLOY.md), step 6.
 
-## 5. Canary rollout
+## 5. Rollout
 
-1. Publish to the hub and update ONE canary node (your own VPS) first.
-2. synus-link installs it beside the old version, checks `/health`, `/v1/models` and a smoke run,
-   then switches over.
-3. Watch the canary for a day: errors, persona, skills loading, schedules.
-4. Then roll out to all nodes. A failed post-update check rolls back automatically.
+There is no canary. Each deploy reaches every connected server (at most 5 at a time).
+
+1. Before you merge: run `tests/synus` and the upstream tests for any area you merged by hand.
+2. After the deploy: watch the first servers update. Check errors, persona, skills loading and
+   schedules (`systemctl status synus-agent` on a node).
+3. A failed health check rolls that node back on its own. A bad change that passes the check
+   still reaches every server, so test before you push.
 
 ## Notes
 

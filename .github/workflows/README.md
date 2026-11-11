@@ -12,17 +12,13 @@ the others.
 | `deploy-node-script` | none | `bash -n` and `shellcheck` on `deploy/node/install.sh` |
 | `docker-hub` | buildx | Build `Dockerfile` (never pushed), GHA layer cache. Skipped when repo variable `SYNUS_CI_DOCKER=false` |
 
-`release-link.yml` builds `synus-link` for linux amd64 and arm64.
-
-- Trigger: tag push `link-v*`, or manual dispatch with a `version` input.
-- Build: `-trimpath -ldflags "-s -w -X github.com/synus/link/internal/config.Version=<version>"`.
-- Output: `synus-link-linux-{amd64,arm64}` plus `.sha256` files (`sha256sum` format).
-- Tag pushes create or update a GitHub Release with those assets. Manual runs upload workflow artifacts only.
-- Feed the outputs to `scripts/release/publish_bundle.sh` on the hub host, which writes them into `SYNUS_BUNDLE_DIR` in the layout the hub serves.
+There is no release workflow. Releases are built by the hub image on each deploy (see
+[DEPLOY.md](../../docs/DEPLOY.md), step 6): the agent bundle and the synus-link binaries are built
+from the pushed commit, and the hub serves them to connected servers. CI only tests.
 
 Notes
 - Superseded runs on the same ref are cancelled via `concurrency` (CI only).
-- Permissions are read-only by default; only the release job gets `contents: write`.
+- Permissions are read-only by default.
 - Actions are pinned to major versions.
 - Commit `web-panel/package-lock.json` and `engine-go/go.sum` / `link/go.sum` to keep installs reproducible.
 - Local equivalents: `cd engine-go && go vet ./... && go test ./...`, `cd link && go test ./...`, `cd web-panel && npm run check && npm run build`.

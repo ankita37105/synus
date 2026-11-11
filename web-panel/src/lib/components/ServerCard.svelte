@@ -106,8 +106,8 @@
 				· <span class="inline-flex items-center gap-1 text-muted" data-testid="verified"><Icon name="shield" size={11} /> Verified</span>{/if}
 		</span>
 		<span class="flex items-center gap-1">
-			{#if online}<Button variant="ghost" size="sm" loading={updating} onclick={update}>Update</Button>{/if}
-			<Button variant="ghost" size="sm" onclick={onremove}>Remove</Button>
+			{#if online}<Button variant="ghost" size="sm" label="Update {node.name}" loading={updating} onclick={update}>Update</Button>{/if}
+			<Button variant="ghost" size="sm" label="Remove {node.name}" onclick={onremove}>Remove</Button>
 		</span>
 	</div>
 

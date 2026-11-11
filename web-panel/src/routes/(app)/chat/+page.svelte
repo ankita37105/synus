@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { app } from '$lib/state/app.svelte';
 	import { startThread } from '$lib/state/chat';
+	import { prefill } from '$lib/state/prefill';
 	import Composer from '$lib/components/Composer.svelte';
 	import type { SendPayload } from '$lib/api/types';
 	import AgentAvatar from '$lib/components/AgentAvatar.svelte';
@@ -29,7 +30,9 @@
 	}
 
 	onMount(() => {
-		composer?.focus();
+		const pre = prefill.take();
+		if (pre) composer?.setText(pre);
+		else composer?.focus();
 		const f = () => composer?.focus();
 		window.addEventListener('synus:new-chat', f);
 		return () => window.removeEventListener('synus:new-chat', f);

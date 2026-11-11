@@ -41,7 +41,8 @@ const ev = (seq: number, kind = 'message', extra: Record<string, unknown> = {}) 
 });
 
 let n = 0;
-const flush = () => new Promise((r) => setTimeout(r, 0));
+// frames are handled one at a time, each waiting for its IndexedDB write
+const flush = () => new Promise((r) => setTimeout(r, 25));
 
 async function setup() {
 	const db = new SynusDB(`test-${++n}-${Math.random()}`);
@@ -177,5 +178,141 @@ describe('SyncClient replay and dedupe', () => {
 		await new Promise((r) => setTimeout(r, 80));
 		expect(FakeWS.instances).toHaveLength(1);
 		expect(statuses.at(-1)).toBe('closed');
+	});
+});
+
+describe('SyncClient: hub log behind the local watermark (DB reset or restore)', () => {
+	async function setupReset() {
+		const db = new SynusDB(`test-reset-${++n}-${Math.random()}`);
+		const got: StoredEvent[][] = [];
+		let resets = 0;
+		const client = new SyncClient({
+			db,
+			onEvents: (e) => got.push(e),
+			onStatus: () => {},
+			onReset: () => resets++,
+			maxBackoffMs: 50,
+			baseBackoffMs: 10
+		});
+		await client.open();
+		const ws = FakeWS.instances.at(-1)!;
+		ws.open();
+		ws.push([ev(1), ev(2), ev(3), ev(4), ev(5)]);
+		await flush();
+		await flush();
+		return { db, got, client, ws, resets: () => resets };
+	}
+
+	it('an event we never had below the watermark resets the local log and resyncs from 0', async () => {
+		const { db, got, client, ws, resets } = await setupReset();
+		expect(await db.getLastSeqId()).toBe(5);
+		// the hub restarted its log: seq 1 again, but a different event than the one we stored
+		ws.push(ev(1, 'task_update', { created_at: 999_999 }));
+		await flush();
+		await flush();
+		expect(resets()).toBe(1);
+		expect(await db.getLastSeqId()).toBe(0);
+		expect(await db.loadAll()).toHaveLength(0);
+		expect(ws.closed).toBe(true);
+
+		ws.drop();
+		await new Promise((r) => setTimeout(r, 40));
+		const ws2 = FakeWS.instances.at(-1)!;
+		expect(ws2).not.toBe(ws);
+		ws2.open();
+		expect(JSON.parse(ws2.sent[0]!)).toEqual({ last_seq_id: 0 }); // full replay
+		ws2.push([ev(1, 'message', { created_at: 999_999 }), ev(2, 'message', { created_at: 999_999 })]);
+		await flush();
+		await flush();
+		expect(got.at(-1)!.map((e) => e.seqId)).toEqual([1, 2]);
+		expect(await db.getLastSeqId()).toBe(2);
+		client.close();
+	});
+
+	it('a head announcement behind the watermark resets too', async () => {
+		const { db, client, ws, resets } = await setupReset();
+		ws.push({ head_seq_id: 2 });
+		await flush();
+		await flush();
+		expect(resets()).toBe(1);
+		expect(await db.getLastSeqId()).toBe(0);
+		client.close();
+	});
+
+	it('a head at or above the watermark, and identical replay duplicates, do not reset', async () => {
+		const { db, client, ws, resets } = await setupReset();
+		ws.push({ head_seq_id: 5 });
+		ws.push([ev(4), ev(5)]); // the very events we already hold
+		await flush();
+		await flush();
+		expect(resets()).toBe(0);
+		expect(await db.getLastSeqId()).toBe(5);
+		expect(ws.closed).toBe(false);
+		client.close();
+	});
+
+	it('frames that arrive while resetting cannot move the watermark', async () => {
+		const { db, client, ws } = await setupReset();
+		ws.push(ev(2, 'task_update', { created_at: 777 }));
+		ws.push([ev(7, 'message', { created_at: 777 })]); // late frame from the closing socket
+		await flush();
+		await flush();
+		await flush();
+		expect(await db.getLastSeqId()).toBe(0);
+		client.close();
+	});
+});
+
+describe('SyncClient: reconnect backoff', () => {
+	const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+	async function setupBackoff(stableMs: number) {
+		const db = new SynusDB(`test-backoff-${++n}-${Math.random()}`);
+		const client = new SyncClient({
+			db,
+			onEvents: () => {},
+			onStatus: () => {},
+			maxBackoffMs: 10_000,
+			baseBackoffMs: 40,
+			stableMs
+		});
+		await client.open();
+		return client;
+	}
+
+	it('keeps growing when the hub accepts the socket and then closes it right away', async () => {
+		const client = await setupBackoff(5_000);
+		const first = FakeWS.instances.at(-1)!;
+		first.open();
+		first.drop(); // attempt 0: about 40-52 ms
+		await delay(25);
+		expect(FakeWS.instances).toHaveLength(1);
+		await delay(50);
+		expect(FakeWS.instances).toHaveLength(2);
+
+		const second = FakeWS.instances.at(-1)!;
+		second.open(); // opened, but not for long: the backoff must NOT start over
+		second.drop(); // attempt 1: about 80-104 ms, not about 40
+		await delay(60);
+		expect(FakeWS.instances).toHaveLength(2);
+		await delay(70);
+		expect(FakeWS.instances).toHaveLength(3);
+		client.close();
+	});
+
+	it('starts over once a connection stayed up long enough', async () => {
+		const client = await setupBackoff(30);
+		const first = FakeWS.instances.at(-1)!;
+		first.open();
+		first.drop();
+		await delay(90);
+		expect(FakeWS.instances).toHaveLength(2);
+
+		const second = FakeWS.instances.at(-1)!;
+		second.open();
+		await delay(60); // longer than stableMs
+		second.drop(); // backoff is back to the first step: about 40-52 ms
+		await delay(90);
+		expect(FakeWS.instances).toHaveLength(3);
+		client.close();
 	});
 });

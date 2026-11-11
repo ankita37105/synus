@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/envcfg"
+	"github.com/synus/hub/internal/files"
 	"github.com/synus/hub/internal/jobs"
 	"github.com/synus/hub/internal/store"
 	"github.com/synus/hub/internal/store/pg"
@@ -128,3 +130,12 @@ func logBackends(b string, hasValkey bool, jobMode string) {
 }
 
 func getenvTrim(name string) string { return strings.TrimSpace(os.Getenv(name)) }
+
+// fileStore picks where user files live: Postgres bytea when the hub runs on
+// Postgres, else <data dir>/files (SYNUS_FILES_DIR overrides).
+func fileStore(o *openedStore, cfg Config) files.Store {
+	if o.Pool != nil {
+		return files.NewPG(o.Pool)
+	}
+	return files.NewFS(envcfg.GetDefault("SYNUS_FILES_DIR", filepath.Join(cfg.DataDir, "files")))
+}

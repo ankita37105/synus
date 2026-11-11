@@ -22,14 +22,14 @@
 		aria-current={active ? 'page' : undefined}
 		onclick={onnavigate}
 	>
-		{#if state}<Dot state={state} />{/if}
+		{#if state}<Dot state={state} /><span class="sr-only">{state === 'waiting' ? 'Waiting for you:' : 'Running:'}</span>{/if}
 		<span class="truncate font-normal">{thread.title || 'New chat'}</span>
 	</a>
 	{#if ondelete}
 		<button
 			type="button"
-			class="pressable absolute right-1 flex h-7 w-7 items-center justify-center rounded-full text-subtle opacity-0 hover:bg-raised hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
-			aria-label="Delete chat"
+			class="pressable absolute right-1 flex h-7 w-7 items-center justify-center rounded-full text-subtle opacity-0 hover:bg-raised hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+			aria-label="Delete chat: {thread.title || 'New chat'}"
 			onclick={ondelete}><Icon name="trash" size={14} /></button
 		>
 	{/if}

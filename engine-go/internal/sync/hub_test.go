@@ -242,13 +242,23 @@ func dial(t *testing.T, srv *httptest.Server) (*websocket.Conn, context.Context)
 
 func readEv(t *testing.T, ctx context.Context, conn *websocket.Conn) wireEvent {
 	t.Helper()
-	var w wireEvent
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := wsjson.Read(rctx, conn, &w); err != nil {
-		t.Fatalf("read event: %v", err)
+	for {
+		var w wireEvent
+		var raw map[string]json.RawMessage
+		if err := wsjson.Read(rctx, conn, &raw); err != nil {
+			t.Fatalf("read event: %v", err)
+		}
+		if _, isHead := raw["head_seq_id"]; isHead {
+			continue // handshake frame; see TestServeWSSendsHeadSeqBeforeReplay
+		}
+		b, _ := json.Marshal(raw)
+		if err := json.Unmarshal(b, &w); err != nil {
+			t.Fatalf("decode event: %v", err)
+		}
+		return w
 	}
-	return w
 }
 
 // drainAsync keeps reading so the server's close handshake completes promptly
@@ -267,9 +277,15 @@ func expectNoEvent(t *testing.T, ctx context.Context, conn *websocket.Conn, d ti
 	t.Helper()
 	rctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
-	var w wireEvent
-	if err := wsjson.Read(rctx, conn, &w); err == nil {
-		t.Fatalf("unexpected event seq=%d", w.SeqID)
+	for {
+		var raw map[string]json.RawMessage
+		if err := wsjson.Read(rctx, conn, &raw); err != nil {
+			return
+		}
+		if _, isHead := raw["head_seq_id"]; isHead {
+			continue
+		}
+		t.Fatalf("unexpected frame %v", raw)
 	}
 }
 
@@ -552,5 +568,52 @@ func TestServeWSConcurrentPublishersOrdered(t *testing.T) {
 			t.Fatalf("non-monotonic: %d after %d", got.SeqID, last)
 		}
 		last = got.SeqID
+	}
+}
+
+// headStore adds the cheap HeadSeq path to fakeStore.
+type headStore struct {
+	*fakeStore
+	head int64
+}
+
+func (s *headStore) HeadSeq(context.Context, string) (int64, error) { return s.head, nil }
+
+func TestServeWSSendsHeadSeqBeforeReplay(t *testing.T) {
+	fs := &fakeStore{events: map[string][]contracts.SyncEvent{"u1": {ev(1, "message"), ev(2, "message"), ev(3, "message")}}}
+	cases := []struct {
+		name  string
+		store contracts.EventStore
+		user  string
+		want  int64
+	}{
+		{"fallback scan", fs, "u1", 3},
+		{"HeadSeq store", &headStore{fakeStore: fs, head: 7}, "u1", 7},
+		{"empty log", fs, "nobody", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newServer(t, New(), tc.store, tc.user, nil)
+			conn, ctx := dial(t, srv)
+			if err := wsjson.Write(ctx, conn, hello{LastSeqID: 1}); err != nil {
+				t.Fatal(err)
+			}
+			var raw map[string]json.RawMessage
+			if err := wsjson.Read(ctx, conn, &raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, isEvent := raw["kind"]; isEvent || len(raw) != 1 {
+				t.Fatalf("first frame must be the head frame only, got %v", raw)
+			}
+			var head int64
+			if err := json.Unmarshal(raw["head_seq_id"], &head); err != nil || head != tc.want {
+				t.Fatalf("head_seq_id = %s, want %d (%v)", raw["head_seq_id"], tc.want, err)
+			}
+			if tc.user == "u1" { // replay follows the head frame
+				if got := readEv(t, ctx, conn); got.SeqID != 2 {
+					t.Fatalf("first replayed seq = %d", got.SeqID)
+				}
+			}
+		})
 	}
 }

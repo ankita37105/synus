@@ -3,6 +3,7 @@
 	import { api, errMessage, type AvatarShape } from '$lib/api';
 	import { app } from '$lib/state/app.svelte';
 	import { toast } from '$lib/state/toast.svelte';
+	import { radioKeys } from '$lib/util/a11y';
 	import AgentAvatar from './AgentAvatar.svelte';
 	import Button from './Button.svelte';
 	import Input from './Input.svelte';
@@ -48,13 +49,15 @@
 
 	<div>
 		<p class="label mb-2">Shape</p>
-		<div class="flex gap-2" role="radiogroup" aria-label="Avatar shape">
-			{#each shapes as s (s)}
+		<!-- svelte-ignore a11y_interactive_supports_focus -->
+		<div class="flex gap-2" role="radiogroup" aria-label="Avatar shape" onkeydown={radioKeys}>
+			{#each shapes as s, i (s)}
 				<button
 					type="button"
 					role="radio"
 					aria-checked={shape === s}
 					aria-label={s}
+					tabindex={shape === s || (!shapes.includes(shape) && i === 0) ? 0 : -1}
 					class="pressable flex h-12 w-12 items-center justify-center rounded-lg border {shape === s ? 'border-fg bg-surface' : 'border-border hover:border-border-strong'}"
 					onclick={() => (shape = s)}
 				>
@@ -66,13 +69,15 @@
 
 	<div>
 		<p class="label mb-2">Colour</p>
-		<div class="flex flex-wrap gap-2.5" role="radiogroup" aria-label="Avatar colour">
-			{#each colors as c (c)}
+		<!-- svelte-ignore a11y_interactive_supports_focus -->
+		<div class="flex flex-wrap gap-2.5" role="radiogroup" aria-label="Avatar colour" onkeydown={radioKeys}>
+			{#each colors as c, i (c)}
 				<button
 					type="button"
 					role="radio"
 					aria-checked={color === c}
 					aria-label={c}
+					tabindex={color === c || (!colors.includes(color) && i === 0) ? 0 : -1}
 					class="pressable h-8 w-8 rounded-full border-2 {color === c ? 'border-fg' : 'border-transparent'}"
 					style="background:{c};box-shadow: inset 0 0 0 2px var(--bg)"
 					onclick={() => (color = c)}

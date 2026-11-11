@@ -9,7 +9,8 @@
 //
 // Layout (installer: /var/spool/synus, synus-link:synus 2770):
 //
-//	jobs/<seq>-<id>.json     written by link (0640), removed by apply
+//	jobs/<seq>-<id>.json     written by link (0640); unclaimed jobs only
+//	processing/<seq>-<id>.json  a job claimed by apply (atomic rename out of jobs/), removed when done
 //	results/<id>.json        written by apply (0640), removed by link
 //	blobs/<name>             verified bundles handed to apply (0640)
 //	tmp/                     staging for atomic renames
@@ -86,9 +87,10 @@ var (
 )
 
 // Dirs.
-func jobsDir(d string) string    { return filepath.Join(d, "jobs") }
-func resultsDir(d string) string { return filepath.Join(d, "results") }
-func tmpDir(d string) string     { return filepath.Join(d, "tmp") }
+func jobsDir(d string) string       { return filepath.Join(d, "jobs") }
+func resultsDir(d string) string    { return filepath.Join(d, "results") }
+func tmpDir(d string) string        { return filepath.Join(d, "tmp") }
+func processingDir(d string) string { return filepath.Join(d, "processing") }
 
 // BlobsDir is where verified bundles are staged for the apply side.
 func BlobsDir(d string) string { return filepath.Join(d, "blobs") }
@@ -135,24 +137,38 @@ func writeShared(spoolDir, dir, name string, data []byte) error {
 	return nil
 }
 
-// readRegular reads a regular file (never through a symlink) up to limit bytes.
+var (
+	errNotRegular = errors.New("not a regular file")
+	errTooLarge   = errors.New("file too large")
+)
+
+// readRegular reads a regular file (never through a symlink) up to limit bytes. It opens
+// first (O_NOFOLLOW|O_NONBLOCK, so a FIFO swapped in by the agent user cannot hang the
+// caller) and checks the type on the open descriptor, so there is no check-then-open race.
 func readRegular(path string, limit int64) ([]byte, error) {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	if fi.Size() > limit {
-		return nil, errors.New("file too large")
-	}
-	f, err := os.Open(path)
+	f, err := openRegularFile(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, limit))
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	if fi.Size() > limit {
+		return nil, errTooLarge
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, errTooLarge
+	}
+	return b, nil
 }
 
 func newID() string {
@@ -168,11 +184,14 @@ var ErrTimeout = errors.New("timed out waiting for the agent-side apply job")
 type Client struct {
 	Dir  string
 	Poll time.Duration // default 200ms
+	// ClaimGrace is how long Do keeps waiting for the result of a job that apply had
+	// already claimed when the timeout hit (default 10s).
+	ClaimGrace time.Duration
 }
 
 // Init creates the spool subdirectories (they normally exist from the installer).
 func Init(dir string) error {
-	for _, d := range []string{jobsDir(dir), resultsDir(dir), BlobsDir(dir), tmpDir(dir)} {
+	for _, d := range []string{jobsDir(dir), processingDir(dir), resultsDir(dir), BlobsDir(dir), tmpDir(dir)} {
 		if err := os.MkdirAll(d, 0o770); err != nil {
 			return err
 		}
@@ -181,6 +200,12 @@ func Init(dir string) error {
 }
 
 // Do submits j and waits for its result. A failed job is returned as an error.
+//
+// On timeout or cancellation the job is withdrawn by renaming it out of jobs/. apply
+// claims jobs with the same kind of rename, so exactly one side wins: if the withdraw
+// succeeds the job never runs; if it fails with ENOENT apply already has it, and Do
+// keeps waiting for the real result for ClaimGrace instead of reporting a failure for
+// a job that may still take effect.
 func (c *Client) Do(ctx context.Context, j Job, timeout time.Duration) error {
 	j.ID = newID()
 	data, err := json.Marshal(j)
@@ -198,44 +223,86 @@ func (c *Client) Do(ctx context.Context, j Job, timeout time.Duration) error {
 	if poll <= 0 {
 		poll = 200 * time.Millisecond
 	}
+	grace := c.ClaimGrace
+	if grace <= 0 {
+		grace = 10 * time.Second
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resPath := filepath.Join(resultsDir(c.Dir), j.ID+".json")
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	for {
-		if b, err := readRegular(resPath, maxResultBytes); err == nil {
-			_ = os.Remove(resPath)
-			var r Result
-			if err := json.Unmarshal(b, &r); err != nil || r.ID != j.ID {
-				return errors.New("apply returned an invalid result")
-			}
-			if !r.OK {
-				if r.Error == "" {
-					r.Error = "apply job failed"
-				}
-				return errors.New(r.Error)
-			}
-			return nil
+		if done, err := collect(resPath, j.ID); done {
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			// Withdraw the job if it was never picked up, so it does not run later.
-			_ = os.Remove(filepath.Join(jobsDir(c.Dir), name))
-			return ErrTimeout
+			if c.withdraw(name) {
+				return ErrTimeout
+			}
+			// apply already claimed the job: wait a bit for its outcome.
+			deadline := time.NewTimer(grace)
+			defer deadline.Stop()
+			for {
+				if done, err := collect(resPath, j.ID); done {
+					return err
+				}
+				select {
+				case <-deadline.C:
+					return ErrTimeout
+				case <-t.C:
+				}
+			}
 		case <-t.C:
 		}
 	}
 }
 
+// withdraw takes an unclaimed job back. It reports true only if this call removed the
+// job from jobs/ (so apply can never run it); false means apply claimed it first (or it
+// is gone).
+func (c *Client) withdraw(name string) bool {
+	dst := filepath.Join(tmpDir(c.Dir), ".withdrawn-"+newID())
+	if err := os.Rename(filepath.Join(jobsDir(c.Dir), name), dst); err != nil {
+		return false
+	}
+	_ = os.Remove(dst)
+	return true
+}
+
+// collect reads and removes the result for id, if present.
+func collect(resPath, id string) (bool, error) {
+	b, err := readRegular(resPath, maxResultBytes)
+	if err != nil {
+		return false, nil
+	}
+	_ = os.Remove(resPath)
+	var r Result
+	if err := json.Unmarshal(b, &r); err != nil || r.ID != id {
+		return true, errors.New("apply returned an invalid result")
+	}
+	if !r.OK {
+		if r.Error == "" {
+			r.Error = "apply job failed"
+		}
+		return true, errors.New(r.Error)
+	}
+	return true, nil
+}
+
 // Process drains the job queue (apply side), calling handle for each job in FIFO
-// order and writing its result. Jobs are always removed, even when they fail, so a
-// bad job cannot wedge the queue.
+// order and writing its result. Each job is first claimed by renaming it into
+// processing/ (atomic, so a job withdrawn by link is never run), and is always removed
+// afterwards, even when it fails, so a bad job cannot wedge the queue.
 func Process(dir string, log *slog.Logger, handle func(Job) Result) error {
 	if log == nil {
 		log = slog.Default()
 	}
 	cleanStale(dir)
+	if err := os.MkdirAll(processingDir(dir), 0o770); err != nil {
+		return err
+	}
 	for round := 0; round < 10000; round++ {
 		ents, err := os.ReadDir(jobsDir(dir))
 		if err != nil {
@@ -255,7 +322,16 @@ func Process(dir string, log *slog.Logger, handle func(Job) Result) error {
 		sort.Strings(names)
 		name := names[0]
 		id := jobNameRe.FindStringSubmatch(name)[2]
-		path := filepath.Join(jobsDir(dir), name)
+		path := filepath.Join(processingDir(dir), name)
+		if err := os.Rename(filepath.Join(jobsDir(dir), name), path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue // withdrawn by link (or already claimed) between listing and claim
+			}
+			if rerr := os.Remove(filepath.Join(jobsDir(dir), name)); rerr != nil {
+				return fmt.Errorf("claim job: %w", err)
+			}
+			continue
+		}
 		b, err := readRetry(path, maxJobBytes)
 		_ = os.Remove(path)
 		var res Result
@@ -290,18 +366,19 @@ func readRetry(path string, limit int64) ([]byte, error) {
 		if b, err = readRegular(path, limit); err == nil || errors.Is(err, os.ErrNotExist) {
 			return b, err
 		}
-		if fi, lerr := os.Lstat(path); lerr == nil && !fi.Mode().IsRegular() {
-			return nil, err // a symlink or directory never becomes valid
+		if errors.Is(err, errNotRegular) || errors.Is(err, errTooLarge) {
+			return nil, err // a symlink, FIFO or directory never becomes valid
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	return nil, err
 }
 
-// cleanStale removes results nobody collected and leftover staging files (> 1 h old).
+// cleanStale removes results nobody collected, leftover staging files and claimed jobs
+// whose apply run died (> 1 h old).
 func cleanStale(dir string) {
 	cutoff := time.Now().Add(-time.Hour)
-	for _, d := range []string{resultsDir(dir), tmpDir(dir)} {
+	for _, d := range []string{resultsDir(dir), tmpDir(dir), processingDir(dir)} {
 		ents, _ := os.ReadDir(d)
 		for _, e := range ents {
 			if fi, err := e.Info(); err == nil && fi.ModTime().Before(cutoff) && !fi.IsDir() {

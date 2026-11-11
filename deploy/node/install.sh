@@ -4,14 +4,14 @@
 #   curl -fsSL --proto '=https' https://HUB/install.sh | SYNUS_JOIN_TOKEN=<token> sudo --preserve-env=SYNUS_JOIN_TOKEN bash -s -- --hub https://HUB [options]
 #   SYNUS_JOIN_TOKEN=<token> sudo --preserve-env=SYNUS_JOIN_TOKEN bash install.sh --hub https://HUB [options]
 #
-# Supported: Ubuntu 22.04+ / Debian 12+ (OpenSSL 3 is required for Ed25519 release checks),
+# Supported: Ubuntu 22.04+ / Debian 12+,
 # amd64 or arm64, systemd, run as root. Idempotent: re-running upgrades packages, units and
 # the link binary and keeps an existing registration.
 #
 # Accounts and trust boundaries
 #   synus        runs the agent (synus-agent.service). Owns /home/synus (agent home /home/synus/.synus).
 #   synus-link   runs the link daemon (synus-link.service). Owns /var/lib/synus-link (0700): the node's
-#                X25519 private key, node token, replay state and installed release seq. The agent
+#                X25519 private key, node token, replay state and the installed agent version. The agent
 #                unit cannot see this directory (InaccessiblePaths=), and the agent account cannot read it.
 #   synus-spool  group of both; /var/spool/synus is the only hand-off. synus-link never writes the agent
 #                home itself: it queues jobs that synus-apply.service performs as `synus`.
@@ -19,10 +19,12 @@
 #   trigger files watched by root-owned systemd .path units that each run one fixed systemctl command.
 #
 # Supply chain
-#   Every synus-link binary and agent bundle must carry a release manifest signed by the offline Synus
-#   release key (X-Synus-Manifest / X-Synus-Signature). The key is pinned in this script
-#   (RELEASE_PUBKEY_B64, stamped at release time with `synus-release stamp-installer`), written to
-#   /etc/synus/release.pub and compiled into synus-link. Seq numbers must increase (no downgrades).
+#   No release signing keys. Trust model: the hub is trusted over HTTPS (https only; plain http only with
+#   --insecure-dev for localhost), and every download (synus-link binary, agent bundle) is verified against
+#   the sha256 the hub announces (X-Synus-SHA256 here, the `update` frame later). Updates are automatic:
+#   the hub announces new agent/link versions and the node installs them side by side with health checks
+#   and automatic rollback. A compromised hub could therefore push code to nodes: protect the hub.
+#   synus-link updates itself through the root-owned synus-link-swap.path/.service units installed below.
 #   uv is pinned by version and sha256. The agent itself needs CPython 3.14 (every core dependency
 #   is gated python_version >= '3.14' and uv.lock only resolves there): `synus-link install-bundle`
 #   fetches it with uv (checksums verified by uv) as `synus`, then runs
@@ -37,7 +39,6 @@
 #                       also defeats the agent/link separation, since containers can mount any path)
 #   --allow-apt         let the agent install apt packages through the root-owned wrapper
 #                       /usr/local/sbin/synus-apt-install (names only; package scripts still run as root)
-#   --release-pubkey K  override the pinned release key (base64 Ed25519); for self-hosted releases
 #   --insecure-dev      allow http://localhost hub (testing only)
 #   --join-token T      DEPRECATED: visible in the process list; use the SYNUS_JOIN_TOKEN env var
 #   A bare first argument is still accepted as the join token (deprecated, same reason).
@@ -45,8 +46,6 @@ set -euo pipefail
 
 # The hub substitutes this placeholder when serving the script.
 HUB_URL_DEFAULT="__SYNUS_HUB_URL__"
-# Stamped at release time (synus-release stamp-installer). The hub must NOT substitute it.
-RELEASE_PUBKEY_B64="__SYNUS_RELEASE_PUBKEY__"
 
 # Pinned third-party installer (verify before bumping: sha256 from the official release's
 # uv-<target>.tar.gz.sha256 files). The agent requires uv >= 0.11.
@@ -124,44 +123,9 @@ verify_sha() { # verify_sha <file> <expected>
   [ "$got" = "$want" ] || die "sha256 mismatch for $(basename "$1") (expected $want, got $got)"
 }
 
-# release_pem <out>: SPKI PEM for the pinned raw Ed25519 key (DER prefix 302a300506032b6570032100).
-release_pem() {
-  { printf '\060\052\060\005\006\003\053\145\160\003\041\000'; printf '%s' "$RELEASE_PUBKEY_B64" | base64 -d; } > "$TMP/release.der"
-  [ "$(wc -c < "$TMP/release.der")" -eq 44 ] || die "pinned release key is not a 32-byte Ed25519 key"
-  openssl pkey -pubin -inform DER -in "$TMP/release.der" -out "$1" 2>/dev/null || die "cannot parse the pinned release key"
-}
-
-# fingerprint_b64 <base64 key>: SHA-256 of the raw key, first 20 bytes, base32, groups of 4.
-fingerprint_b64() {
-  printf '%s' "$1" | base64 -d | openssl dgst -sha256 -binary | head -c 20 | base32 | tr -d '=\n' | sed 's/.\{4\}/&-/g; s/-$//'
-}
-
-# verify_release <artifact> <expected manifest file name> <last seq> <active version>
-# Checks X-Synus-Manifest / X-Synus-Signature (from $TMP/headers) against the pinned key, the canonical
-# form, the file name, the sha256 and the seq. Prints "version seq sha256".
-verify_release() {
-  local file="$1" name="$2" last_seq="$3" active="$4" m_b64 s_b64 m_ver m_seq m_sha m_file
-  m_b64="$(header x-synus-manifest)"
-  s_b64="$(header x-synus-signature)"
-  [ -n "$m_b64" ] && [ -n "$s_b64" ] || die "the hub served ${name} without a release signature; refusing to install it"
-  printf '%s' "$m_b64" | base64 -d > "$TMP/manifest.json" 2>/dev/null || die "release manifest for ${name} is not base64"
-  printf '%s' "$s_b64" | base64 -d > "$TMP/manifest.sig" 2>/dev/null || die "release signature for ${name} is not base64"
-  openssl pkeyutl -verify -pubin -inkey "$TMP/release.pem" -rawin -in "$TMP/manifest.json" -sigfile "$TMP/manifest.sig" >/dev/null 2>&1 ||
-    die "release signature check FAILED for ${name}; refusing to install it"
-  # The signed bytes must be the canonical encoding (sorted keys, compact): no duplicate-key tricks.
-  [ "$(jq -cjS . "$TMP/manifest.json")" = "$(cat "$TMP/manifest.json")" ] || die "release manifest for ${name} is not canonical"
-  m_file="$(jq -r '.file' "$TMP/manifest.json")"
-  m_ver="$(jq -r '.version' "$TMP/manifest.json")"
-  m_seq="$(jq -r '.seq' "$TMP/manifest.json")"
-  m_sha="$(jq -r '.sha256' "$TMP/manifest.json")"
-  [ "$m_file" = "$name" ] || die "release manifest is for '${m_file}', expected '${name}'"
-  [[ "$m_seq" =~ ^[1-9][0-9]{0,18}$ ]] || die "release manifest for ${name} has no valid seq"
-  [[ "$m_ver" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ ]] && [[ "$m_ver" != *..* ]] || die "release manifest has an invalid version"
-  verify_sha "$file" "$m_sha"
-  if [ "$m_seq" -le "$last_seq" ] && ! { [ "$m_seq" -eq "$last_seq" ] && [ "$m_ver" = "$active" ]; }; then
-    die "downgrade refused for ${name}: release seq ${m_seq} is not newer than installed seq ${last_seq}"
-  fi
-  printf '%s %s %s\n' "$m_ver" "$m_seq" "$m_sha"
+# safe_version <v>: a concrete version usable as a directory name.
+safe_version() {
+  [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ ]] && [[ "$1" != *..* ]] && [ "$1" != latest ]
 }
 
 # ---- steps ---------------------------------------------------------------------------------------
@@ -178,7 +142,6 @@ parse_args() {
       --with-docker)    WITH_DOCKER=1; shift ;;
       --allow-apt)      ALLOW_APT=1; shift ;;
       --no-sudo-apt)    shift ;;  # old flag; apt access is now opt-in (--allow-apt)
-      --release-pubkey) [ $# -ge 2 ] || die "--release-pubkey needs a value"; RELEASE_PUBKEY_B64="$2"; shift 2 ;;
       --insecure-dev)   INSECURE_DEV=1; shift ;;
       -h|--help)        sed -n '2,40p' "$0" 2>/dev/null || true; exit 0 ;;
       --*)              die "unknown option: $1" ;;
@@ -209,9 +172,6 @@ preflight() {
   case "$VERSION" in
     latest) ;;
     *[!A-Za-z0-9._+-]*|""|*..*) die "invalid --version" ;;
-  esac
-  case "$RELEASE_PUBKEY_B64" in
-    __SYNUS_RELEASE_PUBKEY__|"") die "no release public key is pinned in this installer (stamp it with synus-release, or pass --release-pubkey)" ;;
   esac
   if [ -z "$JOIN_TOKEN" ] && [ ! -s "${LINK_STATE}/state.json" ] && [ ! -s "${SYNUS_HOME}/link/state.json" ]; then
     die "join token missing (run with SYNUS_JOIN_TOKEN=<token>)"
@@ -267,7 +227,7 @@ setup_accounts() {
   as_link chmod 700 "$LINK_STATE/ctl" "$LINK_STATE/tmp"
   install -d -m 2770 -o "$LINK_USER" -g "$SPOOL_GROUP" "$SPOOL"
   local d
-  for d in jobs results blobs tmp; do
+  for d in jobs processing results blobs tmp; do
     as_link mkdir -p "$SPOOL/$d"
     as_link chmod 2770 "$SPOOL/$d"
   done
@@ -304,7 +264,6 @@ install_deps() {
   local pkgs=(ca-certificates curl tar gzip xz-utils bash git procps libstdc++6 ripgrep jq openssl)
   [ "$ALLOW_APT" -eq 1 ] && pkgs+=(sudo)
   apt-get install -y --no-install-recommends "${pkgs[@]}"
-  openssl version | grep -Eq '^OpenSSL [3-9]\.' || die "OpenSSL 3 or newer is required (Ed25519 release signatures)"
 
   if ! command -v uv >/dev/null 2>&1 || ! uv --version 2>/dev/null | grep -q "^uv ${UV_VERSION}\b"; then
     log "installing uv ${UV_VERSION} (pinned)"
@@ -330,30 +289,20 @@ install_deps() {
 }
 
 install_link_binary() {
-  release_pem "$TMP/release.pem"
-  log "release key fingerprint: $(fingerprint_b64 "$RELEASE_PUBKEY_B64")"
   log "downloading synus-link (${ARCH})"
   hub_fetch "${HUB_URL}/api/node/link-binary?os=linux&arch=${ARCH}" "$TMP/synus-link"
-  local last_seq=0 last_ver="" ver seq sha
-  if [ -s "$ETC_DIR/link-release" ]; then read -r last_seq last_ver < "$ETC_DIR/link-release" || true; fi
-  [[ "$last_seq" =~ ^[0-9]+$ ]] || last_seq=0
-  read -r ver seq sha < <(verify_release "$TMP/synus-link" "synus-link-linux-${ARCH}" "$last_seq" "$last_ver")
-  [ -n "$sha" ] || die "release verification failed for synus-link"
+  # Trust model: the hub over https; integrity = sha256 announced in X-Synus-SHA256.
+  local ver sha
+  ver="$(header x-synus-version)"
+  sha="$(header x-synus-sha256)"
+  verify_sha "$TMP/synus-link" "$sha"
+  safe_version "$ver" || die "hub did not report a valid synus-link version (X-Synus-Version)"
   install -m 0755 -o root -g root "$TMP/synus-link" /usr/local/bin/synus-link.new
   mv -f /usr/local/bin/synus-link.new /usr/local/bin/synus-link
   ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-secrets
   ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-delegate
-  # A binary with a compiled-in key must agree with the key this script pins.
-  local bin_key
-  bin_key="$(/usr/local/bin/synus-link release-pubkey)"
-  if [ -n "$bin_key" ] && [ "$bin_key" != "$RELEASE_PUBKEY_B64" ]; then
-    die "synus-link pins a different release key than this installer"
-  fi
-  printf '%s\n' "$RELEASE_PUBKEY_B64" > "$TMP/release.pub"
-  install -m 0644 -o root -g root "$TMP/release.pub" "$ETC_DIR/release.pub"
-  printf '%s %s\n' "$seq" "$ver" > "$TMP/link-release"
-  install -m 0644 -o root -g root "$TMP/link-release" "$ETC_DIR/link-release"
-  log "synus-link: $(/usr/local/bin/synus-link version) (release seq ${seq})"
+  rm -f "$ETC_DIR/release.pub" "$ETC_DIR/link-release"   # leftovers of the retired signing-key scheme
+  log "synus-link: $(/usr/local/bin/synus-link version) (hub version ${ver})"
 }
 
 register_node() {
@@ -383,13 +332,12 @@ install_agent() {
   [[ "$bv" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ ]] && [[ "$bv" != *..* ]] && [ "$bv" != latest ] ||
     die "hub did not report a concrete bundle version (X-Synus-Version)"
   [ "$VERSION" = latest ] || [ "$bv" = "$VERSION" ] || die "hub served version ${bv}, requested ${VERSION}"
-
-  local last_seq last_ver ver seq sha
-  last_seq="$(as_link sh -c 'jq -r ".agent_seq // 0" "$1" 2>/dev/null || echo 0' _ "$LINK_STATE/release.json")"
+  # Trust model: the hub over https; integrity = sha256 announced in X-Synus-SHA256.
+  local last_ver ver sha
+  sha="$(header x-synus-sha256)"
+  verify_sha "$TMP/bundle.tar.gz" "$sha"
   last_ver="$(as_link sh -c 'jq -r ".agent_version // empty" "$1" 2>/dev/null || true' _ "$LINK_STATE/release.json")"
-  [[ "$last_seq" =~ ^[0-9]+$ ]] || last_seq=0
-  read -r ver seq sha < <(verify_release "$TMP/bundle.tar.gz" "synus-agent-${bv}.tar.gz" "$last_seq" "$last_ver")
-  [ -n "$sha" ] && [ "$ver" = "$bv" ] || die "release verification failed for the agent bundle"
+  ver="$bv"
   AGENT_VERSION="$ver"
 
   # API key: generated once, kept across re-runs (read as the agent user, never by root).
@@ -400,7 +348,7 @@ install_agent() {
   if [ "$last_ver" = "$ver" ] && as_synus test -x "${SYNUS_HOME}/versions/${ver}/.venv/bin/synus"; then
     log "agent ${ver} already installed"
   else
-    log "installing agent ${ver} (release seq ${seq}): preflight, CPython 3.14, uv sync --locked (this can take several minutes)"
+    log "installing agent ${ver}: preflight, CPython 3.14, uv sync --locked (this can take several minutes)"
     local stage
     stage="$(as_synus mktemp -d "${SYNUS_HOME}/.install.XXXXXX")"
     as_synus sh -c 'cat > "$1"' _ "${stage}/bundle.tar.gz" < "$TMP/bundle.tar.gz"
@@ -418,8 +366,8 @@ install_agent() {
   as_synus grep -qx 'API_SERVER_HOST=127.0.0.1' "${SYNUS_HOME}/.env" ||
     die "refusing to continue: API_SERVER_HOST is not 127.0.0.1 in ${SYNUS_HOME}/.env"
   as_synus chmod 600 "${SYNUS_HOME}/.env"
-  # Hand the link its copy of the API key and the installed release (it cannot read the agent home).
-  printf '%s\n' "$API_KEY" | as_link /usr/local/bin/synus-link set-local --agent-version "$ver" --agent-seq "$seq" --agent-key-stdin
+  # Hand the link its copy of the API key and the installed agent version (it cannot read the agent home).
+  printf '%s\n' "$API_KEY" | as_link /usr/local/bin/synus-link set-local --agent-version "$ver" --agent-key-stdin
   API_KEY=""
 }
 
@@ -618,15 +566,130 @@ Type=oneshot
 ExecStart=${systemctl} ${verb} synus-agent.service
 EOF
   done
+
+  # synus-link self-update. synus-link (no privileges) downloads and sha256-verifies the new binary into
+  # ${LINK_STATE}/tmp/synus-link.new and writes ${LINK_STATE}/ctl/swap-link-request ({"version","sha256"}).
+  # This root-owned path unit runs one fixed script that re-checks the sha256, refuses symlinks, atomically
+  # replaces /usr/local/bin/synus-link, restarts synus-link and rolls back to the previous binary if the
+  # new one has not reconnected to the hub within 60 s.
+  cat > "$TMP/synus-link-swap" <<'SWAP'
+#!/bin/bash
+# synus-link-swap: root helper of synus-link-swap.service (started by synus-link-swap.path).
+# Input: $STATE/ctl/swap-link-request {"version","sha256"} and the staged binary $STATE/tmp/synus-link.new,
+# both written by the unprivileged synus-link user, so nothing in them is trusted beyond the sha256 that
+# is re-checked here on a root-owned copy. Output: $STATE/ctl/swap-link-result {"version","status"}.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 022
+STATE="${SYNUS_SWAP_STATE:-/var/lib/synus-link}"
+BIN="${SYNUS_SWAP_BIN:-/usr/local/bin/synus-link}"
+SYSTEMCTL="${SYNUS_SWAP_SYSTEMCTL:-systemctl}"
+WAIT="${SYNUS_SWAP_WAIT:-60}"
+CTL="$STATE/ctl"
+REQ="$CTL/swap-link-request"
+STAGED="$STATE/tmp/synus-link.new"
+RESULT="$CTL/swap-link-result"
+OK="$CTL/link-ok"
+log() { echo "synus-link-swap: $*"; }
+work=""
+cleanup() { [ -z "$work" ] || rm -rf "$work"; }
+trap cleanup EXIT
+
+result() { # result <version> <status>
+  printf '{"version":"%s","status":"%s"}\n' "$1" "$2" > "$CTL/.swap-result.tmp"
+  chmod 0644 "$CTL/.swap-result.tmp"
+  mv -f "$CTL/.swap-result.tmp" "$RESULT"
+}
+
+[ -f "$REQ" ] && [ ! -L "$REQ" ] || exit 0   # nothing to do (also fires when the request is removed)
+raw="$(head -c 4096 "$REQ")"
+rm -f "$REQ"
+# The request is {"version":"..","sha256":".."} (written by synus-link); values are validated strictly below.
+version="$(printf '%s' "$raw" | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n1)"
+want="$(printf '%s' "$raw" | sed -n 's/.*"sha256": *"\([^"]*\)".*/\1/p' | head -n1 | tr 'A-F' 'a-f')"
+[[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ ]] && [[ "$version" != *..* ]] || { log "invalid version in request"; exit 1; }
+[[ "$want" =~ ^[0-9a-f]{64}$ ]] || { log "invalid sha256 in request"; exit 1; }
+
+[ -f "$BIN" ] && [ ! -L "$BIN" ] || { log "$BIN is not a regular file; refusing"; exit 1; }
+[ -f "$STAGED" ] && [ ! -L "$STAGED" ] || { log "staged binary missing or not a regular file; refusing"; result "$version" rolled_back; exit 1; }
+
+# Copy without following links into a root-owned directory next to the target (same filesystem),
+# then hash and install that copy: the link user can no longer change what is checked.
+work="$(mktemp -d "${BIN}.swap.XXXXXX")"
+timeout 120 cp --no-dereference --no-preserve=all "$STAGED" "$work/new"
+[ -f "$work/new" ] && [ ! -L "$work/new" ] || { log "staged binary is not a regular file; refusing"; result "$version" rolled_back; exit 1; }
+got="$(sha256sum "$work/new" | awk '{print $1}')"
+if [ "$got" != "$want" ]; then
+  log "sha256 mismatch for the staged binary (expected $want, got $got); refusing"
+  result "$version" rolled_back
+  exit 1
+fi
+chmod 0755 "$work/new"
+[ "$(id -u)" -ne 0 ] || chown root:root "$work/new"
+
+# Keep the running binary for rollback.
+cp --no-dereference --preserve=mode,ownership "$BIN" "$work/prev"
+mv -f "$work/prev" "$BIN.prev"
+
+rm -f "$OK"
+mv -f "$work/new" "$BIN"
+log "installed synus-link ${version}; restarting"
+"$SYSTEMCTL" restart synus-link.service || true
+
+# The new binary writes the sha256 of its own executable to link-ok once it is connected to the hub.
+for _ in $(seq 1 "$WAIT"); do
+  if [ -f "$OK" ] && [ ! -L "$OK" ] && [ "$(head -c 200 "$OK" | tr -d ' \r\n')" = "$want" ]; then
+    result "$version" ok
+    log "synus-link ${version} is connected"
+    exit 0
+  fi
+  sleep 1
+done
+
+log "synus-link ${version} did not reconnect within ${WAIT}s; rolling back"
+cp --no-dereference --preserve=mode,ownership "$BIN.prev" "$work/rb"
+mv -f "$work/rb" "$BIN"
+result "$version" rolled_back
+"$SYSTEMCTL" restart synus-link.service || true
+exit 1
+SWAP
+  install -m 0755 -o root -g root "$TMP/synus-link-swap" /usr/local/sbin/synus-link-swap
+  cat > /etc/systemd/system/synus-link-swap.path <<EOF
+[Unit]
+Description=Synus link self-update request
+
+[Path]
+PathModified=${LINK_STATE}/ctl/swap-link-request
+Unit=synus-link-swap.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat > /etc/systemd/system/synus-link-swap.service <<EOF
+[Unit]
+Description=Replace /usr/local/bin/synus-link with the verified new binary (requested by synus-link)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/synus-link-swap
+TimeoutStartSec=180
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+EOF
   chmod 644 /etc/systemd/system/synus-agent.service /etc/systemd/system/synus-link.service \
     /etc/systemd/system/synus-apply.path /etc/systemd/system/synus-apply.service \
     /etc/systemd/system/synus-agent-restart.path /etc/systemd/system/synus-agent-restart.service \
-    /etc/systemd/system/synus-agent-stop.path /etc/systemd/system/synus-agent-stop.service
+    /etc/systemd/system/synus-agent-stop.path /etc/systemd/system/synus-agent-stop.service \
+    /etc/systemd/system/synus-link-swap.path /etc/systemd/system/synus-link-swap.service
 }
 
 start_services() {
   systemctl daemon-reload
-  systemctl enable --now synus-apply.path synus-agent-restart.path synus-agent-stop.path >/dev/null
+  systemctl enable --now synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-link-swap.path >/dev/null
   systemctl enable synus-agent.service synus-link.service >/dev/null
   systemctl restart synus-agent.service
 
@@ -658,7 +721,6 @@ finish() {
 
     In the Synus app, confirm that this server shows exactly this
     fingerprint before you add keys or logins to it.
-    (Release key: $(fingerprint_b64 "$RELEASE_PUBKEY_B64"))
   ==================================================================
 
 EOF

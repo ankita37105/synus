@@ -7,7 +7,7 @@
 //     changed only through spool jobs run as the agent user.
 //   - SYNUS_LINK_STATE (link state, default $SYNUS_HOME/link for development; installer:
 //     /var/lib/synus-link, 0700, user synus-link). Holds the X25519 private key, the
-//     node token, replay state and the installed release seq. The agent unit cannot
+//     node token, replay state and the installed agent version. The agent unit cannot
 //     see it (InaccessiblePaths=).
 package config
 
@@ -76,7 +76,7 @@ func (p Paths) StateFile() string { return filepath.Join(p.LinkDir(), "state.jso
 // ReplayFile holds the last accepted envelope ts per secret id.
 func (p Paths) ReplayFile() string { return filepath.Join(p.LinkDir(), "replay.json") }
 
-// ReleaseFile holds the installed agent version and release seq.
+// ReleaseFile holds the installed agent version and the failed versions (release.json).
 func (p Paths) ReleaseFile() string { return filepath.Join(p.LinkDir(), "release.json") }
 
 // AgentKeyFile holds a copy of the agent API_SERVER_KEY (written by the installer).
@@ -130,10 +130,12 @@ func (p Paths) SaveState(s *State) error {
 	return fsutil.WriteFileAtomic(p.StateFile(), b, 0o600)
 }
 
-// Release is the installed agent release (release.json).
+// Release is the installed agent version plus the versions that failed to install
+// and must not be retried until the hub announces a different one (release.json).
 type Release struct {
 	AgentVersion string `json:"agent_version"`
-	AgentSeq     uint64 `json:"agent_seq"`
+	FailedAgent  string `json:"failed_agent,omitempty"`
+	FailedLink   string `json:"failed_link,omitempty"`
 }
 
 // LoadRelease reads release.json (zero value when absent).
@@ -161,18 +163,58 @@ func (p Paths) SaveRelease(r Release) error {
 	return fsutil.WriteFileAtomic(p.ReleaseFile(), b, 0o600)
 }
 
-// ReleaseStore adapts Paths to update.SeqStore.
+// SwapRequestFile asks the root swap helper to replace /usr/local/bin/synus-link (see package update).
+func (p Paths) SwapRequestFile() string { return filepath.Join(p.CtlDir(), "swap-link-request") }
+
+// SwapResultFile is written (by the root swap helper) after a link swap finished.
+func (p Paths) SwapResultFile() string { return filepath.Join(p.CtlDir(), "swap-link-result") }
+
+// LinkOKFile is written by a freshly started link once it is connected to the hub.
+func (p Paths) LinkOKFile() string { return filepath.Join(p.CtlDir(), "link-ok") }
+
+// StagedLinkFile is the verified new link binary waiting for the root swap helper.
+func (p Paths) StagedLinkFile() string { return filepath.Join(p.TmpDir(), "synus-link.new") }
+
+// ReleaseStore adapts Paths to update.StateStore.
 type ReleaseStore struct{ P Paths }
 
-// AgentRelease returns the installed version and seq.
-func (s ReleaseStore) AgentRelease() (string, uint64, error) {
+// AgentVersion returns the installed agent version.
+func (s ReleaseStore) AgentVersion() (string, error) {
 	r, err := s.P.LoadRelease()
-	return r.AgentVersion, r.AgentSeq, err
+	return r.AgentVersion, err
 }
 
-// SetAgentRelease records a successful install.
-func (s ReleaseStore) SetAgentRelease(v string, seq uint64) error {
-	return s.P.SaveRelease(Release{AgentVersion: v, AgentSeq: seq})
+// SetAgentVersion records a successful agent install.
+func (s ReleaseStore) SetAgentVersion(v string) error {
+	r, err := s.P.LoadRelease()
+	if err != nil {
+		return err
+	}
+	r.AgentVersion = v
+	return s.P.SaveRelease(r)
+}
+
+// Failed returns the version of component ("agent" or "link") that failed, or "".
+func (s ReleaseStore) Failed(component string) string {
+	r, _ := s.P.LoadRelease()
+	if component == "link" {
+		return r.FailedLink
+	}
+	return r.FailedAgent
+}
+
+// SetFailed remembers a failed version of component ("" clears it).
+func (s ReleaseStore) SetFailed(component, version string) error {
+	r, err := s.P.LoadRelease()
+	if err != nil {
+		return err
+	}
+	if component == "link" {
+		r.FailedLink = version
+	} else {
+		r.FailedAgent = version
+	}
+	return s.P.SaveRelease(r)
 }
 
 // ValidateHubURL enforces https; http is only accepted with insecureDev and a loopback host.

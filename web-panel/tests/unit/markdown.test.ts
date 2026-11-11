@@ -135,3 +135,38 @@ describe('markdown link hardening', () => {
 		expect(dom('[x](https://a.com/`b`)').querySelector('a')).toBeNull();
 	});
 });
+
+describe('renderMarkdown nesting limits', () => {
+	it('keeps ordinary nested quotes nested', () => {
+		const h = dom('> > > deep thought');
+		expect(h.querySelectorAll('blockquote')).toHaveLength(3);
+		expect(h.textContent).toContain('deep thought');
+	});
+
+	it('survives tens of thousands of ">" on one line (no stack overflow)', () => {
+		const src = `${'>'.repeat(50_000)} bottom`;
+		const html = renderMarkdown(src);
+		const h = document.createElement('div');
+		h.innerHTML = html;
+		expect(h.textContent).toContain('bottom');
+		// nesting stops at a small fixed depth; the rest is flat text
+		expect(h.querySelectorAll('blockquote').length).toBeLessThanOrEqual(8);
+	});
+
+	it('survives alternating "> " markers', () => {
+		const src = `${'> '.repeat(30_000)}end`;
+		expect(renderMarkdown(src)).toContain('end');
+	});
+
+	it('still escapes HTML past the depth limit', () => {
+		const h = dom(`${'>'.repeat(20)} <img src=x onerror=alert(1)> **ok**`);
+		expect(h.querySelector('img')).toBeNull();
+		expect(h.querySelector('strong')?.textContent).toBe('ok');
+	});
+
+	it('falls back to escaped text if rendering ever throws', () => {
+		const evil = { replace: () => { throw new Error('boom'); } } as unknown as string;
+		const html = renderMarkdown(evil);
+		expect(html).toBe('<p>[object Object]</p>');
+	});
+});

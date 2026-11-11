@@ -48,7 +48,6 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Node agent: link (separate module github.com/synus/link). Pure Go.
-  # Cross-compiled release binaries live in release-link.yml; CI only tests.
   # ---------------------------------------------------------------------------
   link:
     name: link

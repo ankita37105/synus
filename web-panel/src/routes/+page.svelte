@@ -8,13 +8,13 @@
 	const features = [
 		{
 			icon: 'server',
-			title: 'Runs on your server',
-			body: 'Connect any VPS. Your agent lives there and keeps working while you sleep.'
+			title: 'Server optional',
+			body: 'Start in the browser with your own model key. Connect a VPS when you want your agent to keep working while you sleep.'
 		},
 		{
 			icon: 'lock',
 			title: 'Your keys stay yours',
-			body: 'Model keys and logins are encrypted on your device and only your server can unlock them.'
+			body: 'Use your own model keys with no server at all: they are stored encrypted on Synus. Or lock them to your own server so only it can unlock them.'
 		},
 		{
 			icon: 'activity',

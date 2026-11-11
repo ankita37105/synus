@@ -328,6 +328,7 @@ func (s *Store) DeleteUserData(ctx context.Context, userID string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.checkpointControl(ctx)
 	return s.removeVault(userID)
 }
 

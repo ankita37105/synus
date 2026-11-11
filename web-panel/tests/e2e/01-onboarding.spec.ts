@@ -32,7 +32,7 @@ test('signup lands in the app; guided setup (SSH + fingerprint confirm + install
 	await page.getByLabel('Name', { exact: true }).fill('E2E VPS');
 	await page.getByLabel('Host', { exact: true }).fill('203.0.113.10');
 	await page.getByLabel('SSH password').fill('ssh-pass-e2e-1234');
-	await page.getByRole('button', { name: 'Connect' }).click();
+	await page.getByRole('button', { name: 'Connect', exact: true }).click();
 
 	// SSH credentials are wiped from the form as soon as they are submitted
 	await expect(page.getByText('SHA256 fingerprint')).toBeVisible();
@@ -124,7 +124,7 @@ test('wrong host fingerprint / bad host surfaces the API error', async ({ browse
 	await page.goto('/onboarding');
 	await page.getByLabel('Host', { exact: true }).fill('192.168.1.5');
 	await page.getByLabel('SSH password').fill('x');
-	await page.getByRole('button', { name: 'Connect' }).click();
+	await page.getByRole('button', { name: 'Connect', exact: true }).click();
 	await expect(page.getByRole('alert')).toContainText(/private and local addresses/i);
 	await ctx.close();
 });

@@ -76,6 +76,14 @@ CREATE TABLE IF NOT EXISTS secret_nodes(
 );
 CREATE INDEX IF NOT EXISTS idx_secret_nodes_node ON secret_nodes(node_id, state);
 
+-- Hub-stored model keys (storage "hub"): envelope-encrypted blob, never plaintext.
+CREATE TABLE IF NOT EXISTS secret_blobs(
+  secret_id  TEXT PRIMARY KEY REFERENCES secrets(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL,
+  blob       BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tasks(
   id          TEXT PRIMARY KEY,
   user_id     TEXT NOT NULL REFERENCES users(id),
@@ -132,3 +140,44 @@ CREATE TABLE IF NOT EXISTS projects(
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+-- v3.2 connectors: tokens/secrets only inside the envelope-encrypted blob.
+CREATE TABLE IF NOT EXISTS connectors(
+  id         TEXT NOT NULL,
+  user_id    TEXT NOT NULL REFERENCES users(id),
+  type       TEXT NOT NULL,
+  label      TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'connected',
+  account    TEXT NOT NULL DEFAULT '',
+  scopes     TEXT NOT NULL DEFAULT '[]',
+  mcp_url    TEXT NOT NULL DEFAULT '',
+  mcp_auth   TEXT NOT NULL DEFAULT '',
+  mcp_header TEXT NOT NULL DEFAULT '',
+  catalog_id TEXT NOT NULL DEFAULT '',
+  blob       BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id, id)
+);
+CREATE TABLE IF NOT EXISTS connector_pending(
+  key        TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id),
+  blob       BLOB NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS connector_clients(
+  user_id    TEXT NOT NULL REFERENCES users(id),
+  server     TEXT NOT NULL,
+  blob       BLOB NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id, server)
+);
+CREATE TABLE IF NOT EXISTS connector_audit(
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id      TEXT NOT NULL REFERENCES users(id),
+  connector_id TEXT NOT NULL,
+  tool         TEXT NOT NULL,
+  task_id      TEXT NOT NULL DEFAULT '',
+  at           INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_connector_audit_user ON connector_audit(user_id, at);

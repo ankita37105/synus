@@ -43,6 +43,8 @@ async function getFetch(): Promise<Fetcher> {
 export interface RequestOpts {
 	method?: string;
 	body?: unknown;
+	/** multipart upload (the browser sets the boundary header itself) */
+	form?: FormData;
 	/** Don't trigger the global sign-out handler on 401/suspension (used by login). */
 	anonymous?: boolean;
 	signal?: AbortSignal;
@@ -56,12 +58,16 @@ export function friendlyMessage(code: string, message: string): string {
 	if (code === 'csrf_rejected') return 'This page is out of date. Reload and try again.';
 	if (code === 'installer_not_stamped' || /installer is not available/i.test(message))
 		return INSTALLER_UNAVAILABLE;
+	if (code === 'value_required')
+		return 'Re-enter the API key to change the provider, base URL, API style or headers of a key stored on Synus.';
+	if (/header/i.test(message) && (code === 'invalid_header' || code === 'forbidden_header' || /credential|authorization|secret|token|api[-_ ]?key|cookie/i.test(message)))
+		return 'That header name looks like a credential. Keys go in the API key field; extra headers can only carry non-secret values.';
 	return message;
 }
 
 export async function request<T = unknown>(path: string, opts: RequestOpts = {}): Promise<T> {
 	const headers: Record<string, string> = { Accept: 'application/json' };
-	const method = (opts.method ?? (opts.body !== undefined ? 'POST' : 'GET')).toUpperCase();
+	const method = (opts.method ?? (opts.body !== undefined || opts.form ? 'POST' : 'GET')).toUpperCase();
 	if (method !== 'GET' && method !== 'HEAD') headers[CSRF_HEADER] = '1';
 	const init: RequestInit = {
 		method,
@@ -69,7 +75,9 @@ export async function request<T = unknown>(path: string, opts: RequestOpts = {})
 		credentials: 'same-origin',
 		signal: opts.signal ?? null
 	};
-	if (opts.body !== undefined) {
+	if (opts.form) {
+		init.body = opts.form;
+	} else if (opts.body !== undefined) {
 		headers['Content-Type'] = 'application/json';
 		init.body = JSON.stringify(opts.body);
 	}
@@ -107,6 +115,13 @@ export async function request<T = unknown>(path: string, opts: RequestOpts = {})
 		throw new ApiError(res.status, code, message);
 	}
 	return data as T;
+}
+
+/** Download a file through the same session (used where a plain link cannot reach the hub, i.e. mock mode). */
+export async function fetchBlob(path: string): Promise<Blob> {
+	const res = await (await getFetch())(path, { method: 'GET', credentials: 'same-origin' });
+	if (!res.ok) throw new ApiError(res.status, `http_${res.status}`, 'Could not download this file.');
+	return res.blob();
 }
 
 export function errMessage(e: unknown): string {

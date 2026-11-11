@@ -8,7 +8,7 @@
 <section>
 	<h2 class="text-label">Model keys</h2>
 	<p class="mb-5 mt-1 max-w-xl text-sm text-muted">
-		Bring your own key from any provider. Synus never sees it: it’s encrypted on this device and only your server can unlock it. Synus itself is free.
+		Bring your own key from any provider. You can use it on Synus right away, with no server, or lock it to your own server so only that server can unlock it. Synus itself is free.
 	</p>
 	<SecretList kind="model" empty="No model keys yet. Add one below to start chatting." />
 </section>

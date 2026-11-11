@@ -1,15 +1,17 @@
-// Package update installs a hub-provided agent bundle side by side with the
-// current one, switches over, health-checks and rolls back on failure.
+// Package update installs hub-announced updates of the Synus Agent bundle and of the
+// synus-link binary.
 //
-// Every bundle must carry a release manifest signed with the offline release key
-// pinned on this node (docs/SYNUS-API.md, "Signed releases"). The manifest binds the
-// version, the sha256 and a monotonically increasing seq; seq <= the last installed
-// seq is refused, so a compromised hub cannot push old, vulnerable bundles.
+// Trust model (docs/SYNUS-API.md, "Updates v3"): there are no release signing keys.
+// The hub is trusted over HTTPS, and every download is checked against the sha256 the
+// hub announces in the `update` frame (and in X-Synus-SHA256). Agent bundles are
+// installed side by side, health-checked and rolled back automatically. A synus-link
+// update is downloaded and verified by link, then handed to a root-owned systemd path
+// unit (synus-link-swap) that re-checks the sha256, swaps /usr/local/bin/synus-link and
+// restarts the service, keeping the previous binary for rollback.
 package update
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -20,7 +22,6 @@ import (
 	"time"
 
 	"github.com/synus/link/internal/hubapi"
-	"github.com/synus/link/internal/release"
 )
 
 // Env is everything Updater needs from the host; tests provide a fake.
@@ -48,17 +49,47 @@ type Env interface {
 	Health(ctx context.Context) error
 }
 
-// SeqStore persists the last successfully installed agent release.
-type SeqStore interface {
-	AgentRelease() (version string, seq uint64, err error)
-	SetAgentRelease(version string, seq uint64) error
+// Component names used in `update` frames.
+const (
+	ComponentAgent = "agent"
+	ComponentLink  = "link"
+)
+
+// CodePreviouslyFailed is the error code for a version that already failed on this node.
+const CodePreviouslyFailed = "version_failed_before"
+
+// StateStore persists the installed agent version and the failed versions.
+type StateStore interface {
+	AgentVersion() (string, error)
+	SetAgentVersion(version string) error
+	// Failed returns the version of component that failed here ("" if none).
+	Failed(component string) string
+	SetFailed(component, version string) error
+}
+
+// LinkEnv is what a synus-link self-update needs from the host; tests provide a fake.
+type LinkEnv interface {
+	// CurrentVersion is the running synus-link version.
+	CurrentVersion() string
+	// FetchLink downloads the hub's synus-link binary for this OS/arch.
+	FetchLink(ctx context.Context, version string) (*hubapi.Artifact, error)
+	SHA256(path string) (string, error)
+	Cleanup(path string)
+	// Stage moves the verified download to the place the root swap helper reads from.
+	Stage(path string) error
+	// RequestSwap writes the request that triggers the root swap helper.
+	RequestSwap(version, sha256 string) error
 }
 
 // Result describes what Apply did.
 type Result struct {
+	Component  string
 	Version    string // version now active
 	Previous   string // version active before the update
 	RolledBack bool
+	// Finish, when set, must be called after the ack was sent: it triggers the link swap,
+	// which restarts this process.
+	Finish func() error
 }
 
 // Error carries a short public code (sent to the hub) and the detailed cause (journal only).
@@ -84,10 +115,9 @@ func fail(code string, err error) error { return &Error{Code: code, Err: err} }
 
 // Updater serialises updates.
 type Updater struct {
-	Env Env
-	// Key is the pinned release public key. Without one every update is refused.
-	Key            ed25519.PublicKey
-	Seq            SeqStore
+	Env            Env
+	Link           LinkEnv // nil: synus-link self-update is unsupported
+	State          StateStore
 	Log            *slog.Logger
 	HealthAttempts int           // default 30
 	HealthInterval time.Duration // default 2s
@@ -104,9 +134,6 @@ var (
 
 // ValidVersion reports whether v is a safe directory name (no separators or dots-only).
 func ValidVersion(v string) bool { return versionRe.MatchString(v) && !strings.Contains(v, "..") }
-
-// BundleFileName is the file name the release manifest of an agent bundle must carry.
-func BundleFileName(version string) string { return "synus-agent-" + version + ".tar.gz" }
 
 func (u *Updater) sleep(ctx context.Context, d time.Duration) {
 	if u.Sleep != nil {
@@ -148,50 +175,66 @@ func (u *Updater) waitHealthy(ctx context.Context) error {
 	return fmt.Errorf("agent did not become healthy: %w", last)
 }
 
-// verify checks the release signature and binds the manifest to the request.
-func (u *Updater) verify(a *hubapi.Artifact, version, frameSHA, prev string) (release.Manifest, error) {
-	if len(u.Key) != ed25519.PublicKeySize {
-		return release.Manifest{}, fail("no_release_key", release.ErrNoPinnedKey)
-	}
-	if len(a.Manifest) == 0 || len(a.Signature) == 0 {
-		return release.Manifest{}, fail("unsigned", release.ErrUnsigned)
-	}
-	m, err := release.Verify(u.Key, a.Manifest, a.Signature)
-	if err != nil {
-		return m, fail("bad_signature", err)
-	}
-	if m.Version != version || m.File != BundleFileName(version) {
-		return m, fail("manifest_mismatch", fmt.Errorf("signed manifest is for %s (%s), not %s", m.Version, m.File, version))
-	}
-	if !strings.EqualFold(m.SHA256, frameSHA) {
-		return m, fail("manifest_mismatch", errors.New("update frame sha256 differs from the signed manifest"))
-	}
-	var lastSeq uint64
-	if u.Seq != nil {
-		_, s, err := u.Seq.AgentRelease()
-		if err != nil {
-			return m, fail("state_error", err)
-		}
-		lastSeq = s
-	}
-	if err := release.CheckSeq(m, lastSeq, prev); err != nil {
-		return m, fail("downgrade_refused", err)
-	}
-	return m, nil
-}
-
-// Apply downloads, verifies, installs and activates version. On any failure after
-// the switch it restores the previous version. The returned Result is meaningful even on error.
-func (u *Updater) Apply(ctx context.Context, version, sha256 string) (Result, error) {
+// Apply handles an `update` frame for component ("agent" or "link"; "" means agent).
+// The returned Result is meaningful even on error.
+func (u *Updater) Apply(ctx context.Context, component, version, sha256 string) (Result, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	res := Result{}
+	if component == "" {
+		component = ComponentAgent
+	}
+	res := Result{Component: component}
+	if component != ComponentAgent && component != ComponentLink {
+		return res, fail("invalid_request", errors.New("unknown component"))
+	}
 	if !ValidVersion(version) {
 		return res, fail("invalid_request", errors.New("invalid version string"))
 	}
 	if !shaRe.MatchString(sha256) {
 		return res, fail("invalid_request", errors.New("invalid sha256 (want 64 hex chars)"))
 	}
+	sha256 = strings.ToLower(sha256)
+	// A version that failed here is not retried until the hub announces a different one.
+	if u.State != nil && u.State.Failed(component) == version {
+		return res, fail(CodePreviouslyFailed, fmt.Errorf("%s version %s failed before", component, version))
+	}
+	var err error
+	if component == ComponentLink {
+		res, err = u.applyLink(ctx, version, sha256)
+	} else {
+		res, err = u.applyAgent(ctx, version, sha256)
+	}
+	res.Component = component
+	if u.State != nil {
+		var ue *Error
+		switch {
+		case err == nil && res.Finish == nil:
+			// Done (the link swap is only finished once the new binary reconnects: see ReconcileSwap).
+			if u.State.Failed(component) != "" {
+				_ = u.State.SetFailed(component, "")
+			}
+		case err != nil && errors.As(err, &ue) && ue.Code != "download_failed" && ue.Code != "state_error" && ue.Code != "invalid_request":
+			if serr := u.State.SetFailed(component, version); serr != nil {
+				u.log().Error("could not remember the failed version", "error", serr)
+			}
+		}
+	}
+	return res, err
+}
+
+// checkHeaders compares the hub's X-Synus-* download headers with the update frame.
+func checkHeaders(a *hubapi.Artifact, version, sha string) error {
+	if a.Version != "" && a.Version != version {
+		return fail("version_mismatch", fmt.Errorf("hub served version %s, update frame said %s", a.Version, version))
+	}
+	if a.SHA256 != "" && !strings.EqualFold(a.SHA256, sha) {
+		return fail("sha256_mismatch", errors.New("X-Synus-SHA256 differs from the update frame"))
+	}
+	return nil
+}
+
+func (u *Updater) applyAgent(ctx context.Context, version, sha string) (Result, error) {
+	res := Result{}
 	prev, err := u.Env.CurrentVersion()
 	if err != nil {
 		return res, fail("state_error", fmt.Errorf("read current version: %w", err))
@@ -204,29 +247,24 @@ func (u *Updater) Apply(ctx context.Context, version, sha256 string) (Result, er
 		}
 		return res, nil
 	}
-	if len(u.Key) != ed25519.PublicKeySize {
-		// Refuse before downloading anything.
-		return res, fail("no_release_key", release.ErrNoPinnedKey)
-	}
 
 	a, err := u.Env.Fetch(ctx, version)
 	if err != nil {
 		return res, fail("download_failed", err)
 	}
 	defer u.Env.Cleanup(a.Path)
-	m, err := u.verify(a, version, sha256, prev)
-	if err != nil {
+	if err := checkHeaders(a, version, sha); err != nil {
 		return res, err
 	}
 	got, err := u.Env.SHA256(a.Path)
 	if err != nil {
 		return res, fail("download_failed", fmt.Errorf("hash bundle: %w", err))
 	}
-	if subtle.ConstantTimeCompare([]byte(strings.ToLower(got)), []byte(m.SHA256)) != 1 {
-		return res, fail("sha256_mismatch", errors.New("bundle sha256 does not match the signed manifest"))
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(got)), []byte(sha)) != 1 {
+		return res, fail("sha256_mismatch", errors.New("bundle sha256 does not match the announced sha256"))
 	}
 
-	if err := u.Env.Extract(ctx, a.Path, version, m.SHA256); err != nil {
+	if err := u.Env.Extract(ctx, a.Path, version, sha); err != nil {
 		_ = u.Env.RemoveVersion(version)
 		return res, fail("extract_failed", err)
 	}
@@ -245,12 +283,12 @@ func (u *Updater) Apply(ctx context.Context, version, sha256 string) (Result, er
 		switchErr = u.waitHealthy(ctx)
 	}
 	if switchErr == nil {
-		if u.Seq != nil {
-			if err := u.Seq.SetAgentRelease(version, m.Seq); err != nil {
-				u.log().Error("could not record installed release seq", "error", err)
+		if u.State != nil {
+			if err := u.State.SetAgentVersion(version); err != nil {
+				u.log().Error("could not record installed agent version", "error", err)
 			}
 		}
-		u.log().Info("agent updated", "version", version, "previous", prev, "seq", m.Seq)
+		u.log().Info("agent updated", "version", version, "previous", prev)
 		return res, nil
 	}
 
@@ -274,4 +312,54 @@ func (u *Updater) Apply(ctx context.Context, version, sha256 string) (Result, er
 		return res, fail("rollback_unhealthy", fmt.Errorf("new version failed (%v); rolled back to %s but it is not healthy: %w", switchErr, prev, rbErr))
 	}
 	return res, fail("health_failed_rolled_back", fmt.Errorf("new version failed (%v); rolled back to %s", switchErr, prev))
+}
+
+// applyLink downloads and verifies the new synus-link binary. The swap itself is done
+// by a root-owned systemd path unit (see package doc); the caller triggers it through
+// Result.Finish after the ack was sent, because the swap restarts this very process.
+func (u *Updater) applyLink(ctx context.Context, version, sha string) (Result, error) {
+	res := Result{}
+	if u.Link == nil {
+		return res, fail("unsupported", errors.New("link self-update is not configured"))
+	}
+	cur := u.Link.CurrentVersion()
+	res.Previous, res.Version = cur, cur
+	if cur == version {
+		return res, nil
+	}
+	a, err := u.Link.FetchLink(ctx, version)
+	if err != nil {
+		return res, fail("download_failed", err)
+	}
+	staged := false
+	defer func() {
+		if !staged {
+			u.Link.Cleanup(a.Path)
+		}
+	}()
+	if err := checkHeaders(a, version, sha); err != nil {
+		return res, err
+	}
+	got, err := u.Link.SHA256(a.Path)
+	if err != nil {
+		return res, fail("download_failed", fmt.Errorf("hash binary: %w", err))
+	}
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(got)), []byte(sha)) != 1 {
+		return res, fail("sha256_mismatch", errors.New("synus-link sha256 does not match the announced sha256"))
+	}
+	if err := u.Link.Stage(a.Path); err != nil {
+		return res, fail("stage_failed", err)
+	}
+	staged = true
+	res.Finish = func() error {
+		if err := u.Link.RequestSwap(version, sha); err != nil {
+			if u.State != nil {
+				_ = u.State.SetFailed(ComponentLink, version)
+			}
+			return fail("swap_request_failed", err)
+		}
+		return nil
+	}
+	u.log().Info("synus-link update verified; handing over to the swap helper", "version", version, "previous", cur)
+	return res, nil
 }

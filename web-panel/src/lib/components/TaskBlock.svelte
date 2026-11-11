@@ -5,6 +5,7 @@
 	import { live } from '$lib/state/live.svelte';
 	import { app } from '$lib/state/app.svelte';
 	import { duration, ms } from '$lib/util/time';
+	import { stepView } from '$lib/util/steps';
 	import SubAgentCard from './SubAgentCard.svelte';
 	import TaskBlock from './TaskBlock.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
@@ -19,7 +20,9 @@
 	let { taskId, nested = false }: Props = $props();
 
 	const task = $derived(live.tasks[taskId]);
-	const serverName = $derived(app.nodes.find((n) => n.id === task?.node_id)?.name ?? '');
+	const serverName = $derived(
+		task?.node_id === 'cloud' ? 'Synus cloud' : (app.nodes.find((n) => n.id === task?.node_id)?.name ?? '')
+	);
 	// tasks delegated by this one (possibly to another server), oldest first
 	const childTasks = $derived(
 		Object.values(live.tasks)
@@ -103,12 +106,13 @@
 			{#if open && hasBody}
 				<ol class="relative mt-1 ml-[7px] space-y-0.5 border-l border-border pl-5">
 					{#each steps as s (s.step_id)}
-						<li class="rise">
+						{@const view = stepView(s)}
+						<li class="rise" data-testid="step" data-tool={s.tool ?? ''}>
 							<button
 								type="button"
 								class="pressable -ml-1 flex w-full items-center gap-2.5 rounded-md px-1 py-1 text-left hover:bg-surface"
 								aria-expanded={!!openSteps[s.step_id]}
-								disabled={!s.detail}
+								disabled={!s.detail && !view?.url}
 								onclick={() => (openSteps[s.step_id] = !openSteps[s.step_id])}
 							>
 								<span class="flex w-4 justify-center">
@@ -116,12 +120,23 @@
 									{:else if s.state === 'error'}<Icon name="x" size={14} class="text-danger" />
 									{:else}<Icon name="check" size={14} class="text-subtle" />{/if}
 								</span>
-								<span class="min-w-0 flex-1 truncate text-sm {s.state === 'running' ? 'text-fg' : 'text-muted'}">{s.title}</span>
+								{#if view}
+									<Icon name={view.icon} size={13} class="shrink-0 text-subtle" />
+									<span class="min-w-0 flex-1 truncate text-sm {s.state === 'running' ? 'text-fg' : 'text-muted'}">
+										{view.label}{#if view.sub}<span class="text-subtle">:</span> <span class="text-fg/80" data-testid="step-sub">{view.sub}</span>{/if}
+									</span>
+								{:else}
+									<span class="min-w-0 flex-1 truncate text-sm {s.state === 'running' ? 'text-fg' : 'text-muted'}">{s.title}</span>
+								{/if}
 								{#if s.tool}<span class="rounded-sm border border-border px-1.5 font-mono text-[11px] text-subtle" style="letter-spacing:0">{s.tool}</span>{/if}
 								{#if s.state !== 'running' && s.elapsed_ms}<span class="text-xs tabular-nums text-subtle">{duration(s.elapsed_ms)}</span>{/if}
 							</button>
+							{#if openSteps[s.step_id] && view?.url}
+								<a href={view.url} target="_blank" rel="noopener noreferrer" class="my-1 ml-6 inline-flex max-w-full items-center gap-1.5 truncate text-sm text-accent hover:underline"><Icon name="link" size={12} /> <span class="truncate">{view.url}</span></a>
+							{/if}
 							{#if openSteps[s.step_id] && s.detail}
-								<pre class="my-1 ml-6 max-h-52 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-surface px-3 py-2 font-mono text-[12.5px] leading-relaxed text-muted" style="letter-spacing:0">{s.detail}</pre>
+								<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+							<pre tabindex="0" aria-label="Step details" class="my-1 ml-6 max-h-52 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-surface px-3 py-2 font-mono text-[12.5px] leading-relaxed text-muted" style="letter-spacing:0">{s.detail}</pre>
 							{/if}
 						</li>
 					{/each}

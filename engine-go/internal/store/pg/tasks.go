@@ -96,6 +96,9 @@ func (s *Store) UpdateTask(ctx context.Context, userID, taskID string, p contrac
 		if err != nil {
 			return err
 		}
+		if p.IfStatus != nil && cur.Status != *p.IfStatus {
+			return fmt.Errorf("%w: task is %s, not %s", contracts.ErrInvalidTransition, cur.Status, *p.IfStatus)
+		}
 		var sl setList
 		if p.Status != nil {
 			if !contracts.ValidTransition(cur.Status, *p.Status) {

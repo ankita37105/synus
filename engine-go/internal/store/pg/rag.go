@@ -47,6 +47,15 @@ func (s *Store) UpsertChunk(ctx context.Context, userID, chunkID, threadID, body
 	return mapErr("upsert chunk", err)
 }
 
+// DeleteChunk removes one chunk; absent is not an error.
+func (s *Store) DeleteChunk(ctx context.Context, userID, chunkID string) error {
+	if err := validateUserID(userID); err != nil {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM memory_chunks WHERE user_id = $1 AND id = $2`, userID, chunkID)
+	return mapErr("delete chunk", err)
+}
+
 // HybridSearch fuses a pgvector HNSW top-N (cosine) with a full-text top-N
 // (websearch_to_tsquery, 'simple' config) using Reciprocal Rank Fusion
 // (k=60) in a single SQL statement, all scoped to userID. Either half is

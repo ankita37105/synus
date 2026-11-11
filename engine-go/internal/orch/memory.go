@@ -2,6 +2,7 @@ package orch
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"unicode"
@@ -176,6 +177,16 @@ func (o *Orch) upsert(ctx context.Context, userID, chunkID, threadID, body strin
 	emb := o.embed(ctx, body)
 	if err := o.st.UpsertChunk(ctx, userID, chunkID, threadID, body, emb); err != nil {
 		log.Printf("orch: index %s: %v", chunkID, err)
+		return
+	}
+	// The embedding can take seconds; if the thread was deleted meanwhile its
+	// chunk cleanup already ran, so undo the late insert.
+	if threadID != "" {
+		if _, err := o.st.GetThread(ctx, userID, threadID); errors.Is(err, contracts.ErrNotFound) {
+			if derr := o.st.DeleteChunk(ctx, userID, chunkID); derr != nil {
+				log.Printf("orch: drop chunk %s of deleted thread: %v", chunkID, derr)
+			}
+		}
 	}
 }
 
@@ -194,7 +205,7 @@ func (o *Orch) TaskSummary(_ context.Context, userID string, t contracts.Task) {
 	o.async(func(ctx context.Context) {
 		o.IndexSummary(ctx, userID, t, t.Summary)
 		if t.ParentTaskID != "" && contracts.TaskTerminal(t.Status) {
-			o.sendChildResult(ctx, t.UserID, t.ID, true)
+			o.deliverChildResult(t.UserID, t.ID)
 		}
 	})
 }

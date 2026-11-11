@@ -238,11 +238,21 @@ func (s *server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) stopQueuedOfProject(ctx context.Context, userID, projectID string) {
-	queued, err := s.deps.Store.ListProjectTasks(ctx, userID, projectID, contracts.TaskQueued)
-	if err != nil {
-		return
-	}
-	for _, t := range queued {
-		_, _ = s.orch.StopQueued(ctx, userID, t)
+	// ListProjectTasks is capped, so go round until nothing is left (bounded; a
+	// task that cannot be stopped is skipped and DeleteProject sweeps the rest).
+	for round := 0; round < 20; round++ {
+		queued, err := s.deps.Store.ListProjectTasks(ctx, userID, projectID, contracts.TaskQueued)
+		if err != nil || len(queued) == 0 {
+			return
+		}
+		stopped := 0
+		for _, t := range queued {
+			if _, err := s.orch.StopQueued(ctx, userID, t); err == nil {
+				stopped++
+			}
+		}
+		if stopped == 0 {
+			return
+		}
 	}
 }

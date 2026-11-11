@@ -253,10 +253,23 @@ type (
 	PushConfigData struct {
 		Rules     []Rule `json:"rules"`
 		AgentName string `json:"agent_name"`
+		// MCP is the hub connector endpoint + this node's token; nil (null)
+		// tells synus-link to remove its synus-connectors entry.
+		MCP *MCPConfig `json:"mcp"`
+	}
+	// MCPConfig matches link/internal/link/protocol.go MCPConfig.
+	MCPConfig struct {
+		URL   string `json:"url"`
+		Token string `json:"token"`
 	}
 	UpdateData struct {
-		Version string `json:"version"`
-		SHA256  string `json:"sha256"`
+		// Component is "agent" or "link".
+		Component string `json:"component"`
+		Version   string `json:"version"`
+		SHA256    string `json:"sha256"`
+		// SHA256ByPlatform lists every build of a link update ("linux-amd64",
+		// "linux-arm64"); SHA256 is set only when the node's arch is known.
+		SHA256ByPlatform map[string]string `json:"sha256_by_platform,omitempty"`
 	}
 	ScheduleSetData struct {
 		ScheduleID string `json:"schedule_id"`
@@ -340,6 +353,9 @@ type (
 		Goal        string `json:"goal"`
 		Target      string `json:"target,omitempty"`
 		ProjectSlug string `json:"project_slug,omitempty"`
+		// RequestID is the node's idempotency key, stable across retries of one
+		// delegation: the hub answers a repeat with the original child.
+		RequestID string `json:"request_id,omitempty"`
 	}
 	// DelegateAckData is the hub's delegate_ack for an accepted delegation. RefID
 	// is the delegate frame's id. (A refusal is sent as DelegateRefusal instead.)

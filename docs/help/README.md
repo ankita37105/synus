@@ -1,0 +1,16 @@
+# Synus help
+
+Short guides for using Synus. Start at the top if you are new.
+
+| Guide | What it covers |
+|---|---|
+| [Getting started](getting-started.md) | Sign up, add a model key, send your first message. No server needed. |
+| [Model keys](model-keys.md) | Providers, Use on Synus or Locked to my server, API styles, custom URLs, testing a key |
+| [Connectors](connectors.md) | Gmail, Calendar, Drive, GitHub and 210 more apps, approvals, permission rules, privacy |
+| [Servers](servers.md) | Connect your own server, verify it, automatic updates, removing it |
+| [Projects](projects.md) | Organise work, shared memory, queueing, handing work to another server |
+| [Files and tools](files-and-tools.md) | Web search, reading pages, making Word/PDF/Excel files, uploads, limits |
+| [Env vault](env-vault.md) | Saving website logins for the agent to use |
+| [Troubleshooting](troubleshooting.md) | Common errors and how to fix them |
+
+Can't find your answer? Check [Troubleshooting](troubleshooting.md) first.

@@ -14,6 +14,20 @@
 	let { message, onretry, canRetry = false }: Props = $props();
 	let copied = $state(false);
 
+	// attachments are sent as "[Attached file: name (file_id: id)]" lines; show them as chips
+	const NEWLINE = /\r?\n/;
+	const ATTACHED =/^\[Attached file: (.+) \(file_id: ([A-Za-z0-9_-]+)\)\]$/;
+	const parts = $derived.by(() => {
+		const files: { name: string; id: string }[] = [];
+		const text: string[] = [];
+		for (const line of message.content.split(NEWLINE)) {
+			const m = message.role === 'user' ? ATTACHED.exec(line.trim()) : null;
+			if (m) files.push({ name: m[1]!, id: m[2]! });
+			else text.push(line);
+		}
+		return { files, text: text.join(String.fromCharCode(10)).trim() };
+	});
+
 	async function copy() {
 		try {
 			await navigator.clipboard.writeText(message.content);
@@ -27,10 +41,18 @@
 
 {#if message.role === 'user'}
 	<div class="rise flex justify-end">
-		<div
-			class="max-w-[85%] whitespace-pre-wrap break-words rounded-xl bg-surface px-4 py-2.5 text-base"
-		>
-			{message.content}
+		<div class="max-w-[85%] break-words rounded-xl bg-surface px-4 py-2.5 text-base">
+			{#if parts.text}<p class="whitespace-pre-wrap">{parts.text}</p>{/if}
+			{#if parts.files.length}
+				<div class="flex flex-wrap gap-1.5 {parts.text ? 'mt-2' : ''}">
+					{#each parts.files as f (f.id)}
+						<span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-raised px-2.5 py-0.5 text-sm" data-testid="message-attachment">
+							<Icon name="file" size={13} class="shrink-0 text-subtle" />
+							<span class="truncate">{f.name}</span>
+						</span>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	</div>
 {:else if message.role === 'system'}
@@ -41,7 +63,7 @@
 		{#if message.streaming}
 			<span class="ml-0.5 inline-block h-4 w-[2px] translate-y-[3px] bg-accent" style="animation: pulse-dot 1s ease-in-out infinite" aria-hidden="true"></span>
 		{:else}
-			<div class="-ml-2 mt-2 flex gap-0.5 opacity-60 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+			<div class="-ml-2 mt-2 flex gap-0.5">
 				<button
 					type="button"
 					class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg"
@@ -51,6 +73,7 @@
 					<Icon name={copied ? 'check' : 'copy'} size={15} />
 					{copied ? 'Copied' : 'Copy'}
 				</button>
+				<span class="sr-only" role="status">{copied ? 'Copied to clipboard' : ''}</span>
 				{#if canRetry && onretry}
 					<button
 						type="button"

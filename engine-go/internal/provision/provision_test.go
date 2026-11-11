@@ -396,11 +396,12 @@ func TestInstallAsRootPassword(t *testing.T) {
 	if len(cmds) != 2 || cmds[0] != "id -u" {
 		t.Fatalf("commands = %q", cmds)
 	}
-	wantCmd := "exec env SYNUS_JOIN_TOKEN='" + testToken + "' bash -s -- --hub 'https://hub.example.com'"
+	wantCmd := "exec bash -s -- --hub 'https://hub.example.com'"
 	if cmds[1] != wantCmd {
 		t.Fatalf("install command = %q\nwant %q", cmds[1], wantCmd)
 	}
-	if string(srv.stdinOf(1)) != testScript {
+	assertTokenNotInArgv(t, cmds[1], testToken)
+	if string(srv.stdinOf(1)) != tokenPrefix+testScript {
 		t.Fatalf("script not streamed over stdin: %q", srv.stdinOf(1))
 	}
 	ev := r.rec.all()
@@ -447,17 +448,16 @@ func TestInstallNonRootSudoPasswordViaStdin(t *testing.T) {
 	if len(cmds) != 3 || cmds[1] != "sudo -n true" {
 		t.Fatalf("commands = %q", cmds)
 	}
-	if !strings.HasPrefix(cmds[2], "exec env SYNUS_JOIN_TOKEN=") ||
-		!strings.Contains(cmds[2], " sudo -S -p '' -k --preserve-env=SYNUS_JOIN_TOKEN bash -s -- --hub ") {
+	if !strings.HasPrefix(cmds[2], "exec sudo -S -p '' -k bash -s -- --hub ") {
 		t.Fatalf("sudo command = %q", cmds[2])
 	}
-	assertTokenNotInSudoArgv(t, cmds[2], testToken)
+	assertTokenNotInArgv(t, cmds[2], testToken)
 	for i, c := range cmds {
 		if strings.Contains(c, pw) {
 			t.Errorf("password found in argv of command %d: %q", i, c)
 		}
 	}
-	if got := string(srv.stdinOf(2)); got != pw+"\n"+testScript {
+	if got := string(srv.stdinOf(2)); got != pw+"\n"+tokenPrefix+testScript {
 		t.Fatalf("stdin = %q; want password line then script", got)
 	}
 	if strings.Contains(r.rec.all(), pw) {
@@ -498,12 +498,11 @@ func TestInstallNonRootPasswordlessSudoWithKeyAndPassphrase(t *testing.T) {
 		t.Fatalf("job: %v\nevents:\n%s", err, r.rec.all())
 	}
 	cmds := srv.commands()
-	if len(cmds) != 3 || !strings.HasPrefix(cmds[2], "exec env SYNUS_JOIN_TOKEN=") ||
-		!strings.Contains(cmds[2], " sudo -n --preserve-env=SYNUS_JOIN_TOKEN bash -s -- --hub ") {
+	if len(cmds) != 3 || !strings.HasPrefix(cmds[2], "exec sudo -n bash -s -- --hub ") {
 		t.Fatalf("commands = %q", cmds)
 	}
-	assertTokenNotInSudoArgv(t, cmds[2], "")
-	if string(srv.stdinOf(2)) != testScript {
+	assertTokenNotInArgv(t, cmds[2], testToken)
+	if string(srv.stdinOf(2)) != tokenPrefix+testScript {
 		t.Fatalf("stdin = %q (no password line expected with passwordless sudo)", srv.stdinOf(2))
 	}
 	if !zeroed(keyBytes) || !zeroed(pass) {
@@ -679,17 +678,55 @@ func (f jobFunc) Run(ctx context.Context) error { return f(ctx) }
 
 var _ = bytes.MinRead
 
-// assertTokenNotInSudoArgv checks that the sudo invocation in cmd does not carry
-// the join token (or any SYNUS_JOIN_TOKEN= assignment) in its argv. The token may
-// appear only in the `exec env` assignment that precedes sudo.
-func assertTokenNotInSudoArgv(t *testing.T, cmd, token string) {
+// tokenPrefix is the first stdin line of an install: the join token is exported
+// there and never appears in a remote argv.
+var tokenPrefix = "export SYNUS_JOIN_TOKEN='" + testToken + "'\n"
+
+// assertTokenNotInArgv checks that the remote command line carries no join token.
+func assertTokenNotInArgv(t *testing.T, cmd, token string) {
 	t.Helper()
-	i := strings.Index(cmd, " sudo ")
-	if i < 0 {
-		t.Fatalf("no sudo in command %q", cmd)
+	if strings.Contains(cmd, "SYNUS_JOIN_TOKEN") || (token != "" && strings.Contains(cmd, token)) {
+		t.Fatalf("join token visible in argv: %q", cmd)
 	}
-	argv := cmd[i:]
-	if strings.Contains(argv, "SYNUS_JOIN_TOKEN=") || (token != "" && strings.Contains(argv, token)) {
-		t.Fatalf("join token visible in sudo argv: %q", cmd)
+}
+
+func TestRedactorBytesWipe(t *testing.T) {
+	secret := []byte("line-one-secret\nline-two-secret")
+	r := &Redactor{}
+	r.AddBytes(secret)
+	for i := range secret { // the caller zeroes its original; the redactor must still match
+		secret[i] = 0
+	}
+	if out := r.Line("a line-two-secret b"); strings.Contains(out, "line-two-secret") {
+		t.Fatalf("not redacted: %q", out)
+	}
+	held := r.literals
+	r.Wipe()
+	for _, l := range held {
+		if !zeroed(l) {
+			t.Fatal("redactor literal not zeroed by Wipe")
+		}
+	}
+	if r.literals != nil {
+		t.Fatal("literals kept after Wipe")
+	}
+}
+
+func TestDoubleConfirmDoesNotDisturbRunningInstall(t *testing.T) {
+	srv := startSSH(t, "root", "pw-correct-horse-42", installHandler(true, false, ""))
+	r := newRig(t, Config{})
+	fp, err := r.p.Probe(context.Background(), "u1", "n1", Target{"127.0.0.1", srv.port, "root"}, Credentials{Password: []byte("pw-correct-horse-42")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.p.Confirm(context.Background(), "u1", "n1", fp); err != nil {
+		t.Fatal(err)
+	}
+	// The job is queued/running; its pending entry is gone but running is set.
+	if err := r.p.Confirm(context.Background(), "u1", "n1", fp); !errors.Is(err, ErrAlreadyConfirmed) && !errors.Is(err, ErrNoPending) {
+		t.Fatalf("second confirm err = %v", err)
+	}
+	if err := r.waitJob(t); err != nil {
+		t.Fatalf("job: %v", err)
 	}
 }

@@ -22,6 +22,7 @@
 		class: cls = ''
 	}: Props = $props();
 	const fid = `t${Math.random().toString(36).slice(2, 9)}`;
+	const descId = `${fid}-desc`;
 </script>
 
 <div class="flex flex-col gap-1.5 {cls}">
@@ -33,13 +34,15 @@
 		{spellcheck}
 		autocomplete="off"
 		bind:value
-		class="pressable w-full resize-y rounded-md border bg-transparent px-3 py-2.5 text-base text-fg placeholder:text-subtle hover:border-border-strong focus:border-accent focus:outline-none {error
+		aria-invalid={error ? 'true' : undefined}
+		aria-describedby={error || hint ? descId : undefined}
+		class="pressable w-full resize-y rounded-md border bg-transparent px-3 py-2.5 text-base text-fg placeholder:text-subtle hover:border-fg focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent {error
 			? 'border-danger'
-			: 'border-border'} {mono ? 'font-mono text-sm' : ''}"
+			: 'border-[var(--input-border)]'} {mono ? 'font-mono text-sm' : ''}"
 	></textarea>
 	{#if error}
-		<p class="text-sm text-danger">{error}</p>
+		<p class="text-sm text-danger" id={descId}>{error}</p>
 	{:else if hint}
-		<p class="text-sm text-subtle">{hint}</p>
+		<p class="text-sm text-subtle" id={descId}>{hint}</p>
 	{/if}
 </div>

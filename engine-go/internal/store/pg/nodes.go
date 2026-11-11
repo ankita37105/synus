@@ -171,6 +171,17 @@ func (s *Store) RedeemJoinToken(ctx context.Context, joinTokenHash string, now t
 			}
 			return err
 		}
+		// The node key is immutable once set (same rule as the SQLite store): a
+		// different key means a NEW node. Locking the row also serialises
+		// concurrent redemptions.
+		var curKey string
+		if err := tx.QueryRow(ctx,
+			`SELECT pubkey FROM nodes WHERE id = $1 AND user_id = $2 FOR UPDATE`, nodeID, userID).Scan(&curKey); err != nil {
+			return err
+		}
+		if curKey != "" && curKey != reg.PubKey {
+			return contracts.ErrTokenInvalid
+		}
 		n, err := scanNode(tx.QueryRow(ctx,
 			`UPDATE nodes SET pubkey = $3, agent_version = $4,
 			   host = CASE WHEN host = '' THEN $5 ELSE host END, last_seen = $6
@@ -185,10 +196,21 @@ func (s *Store) RedeemJoinToken(ctx context.Context, joinTokenHash string, now t
 			nodeID, userID, reg.NodeTokenHash, now); err != nil {
 			return err
 		}
-		// Re-registering rotates the node key: ciphertext sealed to the old key is
-		// useless (secret_sealed rows cascade).
-		if _, err := tx.Exec(ctx, `DELETE FROM secret_nodes WHERE node_id = $1 AND user_id = $2`, nodeID, userID); err != nil {
-			return err
+		// A re-registration with the SAME key keeps the node's secrets (they are
+		// still sealed to it and may already sit in its vault). Only a node that
+		// had no key yet can hold rows sealed to nothing; drop those, queueing a
+		// delete for any that were delivered.
+		if curKey == "" {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO secret_deletes(node_id, user_id, secret_id, created_at)
+				 SELECT node_id, user_id, secret_id, now() FROM secret_nodes
+				 WHERE node_id = $1 AND user_id = $2 AND state <> 'pending'
+				 ON CONFLICT (node_id, secret_id) DO NOTHING`, nodeID, userID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM secret_nodes WHERE node_id = $1 AND user_id = $2`, nodeID, userID); err != nil {
+				return err
+			}
 		}
 		node = n
 		return nil

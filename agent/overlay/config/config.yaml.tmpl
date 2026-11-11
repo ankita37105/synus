@@ -151,9 +151,34 @@ delegation:
   subagent_auto_approve: false
 
 # ----------------------------------------------------------------------------
-# MCP servers: see overlay/mcp/recommended.md. Add entries under mcp_servers: here
-# (or with `synus mcp`), only after the user opts in.
+# MCP servers: see overlay/mcp/recommended.md (verified packages, risks, more servers).
+# Schema checked against website/docs/reference/mcp-config-reference.md. Nothing is enabled
+# by default: uncomment an entry only after the user opts in, then run /reload-mcp.
+# Requirements: Node 24+ for the filesystem server, `uv` for the uvx entries.
+# Secrets never go here: put them in .env and reference them as "${VAR}".
+# synus-link manages one entry itself, `synus-connectors` (hub connector MCP endpoint: url +
+# `Authorization: Bearer ${SYNUS_CONNECTORS_TOKEN}`, token in the managed .env block). Do not edit it.
 # ----------------------------------------------------------------------------
+# mcp_servers:
+#   # Files, scoped to the agent workdir only. Add "--read-only" to args to withhold write tools.
+#   filesystem:
+#     command: "npx"
+#     args: ["-y", "@modelcontextprotocol/server-filesystem", "{{SYNUS_WORKDIR}}"]
+#     timeout: 120
+#   # Fetch a URL as markdown. Refuses private/loopback/metadata addresses by default;
+#   # obeys robots.txt. Never add --allow-private-ips.
+#   fetch:
+#     command: "uvx"
+#     args: ["mcp-server-fetch"]
+#     timeout: 120
+#   # Time and time zone conversion (set the owner's IANA zone, exact case).
+#   time:
+#     command: "uvx"
+#     args: ["mcp-server-time", "--local-timezone=UTC"]
+#   # Optional 4th default: structured reasoning, no I/O.
+#   # sequential_thinking:
+#   #   command: "npx"
+#   #   args: ["-y", "@modelcontextprotocol/server-sequential-thinking"]
 # mcp_servers: {}
 
 # ----------------------------------------------------------------------------

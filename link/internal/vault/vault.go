@@ -187,7 +187,7 @@ func (v *Vault) WipeAll() error {
 					mapSet(mb, "provider", strNode(""))
 				}
 			}
-			return nil
+			return removeConnectorsYAML(root)
 		}))
 	}
 	return errors.Join(errs...)

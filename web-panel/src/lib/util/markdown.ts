@@ -48,7 +48,19 @@ function codeBlock(lang: string, body: string): string {
 	);
 }
 
+/** Blockquotes nest this deep at most; anything beyond is rendered flat (no more recursion). */
+const MAX_QUOTE_DEPTH = 6;
+
+/** Never throws: agent output must not be able to break the chat view. */
 export function renderMarkdown(src: string): string {
+	try {
+		return render(src, 0);
+	} catch {
+		return `<p>${esc(String(src)).replace(/\n/g, '<br />')}</p>`;
+	}
+}
+
+function render(src: string, depth: number): string {
 	const lines = src.replace(/\r\n/g, '\n').split('\n');
 	const out: string[] = [];
 	let i = 0;
@@ -86,7 +98,13 @@ export function renderMarkdown(src: string): string {
 		if (/^\s*>/.test(line)) {
 			const q: string[] = [];
 			while (i < lines.length && /^\s*>/.test(lines[i] ?? '')) q.push((lines[i++] ?? '').replace(/^\s*>\s?/, ''));
-			out.push(`<blockquote>${renderMarkdown(q.join('\n'))}</blockquote>`);
+			if (depth >= MAX_QUOTE_DEPTH) {
+				// too deep: drop the remaining ">" markers and show the text flat
+				const flat = q.map((l) => l.replace(/^(?:\s*>)+\s?/, '')).join('\n');
+				out.push(`<blockquote>${flat.trim() ? `<p>${flat.split('\n').map(inline).join('<br />')}</p>` : ''}</blockquote>`);
+			} else {
+				out.push(`<blockquote>${render(q.join('\n'), depth + 1)}</blockquote>`);
+			}
 			continue;
 		}
 		const ul = /^\s*[-*+]\s+/;

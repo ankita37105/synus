@@ -113,6 +113,8 @@ type ThreadStore interface {
 type RAGStore interface {
 	UpsertChunk(ctx context.Context, userID, chunkID, threadID, body string, emb []float32) error
 	HybridSearch(ctx context.Context, userID, query string, emb []float32, k int) ([]Chunk, error)
+	// DeleteChunk removes one chunk (and its index rows); absent is not an error.
+	DeleteChunk(ctx context.Context, userID, chunkID string) error
 }
 
 // Store is the full persistence boundary (control.db + per-user vault.db).

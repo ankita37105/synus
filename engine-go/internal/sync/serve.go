@@ -28,6 +28,36 @@ type hello struct {
 	LastSeqID int64 `json:"last_seq_id"`
 }
 
+// headFrame is sent once after the client's hello, before replay. It has no
+// "kind", which is how clients tell it from an event.
+type headFrame struct {
+	HeadSeqID int64 `json:"head_seq_id"`
+}
+
+// headSeqer is implemented by stores that can report the max seq_id cheaply.
+type headSeqer interface {
+	HeadSeq(ctx context.Context, userID string) (int64, error)
+}
+
+// headSeq returns the user's highest seq_id (0 when there are no events). Stores
+// without HeadSeq fall back to scanning the whole log.
+func headSeq(ctx context.Context, store contracts.EventStore, userID string) (int64, error) {
+	if hs, ok := store.(headSeqer); ok {
+		return hs.HeadSeq(ctx, userID)
+	}
+	evs, err := store.EventsSince(ctx, userID, 0)
+	if err != nil {
+		return 0, err
+	}
+	var max int64
+	for _, e := range evs {
+		if e.SeqID > max {
+			max = e.SeqID
+		}
+	}
+	return max, nil
+}
+
 // wireEvent is the on-the-wire shape of a SyncEvent. Payload is passed through
 // as raw JSON rather than re-encoded, and renders as `null` when empty.
 type wireEvent struct {
@@ -40,7 +70,8 @@ type wireEvent struct {
 
 // ServeWS upgrades an HTTP request to a sync WebSocket for userID.
 //
-// Protocol: the client first sends {"last_seq_id":N}. The hub replays every
+// Protocol: the client first sends {"last_seq_id":N}. The hub answers with
+// {"head_seq_id":M} (the user's current max seq_id), then replays every
 // stored event with seq_id > N from the user's vault, then subscribes the
 // connection to the live fan-out. To close the replay/live gap the connection
 // is registered for live events *before* the replay query runs, and any live
@@ -79,6 +110,16 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, userID string, sto
 	}
 	h.add(c)
 	defer h.remove(c)
+
+	// --- head: tell the client the user's current max seq_id so it can detect
+	// a hub reset (its cursor is ahead of the hub's) before any replay. ---
+	head, err := headSeq(ctx, store, userID)
+	if err != nil {
+		return err
+	}
+	if err := writeJSON(ctx, conn, headFrame{HeadSeqID: head}); err != nil {
+		return err
+	}
 
 	// --- replay ---
 	events, err := store.EventsSince(ctx, userID, hi.LastSeqID)
@@ -124,6 +165,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, userID string, sto
 			lastSent = e.SeqID
 		}
 	}
+}
+
+// writeJSON sends one frame within the write deadline.
+func writeJSON(ctx context.Context, conn *websocket.Conn, v any) error {
+	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	return wsjson.Write(wctx, conn, v)
 }
 
 // writeEvent marshals and sends a single event within the write deadline.

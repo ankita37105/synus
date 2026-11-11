@@ -21,6 +21,11 @@ import (
 	"github.com/synus/hub/internal/wire"
 )
 
+const (
+	maxAckError = 500              // chars of a node-supplied ack error that are kept
+	dropWindow  = 30 * time.Second // how long a Drop blocks a racing connect
+)
+
 // Errors returned by Send/Request.
 var (
 	ErrOffline = errors.New("linkhub: node is not connected")
@@ -45,6 +50,16 @@ type Options struct {
 	IdleTimeout time.Duration
 	// AckTimeout bounds waits for node acks by background work (default 30s).
 	AckTimeout time.Duration
+	// IssueMCPToken mints the node's connector token on every (re)connect; with
+	// MCPURL set, push_config then carries mcp:{url, token}. Both nil/empty: no mcp.
+	IssueMCPToken func(ctx context.Context, userID, nodeID string) (string, error)
+	// RevokeMCPToken drops a node's connector token (Drop).
+	RevokeMCPToken func(nodeID string)
+	// MCPURL is the hub's MCP endpoint ("<public url>/api/mcp").
+	MCPURL string
+	// OfflineGrace is how long a disconnected node may stay away before its
+	// unfinished tasks are failed (default 2 min).
+	OfflineGrace time.Duration
 }
 
 // Hub is the registry of live node connections.
@@ -54,8 +69,15 @@ type Hub struct {
 
 	mu    sync.Mutex
 	conns map[string]*conn // nodeID -> live connection
+	// dropped holds the time of the last Drop per node: a tombstone against a
+	// connect that passed authentication before the node was removed/suspended.
+	dropped map[string]time.Time
+	// offlineAt marks the last disconnect per node while its grace timer runs;
+	// a reconnect deletes it, which cancels the pending task reconcile.
+	offlineAt map[string]time.Time
 
-	handler atomic.Pointer[handlerBox]
+	handler   atomic.Pointer[handlerBox]
+	helloHook atomic.Pointer[HelloHook]
 
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
@@ -74,8 +96,11 @@ func New(st contracts.Store, opt Options) *Hub {
 	if opt.AckTimeout <= 0 {
 		opt.AckTimeout = 30 * time.Second
 	}
+	if opt.OfflineGrace <= 0 {
+		opt.OfflineGrace = 2 * time.Minute
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Hub{st: st, opt: opt, conns: make(map[string]*conn), bgCtx: ctx, bgCancel: cancel}
+	return &Hub{st: st, opt: opt, conns: make(map[string]*conn), dropped: map[string]time.Time{}, offlineAt: map[string]time.Time{}, bgCtx: ctx, bgCancel: cancel}
 }
 
 // Close drops every connection and waits for background work.
@@ -163,7 +188,21 @@ func (h *Hub) RequestAsync(nodeID, typ string, data any, timeout time.Duration, 
 
 // Drop closes the node's live connection, if any (used when a node is removed).
 func (h *Hub) Drop(nodeID string) {
-	if c := h.get(nodeID); c != nil {
+	h.mu.Lock()
+	now := time.Now()
+	for id, at := range h.dropped {
+		if now.Sub(at) > dropWindow {
+			delete(h.dropped, id)
+		}
+	}
+	h.dropped[nodeID] = now
+	delete(h.offlineAt, nodeID)
+	c := h.conns[nodeID]
+	h.mu.Unlock()
+	if h.opt.RevokeMCPToken != nil {
+		h.opt.RevokeMCPToken(nodeID)
+	}
+	if c != nil {
 		c.close()
 	}
 }
@@ -211,7 +250,7 @@ func (h *Hub) PushConfig(ctx context.Context, userID string) {
 		return
 	}
 	for _, c := range h.onlineOf(userID) {
-		if _, err := c.send(ctx, wire.FramePushConfig, data); err != nil {
+		if _, err := c.send(ctx, wire.FramePushConfig, c.withMCP(data)); err != nil {
 			log.Printf("linkhub: push_config to %s: %v", c.nodeID, err)
 		}
 	}
@@ -308,15 +347,17 @@ func (h *Hub) deliverDeletes(c *conn) {
 
 func (h *Hub) recordSecretAck(c *conn, secretID string, ack Ack) {
 	ctx := h.bgCtx
-	if err := h.st.AckSecret(ctx, c.userID, c.nodeID, secretID, ack.OK, ack.Error); err != nil {
+	// Node-supplied text is bounded before it is stored and broadcast.
+	ackErr := clip(ack.Error, maxAckError)
+	if err := h.st.AckSecret(ctx, c.userID, c.nodeID, secretID, ack.OK, ackErr); err != nil {
 		if !errors.Is(err, contracts.ErrNotFound) {
 			log.Printf("linkhub: record secret ack: %v", err)
 		}
 		return
 	}
 	p := map[string]any{"secret_id": secretID, "node_id": c.nodeID, "ok": ack.OK}
-	if !ack.OK && ack.Error != "" {
-		p["error"] = ack.Error
+	if !ack.OK && ackErr != "" {
+		p["error"] = ackErr
 	}
 	h.Emit(ctx, c.userID, "", wire.KindSecretAck, p)
 }
@@ -335,12 +376,23 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request, node contracts.N
 	c := &conn{hub: h, ws: ws, userID: node.UserID, nodeID: node.ID, cancel: cancel, acks: map[string]chan Ack{}}
 
 	h.mu.Lock()
+	// Checked and registered in one critical section with Drop: a connect either
+	// is closed by Drop (registered before it) or sees the tombstone (after it).
+	if at, ok := h.dropped[node.ID]; ok && time.Since(at) < dropWindow {
+		h.mu.Unlock()
+		cancel()
+		_ = ws.Close(websocket.StatusPolicyViolation, "node removed")
+		return nil
+	}
 	old := h.conns[node.ID]
 	h.conns[node.ID] = c
+	delete(h.offlineAt, node.ID) // back in time: no task reconcile
+	connStart := time.Now()
 	h.mu.Unlock()
 	if old != nil {
 		old.close()
 	}
+	h.issueMCP(ctx, c, connStart)
 
 	prev := node.Status
 	now := time.Now().UTC()
@@ -361,7 +413,7 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request, node contracts.N
 		h.deliverDeletes(c)
 		h.deliverPending(c)
 		if cfg, err := h.configFor(h.bgCtx, c.userID); err == nil {
-			_, _ = c.send(h.bgCtx, wire.FramePushConfig, cfg)
+			_, _ = c.send(h.bgCtx, wire.FramePushConfig, c.withMCP(cfg))
 		}
 	}()
 	go c.pingLoop(ctx)
@@ -378,11 +430,20 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request, node contracts.N
 	h.mu.Unlock()
 	c.failAcks()
 	if current && h.bgCtx.Err() == nil {
+		h.scheduleReconcile(node.UserID, node.ID)
 		off := contracts.NodeStatusOffline
 		bg, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer bgCancel()
 		if _, err := h.st.UpdateNode(bg, node.UserID, node.ID, contracts.NodePatch{Status: &off}); err == nil {
 			h.EmitNodeStatus(bg, node.UserID, node.ID, "", "")
+			// A reconnect may have registered (and written online) while the
+			// offline write was in flight; put its status back.
+			if h.IsOnline(node.ID) {
+				on := contracts.NodeStatusOnline
+				if _, err := h.st.UpdateNode(bg, node.UserID, node.ID, contracts.NodePatch{Status: &on}); err == nil {
+					h.EmitNodeStatus(bg, node.UserID, node.ID, "", "")
+				}
+			}
 		}
 	}
 	return nil
@@ -401,7 +462,104 @@ type conn struct {
 	acks      map[string]chan Ack
 	closed    bool
 	lastRes   time.Time
+	lastHello time.Time
 	closeOnce sync.Once
+	mcp       *wire.MCPConfig // this node's connector endpoint + token (nil: none)
+}
+
+// withMCP returns d with this connection's connector endpoint attached.
+func (c *conn) withMCP(d wire.PushConfigData) wire.PushConfigData {
+	c.mu.Lock()
+	d.MCP = c.mcp
+	c.mu.Unlock()
+	return d
+}
+
+// issueMCP mints the node's connector token for this connection (rotating the
+// previous one). A Drop that raced the connect revokes it again.
+func (h *Hub) issueMCP(ctx context.Context, c *conn, connStart time.Time) {
+	if h.opt.IssueMCPToken == nil || h.opt.MCPURL == "" {
+		return
+	}
+	tok, err := h.opt.IssueMCPToken(ctx, c.userID, c.nodeID)
+	if err != nil {
+		log.Printf("linkhub: connector token for %s: %v", c.nodeID, err)
+		return
+	}
+	c.mu.Lock()
+	c.mcp = &wire.MCPConfig{URL: h.opt.MCPURL, Token: tok}
+	c.mu.Unlock()
+	h.mu.Lock()
+	at, dropped := h.dropped[c.nodeID]
+	h.mu.Unlock()
+	if dropped && !at.Before(connStart) {
+		c.mu.Lock()
+		c.mcp = nil
+		c.mu.Unlock()
+		if h.opt.RevokeMCPToken != nil {
+			h.opt.RevokeMCPToken(c.nodeID)
+		}
+	}
+}
+
+// taskFailer is implemented by the orchestrator (orch.Orch.Fail): it marks the
+// task failed, tells clients and releases the project lock.
+type taskFailer interface {
+	Fail(userID string, t contracts.Task, msg string)
+}
+
+// scheduleReconcile fails the node's unfinished tasks if it has not come back
+// within OfflineGrace.
+func (h *Hub) scheduleReconcile(userID, nodeID string) {
+	mark := time.Now()
+	h.mu.Lock()
+	h.offlineAt[nodeID] = mark
+	h.mu.Unlock()
+	h.bg.Add(1)
+	go func() {
+		defer h.bg.Done()
+		t := time.NewTimer(h.opt.OfflineGrace)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-h.bgCtx.Done():
+			return
+		}
+		h.mu.Lock()
+		cur, ok := h.offlineAt[nodeID]
+		_, online := h.conns[nodeID]
+		if ok && cur.Equal(mark) {
+			delete(h.offlineAt, nodeID)
+		} else {
+			ok = false
+		}
+		h.mu.Unlock()
+		if !ok || online {
+			return
+		}
+		h.failNodeTasks(userID, nodeID)
+	}()
+}
+
+func (h *Hub) failNodeTasks(userID, nodeID string) {
+	f, ok := h.hdl().(taskFailer)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(h.bgCtx, 30*time.Second)
+	defer cancel()
+	for _, status := range []string{contracts.TaskRunning, contracts.TaskWaiting} {
+		list, err := h.st.ListTasks(ctx, userID, status)
+		if err != nil {
+			log.Printf("linkhub: reconcile tasks of %s: %v", nodeID, err)
+			continue
+		}
+		for _, t := range list {
+			if t.NodeID == nodeID {
+				f.Fail(userID, t, "server went offline")
+			}
+		}
+	}
 }
 
 func (c *conn) close() {
@@ -582,3 +740,25 @@ func (h *Hub) hdl() Handler {
 	}
 	return nil
 }
+
+// HelloInfo is what a node reports in its hello frame (besides resources).
+type HelloInfo struct {
+	AgentVersion string
+	LinkVersion  string
+	Arch         string // optional: "amd64" or "arm64"
+}
+
+// HelloHook is called in the background after each stored hello.
+type HelloHook func(userID, nodeID string, info HelloInfo)
+
+// SetHelloHook installs (or, with nil, removes) the hello hook.
+func (h *Hub) SetHelloHook(f HelloHook) {
+	if f == nil {
+		h.helloHook.Store(nil)
+		return
+	}
+	h.helloHook.Store(&f)
+}
+
+// Done is closed when the hub is closed.
+func (h *Hub) Done() <-chan struct{} { return h.bgCtx.Done() }

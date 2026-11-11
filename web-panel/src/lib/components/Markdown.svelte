@@ -7,6 +7,7 @@
 	}
 	let { source }: Props = $props();
 	const html = $derived(renderMarkdown(source));
+	let announce = $state('');
 
 	async function onclick(e: MouseEvent) {
 		const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-copy]');
@@ -15,7 +16,11 @@
 		try {
 			await navigator.clipboard.writeText(code);
 			btn.textContent = 'Copied';
-			setTimeout(() => (btn.textContent = 'Copy'), 1400);
+			announce = 'Code copied to clipboard';
+			setTimeout(() => {
+				btn.textContent = 'Copy';
+				announce = '';
+			}, 1400);
 		} catch {
 			toast.err('Could not copy to the clipboard.');
 		}
@@ -25,6 +30,7 @@
 <!-- html is produced by renderMarkdown, which escapes all input -->
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
 <div class="md" {onclick}>{@html html}</div>
+<span class="sr-only" role="status">{announce}</span>
 
 <style>
 	.md {

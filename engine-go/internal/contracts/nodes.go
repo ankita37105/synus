@@ -218,6 +218,10 @@ type TaskPatch struct {
 	Error      *string
 	FinishedAt *time.Time
 	Model      *string
+	// IfStatus, when set, makes the update conditional: it applies only while
+	// the task still has this status, else the store returns
+	// ErrInvalidTransition without changing anything (compare-and-set).
+	IfStatus *string
 }
 
 // TaskStore persists agent runs.
@@ -239,6 +243,9 @@ type TaskStore interface {
 	ListProjectTasks(ctx context.Context, userID, projectID, status string) ([]Task, error)
 	// ListChildTasks returns the tasks delegated by parentID, oldest first.
 	ListChildTasks(ctx context.Context, userID, parentID string) ([]Task, error)
+	// ListActiveChildTasks returns the parent's non-terminal children (no
+	// 500-row cap), oldest first.
+	ListActiveChildTasks(ctx context.Context, userID, parentID string) ([]Task, error)
 	// RunningTasksByNode counts, per node, the tasks that currently load it
 	// (running, waiting, or dispatched quick-chat tasks not yet reported).
 	RunningTasksByNode(ctx context.Context, userID string) (map[string]int, error)
@@ -329,4 +336,15 @@ type Rule struct {
 type RulesStore interface {
 	GetRules(ctx context.Context, userID string) ([]Rule, error)
 	SaveRules(ctx context.Context, userID string, rules []Rule) error
+}
+
+// HubSecretStore keeps envelope-encrypted blobs for hub-stored model keys
+// (secret.meta.storage = "hub"). The store never sees plaintext; encryption is
+// done by internal/hubkeys. It is separate from Store so existing fakes keep
+// compiling; both real stores implement it. Blobs vanish with their secret.
+type HubSecretStore interface {
+	// PutHubSecret upserts the blob for one of userID's secrets (ErrNotFound otherwise).
+	PutHubSecret(ctx context.Context, userID, secretID string, blob []byte) error
+	// GetHubSecret returns the blob; ErrNotFound if the user has no such blob.
+	GetHubSecret(ctx context.Context, userID, secretID string) ([]byte, error)
 }

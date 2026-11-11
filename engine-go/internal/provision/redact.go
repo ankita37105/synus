@@ -1,6 +1,7 @@
 package provision
 
 import (
+	"bytes"
 	"regexp"
 	"strings"
 )
@@ -20,7 +21,7 @@ const maxLogLine = 400
 
 // Redactor scrubs secrets out of text before it reaches logs or sync events.
 type Redactor struct {
-	literals []string
+	literals [][]byte // private copies; Wipe zeroes them
 }
 
 // NewRedactor builds a redactor that also removes every given literal (the
@@ -35,27 +36,49 @@ func NewRedactor(literals ...string) *Redactor {
 
 // Add registers another literal secret (ignored when shorter than 4 bytes to
 // avoid blanking ordinary text).
-func (r *Redactor) Add(lit string) {
-	lit = strings.TrimSpace(lit)
+func (r *Redactor) Add(lit string) { r.AddBytes([]byte(lit)) }
+
+// AddBytes registers a literal secret given as bytes. The redactor keeps its
+// own copy (so the caller can zero the original) and never makes a string of
+// it; Wipe zeroes the copy.
+func (r *Redactor) AddBytes(lit []byte) {
+	lit = bytes.TrimSpace(lit)
 	if len(lit) < 4 {
 		return
 	}
-	r.literals = append(r.literals, lit)
-	// Multi-line literals (PEM keys): redact each long line individually too.
-	if strings.Contains(lit, "\n") {
-		for _, ln := range strings.Split(lit, "\n") {
-			if ln = strings.TrimSpace(ln); len(ln) >= 4 {
+	cp := append([]byte(nil), lit...)
+	r.literals = append(r.literals, cp)
+	// Multi-line literals (PEM keys): redact each long line individually too
+	// (sub-slices of the same copy, so Wipe covers them).
+	if bytes.IndexByte(cp, 10) >= 0 {
+		for _, ln := range bytes.Split(cp, []byte{10}) {
+			if ln = bytes.TrimSpace(ln); len(ln) >= 4 {
 				r.literals = append(r.literals, ln)
 			}
 		}
 	}
 }
 
+// Wipe zeroes every literal the redactor holds; afterwards it only applies the
+// pattern based rules.
+func (r *Redactor) Wipe() {
+	for _, l := range r.literals {
+		for i := range l {
+			l[i] = 0
+		}
+	}
+	r.literals = nil
+}
+
 // Line redacts one line of output and bounds its length.
 func (r *Redactor) Line(s string) string {
 	s = strings.TrimRight(s, "\r\n")
-	for _, l := range r.literals {
-		s = strings.ReplaceAll(s, l, redacted)
+	if len(r.literals) > 0 {
+		b := []byte(s)
+		for _, l := range r.literals {
+			b = bytes.ReplaceAll(b, l, []byte(redacted))
+		}
+		s = string(b)
 	}
 	s = reKeyHdr.ReplaceAllString(s, redacted)
 	s = reBearer.ReplaceAllString(s, "Bearer "+redacted)

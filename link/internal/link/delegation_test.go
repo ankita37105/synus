@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"path/filepath"
 	"strings"
@@ -382,7 +383,7 @@ func TestDelegationDoesNotLeakSecrets(t *testing.T) {
 	_ = json.Unmarshal(d.Data, &dd)
 	for k := range dd {
 		switch k {
-		case "task_id", "goal", "target", "project_slug":
+		case "task_id", "goal", "target", "project_slug", "request_id":
 		default:
 			t.Errorf("unexpected field %q in delegate frame", k)
 		}
@@ -421,5 +422,108 @@ func TestSocketAuthRefusesOtherUsers(t *testing.T) {
 	resp, err = delegate.Call(ctx, sock, delegate.Request{Op: delegate.OpDelegate, Goal: "x", TaskID: "T"})
 	if err != nil || resp.Error == delegate.ErrAuth.Error() {
 		t.Fatalf("the agent uid must pass auth: %+v %v", resp, err)
+	}
+}
+
+func requestIDOf(t *testing.T, f Frame) string {
+	t.Helper()
+	var dd map[string]any
+	_ = json.Unmarshal(f.Data, &dd)
+	id, _ := dd["request_id"].(string)
+	if id == "" {
+		t.Fatalf("delegate frame has no request_id: %s", f.Data)
+	}
+	return id
+}
+
+// A delegation abandoned after the frame was sent (timeout/cancel) must not become a
+// duplicate child when the agent retries: the retry carries the same request_id, and a
+// late ack for the first attempt is handed to the retry.
+func TestDelegateRetryKeepsRequestIDAndAdoptsLateAck(t *testing.T) {
+	e := newEnv(t)
+	c := e.start(t)
+	e.hub.waitFor(t, "hello", hasType(TypeHello))
+	startRun(t, e, c, RunData{TaskID: "P", ThreadID: "t", Messages: []ChatMessage{{Role: "user", Content: "x"}}})
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1 := make(chan error, 1)
+	go func() { _, _, err := e.h.Delegate(ctx1, "P", "build it", "auto", ""); err1 <- err }()
+	fr := e.hub.waitFor(t, "first delegate", hasType(TypeDelegate))
+	first := fr[len(fr)-1]
+	rid := requestIDOf(t, first)
+	cancel1() // the caller gives up; the hub may still create the child
+	if err := <-err1; !errors.Is(err, context.Canceled) {
+		t.Fatalf("want canceled, got %v", err)
+	}
+
+	// Retry of the same delegation, then the late ack of the first attempt arrives.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	type out struct {
+		child, node string
+		err         error
+	}
+	res := make(chan out, 1)
+	go func() {
+		ch, nd, err := e.h.Delegate(ctx2, "P", "build it", "auto", "")
+		res <- out{ch, nd, err}
+	}()
+	fr = e.hub.waitFor(t, "retry delegate", hasType(TypeDelegate))
+	second := fr[len(fr)-1]
+	if second.ID == first.ID {
+		t.Fatal("retry reused the frame id")
+	}
+	if got := requestIDOf(t, second); got != rid {
+		t.Fatalf("retry request_id %q != first %q", got, rid)
+	}
+	e.hub.send(t, c, TypeDelegateAck, map[string]any{"ref_id": first.ID, "task_id": "P", "child_task_id": "child-1", "node_id": "n1"})
+	r := <-res
+	if r.err != nil || r.child != "child-1" || r.node != "n1" {
+		t.Fatalf("retry should adopt the late ack: %+v", r)
+	}
+
+	// A different goal is a different delegation with its own request_id, and a finished
+	// delegation does not leak its request_id into a later identical one.
+	go func() { _, _, _ = e.h.Delegate(ctx2, "P", "other goal", "auto", "") }()
+	fr = e.hub.waitFor(t, "other delegate", hasType(TypeDelegate))
+	if requestIDOf(t, fr[len(fr)-1]) == rid {
+		t.Fatal("different delegation reused request_id")
+	}
+}
+
+// If the late ack arrives before the retry, the retry returns the known child without
+// sending a second delegate frame.
+func TestDelegateRetryAfterLateAckSendsNothing(t *testing.T) {
+	e := newEnv(t)
+	c := e.start(t)
+	e.hub.waitFor(t, "hello", hasType(TypeHello))
+	startRun(t, e, c, RunData{TaskID: "P", ThreadID: "t", Messages: []ChatMessage{{Role: "user", Content: "x"}}})
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1 := make(chan error, 1)
+	go func() { _, _, err := e.h.Delegate(ctx1, "P", "g", "auto", ""); err1 <- err }()
+	fr := e.hub.waitFor(t, "delegate", hasType(TypeDelegate))
+	first := fr[len(fr)-1]
+	cancel1()
+	<-err1
+	e.hub.send(t, c, TypeDelegateAck, map[string]any{"ref_id": first.ID, "task_id": "P", "child_task_id": "child-7", "node_id": "n7"})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		actx, acancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		child, node, err := e.h.Delegate(actx, "P", "g", "auto", "")
+		acancel()
+		if err == nil {
+			if child != "child-7" || node != "n7" {
+				t.Fatalf("got %s %s", child, node)
+			}
+			return
+		}
+		// The ack is processed asynchronously; until then the retry sends a frame, which
+		// we do not answer. Keep it short.
+		if time.Now().After(deadline) {
+			t.Fatalf("late ack never adopted: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

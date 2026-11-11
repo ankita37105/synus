@@ -36,6 +36,9 @@ const (
 	defaultSummaryGrace  = 3 * time.Second
 	asyncTimeout         = 30 * time.Second
 	maxResultSentEntries = 10000
+	maxPumpIterations    = 64
+	pumpTimeout          = 30 * time.Second
+	defaultAckRecheck    = 30 * time.Second
 )
 
 // Link is what the orchestrator needs from the node link hub (*linkhub.Hub).
@@ -78,21 +81,42 @@ type Orch struct {
 	// before delegate_result goes out without it (default 3s).
 	SummaryGrace time.Duration
 
+	// ackRecheckDelay is how long after a run-ack timeout a silent task is
+	// declared lost (default 30s).
+	ackRecheckDelay time.Duration
+	// resultRetry are the waits between delivery attempts of a delegate_result
+	// that could not be sent (parent node briefly offline, transient errors).
+	resultRetry []time.Duration
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
 	delegateMu sync.Mutex // serialises child-limit check + create
 
+	// accepted remembers delegations by the node's request_id so a retry gets the
+	// original child back instead of creating a duplicate (guarded by delegateMu).
+	accepted map[string]acceptedDelegation
+
 	mu         sync.Mutex
-	resultSent map[string]bool // child task id -> delegate_result already sent
+	resultSent map[string]resultState // child task id -> delegate_result delivery state
+	resultFIFO []string               // ids of resultSent entries, oldest first (eviction order)
 }
+
+type resultState uint8
+
+const (
+	resultInflight resultState = iota + 1 // a send is being attempted
+	resultDone                            // delivered (or nobody is waiting): never again
+)
 
 // New builds the orchestrator. emb may be nil (memory then works on full-text only).
 func New(st contracts.Store, link Link, emb contracts.Embedder) *Orch {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Orch{st: st, link: link, emb: emb, SummaryGrace: defaultSummaryGrace,
-		ctx: ctx, cancel: cancel, resultSent: map[string]bool{}}
+		ackRecheckDelay: defaultAckRecheck,
+		resultRetry:     []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute},
+		ctx:             ctx, cancel: cancel, resultSent: map[string]resultState{}, accepted: map[string]acceptedDelegation{}}
 }
 
 // Close cancels background work and waits for it.
@@ -151,8 +175,13 @@ func (o *Orch) Launch(ctx context.Context, t contracts.Task) (contracts.Task, er
 		}
 		return t, nil
 	}
-	errs := o.pump(ctx, t.UserID, t.ProjectID)
-	cur, err := o.st.GetTask(ctx, t.UserID, t.ID)
+	// The claim -> dispatch sequence must not be torn by the caller going away
+	// (client disconnect, request timeout): a claimed-but-never-sent task would
+	// hold the project lock forever.
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pumpTimeout)
+	defer cancel()
+	errs := o.pump(pctx, t.UserID, t.ProjectID)
+	cur, err := o.st.GetTask(pctx, t.UserID, t.ID)
 	if err != nil {
 		cur = t
 	}
@@ -174,7 +203,7 @@ func failMessage(err error) string {
 // dispatch errors by task id.
 func (o *Orch) pump(ctx context.Context, userID, projectID string) map[string]error {
 	errs := map[string]error{}
-	for i := 0; i < 64; i++ {
+	for i := 0; i < maxPumpIterations; i++ {
 		t, ok, err := o.st.ClaimNextProjectTask(ctx, userID, projectID)
 		if err != nil {
 			log.Printf("orch: claim next task of project %s: %v", projectID, err)
@@ -183,16 +212,27 @@ func (o *Orch) pump(ctx context.Context, userID, projectID string) map[string]er
 		if !ok {
 			return errs
 		}
-		o.link.Emit(ctx, userID, t.ThreadID, wire.KindTaskUpdate, wire.TaskOf(t))
-		if err := o.dispatch(ctx, t); err != nil {
-			errs[t.ID] = err
-			if nt, ok := o.markFailed(ctx, userID, t, failMessage(err)); ok {
+		// Once claimed (queued -> running, committed) the task must reach either
+		// a node or the failed state, even if ctx is cancelled meanwhile (the
+		// request went away, the hub is shutting down): use a detached context.
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pumpTimeout)
+		o.link.Emit(dctx, userID, t.ThreadID, wire.KindTaskUpdate, wire.TaskOf(t))
+		derr := o.dispatch(dctx, t)
+		if derr != nil {
+			errs[t.ID] = derr
+			if nt, ok := o.markFailed(dctx, userID, t, failMessage(derr)); ok {
 				o.afterTerminal(nt, false)
 			}
-			continue // the lock is free again: try the next queued task
 		}
-		return errs
+		cancel()
+		if derr == nil {
+			return errs
+		}
+		// the lock is free again: try the next queued task
 	}
+	// More queued tasks than one pass handles: carry on in the background
+	// instead of leaving the rest stalled until the next post.
+	o.async(func(ctx context.Context) { o.pump(ctx, userID, projectID) })
 	return errs
 }
 
@@ -208,7 +248,9 @@ func (o *Orch) dispatch(ctx context.Context, t contracts.Task) error {
 	err = o.link.RequestAsync(t.NodeID, wire.FrameRun, run, runAckTimeout, func(ack linkhub.Ack, err error) {
 		switch {
 		case err != nil && errors.Is(err, linkhub.ErrTimeout):
-			// The node may still be starting the run; its own task_update decides.
+			// No answer in time. Nothing else would ever release the task (and the
+			// project lock) if the node never reports, so look again shortly.
+			o.recheckUnacked(taskCopy)
 		case err != nil:
 			o.Fail(taskCopy.UserID, taskCopy, "the server disconnected before starting the task")
 		case !ack.OK:
@@ -219,6 +261,30 @@ func (o *Orch) dispatch(ctx context.Context, t contracts.Task) error {
 		log.Printf("orch: send run to %s: %v", t.NodeID, err)
 	}
 	return err
+}
+
+// recheckUnacked runs after a run ack timed out. If after ackRecheckDelay the
+// node still has not reported any progress for the task (no steps, still
+// "running"), the run is treated as lost: a stop is sent best-effort (so a late
+// start is cancelled) and the task is failed, releasing the project lock.
+func (o *Orch) recheckUnacked(t contracts.Task) {
+	o.wg.Add(1)
+	go func() {
+		defer o.wg.Done()
+		select {
+		case <-time.After(o.ackRecheckDelay):
+		case <-o.ctx.Done():
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(o.ctx), 10*time.Second)
+		defer cancel()
+		cur, err := o.st.GetTask(ctx, t.UserID, t.ID)
+		if err != nil || contracts.TaskTerminal(cur.Status) || cur.Status != contracts.TaskRunning || cur.StepsDone > 0 {
+			return
+		}
+		_ = o.link.Send(ctx, cur.NodeID, wire.FrameStop, wire.StopData{TaskID: cur.ID})
+		o.Fail(cur.UserID, cur, "the server did not confirm starting the task")
+	}()
 }
 
 // buildRun assembles the run frame: thread history (or the delegated goal),
@@ -331,7 +397,21 @@ func (o *Orch) Fail(userID string, t contracts.Task, msg string) {
 func (o *Orch) StopQueued(ctx context.Context, userID string, t contracts.Task) (contracts.Task, error) {
 	stopped := contracts.TaskStopped
 	now := time.Now().UTC()
-	nt, err := o.st.UpdateTask(ctx, userID, t.ID, contracts.TaskPatch{Status: &stopped, FinishedAt: &now})
+	queued := contracts.TaskQueued
+	// Conditional on still being queued: pump may have claimed and sent the task
+	// since the caller looked.
+	nt, err := o.st.UpdateTask(ctx, userID, t.ID, contracts.TaskPatch{Status: &stopped, FinishedAt: &now, IfStatus: &queued})
+	if errors.Is(err, contracts.ErrInvalidTransition) {
+		cur, gerr := o.st.GetTask(ctx, userID, t.ID)
+		if gerr != nil || contracts.TaskTerminal(cur.Status) {
+			return contracts.Task{}, err
+		}
+		// It started meanwhile: stop it on its server like any running task.
+		if serr := o.link.Send(ctx, cur.NodeID, wire.FrameStop, wire.StopData{TaskID: cur.ID}); serr != nil {
+			return contracts.Task{}, serr
+		}
+		return cur, nil
+	}
 	if err != nil {
 		return contracts.Task{}, err
 	}

@@ -73,13 +73,20 @@ func TestSeparateStateDirAndRelease(t *testing.T) {
 		t.Fatal("dev default moved")
 	}
 	rs := ReleaseStore{P: p}
-	if v, s, err := rs.AgentRelease(); v != "" || s != 0 || err != nil {
-		t.Fatal(v, s, err)
+	if v, err := rs.AgentVersion(); v != "" || err != nil || rs.Failed("agent") != "" {
+		t.Fatal(v, err)
 	}
-	if err := rs.SetAgentRelease("1.2.3", 9); err != nil {
+	if err := rs.SetAgentVersion("1.2.3"); err != nil {
 		t.Fatal(err)
 	}
-	if v, s, _ := rs.AgentRelease(); v != "1.2.3" || s != 9 {
-		t.Fatal(v, s)
+	if err := rs.SetFailed("link", "9.9"); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := rs.AgentVersion(); v != "1.2.3" || rs.Failed("link") != "9.9" || rs.Failed("agent") != "" {
+		t.Fatal(v, rs.Failed("link"))
+	}
+	_ = rs.SetFailed("link", "")
+	if rs.Failed("link") != "" {
+		t.Fatal("not cleared")
 	}
 }

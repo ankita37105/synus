@@ -12,7 +12,7 @@ Report vulnerabilities privately to the project owner. Do not open a public issu
 
 1. **Users are root on their own VPS.** A user (or anyone with root there) can read everything installed, including the agent code, its config and the files that hold keys. We rebrand what users normally see: names, paths, service names and the UI. We do not hide or obfuscate the code, and we do not try to stop a user from looking.
 2. **The hub serves the web app.** The web JavaScript comes from the hub. A hub that changes that JavaScript could read what a user types before it is sealed. Planned mitigations: signed static releases, subresource integrity, and a pinned build hash shown in Settings. Until then this is a residual risk.
-3. **The hub can lie about node keys and release checksums (today).** The browser trusts the node public key the hub shows. The VPS trusts the agent checksum the hub sends. Both come from the hub. Section 2 explains this in detail. Signing and key pinning are specified but not built.
+3. **The hub is the update source.** Servers take agent and synus-link updates from the hub over HTTPS, and check only the sha256 the hub announces. A compromised hub, Coolify account or GitHub account can push code to every server. The browser also trusts the node public key the hub shows. Section 2 explains this. Key pinning is specified but not built. Protect the accounts: enable two-factor login on GitHub and Coolify.
 4. **The agent is a fork of Hermes Agent (MIT).** The upstream `LICENSE` must stay in the install folder, and our `NOTICE` ships with it. The bundle build fails if `LICENSE` changes. We do not use Nous or Hermes trademarks.
 5. **SSH passwords are used once, in memory.** They are dropped after setup. This is still a trust moment: give Synus a dedicated password or key, and rotate it after setup. The one-line join-token install avoids giving Synus any SSH access, so use that if you care most about this.
 6. **Prompt injection cannot be fully fixed.** The agent reads web pages and files. Those can contain instructions meant to hijack it. We limit the damage. We do not claim to stop it.
@@ -32,7 +32,7 @@ Our claim: **the hub cannot read your model keys or website logins from its stor
 - **Serve modified web JavaScript.** The browser runs whatever code the hub sends, so it can seal to a key the attacker picked, or send secrets anywhere. Planned fix: signed static releases plus a pinned hash shown to the user.
 - **Substitute the node public key.** The browser seals to the public key the hub reports for each node. A hub that reports its own key receives the secret. Planned fix: the user confirms the node's fingerprint once in the browser, the browser pins it, and it blocks and warns if the hub later reports a different key. The contract specifies this (`synus-link pubkey --fingerprint`, pinned `{node_id: pubkey}`). **Not built today.**
 - **Send run, approval and update frames to a node.** The hub can ask the agent to do anything in its power, including reading a secret file the agent can access, or asking for a website login to be used. Planned fix: a browser-held device key that signs `run`, `respond`, `push_secret` and `update` frames. The node checks those signatures against a key it was paired with out of band. **Not built.**
-- **Replace the agent with a malicious version.** The VPS checks the sha256 the hub sent, and the hub chose that value. Planned fix: an offline Ed25519 release key. Nodes pin its public key at install and reject unsigned or mismatched bundles, and any older `seq` (no downgrade). The contract specifies this (`X-Synus-Signature`, `X-Synus-Manifest`). **Not built.**
+- **Replace the agent or synus-link with a malicious version.** The hub builds the files and announces their sha256, so a compromised hub can ship malicious code to every server. This is an accepted trade-off (owner decision, 2026-11-11: no release signing keys). The controls are account security (two-factor login on GitHub and Coolify, and limited push access to `main`) and not shipping unreviewed changes.
 - **Swap or replay sealed blobs.** A hub can send one secret's ciphertext under another secret's id, or send old ciphertext again. Today nothing checks this. Planned fix: a sealed envelope v1 that includes the secret `id`, `kind` and a timestamp, which the node checks against the frame and against the last value it accepted. The contract specifies this. **Not built.**
 - **See SSH setup credentials.** During SSH setup the hub holds the password or key in memory for up to 10 minutes. A hub that is compromised at that moment can read them. The join-token path (the user pastes one command on the VPS) never gives the hub SSH access. For security-conscious users, use that path.
 - **See chat text.** Chat messages and agent events are stored in plain text, so the operator can read them.
@@ -144,9 +144,9 @@ Our claim: **the hub cannot read your model keys or website logins from its stor
 - **Built.** The bundle sha256 is checked against the value the hub sent in the update frame. The installer checks it against the response header. Unsafe tar paths are refused. Version strings must match `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`.
 - **Built.** A failed update rolls back to the previous version and reports `rolled_back: true`.
 - **Built.** The VPS never needs GitHub credentials. Bundles come from the hub.
-- **Specified, not built.** Signed releases with an offline Ed25519 key, pinned on the node, with no downgrade allowed. See section 2.
+- **Built.** Each deploy builds the agent bundle and synus-link from the same commit in the hub image (Dockerfile). There is no release signing. See section 2.
 - **Gap.** `install.sh` fetches the `uv` installer from astral.sh and the NodeSource setup script without a pinned checksum. Both run with root rights on the VPS. Planned: pin them.
-- **Gap.** No canary rollout yet.
+- **Gap.** No canary rollout. Each push reaches every connected server.
 
 ### 4.13 Prompt injection
 
@@ -199,7 +199,7 @@ Until the planned split exists, treat `synus` as one account. A compromise of th
 | Gap | Risk | Planned fix |
 | --- | --- | --- |
 | The browser trusts the node public key the hub reports | A hub can receive secrets meant for a node | Fingerprint pinning and envelope v1 (specified) |
-| No signed releases; checksums come from the hub | A hub can push a malicious agent | Ed25519 release signing, pinned on the node (specified) |
+| No release signing; updates trust the hub's announced sha256 | A compromised hub, Coolify or GitHub account can push code to every server | Two-factor login on GitHub and Coolify. Owner decided against signing keys. |
 | No device signature on `run`, `respond`, `push_secret`, `update` | A hub can drive the agent | Device key paired with the node out of band (planned) |
 | Sealed blobs are not bound to their id or kind; no replay check | A hub can swap or replay secrets | Envelope v1 with id, kind, timestamp (specified) |
 | Web JavaScript is not signed or pinned | A hub can change the UI | Signed static releases, SRI, pinned hash in Settings (planned) |
@@ -209,7 +209,7 @@ Until the planned split exists, treat `synus` as one account. A compromise of th
 | Chat text is stored in plain text | The operator can read chats | Encryption at rest (later) |
 | `install.sh` fetches `uv` and NodeSource without pinned checksums | Upstream compromise runs as root on the VPS | Pin versions and checksums (planned) |
 | The installer runs both services as `synus` and grants apt by default | One compromise reaches everything on the VPS | Separate link user, opt-in apt wrapper, systemd hardening (specified) |
-| No canary rollout | A bad version reaches every node that is updated | Canary node first (planned). Rollback on failure already exists. |
+| No canary rollout | A bad version reaches every connected server | None yet. Test before pushing to `main`. Rollback on failure already exists. |
 | Approval replies drop the typed text | User input is lost on approval | Pass text to the agent (planned) |
 | Rules are read by the model, not enforced | A model can ignore a rule | Enforce in the agent (planned) |
 

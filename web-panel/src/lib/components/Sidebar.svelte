@@ -25,6 +25,7 @@
 		{ href: '/activity', label: 'Activity', icon: 'activity' },
 		{ href: '/scheduled', label: 'Scheduled', icon: 'clock' },
 		{ href: '/servers', label: 'Servers', icon: 'server' },
+		{ href: '/settings/connectors', label: 'Connectors', icon: 'plug' },
 		...(app.isAdmin ? [{ href: '/admin', label: 'Admin', icon: 'shield' as IconName }] : [])
 	]);
 
@@ -117,19 +118,19 @@
 				<Icon name={n.icon} size={16} />
 				<span class="flex-1">{n.label}</span>
 				{#if n.href === '/activity' && app.waitingCount > 0}
-					<span class="flex h-5 min-w-5 items-center justify-center rounded-full bg-waiting px-1.5 text-[11px] font-semibold text-[#0a0a0a]">{app.waitingCount}</span>
+					<span class="flex h-5 min-w-5 items-center justify-center rounded-full bg-waiting px-1.5 text-[11px] font-semibold text-[var(--on-waiting)]">{app.waitingCount}<span class="sr-only"> waiting for you</span></span>
 				{/if}
 			</a>
 		{/each}
 	</nav>
 
 	<div class="mt-5 flex min-h-0 flex-1 flex-col">
-		<p class="eyebrow px-6 pb-1.5">Chats</p>
+		<h2 class="eyebrow px-6 pb-1.5">Chats</h2>
 		<div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
 			{#each projectGroups as g (g.id)}
-				<p class="flex items-center gap-1.5 px-3 pb-1 pt-3 text-xs text-subtle first:pt-0" data-testid="thread-group-project">
+				<h3 class="flex items-center gap-1.5 px-3 pb-1 pt-3 text-xs font-normal text-subtle first:pt-0" data-testid="thread-group-project">
 					<Icon name="folder" size={11} /> <span class="truncate">{g.name}</span>
-				</p>
+				</h3>
 				{#each g.items as t (t.id)}
 					<ThreadListItem
 						thread={t}
@@ -141,7 +142,7 @@
 				{/each}
 			{/each}
 			{#each groups as g (g.label)}
-				<p class="px-3 pb-1 pt-3 text-xs text-subtle first:pt-0">{g.label}</p>
+				<h3 class="px-3 pb-1 pt-3 text-xs font-normal text-subtle first:pt-0">{g.label}</h3>
 				{#each g.items as t (t.id)}
 					<ThreadListItem
 						thread={t}

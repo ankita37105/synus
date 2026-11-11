@@ -148,7 +148,7 @@ func (s *Store) UpdateProject(ctx context.Context, userID, projectID string, p c
 	if p.NodeID != nil && *p.NodeID != cur.NodeID {
 		var busy int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM tasks WHERE user_id = ? AND project_id = ? AND status IN ('running','waiting')`,
+			`SELECT COUNT(*) FROM tasks WHERE user_id = ? AND project_id = ? AND status IN ('running','waiting','queued')`,
 			userID, projectID).Scan(&busy); err != nil {
 			return contracts.Project{}, err
 		}
@@ -185,14 +185,30 @@ func (s *Store) PinProjectNode(ctx context.Context, userID, projectID, nodeID st
 // DeleteProject removes the project; its threads and tasks keep their history
 // but lose the project link.
 func (s *Store) DeleteProject(ctx context.Context, userID, projectID string) error {
-	res, err := s.control.ExecContext(ctx, `DELETE FROM projects WHERE id = ? AND user_id = ?`, projectID, userID)
+	// One control.db transaction: delete the project, stop the tasks still
+	// waiting for its lock (they could never start), detach the rest.
+	tx, err := s.control.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id = ? AND user_id = ?`, projectID, userID)
 	if err != nil {
 		return fmt.Errorf("store: delete project: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if err := s.ClearTaskProject(ctx, userID, projectID); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE tasks SET status = 'stopped', finished_at = ?, error = 'the project was deleted'
+		 WHERE user_id = ? AND project_id = ? AND status = 'queued'`,
+		time.Now().UTC().Unix(), userID, projectID); err != nil {
+		return fmt.Errorf("store: stop queued tasks: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET project_id = '' WHERE user_id = ? AND project_id = ?`, userID, projectID); err != nil {
+		return fmt.Errorf("store: detach tasks: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	v, err := s.vault(userID)

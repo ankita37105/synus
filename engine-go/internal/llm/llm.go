@@ -1,0 +1,73 @@
+// Package llm is the hub's model gateway: one streaming interface over the
+// OpenAI chat, OpenAI responses and Anthropic messages wire styles.
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+)
+
+// Message is one conversation turn. Role is system|user|assistant|tool.
+// Tool results use Role "tool" with ToolCallID (and optional Name).
+type Message struct {
+	Role       string
+	Content    string
+	ToolCalls  []ToolCall
+	ToolCallID string
+	Name       string
+}
+
+// ToolCall is a model request to call a tool. Arguments is always a JSON
+// object. When the model sent arguments that were not a valid JSON object
+// (for example a truncated stream), Arguments is {} and ArgsError says why;
+// callers should answer such a call with an error tool result instead of
+// running it.
+type ToolCall struct {
+	ID, Name  string
+	Arguments json.RawMessage
+	ArgsError string
+}
+
+// Tool describes a callable tool; Parameters is a JSON Schema object.
+type Tool struct {
+	Name, Description string
+	Parameters        json.RawMessage
+}
+
+// Request is a model call.
+type Request struct {
+	Model       string
+	Messages    []Message
+	Tools       []Tool
+	MaxTokens   int
+	Temperature *float64
+}
+
+// Delta is an incremental streaming update. ToolCalls are only emitted
+// complete (arguments fully assembled), typically right before Done.
+type Delta struct {
+	Text      string
+	ToolCalls []ToolCall
+	Done      bool
+	Usage     *Usage
+}
+
+// Usage is token accounting (zero when the provider does not report it).
+type Usage struct{ InputTokens, OutputTokens int }
+
+// Client talks to one provider with one key.
+type Client interface {
+	Stream(ctx context.Context, req Request, onDelta func(Delta) error) (Message, Usage, error)
+	ListModels(ctx context.Context) ([]string, error)
+}
+
+// Config selects and configures an adapter.
+type Config struct {
+	Provider     string
+	APIStyle     string // openai_chat | openai_responses | anthropic_messages; defaulted by provider
+	BaseURL      string // defaulted by provider; required for custom
+	APIKey       string
+	ExtraHeaders map[string]string
+	HTTPClient   *http.Client
+}

@@ -8,7 +8,16 @@
 # runtime, the same image serves both. The hub never calls LLMs itself; agents
 # run on the users' own VPSes (see docs/SYNUS-API.md).
 #
+# The image also builds the node artifacts it serves to connected servers
+# (docs/SYNUS-API.md, "Updates v3"), so nothing release-shaped lives in git:
+#   bundle   synus-agent-<version>.tar.gz   from agent/ (agent/scripts/synus/build_bundle.sh)
+#   link     synus-link-linux-{amd64,arm64} from link/
+#   release  /app/releases/manifest.json + install.sh (scripts/release/write_manifest.sh)
+#
+# <version> = <agent/SYNUS_VERSION>+<first 12 chars of SOURCE_COMMIT, or of the bundle sha256>
+#
 # Build context must be the repo root:   docker build -t synus-hub:latest .
+# Local dry run of the node artifacts:   scripts/release/build_local.sh --out DIR
 
 # ---------------------------------------------------------------------------
 # Stage 1 — build the SvelteKit web app to static assets (adapter-static).
@@ -59,8 +68,81 @@ RUN go build -tags sqlite_fts5 -trimpath \
     -o /out/synus-hub ./cmd/synus-hub
 
 # ---------------------------------------------------------------------------
-# Stage 3 — slim runtime. Just the binary + CA certs. Runs as a non-root user;
-# /data is the only writable state.
+# Stage 3 — build the Synus Agent bundle. The script reads SYNUS_VERSION, lists
+# files with `git ls-files`, and the build context has no .git, so a throwaway
+# repo is created here. `git add` needs no identity and nothing is committed.
+# The script names the tarball from SYNUS_VERSION alone; this stage then renames
+# it to carry the full <version> (with "+<commit or sha>"). The bundle's sha256 is
+# computed before the rename, so the rename does not change it.
+# Output: /out/release/synus-agent-<version>.tar.gz and /out/VERSION.
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim AS bundle
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# bash/git/tar/gzip/coreutils are what build_bundle.sh needs. diffutils (cmp), grep and sed are
+# also called by it; they are in the base system already, listed so the stage does not rely on that.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bash git tar gzip coreutils diffutils grep sed \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src/agent
+COPY agent/ ./
+ARG SOURCE_COMMIT=
+RUN set -eux; \
+    git init -q; \
+    git add -A; \
+    SYNUS_VER="$(tr -d '[:space:]' < SYNUS_VERSION)"; \
+    bash scripts/synus/build_bundle.sh --out /out/raw; \
+    RAW="/out/raw/synus-agent-${SYNUS_VER}.tar.gz"; \
+    SHA="$(sha256sum "${RAW}" | cut -d' ' -f1)"; \
+    ID="$(printf '%s' "${SOURCE_COMMIT:-${SHA}}" | cut -c1-12)"; \
+    VERSION="${SYNUS_VER}+${ID}"; \
+    mkdir -p /out/release; \
+    mv "${RAW}" "/out/release/synus-agent-${VERSION}.tar.gz"; \
+    printf '%s\n' "${VERSION}" > /out/VERSION; \
+    cat /out/VERSION; ls -l /out/release
+
+# ---------------------------------------------------------------------------
+# Stage 4 — build synus-link (the node daemon) for linux amd64 and arm64.
+# Static binaries (CGO off). The version is the same string the agent carries.
+# ---------------------------------------------------------------------------
+FROM golang:1.26-bookworm AS link
+WORKDIR /src/link
+
+COPY link/go.mod link/go.sum* ./
+RUN go mod download
+
+COPY link/ ./
+COPY --from=bundle /out/VERSION /src/VERSION
+RUN set -eu; \
+    VERSION="$(tr -d '[:space:]' < /src/VERSION)"; \
+    mkdir -p /out; \
+    for arch in amd64 arm64; do \
+      CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false \
+        -ldflags "-s -w -X github.com/synus/link/internal/config.Version=${VERSION}" \
+        -o "/out/synus-link-linux-${arch}" ./cmd/synus-link; \
+    done; \
+    ls -l /out
+
+# ---------------------------------------------------------------------------
+# Stage 5 — assemble /app/releases: bundle, link binaries, installer, manifest.
+# The manifest is written by scripts/release/write_manifest.sh, which build_local.sh also uses.
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim AS release
+WORKDIR /app/releases
+
+COPY --from=bundle /out/release/ ./
+COPY --from=link /out/ ./
+COPY deploy/node/install.sh ./install.sh
+COPY --from=bundle /out/VERSION /tmp/VERSION
+COPY scripts/release/write_manifest.sh /tmp/write_manifest.sh
+RUN set -eu; \
+    sh /tmp/write_manifest.sh /app/releases "$(tr -d '[:space:]' < /tmp/VERSION)"; \
+    rm -f /tmp/VERSION /tmp/write_manifest.sh; \
+    cat /app/releases/manifest.json; ls -l /app/releases
+
+# ---------------------------------------------------------------------------
+# Stage 6 — slim runtime. Just the binary + CA certs + the node release. Runs as
+# a non-root user; /data is the only writable state.
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim
 
@@ -75,10 +157,11 @@ RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin synus \
 COPY --from=build /out/synus-hub /usr/local/bin/synus-hub
 # Node bootstrap script served at /install.sh (the hub reads this path by default).
 COPY deploy/node/install.sh /app/deploy/node/install.sh
-# Signed release built into the image (made by scripts/release/sign_local.sh, see
-# releases/README.md). The hub serves it whenever /data/bundles has no release of its own,
-# so server connections work right after deploy. Files in the bundles volume win.
-COPY releases/current/ /app/releases/
+# Node release built in this image (stage "release"): the agent bundle, synus-link
+# binaries, install.sh and manifest.json. The hub serves it whenever /data/bundles has
+# no release of its own, so server connections work right after deploy.
+# Files in the bundles volume win.
+COPY --from=release /app/releases/ /app/releases/
 
 USER synus
 WORKDIR /data

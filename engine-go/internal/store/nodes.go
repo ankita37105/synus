@@ -154,6 +154,7 @@ func (s *Store) DeleteNode(ctx context.Context, userID, nodeID string) error {
 	}
 	// Projects pinned to the removed server go back to Auto.
 	_, _ = s.control.ExecContext(ctx, `UPDATE projects SET node_id = '' WHERE user_id = ? AND node_id = ?`, userID, nodeID)
+	s.checkpointControl(ctx) // the node's pending sealed ciphertext went with it
 	return nil
 }
 
@@ -212,6 +213,19 @@ func (s *Store) RedeemJoinToken(ctx context.Context, joinTokenHash string, now t
 	}
 	if curKey != "" && curKey != reg.PubKey {
 		return contracts.Node{}, contracts.ErrTokenInvalid
+	}
+	if curKey == "" {
+		// A node without a key cannot hold usable ciphertext: drop rows sealed to
+		// nothing, queueing a delete for any that were delivered.
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO secret_deletes(node_id, secret_id, created_at)
+			 SELECT node_id, secret_id, ? FROM secret_nodes WHERE node_id = ? AND state <> 'pending'`,
+			now.Unix(), nodeID); err != nil {
+			return contracts.Node{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM secret_nodes WHERE node_id = ?`, nodeID); err != nil {
+			return contracts.Node{}, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE nodes SET token_hash = ?, pubkey = ?, agent_version = ?,

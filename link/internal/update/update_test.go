@@ -2,8 +2,6 @@ package update
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,10 +9,7 @@ import (
 	"time"
 
 	"github.com/synus/link/internal/hubapi"
-	"github.com/synus/link/internal/release"
 )
-
-var testPub, testPriv, _ = ed25519.GenerateKey(rand.Reader)
 
 // fakeEnv is an in-memory host: a set of version dirs and a current pointer.
 type fakeEnv struct {
@@ -27,29 +22,25 @@ type fakeEnv struct {
 	healthy                  map[string]bool // version -> healthy
 	failRestartFor           map[string]bool
 
-	// Release metadata the fake hub serves with the bundle.
-	seq      uint64
-	signer   ed25519.PrivateKey // nil = unsigned
-	manifest func(*release.Manifest)
+	// X-Synus-* headers the fake hub serves with the bundle ("" = absent).
+	hdrSHA, hdrVersion string
 }
 
-// fakeSeq is an in-memory SeqStore.
-type fakeSeq struct {
+// fakeState is an in-memory StateStore.
+type fakeState struct {
 	version string
-	seq     uint64
+	failed  map[string]string
 }
 
-func (s *fakeSeq) AgentRelease() (string, uint64, error) { return s.version, s.seq, nil }
-func (s *fakeSeq) SetAgentRelease(v string, n uint64) error {
-	s.version, s.seq = v, n
-	return nil
-}
+func (s *fakeState) AgentVersion() (string, error)  { return s.version, nil }
+func (s *fakeState) SetAgentVersion(v string) error { s.version = v; return nil }
+func (s *fakeState) Failed(c string) string         { return s.failed[c] }
+func (s *fakeState) SetFailed(c, v string) error    { s.failed[c] = v; return nil }
 
 func newFake(current string) *fakeEnv {
 	return &fakeEnv{
 		current: current, versions: map[string]bool{current: current != ""},
 		healthy: map[string]bool{}, failRestartFor: map[string]bool{},
-		seq: 10, signer: testPriv,
 	}
 }
 
@@ -58,19 +49,7 @@ func (f *fakeEnv) rec(s string) { f.calls = append(f.calls, s) }
 func (f *fakeEnv) CurrentVersion() (string, error) { return f.current, nil }
 func (f *fakeEnv) Fetch(ctx context.Context, v string) (*hubapi.Artifact, error) {
 	f.rec("fetch:" + v)
-	a := &hubapi.Artifact{Path: "/tmp/" + v + ".tgz"}
-	if f.signer != nil {
-		m := release.Manifest{Version: v, SHA256: goodSHA, Seq: f.seq, Created: 1, File: BundleFileName(v)}
-		if f.manifest != nil {
-			f.manifest(&m)
-		}
-		raw, sig, err := release.Sign(f.signer, m)
-		if err != nil {
-			return nil, err
-		}
-		a.Manifest, a.Signature = raw, sig
-	}
-	return a, nil
+	return &hubapi.Artifact{Path: "/tmp/" + v + ".tgz", SHA256: f.hdrSHA, Version: f.hdrVersion}, nil
 }
 func (f *fakeEnv) SHA256(string) (string, error) { return f.bundle, nil }
 func (f *fakeEnv) Cleanup(string)                { f.rec("cleanup") }
@@ -119,7 +98,7 @@ func (f *fakeEnv) Health(context.Context) error {
 const goodSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func newUpdater(e *fakeEnv) *Updater {
-	return &Updater{Env: e, Key: testPub, Seq: &fakeSeq{version: e.current, seq: 5},
+	return &Updater{Env: e, State: &fakeState{version: e.current, failed: map[string]string{}},
 		HealthAttempts: 3, HealthInterval: time.Millisecond, Sleep: func(context.Context, time.Duration) {}}
 }
 
@@ -138,7 +117,7 @@ func TestApplySuccess(t *testing.T) {
 	e := newFake("1.0.0")
 	e.bundle = goodSHA
 	e.healthy["1.0.1"] = true
-	res, err := newUpdater(e).Apply(context.Background(), "1.0.1", goodSHA)
+	res, err := newUpdater(e).Apply(context.Background(), "agent", "1.0.1", goodSHA)
 	if err != nil || res.Version != "1.0.1" || res.Previous != "1.0.0" || res.RolledBack {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -147,26 +126,14 @@ func TestApplySuccess(t *testing.T) {
 	}
 }
 
-func TestSignatureRejections(t *testing.T) {
-	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+func TestHubAnnouncementMismatches(t *testing.T) {
 	cases := map[string]struct {
 		mut  func(*fakeEnv)
 		code string
 	}{
-		"unsigned":     {func(e *fakeEnv) { e.signer = nil }, "unsigned"},
-		"wrong key":    {func(e *fakeEnv) { e.signer = otherPriv }, "bad_signature"},
-		"downgrade":    {func(e *fakeEnv) { e.seq = 4 }, "downgrade_refused"},
-		"replayed seq": {func(e *fakeEnv) { e.seq = 5 }, "downgrade_refused"},
-		"other version": {func(e *fakeEnv) {
-			e.manifest = func(m *release.Manifest) { m.Version, m.File = "0.9.0", BundleFileName("0.9.0") }
-		}, "manifest_mismatch"},
-		"other file": {func(e *fakeEnv) {
-			e.manifest = func(m *release.Manifest) { m.File = "synus-link-linux-amd64" }
-		}, "manifest_mismatch"},
-		"frame sha differs": {func(e *fakeEnv) {
-			e.manifest = func(m *release.Manifest) { m.SHA256 = strings.Repeat("c", 64) }
-		}, "manifest_mismatch"},
-		"file differs": {func(e *fakeEnv) { e.bundle = strings.Repeat("b", 64) }, "sha256_mismatch"},
+		"header sha differs":     {func(e *fakeEnv) { e.hdrSHA = strings.Repeat("c", 64) }, "sha256_mismatch"},
+		"header version differs": {func(e *fakeEnv) { e.hdrVersion = "0.9.0" }, "version_mismatch"},
+		"file differs":           {func(e *fakeEnv) { e.bundle = strings.Repeat("b", 64) }, "sha256_mismatch"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -174,7 +141,8 @@ func TestSignatureRejections(t *testing.T) {
 			e.bundle = goodSHA
 			e.healthy["1.0.1"] = true
 			c.mut(e)
-			_, err := newUpdater(e).Apply(context.Background(), "1.0.1", goodSHA)
+			u := newUpdater(e)
+			_, err := u.Apply(context.Background(), "agent", "1.0.1", goodSHA)
 			var ue *Error
 			if !errors.As(err, &ue) || ue.Code != c.code {
 				t.Fatalf("want code %s, got %v", c.code, err)
@@ -185,52 +153,63 @@ func TestSignatureRejections(t *testing.T) {
 			if got := Public(err); got != "update failed: "+c.code {
 				t.Fatalf("public error %q", got)
 			}
+			if u.State.Failed("agent") != "1.0.1" {
+				t.Fatal("rejected version not remembered as failed")
+			}
 		})
 	}
 }
 
-func TestNoPinnedKeyRefusesBeforeDownload(t *testing.T) {
+func TestFailedVersionNotRetriedUntilDifferentOne(t *testing.T) {
 	e := newFake("1.0.0")
+	e.bundle = goodSHA
+	e.healthy["1.0.0"] = true // 1.0.1 never becomes healthy -> rollback
 	u := newUpdater(e)
-	u.Key = nil
-	if _, err := u.Apply(context.Background(), "1.0.1", goodSHA); err == nil || len(e.calls) != 0 {
-		t.Fatalf("%v %v", err, e.calls)
+	if _, err := u.Apply(context.Background(), "agent", "1.0.1", goodSHA); err == nil {
+		t.Fatal("expected rollback")
+	}
+	if u.State.Failed("agent") != "1.0.1" {
+		t.Fatal("failure not recorded")
+	}
+	n := len(e.calls)
+	_, err := u.Apply(context.Background(), "agent", "1.0.1", goodSHA)
+	var ue *Error
+	if !errors.As(err, &ue) || ue.Code != CodePreviouslyFailed || len(e.calls) != n {
+		t.Fatalf("retry was not refused without work: %v calls=%v", err, e.calls[n:])
+	}
+	// A different announcement is attempted and, on success, clears the memory.
+	e.healthy["1.0.2"] = true
+	if _, err := u.Apply(context.Background(), "agent", "1.0.2", goodSHA); err != nil {
+		t.Fatal(err)
+	}
+	if u.State.Failed("agent") != "" {
+		t.Fatal("failure memory not cleared by a successful update")
 	}
 }
 
-func TestSuccessRecordsSeqAndBlocksReuse(t *testing.T) {
+func TestSuccessRecordsVersion(t *testing.T) {
 	e := newFake("1.0.0")
 	e.bundle = goodSHA
 	e.healthy["1.0.1"] = true
-	e.healthy["1.0.2"] = true
 	u := newUpdater(e)
-	if _, err := u.Apply(context.Background(), "1.0.1", goodSHA); err != nil {
+	if _, err := u.Apply(context.Background(), "", "1.0.1", goodSHA); err != nil { // "" = agent
 		t.Fatal(err)
 	}
-	st := u.Seq.(*fakeSeq)
-	if st.seq != 10 || st.version != "1.0.1" {
-		t.Fatalf("%+v", st)
-	}
-	// Same seq under another version is refused.
-	if _, err := u.Apply(context.Background(), "1.0.2", goodSHA); err == nil {
-		t.Fatal("seq reuse accepted")
-	}
-	e.seq = 11
-	if _, err := u.Apply(context.Background(), "1.0.2", goodSHA); err != nil {
-		t.Fatal(err)
+	if v, _ := u.State.AgentVersion(); v != "1.0.1" {
+		t.Fatal(v)
 	}
 }
 
-func TestRollbackKeepsOldSeq(t *testing.T) {
+func TestRollbackKeepsOldVersion(t *testing.T) {
 	e := newFake("1.0.0")
 	e.bundle = goodSHA
 	e.healthy["1.0.0"] = true
 	u := newUpdater(e)
-	if _, err := u.Apply(context.Background(), "1.0.1", goodSHA); err == nil {
+	if _, err := u.Apply(context.Background(), "agent", "1.0.1", goodSHA); err == nil {
 		t.Fatal("expected rollback")
 	}
-	if st := u.Seq.(*fakeSeq); st.seq != 5 || st.version != "1.0.0" {
-		t.Fatalf("failed update must not advance the seq: %+v", st)
+	if v, _ := u.State.AgentVersion(); v != "1.0.0" {
+		t.Fatalf("failed update must not advance the version: %s", v)
 	}
 }
 
@@ -238,7 +217,7 @@ func TestApplyInstallFailureLeavesCurrent(t *testing.T) {
 	e := newFake("1.0.0")
 	e.bundle = goodSHA
 	e.failInstall = true
-	res, err := newUpdater(e).Apply(context.Background(), "1.0.1", goodSHA)
+	res, err := newUpdater(e).Apply(context.Background(), "agent", "1.0.1", goodSHA)
 	if err == nil || e.current != "1.0.0" || e.versions["1.0.1"] || res.RolledBack {
 		t.Fatalf("%+v %v current=%s versions=%v", res, err, e.current, e.versions)
 	}
@@ -256,7 +235,7 @@ func TestApplyExtractFailure(t *testing.T) {
 	e := newFake("1.0.0")
 	e.bundle = goodSHA
 	e.failExtract = true
-	if _, err := newUpdater(e).Apply(context.Background(), "1.0.1", goodSHA); err == nil || e.current != "1.0.0" {
+	if _, err := newUpdater(e).Apply(context.Background(), "agent", "1.0.1", goodSHA); err == nil || e.current != "1.0.0" {
 		t.Fatal(err)
 	}
 }
@@ -265,7 +244,7 @@ func TestApplyUnhealthyRollsBack(t *testing.T) {
 	e := newFake("1.0.0")
 	e.bundle = goodSHA
 	e.healthy["1.0.0"] = true // new version never becomes healthy
-	res, err := newUpdater(e).Apply(context.Background(), "1.0.1", goodSHA)
+	res, err := newUpdater(e).Apply(context.Background(), "agent", "1.0.1", goodSHA)
 	if err == nil || !strings.Contains(err.Error(), "rolled back to 1.0.0") {
 		t.Fatal(err)
 	}
@@ -286,7 +265,7 @@ func TestApplyRestartFailureRollsBack(t *testing.T) {
 	e.bundle = goodSHA
 	e.healthy["1.0.0"] = true
 	e.failRestartFor["1.0.1"] = true
-	res, err := newUpdater(e).Apply(context.Background(), "1.0.1", goodSHA)
+	res, err := newUpdater(e).Apply(context.Background(), "agent", "1.0.1", goodSHA)
 	if err == nil || !res.RolledBack || e.current != "1.0.0" {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -295,7 +274,7 @@ func TestApplyRestartFailureRollsBack(t *testing.T) {
 func TestApplyRollbackAlsoUnhealthy(t *testing.T) {
 	e := newFake("1.0.0")
 	e.bundle = goodSHA
-	res, err := newUpdater(e).Apply(context.Background(), "1.0.1", goodSHA)
+	res, err := newUpdater(e).Apply(context.Background(), "agent", "1.0.1", goodSHA)
 	if err == nil || !strings.Contains(err.Error(), "not healthy") || !res.RolledBack {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -304,7 +283,7 @@ func TestApplyRollbackAlsoUnhealthy(t *testing.T) {
 func TestApplyNoPreviousCannotRollBack(t *testing.T) {
 	e := newFake("")
 	e.bundle = goodSHA
-	_, err := newUpdater(e).Apply(context.Background(), "1.0.1", goodSHA)
+	_, err := newUpdater(e).Apply(context.Background(), "agent", "1.0.1", goodSHA)
 	if err == nil || !strings.Contains(err.Error(), "no previous version") {
 		t.Fatal(err)
 	}
@@ -313,7 +292,7 @@ func TestApplyNoPreviousCannotRollBack(t *testing.T) {
 func TestApplySameVersionIsIdempotent(t *testing.T) {
 	e := newFake("1.0.0")
 	e.healthy["1.0.0"] = true
-	if _, err := newUpdater(e).Apply(context.Background(), "1.0.0", goodSHA); err != nil {
+	if _, err := newUpdater(e).Apply(context.Background(), "agent", "1.0.0", goodSHA); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.calls) != 0 {
@@ -325,11 +304,11 @@ func TestApplyRejectsBadInput(t *testing.T) {
 	e := newFake("1.0.0")
 	u := newUpdater(e)
 	for _, v := range []string{"", "../etc", "a/b", "..", "v1 2", ".hidden", strings.Repeat("a", 100)} {
-		if _, err := u.Apply(context.Background(), v, goodSHA); err == nil {
+		if _, err := u.Apply(context.Background(), "agent", v, goodSHA); err == nil {
 			t.Errorf("version %q accepted", v)
 		}
 	}
-	if _, err := u.Apply(context.Background(), "1.2.3", "xyz"); err == nil {
+	if _, err := u.Apply(context.Background(), "agent", "1.2.3", "xyz"); err == nil {
 		t.Error("bad sha accepted")
 	}
 	if len(e.calls) != 0 {
