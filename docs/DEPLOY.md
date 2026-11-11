@@ -109,7 +109,7 @@ Releases are signed on an offline machine. The hub stores and serves the signed 
 
 ```sh
 (cd link && go build -o "../dist/synus-release$(go env GOEXE)" ./cmd/synus-release)
-"dist/synus-release$(go env GOEXE)" keygen --out ~/synus-release-keys
+"dist/synus-release$(go env GOEXE)" keygen --out .secrets/release
 ```
 
 - `release.key` is the private key (mode 0600). Keep it offline, on an encrypted disk or in your password manager, and outside the repo.
@@ -122,7 +122,7 @@ Releases are signed on an offline machine. The hub stores and serves the signed 
 2. On your PC, sign and lay out the release:
 
    ```sh
-   bash scripts/release/sign_local.sh --key ~/synus-release-keys/release.key --out dist/release
+   bash scripts/release/sign_local.sh --key .secrets/release/release.key --out dist/release
    ```
 
    This builds synus-link for linux/amd64 and arm64 with the public key compiled in. It builds the agent bundle from `agent/`, signs all three artifacts, verifies every signature against `release.pub`, stamps `install.sh`, and writes `dist/release/` with `manifest.json`. Options: `--bundle FILE` (a tarball you already built), `--agent-dir DIR`, `--link-version V`, `--bundle-seq N` and `--link-seq N`. The seq defaults to the current unix time, which always increases. `--help` lists everything.

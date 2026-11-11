@@ -46,3 +46,6 @@ coverage.out
 # built web panel copied into the Go embed dir for local single-binary builds
 engine-go/internal/httpapi/webdist/*
 !engine-go/internal/httpapi/webdist/.synus_placeholder
+
+# Local-only secrets (release signing key). Never committed.
+.secrets/

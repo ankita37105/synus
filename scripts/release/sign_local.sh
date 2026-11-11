@@ -95,10 +95,13 @@ done
 abs() { (cd "$(dirname "$1")" && printf '%s/%s' "$(pwd)" "$(basename "$1")"); }
 KEY_ABS="$(abs "$KEY")"
 
-# The private key must never live in the repo (it would be one `git add` from the remote) or in
-# the output folder (which gets uploaded). Checked before anything else touches the disk.
+# The private key must never be committable (one `git add` from the remote) or sit in the output
+# folder (which gets uploaded). Inside the repo it is allowed only under the gitignored .secrets/
+# folder, and only if git really ignores it. Checked before anything else touches the disk.
 case "$KEY_ABS" in
-  "$ROOT"/*) die "refusing: the release key is inside the repo ($KEY_ABS). Keep it outside, e.g. in ~/synus-release-keys/" ;;
+  "$ROOT"/.secrets/*)
+    git -C "$ROOT" check-ignore -q "$KEY_ABS"       || die "refusing: $KEY_ABS is not gitignored; add .secrets/ to .gitignore first" ;;
+  "$ROOT"/*) die "refusing: the release key is inside the repo ($KEY_ABS). Keep it in .secrets/release/ (gitignored) or outside the repo" ;;
 esac
 
 if [ -z "$PUB" ]; then PUB="$(dirname "$KEY")/release.pub"; fi

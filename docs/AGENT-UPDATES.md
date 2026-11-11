@@ -48,7 +48,7 @@ CI runs the same job on every pull request. Run the upstream tests for any area 
 ## 4. Build and sign the bundle
 
 ```sh
-bash scripts/release/sign_local.sh --key ~/synus-release-keys/release.key --out dist/release
+bash scripts/release/sign_local.sh --key .secrets/release/release.key --out dist/release
 ```
 
 This builds the bundle from `agent/`. See [DEPLOY.md](DEPLOY.md), step 6.

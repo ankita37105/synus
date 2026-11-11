@@ -37,7 +37,7 @@ it push malicious bundles to every server that trusts it, so rotate at once if i
    the working tree of `link/`, so an uncommitted change would ship in the binaries. Then:
 
    ```sh
-   bash scripts/release/sign_local.sh --key ~/.synus-release/release.key --out releases/current
+   bash scripts/release/sign_local.sh --key .secrets/release/release.key --out releases/current
    ```
 
    This builds the agent bundle from `agent/` (about 10 minutes on Windows), builds synus-link for linux
@@ -78,8 +78,8 @@ releases to Git LFS or a release store once they grow.
 ## Verify a file by hand
 
 ```sh
-synus-release verify --pub ~/.synus-release/release.pub releases/current/synus-link-linux-amd64
-synus-release fingerprint --pub ~/.synus-release/release.pub    # must match the fingerprint above
+synus-release verify --pub .secrets/release/release.pub releases/current/synus-link-linux-amd64
+synus-release fingerprint --pub .secrets/release/release.pub    # must match the fingerprint above
 ```
 
 `synus-release` is built from `link/cmd/synus-release`. `sign_local.sh` builds it into a temp directory.
