@@ -208,8 +208,8 @@ export const connectorsApi = {
 	test: (id: string) =>
 		request<ConnectorTestResult>(`/api/connectors/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} }),
 	catalog: async (): Promise<CatalogEntry[]> => {
-		const r = await request<CatalogEntry[] | { connectors?: CatalogEntry[] }>('/api/connectors/catalog');
-		return Array.isArray(r) ? r : (r.connectors ?? []);
+		const r = await request<CatalogEntry[] | { connectors?: CatalogEntry[]; catalog?: CatalogEntry[] }>('/api/connectors/catalog');
+		return Array.isArray(r) ? r : (r.catalog ?? r.connectors ?? []);
 	},
 	/** remote_key: pass the key; remote_oauth: answer carries auth_url. `params` fills <placeholders> of url_template entries. */
 	connectCatalog: (id: string, b: { secret?: string; params?: Record<string, string> } = {}) =>

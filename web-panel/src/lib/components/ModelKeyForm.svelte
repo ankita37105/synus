@@ -30,7 +30,7 @@
 	let { onsaved, noAction = false }: Props = $props();
 
 	const providers: { value: Provider; label: string; model: string; style: ApiStyle; sealed: boolean }[] = [
-		{ value: 'anthropic', label: 'Anthropic', model: 'claude-sonnet-4-5', style: 'anthropic_messages', sealed: true },
+		{ value: 'anthropic', label: 'Anthropic', model: 'claude-sonnet-5-5', style: 'anthropic_messages', sealed: true },
 		{ value: 'openai', label: 'OpenAI', model: 'gpt-4.1', style: 'openai_chat', sealed: true },
 		{ value: 'openrouter', label: 'OpenRouter', model: 'anthropic/claude-sonnet-4.5', style: 'openai_chat', sealed: true },
 		{ value: 'google', label: 'Google', model: 'gemini-2.5-pro', style: 'openai_chat', sealed: true },

@@ -27,7 +27,7 @@ type providerDefault struct{ baseURL, style, model string }
 // set default_model ("" = the user must choose one).
 var providers = map[string]providerDefault{
 	"openai":     {"https://api.openai.com/v1", StyleOpenAIChat, "gpt-4o-mini"},
-	"anthropic":  {"https://api.anthropic.com/v1", StyleAnthropic, "claude-sonnet-4-5"},
+	"anthropic":  {"https://api.anthropic.com/v1", StyleAnthropic, "claude-sonnet-5-5"},
 	"openrouter": {"https://openrouter.ai/api/v1", StyleOpenAIChat, ""},
 	"google":     {"https://generativelanguage.googleapis.com/v1beta/openai", StyleOpenAIChat, "gemini-2.0-flash"},
 	"xai":        {"https://api.x.ai/v1", StyleOpenAIChat, "grok-3-mini"},

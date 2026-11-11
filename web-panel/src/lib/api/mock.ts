@@ -910,7 +910,7 @@ const badKey = (v: string | undefined) => !!v && /bad|invalid/i.test(v);
 const isHub = (s: { meta: unknown }) => (s.meta as { storage?: string })?.storage === 'hub';
 const MODEL_LISTS: Record<string, string[]> = {
 	openai: ['gpt-4.1', 'gpt-4.1-mini', 'o4-mini'],
-	anthropic: ['claude-sonnet-4-5', 'claude-haiku-4-5', 'claude-opus-4-1'],
+	anthropic: ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5'],
 	openrouter: ['anthropic/claude-sonnet-4.5', 'openai/gpt-4.1'],
 	google: ['gemini-2.5-pro', 'gemini-2.5-flash'],
 	xai: ['grok-4'],
@@ -1281,7 +1281,7 @@ route('GET', '/api/connectors', true, ({ uid }) =>
 		]
 	})
 );
-route('GET', '/api/connectors/catalog', true, () => json(200, { version: 1, connectors: MOCK_CATALOG }));
+route('GET', '/api/connectors/catalog', true, () => json(200, { version: 1, catalog: MOCK_CATALOG }));
 route('POST', '/api/connectors/catalog/([^/]+)/connect', true, ({ uid, body, m }) => {
 	const entry = MOCK_CATALOG.find((x) => x.id === m[1]);
 	if (!entry) return fail(404, 'not_found', 'Unknown connector.');
