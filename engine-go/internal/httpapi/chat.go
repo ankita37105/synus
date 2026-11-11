@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -13,6 +11,7 @@ import (
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -33,19 +32,10 @@ func taskTitle(content string) string {
 	return t
 }
 
-// failTask marks a task failed and tells the user's clients. Safe to call from
-// any goroutine.
+// failTask marks a task failed, tells the user's clients and releases the
+// project lock. Safe to call from any goroutine.
 func (s *server) failTask(userID string, t contracts.Task, msg string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	failed := contracts.TaskFailed
-	now := time.Now().UTC()
-	msg = clipText(msg, 500)
-	nt, err := s.deps.Store.UpdateTask(ctx, userID, t.ID, contracts.TaskPatch{Status: &failed, Error: &msg, FinishedAt: &now})
-	if err != nil {
-		return // already terminal (e.g. the node reported its own failure)
-	}
-	s.deps.Link.Emit(ctx, userID, nt.ThreadID, wire.KindTaskUpdate, wire.TaskOf(nt))
+	s.orch.Fail(userID, t, msg)
 }
 
 // ---- POST /api/threads/{id}/messages ----
@@ -91,83 +81,42 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not load thread")
 		return
 	}
-	// The composer's server picker wins over the thread's default server.
-	nodeID := strings.TrimSpace(in.NodeID)
-	if nodeID == "" {
-		nodeID = thread.NodeID
-	}
-	if nodeID == "" {
-		writeErrCode(w, http.StatusBadRequest, "node_required", "choose a server for this chat")
-		return
-	}
-	node, ok := s.getOwnedNode(w, r, nodeID)
-	if !ok {
-		return
-	}
-	if node.PubKey == "" {
-		writeErrCode(w, http.StatusConflict, "node_not_ready", "this server has not finished installing")
-		return
-	}
-	if !s.deps.Link.IsOnline(node.ID) {
-		writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
-		return
+	var project *contracts.Project
+	if thread.ProjectID != "" {
+		p, err := s.deps.Store.GetProject(r.Context(), userID, thread.ProjectID)
+		if err != nil && !errors.Is(err, contracts.ErrNotFound) {
+			writeErr(w, http.StatusInternalServerError, "could not load project")
+			return
+		}
+		if err == nil {
+			project = &p
+		}
 	}
 
-	// Model: explicit secret (must be acked on this node) or the node's first.
-	var sec contracts.Secret
-	if in.ModelSecretID != "" {
-		sec, err = s.deps.Store.GetSecret(r.Context(), userID, in.ModelSecretID)
-		if errors.Is(err, contracts.ErrNotFound) || (err == nil && sec.Kind != "model") {
-			writeErrCode(w, http.StatusNotFound, "secret_not_found", "no such model key")
-			return
-		}
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "could not load model key")
-			return
-		}
-		on, err := s.deps.Store.ModelSecretOnNode(r.Context(), userID, sec.ID, node.ID)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "could not check model key")
-			return
-		}
-		if !on {
-			writeErrCode(w, http.StatusBadRequest, "model_not_on_node", "that model key is not installed on this server")
-			return
-		}
-	} else {
-		sec, err = s.deps.Store.FirstModelSecretOnNode(r.Context(), userID, node.ID)
-		if errors.Is(err, contracts.ErrNotFound) {
-			writeErrCode(w, http.StatusBadRequest, "no_model", "add a model key to this server first")
-			return
-		}
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "could not load model key")
-			return
-		}
-	}
-	// meta is display-only; only the default model NAME is taken from it.
-	var meta struct {
-		DefaultModel string `json:"default_model"`
-	}
-	_ = json.Unmarshal(sec.Meta, &meta)
-	model := strings.TrimSpace(in.Model)
-	if model == "" {
-		model = meta.DefaultModel
-	}
-	if model == "" {
-		writeErrCode(w, http.StatusBadRequest, "model_required", "choose a model")
-		return
-	}
-
-	history, err := s.deps.Store.ListMessages(r.Context(), userID, thread.ID)
+	// Server + model key + model: explicit node, the project's node, the
+	// thread's node (quick chats) or the best server ("auto", the default).
+	res, err := s.orch.ResolveServer(r.Context(), orch.ResolveIn{
+		UserID: userID, NodeID: in.NodeID, ThreadNodeID: thread.NodeID, Project: project,
+		SecretID: in.ModelSecretID, Model: in.Model,
+	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not load messages")
+		var oe *orch.Error
+		if errors.As(err, &oe) {
+			writeErrCode(w, oe.Status, oe.Code, oe.Message)
+		} else {
+			writeErr(w, http.StatusInternalServerError, "could not choose a server")
+		}
 		return
 	}
+	node, sec := res.Node, res.Secret
 
+	projectID := ""
+	if res.Project != nil {
+		projectID = res.Project.ID
+	}
 	task, err := s.deps.Store.CreateTask(r.Context(), contracts.Task{
 		UserID: userID, ID: randomHex(16), ThreadID: thread.ID, NodeID: node.ID, Title: taskTitle(content),
-		Status: contracts.TaskQueued, Mode: mode, Model: model,
+		Status: contracts.TaskQueued, Mode: mode, Model: res.Model, ProjectID: projectID, ModelSecretID: sec.ID,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not create task")
@@ -180,42 +129,24 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	run := wire.RunData{
-		TaskID: task.ID, ThreadID: thread.ID, Mode: mode,
-		Model: wire.ModelSel{SecretID: sec.ID, Model: model},
-	}
-	if len(history) > maxHistory-1 {
-		history = history[len(history)-(maxHistory-1):]
-	}
-	for _, m := range history {
-		if m.Role == "user" || m.Role == "assistant" || m.Role == "system" {
-			run.Messages = append(run.Messages, wire.ChatMessage{Role: m.Role, Content: m.Content})
-		}
-	}
-	run.Messages = append(run.Messages, wire.ChatMessage{Role: "user", Content: content})
-
 	ctx := r.Context()
 	s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindMessage, wire.MessageOf(msg))
 	s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindTaskUpdate, wire.TaskOf(task))
 
-	taskCopy := task
-	err = s.deps.Link.RequestAsync(node.ID, wire.FrameRun, run, 2*time.Minute, func(ack linkhub.Ack, err error) {
-		switch {
-		case err != nil && errors.Is(err, linkhub.ErrTimeout):
-			// The node may still be starting the run; its own task_update decides.
-		case err != nil:
-			s.failTask(userID, taskCopy, "the server disconnected before starting the task")
-		case !ack.OK:
-			s.failTask(userID, taskCopy, "the server could not start the task: "+ack.Error)
-		}
-	})
+	// The run's memory context is built from what was indexed BEFORE this
+	// message; the message itself is indexed right after the run is assembled.
+	cur, err := s.orch.Launch(ctx, task)
+	s.orch.IndexMessageAsync(userID, msg)
 	if err != nil {
-		log.Printf("httpapi: send run to %s: %v", node.ID, err)
-		s.failTask(userID, task, "the server went offline")
-		writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+		if errors.Is(err, linkhub.ErrOffline) {
+			writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+			return
+		}
+		log.Printf("httpapi: start task on %s: %v", node.ID, err)
+		writeErr(w, http.StatusInternalServerError, "could not start the task")
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"message": wire.MessageOf(msg), "task": wire.TaskOf(task)})
+	writeJSON(w, http.StatusAccepted, map[string]any{"message": wire.MessageOf(msg), "task": wire.TaskOf(cur)})
 }
 
 // ---- tasks ----
@@ -284,6 +215,19 @@ func relayAck(w http.ResponseWriter, ack linkhub.Ack, err error) bool {
 }
 
 func (s *server) handleStopTask(w http.ResponseWriter, r *http.Request) {
+	// A project task still waiting for the project lock was never sent to its
+	// server: stop it here.
+	if s.deps.Link != nil {
+		if q, err := s.deps.Store.GetTask(r.Context(), userIDFrom(r.Context()), r.PathValue("id")); err == nil &&
+			q.Status == contracts.TaskQueued && q.ProjectID != "" {
+			if _, err := s.orch.StopQueued(r.Context(), q.UserID, q); err != nil {
+				writeErrCode(w, http.StatusConflict, "task_finished", "the task already finished")
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+	}
 	t, ok := s.liveTask(w, r)
 	if !ok {
 		return
@@ -295,6 +239,7 @@ func (s *server) handleStopTask(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		if nt, uerr := s.deps.Store.UpdateTask(r.Context(), t.UserID, t.ID, contracts.TaskPatch{Status: &stopped, FinishedAt: &now}); uerr == nil {
 			s.deps.Link.Emit(r.Context(), t.UserID, nt.ThreadID, wire.KindTaskUpdate, wire.TaskOf(nt))
+			s.orch.Finished(nt)
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return

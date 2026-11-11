@@ -73,6 +73,10 @@ RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin synus \
 COPY --from=build /out/synus-hub /usr/local/bin/synus-hub
 # Node bootstrap script served at /install.sh (the hub reads this path by default).
 COPY deploy/node/install.sh /app/deploy/node/install.sh
+# Signed release built into the image (made by scripts/release/sign_local.sh, see
+# releases/README.md). The hub serves it whenever /data/bundles has no release of its own,
+# so server connections work right after deploy. Files in the bundles volume win.
+COPY releases/current/ /app/releases/
 
 USER synus
 WORKDIR /data
@@ -83,6 +87,7 @@ WORKDIR /data
 ENV SYNUS_ADDR=:8642 \
     SYNUS_DATA_DIR=/data \
     SYNUS_BUNDLE_DIR=/data/bundles \
+    SYNUS_BUILTIN_BUNDLE_DIR=/app/releases \
     SYNUS_TRUST_PROXY=1
 
 EXPOSE 8642

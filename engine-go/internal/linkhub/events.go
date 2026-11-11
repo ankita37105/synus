@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	maxEventPayload = 1 << 20 // 1 MiB per node event
-	maxSchedules    = 200
-	maxMessageBytes = 512 << 10
-	resourceEvery   = 10 * time.Second
+	maxEventPayload  = 1 << 20 // 1 MiB per node event
+	maxSchedules     = 200
+	maxMessageBytes  = 512 << 10
+	maxDelegateFrame = 64 << 10
+	maxSummaryChars  = 2048
+	resourceEvery    = 10 * time.Second
 )
 
 var msgIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -45,6 +47,12 @@ func (h *Hub) dispatch(c *conn, f wire.Frame) {
 		h.handleEvent(ctx, c, f.Data)
 	case wire.FrameHello:
 		h.handleHello(ctx, c, f.Data)
+	case wire.FrameDelegate:
+		if x := h.hdl(); x != nil && len(f.Data) <= maxDelegateFrame {
+			x.Delegate(ctx, c.userID, c.nodeID, f.ID, f.Data)
+		} else {
+			log.Printf("linkhub: node %s sent a delegate frame that was dropped", c.nodeID)
+		}
 	case wire.FrameResources:
 		h.handleResources(ctx, c, f.Data)
 	case wire.FrameSchedules:
@@ -230,6 +238,8 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 		h.applyTaskUpdate(ctx, c, task, in.Payload)
 	case wire.KindMessage:
 		h.storeMessage(ctx, c, task, in.Payload)
+	case wire.KindTaskSummary:
+		h.storeSummary(ctx, c, task, in.Payload)
 	default:
 		log.Printf("linkhub: node %s sent unknown event kind %q", c.nodeID, in.Kind)
 	}
@@ -295,6 +305,11 @@ func (h *Hub) applyTaskUpdate(ctx context.Context, c *conn, task contracts.Task,
 		return
 	}
 	h.Emit(ctx, c.userID, t.ThreadID, wire.KindTaskUpdate, wire.TaskOf(t))
+	if contracts.TaskTerminal(t.Status) && !contracts.TaskTerminal(task.Status) {
+		if x := h.hdl(); x != nil {
+			x.TaskFinished(ctx, c.userID, t)
+		}
+	}
 }
 
 func (h *Hub) storeMessage(ctx context.Context, c *conn, task contracts.Task, payload json.RawMessage) {
@@ -321,10 +336,39 @@ func (h *Hub) storeMessage(ctx context.Context, c *conn, task contracts.Task, pa
 			return
 		}
 	}
+	if task.ParentTaskID != "" {
+		// A delegated child reports through task_summary / delegate_result; its
+		// output does not become part of the parent thread's history.
+		return
+	}
 	m := contracts.Message{ID: id, ThreadID: task.ThreadID, Role: "assistant", Content: in.Content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
 	if err := h.st.SaveMessage(ctx, c.userID, m); err != nil {
 		log.Printf("linkhub: save assistant message: %v", err)
 		return
 	}
 	h.Emit(ctx, c.userID, task.ThreadID, wire.KindMessage, wire.MessageOf(m))
+	if x := h.hdl(); x != nil {
+		x.MessageSaved(ctx, c.userID, m)
+	}
+}
+
+// storeSummary keeps the node's task_summary (<= 2 KB) and lets the handler index it.
+func (h *Hub) storeSummary(ctx context.Context, c *conn, task contracts.Task, payload json.RawMessage) {
+	var in wire.TaskSummaryData
+	if err := json.Unmarshal(payload, &in); err != nil {
+		return
+	}
+	summary := clip(in.Summary, maxSummaryChars)
+	if summary == "" {
+		return
+	}
+	t, err := h.st.SetTaskSummary(ctx, c.userID, task.ID, summary)
+	if err != nil {
+		log.Printf("linkhub: store summary of %s: %v", task.ID, err)
+		return
+	}
+	h.Emit(ctx, c.userID, t.ThreadID, wire.KindTaskUpdate, wire.TaskOf(t))
+	if x := h.hdl(); x != nil {
+		x.TaskSummary(ctx, c.userID, t)
+	}
 }

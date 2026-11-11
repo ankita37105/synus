@@ -152,6 +152,8 @@ func (s *Store) DeleteNode(ctx context.Context, userID, nodeID string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	// Projects pinned to the removed server go back to Auto.
+	_, _ = s.control.ExecContext(ctx, `UPDATE projects SET node_id = '' WHERE user_id = ? AND node_id = ?`, userID, nodeID)
 	return nil
 }
 

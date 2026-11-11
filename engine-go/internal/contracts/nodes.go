@@ -201,6 +201,13 @@ type Task struct {
 	FinishedAt time.Time // zero = not finished
 	StepsDone  int
 	Error      string
+
+	// v2.1 (projects & multi-server).
+	ProjectID     string // "" = quick chat, not locked
+	ParentTaskID  string // "" = top-level task; else the delegating parent
+	ModelSecretID string // model key chosen at creation (queued tasks start later)
+	Prompt        string // delegated child tasks: the goal; chat tasks read the thread
+	Summary       string // node-reported task summary (<= 2 KB)
 }
 
 // TaskPatch updates the non-nil fields. A Status change is validated against
@@ -220,6 +227,70 @@ type TaskStore interface {
 	// ListTasks returns newest first; status "" = all.
 	ListTasks(ctx context.Context, userID, status string) ([]Task, error)
 	UpdateTask(ctx context.Context, userID, taskID string, p TaskPatch) (Task, error)
+	// SetTaskSummary stores the node-reported summary, also for finished tasks.
+	SetTaskSummary(ctx context.Context, userID, taskID, summary string) (Task, error)
+	// ClaimNextProjectTask atomically starts the oldest queued task of the project
+	// (queued -> running) when no other task of the project is running or waiting.
+	// ok=false: nothing was claimed (project busy or no queued task).
+	ClaimNextProjectTask(ctx context.Context, userID, projectID string) (t Task, ok bool, err error)
+	// ActiveProjectTask returns the running/waiting task holding the project lock.
+	ActiveProjectTask(ctx context.Context, userID, projectID string) (t Task, ok bool, err error)
+	// ListProjectTasks returns the project's tasks oldest first; status "" = all.
+	ListProjectTasks(ctx context.Context, userID, projectID, status string) ([]Task, error)
+	// ListChildTasks returns the tasks delegated by parentID, oldest first.
+	ListChildTasks(ctx context.Context, userID, parentID string) ([]Task, error)
+	// RunningTasksByNode counts, per node, the tasks that currently load it
+	// (running, waiting, or dispatched quick-chat tasks not yet reported).
+	RunningTasksByNode(ctx context.Context, userID string) (map[string]int, error)
+	// ClearTaskProject detaches the project from its tasks (after a project delete).
+	ClearTaskProject(ctx context.Context, userID, projectID string) error
+}
+
+// ---- Projects ----
+
+// Project statuses.
+const (
+	ProjectActive   = "active"
+	ProjectArchived = "archived"
+)
+
+// Project groups chats and tasks that live on one server at a time. NodeID ""
+// means "Auto": the hub pins a server when the first task starts. Slug is
+// immutable (the files live in ~/synus/projects/<slug>/ on the server).
+type Project struct {
+	ID        string
+	UserID    string
+	Name      string
+	Slug      string
+	NodeID    string
+	Status    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// ProjectPatch updates the non-nil fields. NodeID "" unpins (back to Auto).
+type ProjectPatch struct {
+	Name   *string
+	NodeID *string
+	Status *string
+}
+
+// ProjectStore persists projects.
+type ProjectStore interface {
+	// CreateProject inserts p; ErrConflict when the user already has that slug.
+	CreateProject(ctx context.Context, p Project) (Project, error)
+	GetProject(ctx context.Context, userID, projectID string) (Project, error)
+	GetProjectBySlug(ctx context.Context, userID, slug string) (Project, error)
+	// ListProjects returns the user's projects, newest first.
+	ListProjects(ctx context.Context, userID string) ([]Project, error)
+	// UpdateProject applies the patch. Changing the pinned node while a task of
+	// the project is running or waiting returns ErrProjectBusy.
+	UpdateProject(ctx context.Context, userID, projectID string, p ProjectPatch) (Project, error)
+	// PinProjectNode sets the node only if the project is still unpinned and
+	// returns the current row either way (the loser of a race sees the winner).
+	PinProjectNode(ctx context.Context, userID, projectID, nodeID string) (Project, error)
+	// DeleteProject removes the project and detaches its threads and tasks.
+	DeleteProject(ctx context.Context, userID, projectID string) error
 }
 
 // ---- Schedules (mirror of what nodes report) ----

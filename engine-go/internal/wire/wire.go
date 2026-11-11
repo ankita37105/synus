@@ -65,6 +65,10 @@ type Task struct {
 	FinishedAt *int64 `json:"finished_at,omitempty"`
 	StepsDone  int    `json:"steps_done"`
 	Error      string `json:"error,omitempty"`
+	// v2.1 additions (all omitted when empty).
+	ProjectID    string `json:"project_id,omitempty"`
+	ParentTaskID string `json:"parent_task_id,omitempty"`
+	Summary      string `json:"summary,omitempty"`
 }
 
 // TaskOf converts a stored task.
@@ -72,6 +76,7 @@ func TaskOf(t contracts.Task) Task {
 	v := Task{
 		ID: t.ID, ThreadID: t.ThreadID, NodeID: t.NodeID, Title: t.Title, Status: t.Status,
 		Mode: t.Mode, Model: t.Model, StartedAt: t.StartedAt.Unix(), StepsDone: t.StepsDone, Error: t.Error,
+		ProjectID: t.ProjectID, ParentTaskID: t.ParentTaskID, Summary: t.Summary,
 	}
 	if !t.FinishedAt.IsZero() {
 		f := t.FinishedAt.Unix()
@@ -171,6 +176,10 @@ const (
 	FrameUpdate       = "update"
 	FrameUninstall    = "uninstall"
 	FramePing         = "ping"
+	// FrameDelegateAck answers a node's delegate request (v2.1).
+	FrameDelegateAck = "delegate_ack"
+	// FrameDelegateResult reports a finished child task to the parent's node (v2.1).
+	FrameDelegateResult = "delegate_result"
 	// FrameScheduleSet is NOT in the contract yet: {schedule_id, enabled}.
 	FrameScheduleSet = "schedule_set"
 )
@@ -183,6 +192,8 @@ const (
 	FrameSchedules = "schedules"
 	FrameResources = "resources"
 	FramePong      = "pong"
+	// FrameDelegate asks the hub to run a sub-task on another server (v2.1).
+	FrameDelegate = "delegate"
 )
 
 // Sync event kinds.
@@ -195,6 +206,8 @@ const (
 	KindMessage       = "message"
 	KindNodeStatus    = "node_status"
 	KindSecretAck     = "secret_ack"
+	// KindTaskSummary is node -> hub only: {task_id, summary}.
+	KindTaskSummary = "task_summary"
 )
 
 // Link payloads (hub -> node) mirroring link/internal/link/protocol.go.
@@ -215,6 +228,8 @@ type (
 		Messages []ChatMessage `json:"messages"`
 		Model    ModelSel      `json:"model"`
 		Mode     string        `json:"mode"`
+		// Context is the unified memory + project + servers (v2.1).
+		Context *RunContext `json:"context,omitempty"`
 	}
 	StopData struct {
 		TaskID string `json:"task_id"`
@@ -266,3 +281,94 @@ func PubKeyFingerprint(pubB64 string) string {
 	}
 	return strings.Join(parts, "-")
 }
+
+// ---- v2.1: projects, unified memory, delegation ----
+
+// Project is the contract `project` object.
+type Project struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Slug      string  `json:"slug"`
+	NodeID    *string `json:"node_id"`
+	Status    string  `json:"status"`
+	CreatedAt int64   `json:"created_at"`
+	UpdatedAt int64   `json:"updated_at"`
+}
+
+// ProjectOf converts a stored project (empty node = null = Auto).
+func ProjectOf(p contracts.Project) Project {
+	v := Project{ID: p.ID, Name: p.Name, Slug: p.Slug, Status: p.Status, CreatedAt: p.CreatedAt.Unix(), UpdatedAt: p.UpdatedAt.Unix()}
+	if p.NodeID != "" {
+		n := p.NodeID
+		v.NodeID = &n
+	}
+	return v
+}
+
+// RunContext is run.context: what any server needs to continue with the same memory.
+type RunContext struct {
+	Memory  []MemorySnippet `json:"memory"`
+	Project *ProjectRef     `json:"project"`
+	Servers []ServerRef     `json:"servers"`
+}
+
+// MemorySnippet is one retrieved memory entry. Source is "message" or "task_summary".
+type MemorySnippet struct {
+	Source string `json:"source"`
+	Text   string `json:"text"`
+}
+
+// ProjectRef is run.context.project.
+type ProjectRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+}
+
+// ServerRef is one entry of run.context.servers.
+type ServerRef struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+// Delegation frames. DelegateData is node -> hub; the other two are hub -> node.
+type (
+	// DelegateData: target is "auto" (default) or a node id.
+	DelegateData struct {
+		TaskID      string `json:"task_id"`
+		Goal        string `json:"goal"`
+		Target      string `json:"target,omitempty"`
+		ProjectSlug string `json:"project_slug,omitempty"`
+	}
+	// DelegateAckData is the hub's delegate_ack for an accepted delegation. RefID
+	// is the delegate frame's id. (A refusal is sent as DelegateRefusal instead.)
+	DelegateAckData struct {
+		RefID       string `json:"ref_id,omitempty"`
+		TaskID      string `json:"task_id"`
+		ChildTaskID string `json:"child_task_id,omitempty"`
+		NodeID      string `json:"node_id,omitempty"`
+		OK          bool   `json:"ok"`
+		Code        string `json:"code,omitempty"`
+		Error       string `json:"error,omitempty"`
+	}
+	// DelegateRefusal is the hub -> node plain `ack` frame that refuses a delegate
+	// frame: {ref_id, ok:false, error}; Code is an extra machine-readable reason.
+	DelegateRefusal struct {
+		RefID string `json:"ref_id"`
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+		Code  string `json:"code,omitempty"`
+	}
+	DelegateResultData struct {
+		TaskID      string `json:"task_id"`
+		ChildTaskID string `json:"child_task_id"`
+		Status      string `json:"status"`
+		Summary     string `json:"summary"`
+	}
+	// TaskSummaryData is the payload of event kind task_summary.
+	TaskSummaryData struct {
+		TaskID  string `json:"task_id,omitempty"`
+		Summary string `json:"summary"`
+	}
+)

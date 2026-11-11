@@ -62,7 +62,8 @@ Set these in Coolify. Mark the two secrets as secret.
 | `SYNUS_PUBLIC_URL` | `https://synus.example.com` | Required before users can add servers. Must be https. No trailing slash. |
 | `SYNUS_TRUST_PROXY` | `1` | Set this only because Coolify's proxy is the only way in. |
 | `SYNUS_BUNDLE_DIR` | `/data/bundles` | Where `manifest.json` and the bundle files are. |
-| `SYNUS_INSTALL_SCRIPT` | `/data/bundles/install.sh` | Set it explicitly. The image's own copy is an unstamped template, so the hub refuses it. The hub serves the first stamped installer among this path and `install.sh` in `SYNUS_BUNDLE_DIR`. Without one it answers 503 `installer_not_stamped`. See step 6. |
+| `SYNUS_INSTALL_SCRIPT` | *(unset)* | Optional. The hub serves the first stamped installer among this path, `install.sh` in `SYNUS_BUNDLE_DIR`, and the release built into the image. Set it only to serve a custom installer. With none stamped it answers 503 `installer_not_stamped`. See step 6. |
+| `SYNUS_BUILTIN_BUNDLE_DIR` | `/app/releases` | Set in the image. The signed release shipped with the image (`releases/current/`). The hub uses it when the bundles volume has no `manifest.json` or `install.sh`. Volume files win when present. |
 | `SYNUS_ALLOW_UNSTAMPED_INSTALLER` | *(unset)* | Never set this in production. It lets a development hub serve the repo's unstamped installer with a warning. |
 | `SYNUS_MODEL_PATH` | *(empty)* | Optional. Path to an ONNX MiniLM model for better chat search. Empty uses a simple built-in embedder. |
 
@@ -81,11 +82,13 @@ Older `NX_*` names still work, with a warning in the log. Use `SYNUS_*`.
 
    Expected: `{"ok":true,"version":"..."}`.
 3. Open `https://synus.example.com` in a browser and sign up.
-4. Check the installer is served: `curl -I https://synus.example.com/install.sh`. If it fails, check `SYNUS_INSTALL_SCRIPT` and that step 6 put `install.sh` in the bundles volume.
+4. Check the installer is served: `curl -I https://synus.example.com/install.sh`. It should answer 200 from the release built into the image. A 503 `installer_not_stamped` means `releases/current/` was missing or unstamped when the image was built; see step 6.
 
 ## Step 6: Publish a release (signed)
 
 Releases are signed on an offline machine. The hub stores and serves the signed files and never holds the release key. A node installs or updates only artifacts whose signature checks against the public key it pinned at install time.
+
+**The release that ships with the image (the default).** `releases/current/` in the repo holds a signed release, described in `releases/README.md`. The Dockerfile copies it to `/app/releases`, and the hub serves it whenever the bundles volume has no `manifest.json` or `install.sh` of its own. So server connections work right after a deploy, with no upload. To publish a new release this way, sign into `releases/current/` with `sign_local.sh --out releases/current` (see "Each release" below), commit that folder, and deploy. Uploading files to the bundles volume (step 4 below) is only needed to publish without a redeploy. Volume files take precedence over the image's release.
 
 **One time: create the release key (an offline machine, never the hub or CI)**
 
@@ -109,7 +112,7 @@ Releases are signed on an offline machine. The hub stores and serves the signed 
 
    This builds synus-link for linux/amd64 and arm64 with the public key compiled in. It builds the agent bundle from `agent/`, signs all three artifacts, verifies every signature against `release.pub`, stamps `install.sh`, and writes `dist/release/` with `manifest.json`. Options: `--bundle FILE` (a tarball you already built), `--agent-dir DIR`, `--link-version V`, `--bundle-seq N` and `--link-seq N`. The seq defaults to the current unix time, which always increases. `--help` lists everything.
 3. Keep older versions listed. Before the first publish into a new `dist/release`, copy the hub's current `manifest.json` into that folder. The publish step merges into the existing file.
-4. Upload to the hub. Copy everything in `dist/release/` into the bundles volume (`synus-bundles`, the `SYNUS_BUNDLE_DIR` from step 3). Old files are not deleted, so nodes that are mid-download are not affected. The hub reads the folder on each request, so no restart is needed.
+4. Upload to the hub (optional: skip it if the release is committed as `releases/current/` and you redeploy). Copy everything in `dist/release/` into the bundles volume (`synus-bundles`, the `SYNUS_BUNDLE_DIR` from step 3). Old files are not deleted, so nodes that are mid-download are not affected. The hub reads the folder on each request, so no restart is needed.
 
    ```sh
    scp dist/release/* root@SERVER:/tmp/synus-release/
@@ -123,7 +126,7 @@ Releases are signed on an offline machine. The hub stores and serves the signed 
    curl -fsSI 'https://synus.example.com/api/node/link-binary?os=linux&arch=amd64' | grep -i '^x-synus-'
    ```
 
-   A 503 `installer_not_stamped` means the installer in the bundles folder still has the template placeholder. Sign again with `sign_local.sh`; do not copy `deploy/node/install.sh` in by hand.
+   A 503 `installer_not_stamped` means the installer in the bundles folder still has the template placeholder. Sign again with `sign_local.sh`; do not copy `deploy/node/install.sh` in by hand. If the volume's `install.sh` is the trouble, delete it to fall back to the image's release.
 
 **How nodes update**
 

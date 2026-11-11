@@ -1,0 +1,2 @@
+# Signed release files are byte-exact artifacts: never normalise line endings.
+* -text

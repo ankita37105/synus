@@ -21,6 +21,8 @@ var (
 	ErrConflict = errors.New("store: conflict")
 	// ErrTokenInvalid: a join token is unknown, expired or already used.
 	ErrTokenInvalid = errors.New("store: join token invalid, expired or used")
+	// ErrProjectBusy: a project change is refused because one of its tasks is running.
+	ErrProjectBusy = errors.New("store: project has a running task")
 )
 
 // ---- Core domain types ----
@@ -45,6 +47,7 @@ type Thread struct {
 	UserID    string
 	Title     string
 	NodeID    string
+	ProjectID string // "" = quick chat (no project)
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -123,6 +126,7 @@ type Store interface {
 	TaskStore
 	ScheduleStore
 	RulesStore
+	ProjectStore
 	Close() error
 }
 

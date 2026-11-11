@@ -133,6 +133,10 @@ func New(dataDir string, masterKey []byte) (contracts.Store, error) {
 		control.Close()
 		return nil, fmt.Errorf("store: migrate users: %w", err)
 	}
+	if err := migrateProjects(control); err != nil {
+		control.Close()
+		return nil, fmt.Errorf("store: migrate projects: %w", err)
+	}
 
 	return &Store{
 		dataDir:   dataDir,
@@ -224,6 +228,7 @@ func applyVaultSchema(db *sql.DB) (vecOK bool, err error) {
 		{"threads", "node_id", "TEXT NOT NULL DEFAULT ''"},
 		{"threads", "updated_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "task_id", "TEXT NOT NULL DEFAULT ''"},
+		{"threads", "project_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := ensureColumn(db, m[0], m[1], m[2]); err != nil {
 			return false, err

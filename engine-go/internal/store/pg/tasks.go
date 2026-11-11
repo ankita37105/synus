@@ -10,7 +10,8 @@ import (
 	"github.com/synus/hub/internal/contracts"
 )
 
-const taskCols = `id, user_id, thread_id, node_id, title, status, mode, model, started_at, finished_at, steps_done, error`
+const taskCols = `id, user_id, thread_id, node_id, title, status, mode, model, started_at, finished_at, steps_done, error,
+	project_id, parent_task_id, model_secret_id, prompt, summary`
 
 func scanTask(r pgx.Row) (contracts.Task, error) {
 	var (
@@ -19,7 +20,8 @@ func scanTask(r pgx.Row) (contracts.Task, error) {
 		fin *time.Time
 	)
 	if err := r.Scan(&t.ID, &t.UserID, &t.ThreadID, &t.NodeID, &t.Title, &t.Status, &t.Mode, &t.Model,
-		&st, &fin, &t.StepsDone, &t.Error); err != nil {
+		&st, &fin, &t.StepsDone, &t.Error,
+		&t.ProjectID, &t.ParentTaskID, &t.ModelSecretID, &t.Prompt, &t.Summary); err != nil {
 		return contracts.Task{}, mapErr("scan task", err)
 	}
 	t.StartedAt = st.UTC()
@@ -43,9 +45,10 @@ func (s *Store) CreateTask(ctx context.Context, t contracts.Task) (contracts.Tas
 	}
 	t.StartedAt = t.StartedAt.UTC().Truncate(time.Second)
 	if _, err := s.pool.Exec(ctx,
-		`INSERT INTO tasks(`+taskCols+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		`INSERT INTO tasks(`+taskCols+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
 		t.ID, t.UserID, t.ThreadID, t.NodeID, t.Title, t.Status, t.Mode, t.Model,
-		t.StartedAt, nullTime(t.FinishedAt), t.StepsDone, t.Error); err != nil {
+		t.StartedAt, nullTime(t.FinishedAt), t.StepsDone, t.Error,
+		t.ProjectID, t.ParentTaskID, t.ModelSecretID, t.Prompt, t.Summary); err != nil {
 		return contracts.Task{}, mapErr("insert task", err)
 	}
 	return t, nil

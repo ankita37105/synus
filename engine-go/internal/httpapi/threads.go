@@ -17,11 +17,12 @@ const (
 
 // threadView is the contract `thread` object (timestamps are unix seconds).
 type threadView struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	NodeID    string `json:"node_id"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
+	ID        string  `json:"id"`
+	Title     string  `json:"title"`
+	NodeID    string  `json:"node_id"`
+	ProjectID *string `json:"project_id"`
+	CreatedAt int64   `json:"created_at"`
+	UpdatedAt int64   `json:"updated_at"`
 }
 
 func toThreadView(t contracts.Thread) threadView {
@@ -29,10 +30,15 @@ func toThreadView(t contracts.Thread) threadView {
 	if title == "" {
 		title = "New chat"
 	}
-	return threadView{
+	v := threadView{
 		ID: t.ID, Title: title, NodeID: t.NodeID,
 		CreatedAt: t.CreatedAt.Unix(), UpdatedAt: t.UpdatedAt.Unix(),
 	}
+	if t.ProjectID != "" {
+		p := t.ProjectID
+		v.ProjectID = &p
+	}
+	return v
 }
 
 // messageView is the contract `message` object.
@@ -59,8 +65,9 @@ func (s *server) handleListThreads(w http.ResponseWriter, r *http.Request) {
 }
 
 type createThreadRequest struct {
-	Title  string `json:"title"`
-	NodeID string `json:"node_id"`
+	Title     string `json:"title"`
+	NodeID    string `json:"node_id"`
+	ProjectID string `json:"project_id"`
 }
 
 // handleCreateThread creates a thread bound to a node. node_id is stored as
@@ -80,8 +87,19 @@ func (s *server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_node_id", "node_id is too long")
 		return
 	}
+	projectID := strings.TrimSpace(in.ProjectID)
+	if projectID != "" {
+		if len(projectID) > maxNodeIDLen {
+			writeErrCode(w, http.StatusBadRequest, "invalid_project_id", "project_id is too long")
+			return
+		}
+		if _, err := s.deps.Store.GetProject(r.Context(), userIDFrom(r.Context()), projectID); err != nil {
+			s.projectErr(w, err)
+			return
+		}
+	}
 	t, err := s.deps.Store.CreateThread(r.Context(), userIDFrom(r.Context()),
-		contracts.Thread{Title: title, NodeID: nodeID})
+		contracts.Thread{Title: title, NodeID: nodeID, ProjectID: projectID})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not create thread")
 		return

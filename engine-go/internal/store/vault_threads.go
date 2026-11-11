@@ -26,8 +26,8 @@ func (s *Store) CreateThread(ctx context.Context, userID string, t contracts.Thr
 	t.UpdatedAt = t.CreatedAt
 	t.UserID = userID
 	if _, err := v.db.ExecContext(ctx,
-		`INSERT INTO threads(id, title, node_id, created_at, updated_at) VALUES(?,?,?,?,?)`,
-		t.ID, t.Title, t.NodeID, t.CreatedAt.Unix(), t.UpdatedAt.Unix(),
+		`INSERT INTO threads(id, title, node_id, project_id, created_at, updated_at) VALUES(?,?,?,?,?,?)`,
+		t.ID, t.Title, t.NodeID, t.ProjectID, t.CreatedAt.Unix(), t.UpdatedAt.Unix(),
 	); err != nil {
 		return contracts.Thread{}, fmt.Errorf("store: create thread: %w", err)
 	}
@@ -41,7 +41,7 @@ func (s *Store) ListThreads(ctx context.Context, userID string) ([]contracts.Thr
 		return nil, err
 	}
 	rows, err := v.db.QueryContext(ctx,
-		`SELECT id, title, node_id, created_at, MAX(updated_at, created_at) AS upd
+		`SELECT id, title, node_id, project_id, created_at, MAX(updated_at, created_at) AS upd
 		 FROM threads ORDER BY upd DESC, rowid DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list threads: %w", err)
@@ -53,7 +53,7 @@ func (s *Store) ListThreads(ctx context.Context, userID string) ([]contracts.Thr
 			t       contracts.Thread
 			cr, upd int64
 		)
-		if err := rows.Scan(&t.ID, &t.Title, &t.NodeID, &cr, &upd); err != nil {
+		if err := rows.Scan(&t.ID, &t.Title, &t.NodeID, &t.ProjectID, &cr, &upd); err != nil {
 			return nil, err
 		}
 		t.UserID = userID

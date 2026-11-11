@@ -59,7 +59,7 @@ func (s *Store) HybridSearch(ctx context.Context, userID, query string, emb []fl
 	if k <= 0 {
 		k = 10
 	}
-	sp := hybridSpec{userID: userID, text: query, k: k, cand: hybridCandidates}
+	sp := hybridSpec{userID: userID, text: ftsOr(query), k: k, cand: hybridCandidates}
 	if k > sp.cand {
 		sp.cand = k
 	}

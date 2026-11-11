@@ -15,6 +15,7 @@ import (
 	"github.com/synus/hub/internal/envcfg"
 	"github.com/synus/hub/internal/httpapi/accountstore"
 	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/provision"
 )
 
@@ -94,6 +95,10 @@ type server struct {
 	acct        accountstore.Store
 	adminEmails map[string]bool
 
+	// orch runs server selection, the project lock/queue, memory context and
+	// delegation. Non-nil whenever Deps.Link is set.
+	orch *orch.Orch
+
 	// spaCSP is the Content-Security-Policy for the web app, including the
 	// sha256 of every inline script in the embedded index.html.
 	spaCSP string
@@ -137,6 +142,10 @@ func New(deps Deps) http.Handler {
 		log.Printf("httpapi: no account store; using stateless session tokens (no revocation, no admin console)")
 	}
 	s.adminEmails = parseAdminEmails(deps.AdminEmails)
+	if deps.Link != nil {
+		s.orch = orch.New(deps.Store, deps.Link, deps.Embedder)
+		deps.Link.SetHandler(s.orch) // the link hub closes it with itself
+	}
 	s.spaCSP = buildSPACSP(inlineScriptHashes())
 
 	mux := http.NewServeMux()
@@ -180,6 +189,12 @@ func New(deps Deps) http.Handler {
 	mux.Handle("GET /api/threads/{id}/messages", s.auth(http.HandlerFunc(s.handleListMessages)))
 
 	mux.Handle("POST /api/threads/{id}/messages", s.auth(http.HandlerFunc(s.handlePostMessage)))
+
+	// Projects (v2.1).
+	mux.Handle("GET /api/projects", s.auth(http.HandlerFunc(s.handleListProjects)))
+	mux.Handle("POST /api/projects", s.auth(http.HandlerFunc(s.handleCreateProject)))
+	mux.Handle("PUT /api/projects/{id}", s.auth(http.HandlerFunc(s.handleUpdateProject)))
+	mux.Handle("DELETE /api/projects/{id}", s.auth(http.HandlerFunc(s.handleDeleteProject)))
 
 	// Nodes (user VPSes).
 	mux.Handle("GET /api/nodes", s.auth(http.HandlerFunc(s.handleListNodes)))

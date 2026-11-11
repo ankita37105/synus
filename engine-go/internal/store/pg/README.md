@@ -63,11 +63,12 @@ Embedded goose SQL in `migrations/`:
 | `003_nodes_secrets.sql` | nodes, node_tokens (sha256 hash), join_tokens, secrets, secret_nodes (state), secret_sealed (ciphertext), secret_deletes (unacked delete_secret) |
 | `004_tasks_schedules_rules_audit.sql` | tasks, schedules, rules, audit_log |
 | `005_accounts_admin.sql` | sessions, user_flags, admin_meta, announcements |
+| `006_projects.sql` | projects (unique `(user_id, slug)`), `threads.project_id`, task columns `project_id`, `parent_task_id`, `model_secret_id`, `prompt`, `summary` |
 
 The `embedding halfvec(384)` column and HNSW index (m=16, ef_construction=64) are
 not in SQL migrations; `vector.go` adds them on Open when pgvector exists.
 
-Add new files as `006_*.sql`, `-- +goose Up` / `-- +goose Down`; never edit an applied file.
+Add new files as `007_*.sql`, `-- +goose Up` / `-- +goose Down`; never edit an applied file.
 
 **River tables** are versioned by River itself, not goose. Either let `Open`
 apply them (`pg.WithRiverMigrations()` / `pg.MigrateRiver(ctx, pool)`), or use

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -247,4 +248,32 @@ func prefixCols(prefix, cols string) string {
 		parts[i] = prefix + "." + strings.TrimSpace(c)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// maxFTSTerms bounds the keyword half of a hybrid query.
+const maxFTSTerms = 32
+
+// ftsOr turns free text into a websearch_to_tsquery expression that matches ANY
+// of its words ("a or b or c"), like the SQLite store's OR-ed FTS5 query. Plain
+// websearch_to_tsquery ANDs every word, so a long natural-language message (the
+// hub's memory lookups) would match nothing. Punctuation and operator characters
+// are dropped, so the result can never be malformed. "" when nothing is left.
+func ftsOr(query string) string {
+	words := strings.FieldsFunc(query, func(r rune) bool {
+		return !(r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r))
+	})
+	seen := make(map[string]bool, len(words))
+	terms := make([]string, 0, len(words))
+	for _, w := range words {
+		lw := strings.ToLower(w)
+		if lw == "or" || seen[lw] {
+			continue // "or" is the websearch operator
+		}
+		seen[lw] = true
+		terms = append(terms, lw)
+		if len(terms) == maxFTSTerms {
+			break
+		}
+	}
+	return strings.Join(terms, " or ")
 }

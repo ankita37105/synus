@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nhooyr.io/websocket"
@@ -54,6 +55,8 @@ type Hub struct {
 	mu    sync.Mutex
 	conns map[string]*conn // nodeID -> live connection
 
+	handler atomic.Pointer[handlerBox]
+
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 	bg       sync.WaitGroup
@@ -85,6 +88,9 @@ func (h *Hub) Close() {
 	h.mu.Unlock()
 	h.serving.Wait()
 	h.bg.Wait()
+	if x, ok := h.hdl().(interface{ Close() }); ok {
+		x.Close() // the orchestrator's background work
+	}
 }
 
 // IsOnline reports whether nodeID has a live link connection.
@@ -542,4 +548,37 @@ func (c *conn) readLoop(ctx context.Context) {
 		}
 		c.hub.dispatch(c, f)
 	}
+}
+
+// Handler receives the link events that need orchestration beyond persisting
+// them (docs/SYNUS-API.md "Projects & multi-server"). The hub calls it from its
+// read loops, so implementations must not block (do real work in the background).
+type Handler interface {
+	// TaskFinished: a node moved the task to a final state (first time only).
+	TaskFinished(ctx context.Context, userID string, t contracts.Task)
+	// TaskSummary: the node's summary for t was stored (t.Summary is set).
+	TaskSummary(ctx context.Context, userID string, t contracts.Task)
+	// MessageSaved: the hub stored a node-produced assistant message.
+	MessageSaved(ctx context.Context, userID string, m contracts.Message)
+	// Delegate: a node asked to hand a sub-task to another server. userID and
+	// nodeID are those of the authenticated connection; data is the raw frame data.
+	Delegate(ctx context.Context, userID, nodeID, frameID string, data json.RawMessage)
+}
+
+type handlerBox struct{ h Handler }
+
+// SetHandler installs (or, with nil, removes) the orchestration handler.
+func (h *Hub) SetHandler(x Handler) {
+	if x == nil {
+		h.handler.Store(nil)
+		return
+	}
+	h.handler.Store(&handlerBox{h: x})
+}
+
+func (h *Hub) hdl() Handler {
+	if b := h.handler.Load(); b != nil {
+		return b.h
+	}
+	return nil
 }

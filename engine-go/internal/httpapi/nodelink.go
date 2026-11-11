@@ -190,9 +190,57 @@ func (c *bundleCache) sum(path string, fi os.FileInfo) (string, error) {
 	return s, nil
 }
 
+// defaultBuiltinBundleDir is the signed release baked into the hub image (the
+// Dockerfile copies releases/current here). SYNUS_BUILTIN_BUNDLE_DIR overrides it.
+const defaultBuiltinBundleDir = "/app/releases"
+
+func builtinBundleDir() string {
+	if v := os.Getenv("SYNUS_BUILTIN_BUNDLE_DIR"); v != "" {
+		return v
+	}
+	return defaultBuiltinBundleDir
+}
+
+func hasManifest(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(dir, "manifest.json"))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// releaseDir picks the directory whose manifest.json serves the bundles: the
+// bundle volume when it holds one (volume content always wins), else the release
+// built into the image. With neither it returns dir unchanged.
+func releaseDir(dir string) string {
+	if hasManifest(dir) {
+		return dir
+	}
+	if b := builtinBundleDir(); hasManifest(b) {
+		return b
+	}
+	return dir
+}
+
+// artifactPath resolves a release file (such as synus-link-linux-amd64) to the
+// first regular file found in the bundle volume, then in the built-in release.
+func artifactPath(dir, name string) (string, bool) {
+	for _, d := range []string{dir, builtinBundleDir()} {
+		if d == "" {
+			continue
+		}
+		p := filepath.Join(d, name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p, true
+		}
+	}
+	return "", false
+}
+
 // lookup resolves version ("" = latest) to a file path, its sha256 and the
 // concrete version. File names must be plain base names inside dir.
 func (c *bundleCache) lookup(dir, version string) (path, ver, sum string, err error) {
+	dir = releaseDir(dir)
 	if dir == "" {
 		return "", "", "", errNoBundles
 	}
@@ -313,11 +361,15 @@ func (s *server) handleLinkBinary(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "unsupported_platform", "os must be linux and arch amd64 or arm64")
 		return
 	}
-	if s.deps.BundleDir == "" {
+	if s.deps.BundleDir == "" && !hasManifest(builtinBundleDir()) {
 		writeErrCode(w, http.StatusServiceUnavailable, "no_bundle", "no agent files are published on this hub")
 		return
 	}
-	path := filepath.Join(s.deps.BundleDir, "synus-link-"+osName+"-"+arch)
+	path, ok := artifactPath(s.deps.BundleDir, "synus-link-"+osName+"-"+arch)
+	if !ok {
+		writeErrCode(w, http.StatusNotFound, "not_found", "no synus-link build for this platform")
+		return
+	}
 	fi, err := os.Stat(path)
 	if err != nil || !fi.Mode().IsRegular() {
 		writeErrCode(w, http.StatusNotFound, "not_found", "no synus-link build for this platform")
@@ -393,7 +445,8 @@ func readInstaller(p string) ([]byte, bool) {
 // LoadInstallScript returns the node bootstrap script with the hub URL substituted.
 //
 // Candidates, in order: path (SYNUS_INSTALL_SCRIPT, if set), then
-// <bundleDir>/install.sh. The first stamped candidate is served. Unstamped
+// <bundleDir>/install.sh, then the built-in release's install.sh
+// (SYNUS_BUILTIN_BUNDLE_DIR). The first stamped candidate is served. Unstamped
 // candidates are skipped. Only when no candidate is stamped and
 // SYNUS_ALLOW_UNSTAMPED_INSTALLER=1 an unstamped one is served, with a warning: the
 // SYNUS_INSTALL_SCRIPT path if set, else the repo copy. It installs only with
@@ -407,6 +460,8 @@ func LoadInstallScript(path, bundleDir, publicURL string) ([]byte, error) {
 	if bundleDir != "" {
 		cands = append(cands, filepath.Join(bundleDir, "install.sh"))
 	}
+	// The release built into the image is the last resort (volume copies win).
+	cands = append(cands, filepath.Join(builtinBundleDir(), "install.sh"))
 	sawUnstamped := false
 	for _, p := range cands {
 		b, ok := readInstaller(p)

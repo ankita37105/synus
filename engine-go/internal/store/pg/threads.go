@@ -84,14 +84,14 @@ func (s *Store) EventsSince(ctx context.Context, userID string, sinceSeq int64) 
 
 // ---- threads ----
 
-const threadSel = `id, title, node_id, created_at, GREATEST(updated_at, created_at)`
+const threadSel = `id, title, node_id, project_id, created_at, GREATEST(updated_at, created_at)`
 
 func scanThread(r pgx.Row, userID string) (contracts.Thread, error) {
 	var (
 		t       contracts.Thread
 		cr, upd time.Time
 	)
-	if err := r.Scan(&t.ID, &t.Title, &t.NodeID, &cr, &upd); err != nil {
+	if err := r.Scan(&t.ID, &t.Title, &t.NodeID, &t.ProjectID, &cr, &upd); err != nil {
 		return contracts.Thread{}, mapErr("scan thread", err)
 	}
 	t.UserID = userID
@@ -114,8 +114,8 @@ func (s *Store) CreateThread(ctx context.Context, userID string, t contracts.Thr
 	t.UpdatedAt = t.CreatedAt
 	t.UserID = userID
 	if _, err := s.pool.Exec(ctx,
-		`INSERT INTO threads(user_id, id, title, node_id, created_at, updated_at) VALUES($1,$2,$3,$4,$5,$6)`,
-		userID, t.ID, t.Title, t.NodeID, t.CreatedAt, t.UpdatedAt); err != nil {
+		`INSERT INTO threads(user_id, id, title, node_id, project_id, created_at, updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+		userID, t.ID, t.Title, t.NodeID, t.ProjectID, t.CreatedAt, t.UpdatedAt); err != nil {
 		return contracts.Thread{}, mapErr("create thread", err)
 	}
 	return t, nil

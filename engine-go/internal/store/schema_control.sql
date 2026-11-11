@@ -118,3 +118,17 @@ CREATE TABLE IF NOT EXISTS secret_deletes(
   created_at INTEGER NOT NULL,
   PRIMARY KEY(node_id, secret_id)
 );
+
+-- v2.1: projects. A project lives on one node at a time (node_id empty = auto/unpinned).
+-- The (user_id, slug) unique index and the v2.1 task columns (project_id, parent_task_id,
+-- model_secret_id, prompt, summary) are added by migrateProjects so older databases upgrade in place.
+CREATE TABLE IF NOT EXISTS projects(
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id),
+  name       TEXT NOT NULL,
+  slug       TEXT NOT NULL,
+  node_id    TEXT NOT NULL DEFAULT '',
+  status     TEXT NOT NULL DEFAULT 'active',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);

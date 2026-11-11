@@ -128,6 +128,8 @@ func (s *Store) DeleteNode(ctx context.Context, userID, nodeID string) error {
 	if tag.RowsAffected() == 0 {
 		return contracts.ErrNotFound
 	}
+	// Projects pinned to the removed server go back to Auto.
+	_, _ = s.pool.Exec(ctx, `UPDATE projects SET node_id = '' WHERE user_id = $1 AND node_id = $2`, userID, nodeID)
 	return nil
 }
 
