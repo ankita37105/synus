@@ -2264,6 +2264,11 @@ from hermes_cli.update_receipt import update_receipt_scope
 @update_receipt_scope()
 def cmd_update(args):
     """Update Hermes Agent: hangup protection + update lock around ``_cmd_update_impl``."""
+    # SYNUS: Synus ships its own versioned bundles; upstream self-update is disabled unless explicitly allowed.
+    import synus_brand as _synus_brand
+    if not _synus_brand.updates_allowed():
+        print(_synus_brand.UPDATES_DISABLED_MESSAGE)
+        sys.exit(1)
     # Marks this frame as the CURRENT updater for
     # _old_updater.in_historical_update(); historical on-disk updaters do not
     # declare this local, so only they hand off through retired shims.
@@ -2545,6 +2550,11 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
 
 def cmd_dashboard(args):
     """Start the web UI server, or (with --stop/--status) manage running ones."""
+    # SYNUS: the agent dashboard is OFF in a Synus build unless SYNUS_ALLOW_DASHBOARD=1.
+    import synus_brand as _synus_brand
+    if not _synus_brand.dashboard_allowed():
+        print(_synus_brand.DASHBOARD_DISABLED_MESSAGE)
+        sys.exit(1)
     _token_file = getattr(args, "ssh_session_token_file", None)
     _dashboard_lifecycle_flags(args, _token_file)
 

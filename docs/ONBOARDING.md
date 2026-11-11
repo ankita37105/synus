@@ -47,11 +47,12 @@ Synus/
   scripts/              dev.sh, seed.sh, backup.sh, genkey.sh (POSIX sh)
   docs/                 these docs
   .github/workflows/    CI for the hub and the web app
+  agent/                Synus Agent, our fork of Hermes Agent (MIT), as a git subtree
   Dockerfile            the hub image (Coolify builds this)
   Makefile              make targets (POSIX shell)
 ```
 
-Outside this repo: **synus-agent** is our fork of Hermes Agent (MIT). It lives in its own repository (locally at `<repo>-agent`). Build the agent bundle from there.
+The agent (Synus Agent, our fork of Hermes Agent, MIT) lives in `agent/`. It is a squashed git subtree of upstream plus our changes. Build the agent bundle from there. To take a new upstream release, see [AGENT-UPDATES.md](AGENT-UPDATES.md).
 
 ## 3. Set up Windows
 
@@ -145,25 +146,25 @@ The hub serves the built web app at `/` only if you copy a build into `engine-go
 | A real agent | Run the agent in WSL. Its API listens on `127.0.0.1`. | WSL |
 | Full install on a real VPS | Needs the public HTTPS hub (Coolify) | DEPLOY.md |
 
-## 7. Work on the agent (synus-agent)
+## 7. Work on the agent (`agent/`)
 
-- Do agent work in WSL (Ubuntu), not in Windows Python. Clone the repo into the WSL home folder for speed, or use `<repo>-agent`.
+- Do agent work in WSL (Ubuntu), not in Windows Python. Use `<repo>/agent`, or a clone of this repo in the WSL home folder for speed. Commands below run inside `agent/`.
 - Run the Synus tests:
 
   ```sh
-  scripts/run_tests.sh tests/synus/
+  cd agent && scripts/run_tests.sh tests/synus/
   ```
 
   These cover the brand-leak check and the persona fallback.
 - Keep upstream edits small. Mark each one with a `# SYNUS:` comment. Do not rename Python packages.
 - Brand strings live in `synus_brand.py`. Persona, skills and the capability guide live in `overlay/`.
-- Build a bundle with `bash scripts/synus/build_bundle.sh --out ./dist`. See DEPLOY.md step 6.
+- Build a bundle with `bash scripts/synus/build_bundle.sh --out ./dist` (inside `agent/`; `agent/dist/` is git-ignored). See DEPLOY.md step 6.
 
 ## 8. Where to start
 
 - Fix a doc that does not match the code. This is a good first change.
 - Add a test for an existing endpoint in `engine-go/internal/httpapi/`.
 - Add a screen piece in `web-panel/src/lib/components/`, using the colors and sizes from `tokens.css`.
-- Add a skill in the agent's `overlay/skills/` (agent repo).
+- Add a skill in `agent/overlay/skills/`.
 
 Before opening a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md) and run its checks.

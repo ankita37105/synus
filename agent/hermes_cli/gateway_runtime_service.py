@@ -6,6 +6,7 @@ unmanaged processes. Client startup must not call those helpers.
 from __future__ import annotations
 
 import csv
+import synus_brand as _synus_brand  # SYNUS: centralized branding
 from dataclasses import dataclass
 import hashlib
 import io
@@ -96,7 +97,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
     if _s6_running():
         raise RuntimeStartError("external_supervisor")
     suffix = service_suffix(home)
-    unit = f"hermes-gateway{'-' + suffix if suffix else ''}.service"
+    unit = f"{_synus_brand.gateway_service_base()}{'-' + suffix if suffix else ''}.service"  # SYNUS: brand unit name
     paths = (Path.home() / ".config/systemd/user" / unit, Path("/etc/systemd/system") / unit)
     # On non-systemd hosts there is no manager to own transient units. Installed
     # definitions still count: a broken manager is not permission to bypass one.

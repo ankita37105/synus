@@ -23,5 +23,5 @@ Builds retry up to 4 times, 20 s apart, because other people edit the tree. `E2E
 Exit code: 0 pass, 1 check failed, 2 driver crash, 3 build failed. On failure the run dir is kept and logs are copied
 to `tests/e2e/.last-run/` (git-ignored). All child processes are killed by the driver and, as a backstop, by run.sh's trap.
 
-Needs: Go + WinLibs gcc (CGO for the hub), the agent repo at `<repo>-agent` and venv with PyNaCl, websockets,
+Needs: Go + WinLibs gcc (CGO for the hub), the agent tree at `agent/` in this repo and a venv with PyNaCl, websockets,
 cryptography (all already in it). Override with `E2E_AGENT_REPO` / `E2E_AGENT_VENV`.

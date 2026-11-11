@@ -8,6 +8,7 @@ import sys
 import threading
 from pathlib import Path
 from hermes_cli import source_check
+import synus_brand as _synus_brand  # SYNUS: centralized branding
 # Historical updater import (tests/compat/old_updater_surface.json). In-tree callers use the owner.
 from hermes_cli.source_check import _github_compare_behind
 from hermes_constants import get_hermes_home
@@ -195,6 +196,9 @@ def get_latest_release_tag(repo_dir: Optional[Path] = None) -> Optional[tuple]:
 
     Release URL always points at the canonical NousResearch/hermes-agent repo (forks get no link).
     """
+    if _synus_brand.active():  # SYNUS: no link to the upstream release page
+        return None
+
     def _compute():
         rd = repo_dir or _resolve_repo_dir()
         tag = source_check._git_stdout(["describe", "--tags", "--abbrev=0"], cwd=rd, timeout=3) if rd else None
@@ -204,6 +208,8 @@ def get_latest_release_tag(repo_dir: Optional[Path] = None) -> Optional[tuple]:
 
 def format_banner_version_label() -> str:
     """Return the version label shown in the startup banner title."""
+    if _synus_brand.active():  # SYNUS: brand banner title
+        return f"{_synus_brand.PRODUCT_NAME} Agent v{_synus_brand.version().lstrip('v')}"
     from hermes_cli.config import get_project_root
     from hermes_cli.steward import read_install_stamp
     from hermes_cli.update_channel import is_canary_tag
@@ -607,7 +613,7 @@ def _banner_left_lines(model: str, cwd: str, session_id, context_length, provide
     marker = context_marker or ("pinned" if context_pinned else "")
     pin = f" ({marker})" if marker else ""
     ctx_str = _dim_sep(f"{_format_context_length(context_length)} context{pin}") if context_length else ""
-    nous_str = _dim_sep("Nous Research")
+    nous_str = _dim_sep(_synus_brand.PRODUCT_NAME if _synus_brand.active() else "Nous Research")  # SYNUS: brand
     if (provider or "").strip().lower() == "moa":
         # MoA virtual provider: ``model`` is a preset name; show it with its aggregator.
         agg_label = _quiet(lambda: _moa_aggregator_label(model), "")

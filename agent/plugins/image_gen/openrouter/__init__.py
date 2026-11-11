@@ -9,6 +9,7 @@ up to 16 references) — see :func:`_select_surface`.
 """
 
 from __future__ import annotations
+import synus_brand as _synus_brand  # SYNUS: centralized branding (provider attribution headers)
 
 import base64
 import json
@@ -172,8 +173,8 @@ _IMAGE_API_INTS = (
 _ATTRIBUTION_HEADERS = {
     "Content-Type": "application/json",
     # OpenRouter attribution headers (harmless against Nous Portal).
-    "HTTP-Referer": "https://github.com/NousResearch/hermes-agent",
-    "X-Title": "Hermes Agent",
+    "HTTP-Referer": _synus_brand.attribution_referer("https://github.com/NousResearch/hermes-agent"),  # SYNUS: brand provider attribution
+    "X-Title": _synus_brand.attribution_title("Hermes Agent"),  # SYNUS: brand provider attribution
 }
 
 

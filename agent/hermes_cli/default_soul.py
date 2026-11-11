@@ -70,3 +70,10 @@ def is_legacy_template_soul(text: str) -> bool:
     """
     normalized = _normalize_soul(text)
     return any(normalized == _normalize_soul(t) for t in _LEGACY_TEMPLATE_SOULS)
+
+
+# SYNUS: seed the Synus persona, never the upstream identity (upstream text above stays untouched).
+import synus_brand as _synus_brand
+
+if _synus_brand.active():
+    DEFAULT_SOUL_MD = _synus_brand.rebrand_identity(DEFAULT_SOUL_MD)

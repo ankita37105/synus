@@ -2700,6 +2700,11 @@ DEFAULT_CONFIG = {
     "_config_version": 53,  # Config schema version - bump this when adding new required fields
 }
 
+# SYNUS: deployment defaults (no passive update checks, no upstream catalog fetch, telemetry off).
+import synus_brand as _synus_brand
+
+_synus_brand.apply_config_defaults(DEFAULT_CONFIG)
+
 
 from hermes_cli.config_defaults_env import OptionalEnvVars, _base_url, _env, _msg, _prov, _setting, _skill, _tool
 

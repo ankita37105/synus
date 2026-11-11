@@ -8,14 +8,14 @@
 #   E2E_BUILD_TRIES=N   rebuild attempts if the tree is mid-edit (default 4, 20 s apart)
 #   E2E_WORKAROUNDS=default-provider
 #                       get past known bug F1 (see FINDINGS.md) so the rest of the pipeline is still exercised
-#   E2E_AGENT_REPO      default <repo>-agent
+#   E2E_AGENT_REPO      default agent/ in this repo
 #   E2E_AGENT_VENV      default <dev>/.venvs/synus-agent
 # Logs of the last run are copied to tests/e2e/.last-run/ (git-ignored).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-AGENT_REPO="${E2E_AGENT_REPO:-<repo>-agent}"
+AGENT_REPO="${E2E_AGENT_REPO:-$REPO/agent}"
 AGENT_VENV="${E2E_AGENT_VENV:-<dev>/.venvs/synus-agent}"
 PY="$AGENT_VENV/Scripts/python.exe"
 [ -x "$PY" ] || PY="$AGENT_VENV/bin/python"

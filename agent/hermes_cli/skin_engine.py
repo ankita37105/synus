@@ -341,6 +341,17 @@ _BUILTIN_SKINS: dict[str, dict[str, Any]] = {
 [dim #7A3511]⠀⠀⠀⠀⠀⠀⠀tail flame lit⠀⠀⠀⠀⠀⠀⠀⠀[/]""",
     }}
 
+# SYNUS: every Hermes-branded built-in (default/mono/daylight) carries the Synus identity, name and logo.
+import synus_brand as _synus_brand
+
+if _synus_brand.active():
+    for _skin in _BUILTIN_SKINS.values():
+        if _skin.get("branding", {}).get("agent_name") == _HERMES_BRANDING["agent_name"]:
+            _skin["branding"] = {**_synus_brand.SKIN_BRANDING, "help_header": _skin["branding"]["help_header"]}
+            _skin["banner_logo"] = _synus_brand.LOGO
+            _skin["banner_hero"] = _synus_brand.HERO
+    _BUILTIN_SKINS["default"].update(_synus_brand.skin_overrides())
+
 _active_skin: Optional[SkinConfig] = None
 _active_skin_name: str = "default"
 # Routed multiplex profiles: (name, skin) per home key. ``display.skin`` and ``<home>/skins/*.yaml``

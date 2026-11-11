@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Callable
 
+import synus_brand as _synus_brand  # SYNUS: centralized branding
+
 
 def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
     """Attach the ``update`` subcommand to ``subparsers``."""
     from hermes_cli.release_channels import validate_name
     update_parser = subparsers.add_parser(
-        "update", help="Update Hermes Agent to the latest version",
+        "update", help=f"Update {_synus_brand.PRODUCT_NAME + ' Agent' if _synus_brand.active() else 'Hermes Agent'} to the latest version",  # SYNUS: brand
         description="Pull the latest changes from git and reinstall dependencies")
     update_parser.add_argument(
         "--gateway", action="store_true", default=False,

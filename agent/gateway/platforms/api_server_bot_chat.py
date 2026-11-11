@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
+import synus_brand as _synus_brand  # SYNUS: brand
 from gateway.session_contract import SessionActor
 from hermes_state_runtime import RuntimeStoreError
 
@@ -75,7 +76,7 @@ def _refusal(authority, tip, exc):
         from hermes_state_local_migration import validate_legacy_row
         try:
             validate_legacy_row(authority.db, tip)
-            reason, hint = 'bot_chat_unbound', 'open it once with `hermes chat -c "Bot Chat"` on that host'
+            reason, hint = 'bot_chat_unbound', _synus_brand.cli_text('open it once with `hermes chat -c "Bot Chat"` on that host')  # SYNUS: brand
         except RuntimeStoreError:
             from gateway.session_bot import displaceable_bot_chat
             reason = 'bot_chat_not_local'

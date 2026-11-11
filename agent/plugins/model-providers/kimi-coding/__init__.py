@@ -1,6 +1,7 @@
 """Kimi / Moonshot provider profiles (chat_completions path; sk-kimi-* keys are
 redirected to api.kimi.com/coding by core)."""
 
+import synus_brand as _synus_brand  # SYNUS: centralized branding (provider attribution headers)
 from typing import Any
 from urllib.parse import urlparse
 
@@ -10,8 +11,8 @@ from providers import register_provider
 from providers.base import OMIT_TEMPERATURE, LazyHeaders, ProviderProfile
 
 _HEADERS = {
-    "HTTP-Referer": "https://hermes-agent.nousresearch.com",
-    "X-Title": "Hermes Agent",
+    "HTTP-Referer": _synus_brand.attribution_referer("https://hermes-agent.nousresearch.com"),  # SYNUS: brand provider attribution
+    "X-Title": _synus_brand.attribution_title("Hermes Agent"),  # SYNUS: brand provider attribution
     "User-Agent": lambda: hermes_user_agent("HermesAgent"),
     # Exclude brotli: httpx's brotlicffi backend has a streaming decode bug on
     # Moonshot's content-encoding: br SSE responses (#28043, #48428, #59556).

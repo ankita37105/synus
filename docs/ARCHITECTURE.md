@@ -18,7 +18,7 @@ The hub never runs an AI model. It never sees your model keys or website logins 
 | Hub | Sign-up and login, chats, node registry, relay for commands and events, install script, bundle server | One container on the Coolify server | `engine-go/` (binary `synus-hub`) |
 | Web app | Chat, onboarding, servers, settings | In the browser. The hub serves the files. | `web-panel/` (SvelteKit) |
 | synus-link | Connects a VPS to the hub, writes keys, passes runs to the agent, handles updates | User's VPS, systemd service `synus-link` | `link/` (Go) |
-| synus-agent | The AI agent: runs tasks, tools, approvals, schedules | User's VPS, systemd service `synus-agent`, API on `127.0.0.1:8650` | Separate repo, `synus-agent` (Python) |
+| synus-agent | The AI agent: runs tasks, tools, approvals, schedules | User's VPS, systemd service `synus-agent`, API on `127.0.0.1:8650` | `agent/` (Python, git subtree of Hermes Agent) |
 | Installer | Sets up a VPS in one run: user, dependencies, both services, sudo rules | Served by the hub at `/install.sh` | `deploy/node/install.sh`, `uninstall.sh` |
 | Landing page | Static marketing page | Static hosting | `landing/` |
 | Android app | Frozen. Not built. | Not used | `archive/` |
@@ -199,12 +199,13 @@ Status: the SQL migrations exist in `engine-go/internal/store/pg/migrations/` (0
 | Fork Hermes Agent (MIT) | Keep upstream fixes, rebrand the rest | Upstream changes break our overlay too often |
 | Sealed secrets | The hub cannot read keys or logins | Users ask for server-side key use (against the design) |
 
-## The agent (synus-agent)
+## The agent (`agent/`)
 
 - Based on Hermes Agent v0.23.1 (MIT, Nous Research). Versions look like `v0.23.1-synus.N`.
 - The bundle ships the upstream `LICENSE` and our `NOTICE`. The build script checks that `LICENSE` is unchanged.
 - The command is `synus`. The state folder is `~/.synus` (set through `SYNUS_HOME` and `HERMES_HOME`).
-- Persona, skills and the capability guide live in `overlay/`. An install script copies them into place.
-- Brand changes live in `synus_brand.py`. Python package names stay the same so upstream merges still work.
-- Tests for brand leaks and persona live in `tests/synus/`.
+- Persona, skills and the capability guide live in `agent/overlay/`. An install script copies them into place.
+- Brand changes live in `agent/synus_brand.py`. Python package names stay the same so upstream merges still work.
+- The code lives in `agent/` as a squashed git subtree. Taking a new upstream release: [AGENT-UPDATES.md](AGENT-UPDATES.md).
+- Tests for brand leaks and persona live in `agent/tests/synus/`. CI runs them.
 - **Coming:** a weekly job that opens a PR when a new upstream release appears.

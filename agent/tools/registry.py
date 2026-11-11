@@ -14,6 +14,7 @@ import logging
 import sys
 import threading
 import time
+import synus_brand as _synus_brand  # SYNUS: brand
 from dataclasses import dataclass
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
@@ -56,6 +57,7 @@ _MAX_LOGGED_ERROR_CHARS = 8192
 
 def _bound_error_text(text: str) -> str:
     """Bound an error body destined for model context; logs keep a longer prefix."""
+    text = _synus_brand.user_text(text)  # SYNUS: brand (the model echoes tool errors to the user)
     if len(text) <= _MAX_TOOL_ERROR_CHARS:
         return text
     logger.debug(

@@ -22,7 +22,7 @@ engine-go/        The hub (Go): auth, threads/messages, agent profile, live sync
     envcfg/       SYNUS_* env reader (legacy NX_* names still accepted, with a deprecation log)
 web-panel/        SvelteKit web app (chat, onboarding, servers, settings)
 link/             synus-link: small Go daemon on the user's VPS that connects to the hub and drives the agent
-synus-agent       our fork of Hermes Agent (MIT), installed on each user's VPS (separate repo)
+agent/            Synus Agent: our fork of Hermes Agent (MIT), git subtree, installed on each user's VPS
 archive/          frozen code, not built (old Android app)
 landing/          static landing page
 docs/             SYNUS-API.md (contract); ARCHITECTURE/SECURITY are being revised

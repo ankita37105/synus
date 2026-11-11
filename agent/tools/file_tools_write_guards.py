@@ -191,6 +191,8 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
 # probe common case variants too, so the stricter behavior is kept uniform.
 _PROTECTED_INSTRUCTION_BASENAMES = frozenset({
     "agents.md", "claude.md", "soul.md", ".cursorrules"})
+# SYNUS: SYNUS.md / .synus.md are loaded as project context too (agent/prompt_builder.py), so they are protected.
+_PROTECTED_INSTRUCTION_BASENAMES |= frozenset({"synus.md", ".synus.md"})
 
 
 def _protected_instruction_config() -> tuple[bool, list[str]]:

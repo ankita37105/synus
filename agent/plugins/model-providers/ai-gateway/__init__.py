@@ -1,5 +1,6 @@
 """Vercel AI Gateway provider profile: attribution headers + reasoning passthrough."""
 
+import synus_brand as _synus_brand  # SYNUS: centralized branding (provider attribution headers)
 from typing import Any
 
 from providers import register_provider
@@ -21,7 +22,7 @@ class VercelAIGatewayProfile(ProviderProfile):
 vercel = VercelAIGatewayProfile(
     name="ai-gateway", aliases=("vercel", "vercel-ai-gateway", "ai_gateway", "aigateway"),
     env_vars=("AI_GATEWAY_API_KEY",), base_url="https://ai-gateway.vercel.sh/v1",
-    default_headers={"HTTP-Referer": "https://hermes-agent.nousresearch.com", "X-Title": "Hermes Agent"},
+    default_headers={"HTTP-Referer": _synus_brand.attribution_referer("https://hermes-agent.nousresearch.com"), "X-Title": _synus_brand.attribution_title("Hermes Agent")},  # SYNUS: brand provider attribution
     default_aux_model="google/gemini-3-flash",
 )
 

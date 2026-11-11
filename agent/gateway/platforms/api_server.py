@@ -8,6 +8,7 @@ OpenAI-compatible frontend connects at http://localhost:8642/v1 with API_SERVER_
 
 import asyncio
 import errno
+import synus_brand as _synus_brand  # SYNUS: centralized branding
 import hashlib
 import hmac
 import itertools
@@ -733,7 +734,7 @@ def _resolve_media_to_data_urls(text: str) -> str:
 
 def _redact_api_error_text(value: Any, *, limit: int | None = None) -> str:
     """Redact API-bound error text before it crosses the HTTP boundary."""
-    redacted = redact_sensitive_text(str(value), force=True)
+    redacted = _synus_brand.user_text(redact_sensitive_text(str(value), force=True))  # SYNUS: brand
     return redacted[:limit] if limit is not None else redacted
 
 
@@ -753,7 +754,7 @@ def _error_response(
 
 def _invalid_request(message: str) -> web.Response:
     """400 with the bare ``{message, type}`` envelope the OpenAI-compatible validators use."""
-    return web.json_response({"error": {"message": message, "type": "invalid_request_error"}}, status=400)
+    return web.json_response({"error": {"message": _synus_brand.user_text(message), "type": "invalid_request_error"}}, status=400)  # SYNUS: brand
 
 
 _api_agent_request_reservation: ContextVar[Optional[dict[str, bool]]] = ContextVar(
@@ -1319,7 +1320,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             profile = get_active_profile_name()  # launch profile, pre-identity (advertised model name)
             if profile and profile not in {"default", "custom"}:
                 profile_name = profile
-        return resolve_effective_model(explicit, profile_name, "hermes-agent")
+        return resolve_effective_model(explicit, profile_name, _synus_brand.api_model_name())  # SYNUS: brand model name
 
     def _cors_headers_for_origin(self, origin: str) -> Optional[dict[str, str]]:
         """Return CORS headers for an allowed browser origin."""
@@ -2265,7 +2266,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     async def _handle_health(self, request: web.Request) -> web.Response:
         """GET /health — simple health check."""
-        return web.json_response({"status": "ok", "platform": "hermes-agent", "version": _hermes_version()})
+        return web.json_response({"status": "ok", "platform": _synus_brand.api_platform_name(), "version": _hermes_version()})  # SYNUS: brand
 
     @_require_auth
     async def _handle_health_detailed(self, request: web.Request) -> web.Response:
@@ -2297,7 +2298,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             active_api_runs=active_api_runs, process_completion_queue_depth=process_depth,
             active_delegations=active_delegations)
         return web.json_response({
-"status": readiness["status"], "readiness": readiness, "platform": "hermes-agent",
+"status": readiness["status"], "readiness": readiness, "platform": _synus_brand.api_platform_name(),  # SYNUS: brand
             "version": _hermes_version(), "gateway_state": gw_state,
             "platforms": platforms,
             "api_server": api_status,
@@ -2321,7 +2322,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         model_name = self._resolve_model_name("") if _api_request_profile.get() else self._model_name
 
         def _model(mid: str, root: str, parent) -> dict[str, Any]:
-            return {"id": mid, "object": "model", "created": now, "owned_by": "hermes", "permission": [],
+            return {"id": mid, "object": "model", "created": now, "owned_by": _synus_brand.api_owner(), "permission": [],  # SYNUS: brand
                     "root": root, "parent": parent}
         models = [_model(model_name, model_name, None)]
         models.extend(
@@ -2361,15 +2362,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "run_unknown_resolution": getattr(runner, "session_authority", None) is not None,
             "cors": bool(self._cors_origins)}
         return web.json_response({
-            "object": "hermes.api_server.capabilities", "platform": "hermes-agent",
+            "object": "hermes.api_server.capabilities", "platform": _synus_brand.api_platform_name(),  # SYNUS: brand
             "model": self._model_name,
             "auth": {"type": "bearer", "required": bool(self._api_key)},
             "runtime": {
                 "mode": "server_agent", "tool_execution": "server", "split_runtime": False,
                 "description": (
-                    "The API server creates a server-side Hermes AIAgent; "
-                    "tools execute on the API-server host unless a future "
-                    "explicit split-runtime mode is enabled.")},
+                    _synus_brand.rebrand_text(  # SYNUS: brand
+                        "The API server creates a server-side Hermes AIAgent; "
+                        "tools execute on the API-server host unless a future "
+                        "explicit split-runtime mode is enabled."))},
             "features": features,
             "endpoints": {
                 name: {"method": entry[0], "path": entry[1]}
@@ -3499,7 +3501,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 from agent.estop import check_paused as _estop_check_paused
                 if _estop_check_paused("cron-webhook", logger):
                     return web.json_response(
-                        {"error": "hermes is paused (ESTOP)", "job_id": job_id},
+                        {"error": _synus_brand.cli_text("hermes is paused (ESTOP)"), "job_id": job_id},  # SYNUS: brand
                         status=503,
                         headers={"Retry-After": str(60)},
                     )

@@ -100,14 +100,14 @@ Releases are signed on an offline machine. The hub stores and serves the signed 
 
 **Each release**
 
-1. Bump the versions: `SYNUS_VERSION` in `synus-agent` (format `vX.Y.Z-synus.N`), and tag `link-vX.Y.Z` if synus-link changed. Commit.
+1. Bump the versions: `agent/SYNUS_VERSION` (format `vX.Y.Z-synus.N`), and tag `link-vX.Y.Z` if synus-link changed. Commit.
 2. On your PC, sign and lay out the release:
 
    ```sh
    bash scripts/release/sign_local.sh --key ~/synus-release-keys/release.key --out dist/release
    ```
 
-   This builds synus-link for linux/amd64 and arm64 with the public key compiled in. It builds the agent bundle from `../synus-agent`, signs all three artifacts, verifies every signature against `release.pub`, stamps `install.sh`, and writes `dist/release/` with `manifest.json`. Options: `--bundle FILE` (a tarball you already built), `--agent-dir DIR`, `--link-version V`, `--bundle-seq N` and `--link-seq N`. The seq defaults to the current unix time, which always increases. `--help` lists everything.
+   This builds synus-link for linux/amd64 and arm64 with the public key compiled in. It builds the agent bundle from `agent/`, signs all three artifacts, verifies every signature against `release.pub`, stamps `install.sh`, and writes `dist/release/` with `manifest.json`. Options: `--bundle FILE` (a tarball you already built), `--agent-dir DIR`, `--link-version V`, `--bundle-seq N` and `--link-seq N`. The seq defaults to the current unix time, which always increases. `--help` lists everything.
 3. Keep older versions listed. Before the first publish into a new `dist/release`, copy the hub's current `manifest.json` into that folder. The publish step merges into the existing file.
 4. Upload to the hub. Copy everything in `dist/release/` into the bundles volume (`synus-bundles`, the `SYNUS_BUNDLE_DIR` from step 3). Old files are not deleted, so nodes that are mid-download are not affected. The hub reads the folder on each request, so no restart is needed.
 

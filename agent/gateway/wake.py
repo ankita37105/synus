@@ -266,7 +266,8 @@ async def _self_post_chat_completion(adapter: Any, *, text: str, session_id: str
         host = f"[{host}]"  # bare IPv6 literal
     url = f"http://{host}:{port}/v1/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "X-Hermes-Session-Id": session_id}
-    payload = {"model": str(getattr(adapter, "_model_name", "") or "hermes-agent"),
+    import synus_brand as _synus_brand  # SYNUS: brand model name
+    payload = {"model": str(getattr(adapter, "_model_name", "") or _synus_brand.api_model_name()),  # SYNUS:
                "messages": [{"role": "user", "content": text}], "stream": False}
     if notification_category == "diagnostic":
         payload["hermes_notification_category"] = "diagnostic"

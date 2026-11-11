@@ -35,6 +35,7 @@ Use Firecrawl / Exa / Parallel when a verbatim full-page dump is required.
 """
 
 from __future__ import annotations
+import synus_brand as _synus_brand  # SYNUS: centralized branding (provider attribution headers)
 
 import logging
 from typing import Any, Dict, List
@@ -55,8 +56,8 @@ _KEY_URL = "https://www.perplexity.ai/account/api"
 # request; the call already carries the user's own API key.
 def _headers() -> dict[str, str]:
     return {
-        "HTTP-Referer": "https://hermes-agent.nousresearch.com",
-        "X-Title": "Hermes Agent",
+        "HTTP-Referer": _synus_brand.attribution_referer("https://hermes-agent.nousresearch.com"),  # SYNUS: brand provider attribution
+        "X-Title": _synus_brand.attribution_title("Hermes Agent"),  # SYNUS: brand provider attribution
         "User-Agent": hermes_user_agent("HermesAgent"),
         "X-Pplx-Integration": "hermes-agent",
     }

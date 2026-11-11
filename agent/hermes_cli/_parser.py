@@ -10,6 +10,8 @@ import difflib
 import re
 from functools import lru_cache
 
+import synus_brand as _synus_brand  # SYNUS: centralized branding
+
 # `--profile` / `-p` is consumed by ``main._apply_profile_override`` before argparse runs
 # (it sets ``HERMES_HOME`` and strips itself from ``sys.argv``), so it isn't on the parser.
 # Listed here so all "carry over on relaunch" metadata lives in one file.
@@ -231,7 +233,7 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
     """
     chat_parser = subparsers.add_parser(
         "chat", help="Interactive chat with the agent",
-        description="Start an interactive chat session with Hermes Agent")
+        description=f"Start an interactive chat session with {_synus_brand.agent_name() if _synus_brand.active() else 'Hermes Agent'}")  # SYNUS: brand
     add, inherited, SUPPRESS = chat_parser.add_argument, _inherited_flag, argparse.SUPPRESS
     _query_group = chat_parser.add_mutually_exclusive_group()
     _query_group.add_argument("-q", "--query", help=(
@@ -360,6 +362,9 @@ class HermesArgumentParser(argparse.ArgumentParser):
     stock usage + message shape.
     """
 
+    def format_help(self):  # SYNUS: brand every --help screen (one hook instead of editing each subparser)
+        return _synus_brand.help_text(super().format_help())
+
     def _check_value(self, action, value):
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
             # ``self.prog`` is "hermes" at the top level and "hermes gateway" for a nested group
@@ -388,8 +393,11 @@ def build_top_level_parser():
     ``subparsers.add_parser(...)``.
     """
     parser = HermesArgumentParser(
-        prog="hermes", description="Hermes Agent - AI assistant with tool-calling capabilities",
-        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=_EPILOGUE)
+        # SYNUS: brand prog/description/epilog
+        prog=_synus_brand.CLI_NAME if _synus_brand.active() else "hermes",
+        description=(f"{_synus_brand.PRODUCT_NAME} Agent - AI assistant with tool-calling capabilities"
+                     if _synus_brand.active() else "Hermes Agent - AI assistant with tool-calling capabilities"),
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=_synus_brand.cli_text(_EPILOGUE))
     _add_top_level_flags(parser)
     # metavar keeps the usage line to ``hermes [...] <command>`` instead of the brace list of
     # every subcommand name; ``hermes --help`` still lists each command with its help row.

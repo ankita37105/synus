@@ -307,6 +307,11 @@ def get_version_info() -> VersionInfo:
     # 3. Unknown — no stamp, no git
     if info is None:
         info = VersionInfo("unknown", "unknown", None, None, None, "unknown")
+        # SYNUS: bundle installs carry neither a stamp nor git; report the base version from SYNUS_VERSION.
+        import synus_brand as _synus_brand
+        _base = _synus_brand.upstream_base_version()
+        if _base:
+            info = VersionInfo(_base, _synus_brand.version(), None, None, None, "fallback")
 
     _cached_version_info = info
     return info
@@ -319,7 +324,8 @@ def hermes_user_agent(product: str = "hermes-cli") -> str:
     release from git, so a module-level read made every Hermes start pay that walk whether or not
     it ever sent the request.
     """
-    return f"{product}/{get_version_info().base_version}"
+    import synus_brand as _synus_brand  # SYNUS: brand outbound User-Agent
+    return f"{_synus_brand.user_agent_product(product)}/{get_version_info().base_version}"  # SYNUS:
 
 
 def get_code_identity(refresh: bool = False) -> dict:

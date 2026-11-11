@@ -12,6 +12,7 @@ Docs: https://openrouter.ai/docs/guides/overview/multimodal/video-generation
 """
 
 from __future__ import annotations
+import synus_brand as _synus_brand  # SYNUS: centralized branding (provider attribution headers)
 
 import logging
 import time
@@ -172,7 +173,7 @@ class OpenRouterVideoGenProvider(VideoGenProvider):
 
     def _headers(self, api_key: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-                "HTTP-Referer": "https://github.com/NousResearch/hermes-agent", "X-Title": "Hermes Agent"}
+                "HTTP-Referer": _synus_brand.attribution_referer("https://github.com/NousResearch/hermes-agent"), "X-Title": _synus_brand.attribution_title("Hermes Agent")}  # SYNUS: brand provider attribution
 
     def _session(self) -> Any:
         import requests

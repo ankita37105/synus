@@ -5,6 +5,7 @@ Handles: hermes gateway [run|start|stop|restart|status|install|uninstall|setup]
 
 import asyncio
 import contextlib
+import synus_brand as _synus_brand  # SYNUS: centralized branding
 from hermes_cli.cli_output import line_input
 from hermes_cli.gateway_host_record import _discard_dead_host_record, _forget_host_gateway_probe
 import json
@@ -138,7 +139,7 @@ def _get_service_pids(all_profiles: bool = False) -> set:
 
     # --- systemd (Linux): user and system scopes ---
     if supports_systemd_services():
-        pattern = "hermes-gateway*" if all_profiles else get_service_name()
+        pattern = f"{_synus_brand.gateway_service_base()}*" if all_profiles else get_service_name()  # SYNUS: brand unit name
         for scope_args in [["systemctl", "--user"], ["systemctl"]]:
             try:
                 # Belt-and-suspenders for the EXCLUDE use case (#74075): a bare ``launchctl list`` prefix
@@ -2195,8 +2196,10 @@ def _windows_gateway_breakaway_state() -> bool | None:
 # Service Configuration
 # =============================================================================
 
-_SERVICE_BASE = "hermes-gateway"
-SERVICE_DESCRIPTION = "Hermes Agent Gateway - Messaging Platform Integration"
+_SERVICE_BASE = _synus_brand.gateway_service_base()  # SYNUS: brand unit name (upstream: "hermes-gateway")
+SERVICE_DESCRIPTION = (  # SYNUS: brand unit description
+    f"{_synus_brand.PRODUCT_NAME} Agent Gateway - Messaging Platform Integration" if _synus_brand.active()
+    else "Hermes Agent Gateway - Messaging Platform Integration")
 
 _SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
 
@@ -2611,7 +2614,7 @@ def print_legacy_unit_warning() -> None:
     print_warning("Legacy Hermes gateway unit(s) detected from an older install:")
     for name, path, is_system in legacy:
         print_info(f"    {path}  ({_service_scope_label(is_system)} scope)")
-    print_info("  These run alongside the current hermes-gateway service and")
+    print_info(f"  These run alongside the current {_synus_brand.gateway_service_base()} service and")  # SYNUS: brand
     print_info("  cause SIGTERM flap loops — both try to use the same bot token.")
     print_info("  Remove them with:")
     print_info("    hermes gateway migrate-legacy")
@@ -4588,13 +4591,7 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
         from hermes_logging import redact_detached_stdio
         redact_detached_stdio()
     from gateway.run import start_gateway
-    print("┌─────────────────────────────────────────────────────────┐")
-    print("│           ☤ Hermes Gateway Starting...                 │")
-    print("├─────────────────────────────────────────────────────────┤")
-    print("│  Messaging platforms + cron scheduler                    │")
-    print("│  Press Ctrl+C to stop                                   │")
-    print("└─────────────────────────────────────────────────────────┘")
-    print()
+    _synus_brand.print_gateway_banner()  # SYNUS: branded startup banner (upstream: "Hermes Gateway Starting...")
 
     # Exit 1 if no platform connects so systemd Restart=always retries transient errors.
     verbosity = None if quiet else verbose

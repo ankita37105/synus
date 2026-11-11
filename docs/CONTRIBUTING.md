@@ -18,7 +18,7 @@ New here? Read [ONBOARDING.md](ONBOARDING.md) first. It covers the repo map and 
 
 ## What to run before a pull request
 
-CI (`.github/workflows/ci.yml`) runs the hub and the web app. Run the same checks locally.
+CI (`.github/workflows/ci.yml`) runs the hub, synus-link, the web app, the installer check and the agent's Synus tests. Run the same checks locally.
 
 | Module | Commands | Folder |
 | --- | --- | --- |
@@ -26,8 +26,8 @@ CI (`.github/workflows/ci.yml`) runs the hub and the web app. Run the same check
 | Web app | `npm ci` (or `npm install`), `npm run check`, `npm run build` | `web-panel/` |
 | synus-link | `gofmt -l .` (must print nothing), `go vet ./...`, `go test ./...` | `link/` |
 | Installer | `bash -n install.sh` (syntax check). Run `shellcheck` too if you have it. | `deploy/node/` |
-| Agent fork | `scripts/run_tests.sh tests/synus/` for Synus tests. Run the upstream suite for the code you touched. | `synus-agent/` (WSL) |
-| Agent bundle | `bash scripts/synus/build_bundle.sh --out ./dist`. Run after changing packaging. | `synus-agent/` (WSL or Git Bash) |
+| Agent fork | `scripts/run_tests.sh tests/synus/` for Synus tests. Run the upstream suite for the code you touched. | `agent/` (WSL) |
+| Agent bundle | `bash scripts/synus/build_bundle.sh --out ./dist`. Run after changing packaging. | `agent/` (WSL or Git Bash) |
 
 Notes:
 
@@ -69,7 +69,9 @@ Notes:
 - Keep sudo rules narrow. A new sudo rule needs a written reason in the pull request.
 - The installer must keep refusing to finish if the agent API is not on 127.0.0.1.
 
-### Agent fork (`synus-agent`)
+### Agent fork (`agent/`)
+
+- `agent/` is a squashed git subtree of Hermes Agent. Take upstream releases only as described in [AGENT-UPDATES.md](AGENT-UPDATES.md).
 
 - Mark every change to an upstream file with `# SYNUS:`.
 - Do not rename Python packages. That keeps upstream merges possible.
@@ -87,9 +89,8 @@ Notes:
 
 - Postgres and Valkey code is not run. It is not wired into the hub.
 - There is no live VPS test in CI. The real VPS test is manual (see DEPLOY.md step 8).
-- `link/` tests are not in CI. Run them by hand before you open a pull request.
 - `web-panel/tests/unit/` has tests, but `package.json` has no test script and no test runner. They do not run today.
-- The agent's Synus tests (brand leak, persona fallback) run only in WSL with `scripts/run_tests.sh`.
+- CI runs only the agent's Synus tests (`agent/tests/synus`), not the full upstream suite. Run the upstream tests for code you touch by hand.
 
 ## Commits and pull requests
 

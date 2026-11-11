@@ -811,7 +811,10 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
         # Embedder hints are prose too; reserve the delimiter for the renderer.
         environment_hints = environment_hints.replace(_pb.RUNTIME_ENVIRONMENT_HEADING, "> " + _pb.RUNTIME_ENVIRONMENT_HEADING)
         volatile_parts.append(f"{_pb.RUNTIME_ENVIRONMENT_HEADING}\n\n{environment_hints}\n\n{_pb.RUNTIME_ENVIRONMENT_END}")
-    return {"stable": _join_tier(stable_parts), "context": _join_tier(context_parts), "volatile": _join_tier(volatile_parts)}
+    # SYNUS: one choke point rewrites persona prose (Hermes/Nous -> Synus) in every tier the LLM sees.
+    from synus_brand import rebrand_text as _synus_rebrand
+    return {"stable": _synus_rebrand(_join_tier(stable_parts)), "context": _synus_rebrand(_join_tier(context_parts)),
+            "volatile": _synus_rebrand(_join_tier(volatile_parts))}
 
 
 def build_system_prompt(agent: Any, system_message: Optional[str] = None) -> str:

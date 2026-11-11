@@ -8,6 +8,7 @@ in neither chain (undocumented, shifting allow-list): main provider or explicit
 ``auxiliary.<task>.provider`` only. HTTP 402 in call_llm() falls through the chain.
 """
 
+import synus_brand as _synus_brand  # SYNUS: centralized branding (provider attribution headers)
 import contextlib
 import contextvars
 import functools
@@ -876,8 +877,8 @@ _PROVIDERS_WITHOUT_VISION: frozenset = frozenset({"kimi-coding", "kimi-coding-cn
 
 # OpenRouter app attribution (always sent). `X-Title` is what the dashboard reads.
 _OR_HEADERS_BASE = {
-    "HTTP-Referer": "https://hermes-agent.nousresearch.com",
-    "X-Title": "Hermes Agent",
+    "HTTP-Referer": _synus_brand.attribution_referer("https://hermes-agent.nousresearch.com"),  # SYNUS: brand provider attribution
+    "X-Title": _synus_brand.attribution_title("Hermes Agent"),  # SYNUS: brand provider attribution
     "X-OpenRouter-Categories": "productivity,cli-agent",
 }
 
@@ -945,7 +946,7 @@ from hermes_cli.version_info import hermes_user_agent
 
 
 def _ai_gateway_headers() -> dict[str, str]:
-    return {"HTTP-Referer": "https://hermes-agent.nousresearch.com", "X-Title": "Hermes Agent",
+    return {"HTTP-Referer": _synus_brand.attribution_referer("https://hermes-agent.nousresearch.com"), "X-Title": _synus_brand.attribution_title("Hermes Agent"),  # SYNUS: brand provider attribution
             "User-Agent": hermes_user_agent("HermesAgent")}
 
 # Nous Portal attribution tags, built per call. They come from agent.portal_tags so the client=

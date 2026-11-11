@@ -1,0 +1,86 @@
+name: Synus CI
+
+# Gate for Synus Agent: brand/persona/home tests, a fast subset of upstream tests (run with the brand
+# switched OFF, exactly as upstream ships), and a reproducible bundle build.
+#
+# The upstream workflows under .github/workflows/ are NOT run in this private fork: see UPDATING.md,
+# "Upstream workflows", and scripts/synus/disable_upstream_workflows.sh.
+
+on:
+  push:
+    branches: [main, "sync/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: synus-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.14"
+  UV_NO_PROGRESS: "1"
+
+jobs:
+  synus-tests:
+    name: tests/synus (brand on)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install
+        run: |
+          uv venv --python "$PYTHON_VERSION" .venv
+          uv pip install --python .venv/bin/python -e ".[messaging]" pytest==9.1.1 pytest-asyncio==1.4.0
+      - name: Synus tests
+        run: .venv/bin/python -m pytest tests/synus -q -p no:cacheprovider
+
+  upstream-subset:
+    name: upstream fast subset (brand off)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install
+        run: |
+          uv venv --python "$PYTHON_VERSION" .venv
+          uv pip install --python .venv/bin/python -e ".[messaging]" pytest==9.1.1 pytest-asyncio==1.4.0
+      - name: Upstream tests that touch the files Synus edits
+        env:
+          SYNUS_BRAND: "0"   # upstream tests assert upstream strings
+        run: |
+          .venv/bin/python -m pytest -q -p no:cacheprovider \
+            tests/test_hermes_constants.py \
+            tests/agent/test_prompt_builder.py \
+            tests/agent/test_system_prompt.py \
+            tests/hermes_cli/test_banner.py \
+            tests/hermes_cli/test_argparse_flag_propagation.py \
+            tests/hermes_cli/test_gateway_service.py \
+            tests/gateway/test_api_server.py
+
+  bundle:
+    name: build bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: scripts/synus/build_bundle.sh --out dist
+      - name: Verify checksum and contents
+        run: |
+          cd dist
+          sha256sum -c ./*.sha256
+          tar -tzf ./*.tar.gz > /tmp/contents.txt
+          grep -q '/LICENSE$' /tmp/contents.txt
+          grep -q '/NOTICE$' /tmp/contents.txt
+          grep -q '/overlay/SOUL.md$' /tmp/contents.txt
+          ! grep -qE '/(tests|apps|website|ui-tui)/' /tmp/contents.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synus-agent-bundle
+          path: dist/*
+          retention-days: 14

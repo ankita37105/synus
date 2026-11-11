@@ -1,0 +1,18 @@
+Synus Agent
+Copyright (c) Synus
+
+Synus Agent is derived from Hermes Agent by Nous Research
+(https://github.com/NousResearch/hermes-agent), which is distributed under the
+MIT License. The original license and copyright notice are preserved unchanged
+in the LICENSE file at the root of this distribution and must accompany every
+copy or substantial portion of this software.
+
+Modifications to Hermes Agent, including rebranding, default configuration,
+packaging, the overlay/ directory (persona, guide, skills, configuration
+templates) and the scripts/synus/ tooling, are Copyright (c) Synus.
+
+Hermes and Nous Research are names of their respective owners. They are
+referenced here only to identify the origin of the software; no endorsement
+by, or affiliation with, Nous Research is implied.
+
+A list of every upstream file modified by Synus is kept in SYNUS_CHANGES.md.

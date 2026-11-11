@@ -6,7 +6,7 @@
 #   1. builds synus-release from link/ (or uses SYNUS_RELEASE_BIN / synus-release on PATH)
 #   2. builds synus-link for linux/amd64 and linux/arm64 with the release PUBLIC key compiled in
 #      (-X .../internal/release.PublicKeyB64) and the version from git
-#   3. builds the agent bundle from the synus-agent repo (scripts/synus/build_bundle.sh), or takes
+#   3. builds the agent bundle from agent/ in this repo (agent/scripts/synus/build_bundle.sh), or takes
 #      --bundle FILE
 #   4. signs all three artifacts with `synus-release sign` inside a private staging directory
 #      (the signature sidecars are written there, never into the repo or the agent dist folder)
@@ -23,7 +23,7 @@
 #   --key FILE          release PRIVATE key, PKCS#8 PEM, written by `synus-release keygen` (required)
 #   --pub FILE          release PUBLIC key (default: release.pub next to --key)
 #   --out DIR           output directory (required; created if missing)
-#   --agent-dir DIR     synus-agent repo (default: $SYNUS_AGENT_DIR, else ../synus-agent next to this repo)
+#   --agent-dir DIR     agent source tree (default: $SYNUS_AGENT_DIR, else agent/ in this repo)
 #   --bundle FILE       use this built agent tarball instead of building it; its name must be
 #                       synus-agent-<VERSION>.tar.gz
 #   --bundle-seq N      agent release seq (default: current unix time). Must strictly increase.
@@ -64,7 +64,7 @@ need_arg() {
 KEY=""
 PUB=""
 OUT=""
-AGENT_DIR="${SYNUS_AGENT_DIR:-$ROOT/../synus-agent}"
+AGENT_DIR="${SYNUS_AGENT_DIR:-$ROOT/agent}"
 BUNDLE=""
 BUNDLE_SEQ=""
 LINK_SEQ=""
@@ -182,7 +182,7 @@ if [ -n "$BUNDLE" ]; then
   BUNDLE_SRC="$TMP/agent-bundle.tar.gz"
   BUNDLE_NAME="$base"
 else
-  [ -f "$AGENT_DIR/SYNUS_VERSION" ] || die "no synus-agent repo at $AGENT_DIR (pass --agent-dir or --bundle)"
+  [ -f "$AGENT_DIR/SYNUS_VERSION" ] || die "no agent source tree at $AGENT_DIR (pass --agent-dir or --bundle)"
   AGENT_VERSION="$(tr -d '[:space:]' < "$AGENT_DIR/SYNUS_VERSION")"
   echo "sign_local: building the agent bundle $AGENT_VERSION from $AGENT_DIR"
   mkdir -p "$TMP/agent-dist"

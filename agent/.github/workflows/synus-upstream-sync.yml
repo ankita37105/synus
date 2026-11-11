@@ -1,0 +1,173 @@
+name: Synus upstream sync
+
+# Weekly (and on demand): find the newest stable upstream Hermes release (vX.Y.Z, no +canary, no rc),
+# and if it is newer than the base of SYNUS_VERSION, merge it on a sync/vX.Y.Z branch, run the
+# upstream tests (brand off) plus tests/synus (brand on), build the bundle, and open a PR.
+#
+# A conflicting merge is never force-resolved: the workflow opens an issue pointing at UPDATING.md.
+# Nothing here publishes a release: a human merges the PR, bumps nothing else, and rolls out the new
+# bundle to a canary node first (UPDATING.md).
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"   # Mondays 05:17 UTC
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag to sync (default: newest stable vX.Y.Z)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: synus-upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/NousResearch/hermes-agent.git
+  PYTHON_VERSION: "3.14"
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Configure git
+        run: |
+          git config user.name "synus-sync-bot"
+          git config user.email "synus-sync-bot@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM_URL" 2>/dev/null || git remote set-url upstream "$UPSTREAM_URL"
+
+      - name: Find newest stable upstream tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          git fetch upstream --tags --no-recurse-submodules --quiet
+          base="$(tr -d '[:space:]' < SYNUS_VERSION | sed -E 's/-synus\.[0-9]+$//')"
+          if [ -n "$INPUT_TAG" ]; then
+            case "$INPUT_TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "bad tag"; exit 1 ;; esac
+            latest="$INPUT_TAG"
+          else
+            # stable tags only: vX.Y.Z exactly (excludes +canary, rc, and oddly named tags)
+            latest="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
+          fi
+          echo "base=$base latest=$latest"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          if [ -z "$latest" ]; then echo "newer=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          newest="$(printf '%s\n%s\n' "$base" "$latest" | sort -V | tail -n1)"
+          if [ "$latest" != "$base" ] && [ "$newest" = "$latest" ]; then
+            echo "newer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "newer=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Stop if nothing to do or a sync branch already exists
+        id: gate
+        if: steps.tag.outputs.newer == 'true'
+        run: |
+          branch="sync/${{ steps.tag.outputs.latest }}"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "Branch $branch already exists; its PR is the source of truth."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "branch=$branch" >> "$GITHUB_OUTPUT"
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge upstream tag
+        id: merge
+        if: steps.gate.outputs.proceed == 'true'
+        run: |
+          git checkout -b "${{ steps.gate.outputs.branch }}"
+          if git merge --no-ff --no-edit -m "Merge upstream Hermes Agent ${{ steps.tag.outputs.latest }}" "refs/tags/${{ steps.tag.outputs.latest }}"; then
+            echo "conflicts=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only --diff-filter=U > /tmp/conflicts.txt
+            git merge --abort
+            echo "conflicts=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open an issue when the merge conflicts
+        if: steps.merge.outputs.conflicts == 'true'
+        run: |
+          {
+            echo "Merging upstream \`${{ steps.tag.outputs.latest }}\` into \`main\` conflicts in:"
+            echo
+            sed 's/^/- `/; s/$/`/' /tmp/conflicts.txt
+            echo
+            echo "Follow UPDATING.md (resolve every \`SYNUS:\` conflict by keeping upstream's change and re-applying the marked edit), then open the PR by hand."
+          } > /tmp/issue.md
+          gh issue create --title "Upstream sync ${{ steps.tag.outputs.latest }}: merge conflicts" --body-file /tmp/issue.md
+
+      - uses: astral-sh/setup-uv@v5
+        if: steps.merge.outputs.conflicts == 'false'
+
+      - name: Bump SYNUS_VERSION
+        if: steps.merge.outputs.conflicts == 'false'
+        run: |
+          echo "${{ steps.tag.outputs.latest }}-synus.1" > SYNUS_VERSION
+          git add SYNUS_VERSION
+          git commit -m "Synus: bump SYNUS_VERSION to ${{ steps.tag.outputs.latest }}-synus.1"
+
+      - name: Install
+        if: steps.merge.outputs.conflicts == 'false'
+        run: |
+          uv venv --python "$PYTHON_VERSION" .venv
+          uv pip install --python .venv/bin/python -e ".[messaging]" pytest==9.1.1 pytest-asyncio==1.4.0
+
+      - name: Upstream tests (brand off)
+        id: upstream_tests
+        if: steps.merge.outputs.conflicts == 'false'
+        continue-on-error: true
+        env:
+          SYNUS_BRAND: "0"
+        run: .venv/bin/python -m pytest tests -q -p no:cacheprovider --maxfail=50 -m "not integration and not live"
+
+      - name: Synus tests (brand on)
+        id: synus_tests
+        if: steps.merge.outputs.conflicts == 'false'
+        continue-on-error: true
+        run: .venv/bin/python -m pytest tests/synus -q -p no:cacheprovider
+
+      - name: Build bundle
+        id: bundle
+        if: steps.merge.outputs.conflicts == 'false'
+        continue-on-error: true
+        run: scripts/synus/build_bundle.sh --out dist
+
+      - name: Push branch and open PR
+        if: steps.merge.outputs.conflicts == 'false'
+        run: |
+          branch="${{ steps.gate.outputs.branch }}"
+          git push origin "$branch"
+          ok() { [ "$1" = "success" ] && echo PASS || echo FAIL; }
+          {
+            echo "Automated merge of upstream Hermes Agent \`${{ steps.tag.outputs.latest }}\` (previous base \`${{ steps.tag.outputs.base }}\`)."
+            echo
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| upstream tests (brand off) | $(ok '${{ steps.upstream_tests.outcome }}') |"
+            echo "| tests/synus (brand on) | $(ok '${{ steps.synus_tests.outcome }}') |"
+            echo "| bundle build | $(ok '${{ steps.bundle.outcome }}') |"
+            echo
+            echo "Before merging: read the upstream release notes for changes to files listed in SYNUS_CHANGES.md,"
+            echo "then follow the canary rollout in UPDATING.md. Merge only when all three checks pass."
+          } > /tmp/pr.md
+          draft=""
+          if [ "${{ steps.upstream_tests.outcome }}" != "success" ] || [ "${{ steps.synus_tests.outcome }}" != "success" ] || [ "${{ steps.bundle.outcome }}" != "success" ]; then
+            draft="--draft"
+          fi
+          gh pr create --base main --head "$branch" $draft \
+            --title "Sync upstream Hermes Agent ${{ steps.tag.outputs.latest }}" --body-file /tmp/pr.md

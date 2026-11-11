@@ -13,6 +13,14 @@ from collections.abc import Callable, Mapping, MutableMapping
 from contextvars import ContextVar, Token
 from pathlib import Path
 
+# SYNUS: centralized branding (see synus_brand.py). Seed HERMES_HOME from SYNUS_HOME / ~/.synus before
+# anything reads it; an explicit HERMES_HOME (profiles) always wins.
+try:
+    import synus_brand as _synus_brand
+    _synus_brand.apply_env()
+except ImportError:  # pragma: no cover - partial checkout
+    _synus_brand = None
+
 _profile_fallback_warned: bool = False
 _UNSET = object()
 _HERMES_HOME_OVERRIDE: ContextVar[str | object] = ContextVar("_HERMES_HOME_OVERRIDE", default=_UNSET)
@@ -57,6 +65,9 @@ def _expand_hermes_home(path: str) -> Path:
 def _platform_default_hermes_home(environ: Mapping[str, str], user_home: Callable[[], Path]) -> Path:
     """The platform default that *environ* names, with the literal data-directory suffix."""
     suffix = environ.get("HERMES_DATA_DIR_SUFFIX", "")
+    # SYNUS: brand default home (~/.synus, %LOCALAPPDATA%\synus) when the brand is active.
+    if _synus_brand is not None and _synus_brand.active():  # process-level switch, not the probed environ
+        return _synus_brand.default_home(environ, user_home())
     if sys.platform == "win32":
         local_appdata = environ.get("LOCALAPPDATA", "").strip()
         base = Path(local_appdata) if local_appdata else user_home() / "AppData" / "Local"
@@ -155,7 +166,9 @@ def sudo_invoker_default_home() -> Path | None:
     import pwd
 
     try:
-        return Path(pwd.getpwnam(sudo_user).pw_dir) / ".hermes"
+        # SYNUS: brand home dirname when the brand is active
+        _dirname = _synus_brand.HOME_DIRNAME if _synus_brand is not None and _synus_brand.active() else ".hermes"
+        return Path(pwd.getpwnam(sudo_user).pw_dir) / _dirname
     except KeyError:  # SUDO_USER not in passwd (chroot/container)
         return None
 
@@ -327,7 +340,7 @@ def _is_hermes_profiles_root(profiles_dir: Path) -> bool:
     ``profiles/.deleted`` tombstone dir (only ``profile delete`` creates it), or the default root.
     """
     root = profiles_dir.parent
-    if root.name == ".hermes":
+    if root.name in (".hermes", ".synus"):  # SYNUS: brand default home name too
         return True
     try:
         if (profiles_dir / _DELETED_PROFILES_DIR).is_dir() or any(
@@ -353,7 +366,7 @@ def named_profile_home(path: str | Path) -> Path | None:
         if (candidate.parent.name == "profiles" and not candidate.name.startswith(".")
                 and _is_hermes_profiles_root(candidate.parent)):
             return candidate
-        if candidate.name == ".hermes":  # default home: a coincidental profiles/ ancestor is not a root
+        if candidate.name in (".hermes", ".synus"):  # SYNUS: brand default home too; default home: a coincidental profiles/ ancestor is not a root
             return None
     return None
 

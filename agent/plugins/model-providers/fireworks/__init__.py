@@ -1,6 +1,7 @@
 """Fireworks AI provider profile. Models are addressed by full catalog ID
 (``accounts/fireworks/models/<slug>``), tracking fw-ai/fireconnect ``setup-cli``."""
 
+import synus_brand as _synus_brand  # SYNUS: centralized branding (provider attribution headers)
 from typing import Any
 
 from hermes_cli.version_info import hermes_user_agent
@@ -34,8 +35,8 @@ fireworks = FireworksProfile(
     # Attribution headers (canonical Hermes set); via default_headers so they
     # survive switch_model and credential rotation.
     default_headers=LazyHeaders({
-        "HTTP-Referer": "https://hermes-agent.nousresearch.com",
-        "X-Title": "Hermes Agent",
+        "HTTP-Referer": _synus_brand.attribution_referer("https://hermes-agent.nousresearch.com"),  # SYNUS: brand provider attribution
+        "X-Title": _synus_brand.attribution_title("Hermes Agent"),  # SYNUS: brand provider attribution
         "User-Agent": lambda: hermes_user_agent("HermesAgent"),
     }),
     default_aux_model="accounts/fireworks/models/glm-5p2",

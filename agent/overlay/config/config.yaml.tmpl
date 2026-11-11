@@ -1,0 +1,167 @@
+# Synus Agent config template.
+# Rendered by scripts/synus/install_overlay.sh (values supplied by the Synus daemon)
+# to $SYNUS_HOME/config.yaml. Placeholders use {{NAME}} and must be replaced
+# before the agent reads this file.
+#
+# Placeholders:
+#   {{PROVIDER}}      Provider id, e.g. "anthropic", "openrouter", "gemini", or "custom"
+#                     for any OpenAI-compatible endpoint (then {{BASE_URL}} is required).
+#   {{MODEL}}         model id as the provider expects it, e.g. "claude-sonnet-4-5"
+#   {{BASE_URL}}      provider endpoint. For built-in providers (anthropic, gemini, ...) the
+#                     daemon may render an empty string or the default; for "custom" it is required.
+#   {{SYNUS_HOME}}    install dir on the VPS (contains overlay/)
+#   {{SYNUS_WORKDIR}} agent working dir, normally /home/synus/synus  (context file lives here)
+#   {{APPROVAL_MODE}} smart | manual | off   (default smart; see approvals below)
+#
+# The user's LLM API key is NEVER written into this file. The daemon writes it to
+# $SYNUS_HOME/.env under the variable named in key_env below, mode 0600.
+#
+# Keys below were checked against cli-config.yaml.example and website/docs of this repo.
+# Anything marked UNVERIFIED was not confirmed in this version; test with `synus config check`
+# (or a dry start) and adjust.
+
+# ----------------------------------------------------------------------------
+# Model (BYOK)
+# ----------------------------------------------------------------------------
+model:
+  default: "{{MODEL}}"
+  provider: "{{PROVIDER}}"
+  base_url: "{{BASE_URL}}"
+  # UNVERIFIED for the main model block: a "key_env" key directly under `model:`.
+  # The documented form of key_env is on named providers / model_aliases entries (see below).
+  # Safest path used by Synus: the daemon writes the provider's standard env var
+  # (e.g. ANTHROPIC_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY) into .env,
+  # and for provider "custom" it writes OPENAI_API_KEY. The agent reads .env automatically.
+  # key_env: "SYNUS_LLM_API_KEY"
+  streaming: true
+
+# Alternative, documented route for custom endpoints (use if the standard env vars are
+# not enough): declare a named provider and reference it as model.provider.
+# providers:
+#   synus-byok:
+#     base_url: "{{BASE_URL}}"
+#     key_env: "SYNUS_LLM_API_KEY"
+#     # Optional per-provider TLS (verified in hermes_cli/config_providers.py and agent/ssl_verify.py):
+#     # for an endpoint behind a private or self-signed CA, point ssl_ca_cert at the CA bundle (PEM
+#     # file path). Prefer this over disabling verification.
+#     # ssl_ca_cert: "/etc/ssl/certs/my-internal-ca.pem"
+#     # ssl_verify: false   # last resort, local development only
+
+# ----------------------------------------------------------------------------
+# Terminal / working directory
+# ----------------------------------------------------------------------------
+terminal:
+  backend: "local"
+  # Gateway, API-server and cron sessions use this directory. The agent loads project context
+  # files (SYNUS.md, .synus.md, AGENTS.md, ...) from here. The capability guide itself is read every
+  # session from {{SYNUS_HOME}}/SYNUS.md, so nothing has to be copied into this directory.
+  cwd: "{{SYNUS_WORKDIR}}"
+  timeout: 180
+
+# ----------------------------------------------------------------------------
+# Memory (on)
+# ----------------------------------------------------------------------------
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+  memory_char_limit: 2200
+
+# ----------------------------------------------------------------------------
+# Skills: overlay skills are read-only external dirs; agent-created skills still
+# go to $SYNUS_HOME/skills. Local skills win on name collision.
+# ----------------------------------------------------------------------------
+skills:
+  creation_nudge_interval: 15
+  external_dirs:
+    - "{{SYNUS_HOME}}/overlay/skills"
+
+# ----------------------------------------------------------------------------
+# Safety / approvals
+# ----------------------------------------------------------------------------
+approvals:
+  # smart  = a reviewer model approves routine commands, escalates risky ones (default)
+  # manual = every dangerous command asks the user
+  # off    = no prompts (equivalent to --yolo); use only if the user explicitly chose "auto"
+  mode: "{{APPROVAL_MODE}}"
+  timeout: 300
+  # Headless contexts have no human to answer: deny and let the agent find another path.
+  cron_mode: deny
+  # api_server sessions: runs started via /v1/runs (and streaming chat completions) can still
+  # receive approval cards that the Synus app answers via POST /v1/runs/{id}/approval.
+  unattended_mode: deny
+  single_query_mode: deny
+  denial_breaker_threshold: 3
+  # Hard blocks that apply even in "off" mode. Quoted fnmatch globs, case-insensitive.
+  # The secrets patterns are best effort (they stop casual reads of the vault via the terminal;
+  # scripts that read it internally, like vault_login.py, are not affected).
+  deny:
+    - "rm -rf /"
+    - "rm -rf /*"
+    - "rm -rf ~"
+    - "rm -rf ~/"
+    - "mkfs*"
+    - "dd * of=/dev/*"
+    - "*:(){ :|:& };:*"
+    - "chmod -R 777 /*"
+    - "ufw disable*"
+    - "iptables -F*"
+    - "cat *.synus/secrets*"
+    - "less *.synus/secrets*"
+    - "more *.synus/secrets*"
+    - "head *.synus/secrets*"
+    - "tail *.synus/secrets*"
+    - "base64 *.synus/secrets*"
+    - "cp *.synus/secrets*"
+    - "scp *.synus/secrets*"
+    - "*curl*@*.synus/secrets*"
+    - "*printenv*SYNUS_SECRET*"
+    - "env | grep *SYNUS_SECRET*"
+  smart_policy: |
+    This is a personal VPS run by an autonomous agent. ESCALATE anything that touches the
+    credential vault (~/.synus/secrets), SSH keys, firewall, users, or system packages;
+    anything that deletes data outside a project's build artifacts; and anything that sends
+    data to a host other than the project's own. APPROVE routine project work: installs
+    inside the project or user home, builds, tests, git operations, and restarts of the
+    agent's own user services.
+
+security:
+  # Agent edits to SOUL.md / SYNUS.md / AGENTS.md always ask the human.
+  protected_instruction_files: true
+  allow_private_urls: false
+
+# ----------------------------------------------------------------------------
+# Cron (the scheduler Synus uses for recurring work)
+# ----------------------------------------------------------------------------
+cron:
+  catch_up_missed: true
+
+# ----------------------------------------------------------------------------
+# Agent behaviour
+# ----------------------------------------------------------------------------
+agent:
+  max_turns: 500
+  # Idle timeout for gateway/api runs in seconds; only fires when nothing is happening.
+  gateway_timeout: 1800
+
+# ----------------------------------------------------------------------------
+# Delegation (subagents): defaults are fine. Subagents must not auto-approve dangerous commands.
+# ----------------------------------------------------------------------------
+delegation:
+  max_iterations: 250
+  subagent_auto_approve: false
+
+# ----------------------------------------------------------------------------
+# MCP servers: see overlay/mcp/recommended.md. Add entries under mcp_servers: here
+# (or with `synus mcp`), only after the user opts in.
+# ----------------------------------------------------------------------------
+# mcp_servers: {}
+
+# ----------------------------------------------------------------------------
+# API server: driven by the Synus daemon over loopback only.
+# These are ENVIRONMENT variables, not config keys; the daemon writes them to $SYNUS_HOME/.env:
+#   API_SERVER_ENABLED=true
+#   API_SERVER_HOST=127.0.0.1        # default; keep loopback, expose via the Synus connector only
+#   API_SERVER_PORT=8642             # default
+#   API_SERVER_KEY=<random secret generated per install>
+# Dashboard: intentionally NOT started. Do not run `synus dashboard` on this server.
+# ----------------------------------------------------------------------------

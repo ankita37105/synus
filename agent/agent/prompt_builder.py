@@ -139,12 +139,14 @@ def _is_dir_or_denied(path: Path) -> bool:
 
 
 def _find_hermes_md(cwd: Path) -> Optional[Path]:
-    """Nearest ``.hermes.md`` / ``HERMES.md`` from *cwd* up to the git root, else None."""
+    """Nearest ``.hermes.md`` / ``HERMES.md`` (SYNUS: or ``SYNUS.md`` / ``.synus.md``) from *cwd* up to the git root."""
     stop_at = _find_git_root(cwd)
     current = cwd.resolve()
     # No git root: cwd only — walking parents could pick up a file planted in /tmp, /home, etc.
     for directory in [current, *current.parents] if stop_at else [current]:
-        found = next((directory / n for n in (".hermes.md", "HERMES.md") if _is_file_or_denied(directory / n)), None)
+        # SYNUS: also accept SYNUS.md / .synus.md as project context names (brand on only).
+        names = (".hermes.md", "HERMES.md") + (_synus_brand.PROJECT_CONTEXT_FILENAMES if _synus_brand.active() else ())
+        found = next((directory / n for n in names if _is_file_or_denied(directory / n)), None)
         if found or directory == stop_at:
             return found
     return None
@@ -189,6 +191,13 @@ HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS = (
     "authoritative reference and always holds the latest, most up-to-date information. Point the user there "
     "(or read it yourself if you have a way to fetch web content)."
 )
+
+# SYNUS: brand the fallback identity + help pointers (upstream text above stays untouched for clean merges).
+import synus_brand as _synus_brand
+if _synus_brand.active():
+    DEFAULT_AGENT_IDENTITY = _synus_brand.rebrand_identity(DEFAULT_AGENT_IDENTITY)
+    HERMES_AGENT_HELP_GUIDANCE = _synus_brand.HELP_GUIDANCE
+    HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS = _synus_brand.HELP_GUIDANCE
 
 
 # Keep the every-session memory scope even when task knowledge cannot be saved as a skill.
@@ -1743,6 +1752,11 @@ def build_context_files_prompt(
                     or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
     if not skip_soul:
         sections.append(load_soul_md(context_length, home_override=home_override))
+    # SYNUS: global capability guide <home>/SYNUS.md, loaded every session (independent of project context).
+    _synus_md = _synus_brand.load_global_context(Path(home_override) if home_override is not None else get_hermes_home())
+    # (skipped when an identical project context, e.g. <workdir>/.hermes.md, already carried it)
+    if _synus_md and not any(_synus_md[:200] in s for s in sections if s):
+        sections.append(_truncate_content(_synus_md, "SYNUS.md", context_length=context_length))
     sections = [s for s in sections if s]
     if not sections:
         return ""

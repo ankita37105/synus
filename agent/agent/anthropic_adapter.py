@@ -4,6 +4,7 @@ x-api-key; OAuth setup-tokens (``sk-ant-oat*``) and Claude Code credentials -> B
 Endpoint predicates, payload conversion and credentials live in ``agent/anthropic_{endpoints,
 message_convert,credentials}.py``; import them from there."""
 
+import synus_brand as _synus_brand  # SYNUS: centralized branding (provider attribution headers)
 from pm import install_hint
 import logging
 import math
@@ -370,8 +371,8 @@ def _beta_header(betas: list) -> dict[str, str]:
 def _attribution_headers() -> dict[str, str]:
     """Same client-attribution set sent to OpenRouter / Vercel AI Gateway / Fireworks."""
     return {
-        "HTTP-Referer": "https://hermes-agent.nousresearch.com", "X-Title": "Hermes Agent",
-        "User-Agent": f"HermesAgent/{get_version_info().base_version}",
+        "HTTP-Referer": _synus_brand.attribution_referer("https://hermes-agent.nousresearch.com"), "X-Title": _synus_brand.attribution_title("Hermes Agent"),  # SYNUS: brand provider attribution
+        "User-Agent": f"{_synus_brand.user_agent_product('HermesAgent')}/{get_version_info().base_version}",  # SYNUS: brand
     }
 
 

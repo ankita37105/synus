@@ -24,6 +24,13 @@ import socket
 import sys
 import time
 
+# SYNUS: seed HERMES_HOME from SYNUS_HOME / ~/.synus before any entry point reads it (stdlib-only module).
+try:
+    import synus_brand as _synus_brand
+    _synus_brand.apply_env()
+except ImportError:  # pragma: no cover - partial checkout
+    pass
+
 _IS_WINDOWS = sys.platform == "win32"
 _bootstrap_applied = False
 _HAPPY_EYEBALLS_DELAY_SECONDS = 0.25

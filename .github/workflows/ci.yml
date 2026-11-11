@@ -125,6 +125,29 @@ jobs:
         run: npm run test:e2e
 
   # ---------------------------------------------------------------------------
+  # Synus Agent (agent/, git subtree of Hermes Agent): Synus tests only.
+  # ---------------------------------------------------------------------------
+  agent-synus:
+    name: agent (tests/synus)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: agent/uv.lock
+      - name: Install
+        # pytest is in the dev group, which is not a default group in agent/pyproject.toml.
+        run: uv sync --locked --python 3.14 --extra messaging --group dev
+      - name: pytest tests/synus
+        run: uv run --no-sync pytest -q tests/synus
+
+  # ---------------------------------------------------------------------------
   # Node bootstrap script: syntax + shellcheck. shellcheck is preinstalled on
   # ubuntu-latest runner images.
   # ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@ Both route api_mode per model in core; these profiles carry the
 chat_completions reasoning translations (GLM-5.2, Kimi K2, DeepSeek, Ox Alpha).
 """
 
+import synus_brand as _synus_brand  # SYNUS: centralized branding (provider attribution headers)
 from typing import Any
 
 from agent import reasoning_effort as re_
@@ -15,8 +16,8 @@ from datetime import UTC
 # Attribution headers (same values as OpenRouter / Vercel / Fireworks); via
 # default_headers so they survive model switches and credential rotation.
 _ATTRIBUTION_HEADERS = {
-    "HTTP-Referer": "https://hermes-agent.nousresearch.com",
-    "X-Title": "Hermes Agent",
+    "HTTP-Referer": _synus_brand.attribution_referer("https://hermes-agent.nousresearch.com"),  # SYNUS: brand provider attribution
+    "X-Title": _synus_brand.attribution_title("Hermes Agent"),  # SYNUS: brand provider attribution
     "User-Agent": lambda: hermes_user_agent("HermesAgent"),
 }
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import subprocess
 
+import synus_brand as _synus_brand  # SYNUS: centralized branding
+
 
 class SystemctlUnavailableError(RuntimeError):
     """``systemctl`` is not installed (Alpine, minimal containers, some WSL setups)."""
@@ -17,7 +19,7 @@ class SystemctlUnavailableError(RuntimeError):
         super().__init__("systemctl is not available on this system")
 
 
-_JOURNAL_HINT = 'journalctl --user -u hermes-gateway --since "5 min ago"'
+_JOURNAL_HINT = f'journalctl --user -u {_synus_brand.gateway_service_base()} --since "5 min ago"'  # SYNUS: brand unit name
 
 _SYSTEMCTL_FAILED_LINES = (
     "Could not {verb} the gateway service; systemd reported an error.",
