@@ -105,6 +105,9 @@ type Orch struct {
 	// files, when set, resolves message attachments into run.attachments.
 	files files.Store
 
+	// scope, when set, mints a per-task hub-LLM token for each run (pools.go).
+	scope ScopeMinter
+
 	// accepted remembers delegations by the node's request_id so a retry gets the
 	// original child back instead of creating a duplicate (guarded by delegateMu).
 	accepted map[string]acceptedDelegation
@@ -361,6 +364,9 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 		}
 		for _, m := range history {
 			exclude["msg:"+m.ID] = true
+			if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" {
+				continue // empty replies would confuse the model (and some APIs reject them)
+			}
 			if m.Role == "user" || m.Role == "assistant" || m.Role == "system" {
 				run.Messages = append(run.Messages, wire.ChatMessage{Role: m.Role, Content: m.Content})
 			}
@@ -372,6 +378,7 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 	rc := o.BuildContext(ctx, t.UserID, query, t.ProjectID, exclude)
 	run.Context = &rc
 	run.Attachments = o.attachmentsFor(ctx, t, ownContent)
+	o.scopeRun(ctx, t, &run)
 	return run, nil
 }
 

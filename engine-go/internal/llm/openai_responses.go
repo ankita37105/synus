@@ -56,10 +56,22 @@ func (c *openAIResponses) buildBody(req Request) ([]byte, error) {
 	if req.Temperature != nil {
 		body["temperature"] = *req.Temperature
 	}
+	if req.ReasoningEffort != "" && acceptsReasoningEffort(c.provider, req.Model) {
+		body["reasoning"] = map[string]any{"effort": req.ReasoningEffort}
+	}
 	return json.Marshal(body)
 }
 
 func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(Delta) error) (Message, Usage, error) {
+	msg, u, err := c.stream(ctx, req, onDelta)
+	if err != nil && req.ReasoningEffort != "" && UnsupportedParam(err) {
+		req.ReasoningEffort = ""
+		return c.stream(ctx, req, onDelta)
+	}
+	return msg, u, err
+}
+
+func (c *openAIResponses) stream(ctx context.Context, req Request, onDelta func(Delta) error) (Message, Usage, error) {
 	body, err := c.buildBody(req)
 	if err != nil {
 		return Message{}, Usage{}, c.errorf(0, "%s: could not encode request: %v", c.provider, err)
@@ -73,14 +85,16 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 	defer resp.Body.Close()
 
 	var (
-		text   strings.Builder
-		calls  = map[int]*pendingCall{}
-		byItem = map[string]int{}
-		final  = map[int]bool{}
-		usage  Usage
-		room   budget
-		done   bool // response.completed / response.incomplete seen
-		reason string
+		thinking strings.Builder
+		refusal  strings.Builder
+		text     strings.Builder
+		calls    = map[int]*pendingCall{}
+		byItem   = map[string]int{}
+		final    = map[int]bool{}
+		usage    Usage
+		room     budget
+		done     bool // response.completed / response.incomplete seen
+		reason   string
 	)
 	err = readSSE(resp.Body, func(ev sseEvent) error {
 		if done || ev.Data == "" {
@@ -101,8 +115,8 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 			} `json:"item"`
 			Response struct {
 				Usage *struct {
-					InputTokens  int `json:"input_tokens"`
-					OutputTokens int `json:"output_tokens"`
+					InputTokens  json.RawMessage `json:"input_tokens"`
+					OutputTokens json.RawMessage `json:"output_tokens"`
 				} `json:"usage"`
 				Error *struct {
 					Message string `json:"message"`
@@ -133,6 +147,17 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 				}
 				text.WriteString(e.Delta)
 				if err := onDelta(Delta{Text: e.Delta}); err != nil {
+					return &cbError{err}
+				}
+			}
+		case "response.refusal.delta":
+			if refusal.Len() < 64<<10 {
+				refusal.WriteString(e.Delta)
+			}
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+			if e.Delta != "" && thinking.Len() < maxReasoningBytes {
+				thinking.WriteString(e.Delta)
+				if err := onDelta(Delta{Thinking: e.Delta}); err != nil {
 					return &cbError{err}
 				}
 			}
@@ -184,7 +209,7 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 			}
 		case "response.completed", "response.incomplete":
 			if u := e.Response.Usage; u != nil {
-				usage = Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens}
+				usage = Usage{InputTokens: lenientInt(u.InputTokens), OutputTokens: lenientInt(u.OutputTokens)}
 			}
 			done = true
 			reason = StopEnd
@@ -221,7 +246,11 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 	if !done {
 		return Message{}, usage, c.streamErr(ctx, errStreamEarly)
 	}
-	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls), StopReason: reason}
+	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls), StopReason: reason,
+		Reasoning: thinking.String(), Refusal: refusal.String()}
+	if verr := c.validateReply(msg, reason); verr != nil {
+		return Message{}, usage, verr
+	}
 	if reason == StopEnd && len(msg.ToolCalls) > 0 {
 		msg.StopReason = StopToolCalls
 	}

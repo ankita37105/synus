@@ -276,6 +276,24 @@ func (s *Store) DeleteUserData(ctx context.Context, userID string) error {
 	}
 
 	ordered := []string{
+		// Private Vault and account security tables (lazily created; absent is fine).
+		`DELETE FROM pv_node_grants WHERE user_id = ?1`,
+		`DELETE FROM pv_sites WHERE user_id = ?1`,
+		`DELETE FROM pv_items WHERE user_id = ?1`,
+		`DELETE FROM pv_node_keys WHERE user_id = ?1`,
+		`DELETE FROM pv_inbox WHERE user_id = ?1`,
+		`DELETE FROM pv_session_open WHERE user_id = ?1`,
+		`DELETE FROM pv_handshakes WHERE user_id = ?1`,
+		`DELETE FROM pv_recoveries WHERE user_id = ?1`,
+		`DELETE FROM pv_devices WHERE user_id = ?1`,
+		`DELETE FROM pv_keywraps WHERE user_id = ?1`,
+		`DELETE FROM pv_state WHERE user_id = ?1`,
+		`DELETE FROM account_challenges WHERE user_id = ?1`,
+		`DELETE FROM account_passkeys WHERE user_id = ?1`,
+		`DELETE FROM account_backup_codes WHERE user_id = ?1`,
+		`DELETE FROM account_totp WHERE user_id = ?1`,
+		`DELETE FROM account_otps WHERE user_id = ?1`,
+		`DELETE FROM account_email WHERE user_id = ?1`,
 		`DELETE FROM secret_nodes WHERE secret_id IN (SELECT id FROM secrets WHERE user_id = ?1)
 		    OR node_id IN (SELECT id FROM nodes WHERE user_id = ?1)`,
 		`DELETE FROM secret_deletes WHERE node_id IN (SELECT id FROM nodes WHERE user_id = ?1)`,

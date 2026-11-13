@@ -94,6 +94,11 @@ SYNUS_HOME="${SYNUS_HOME_DIR}/.synus"
 SYNUS_WORKDIR="${SYNUS_HOME_DIR}/synus"
 LINK_STATE="/var/lib/synus-link"
 SPOOL="/var/spool/synus"
+# Private Vault daemon (synus-vaultd): own account, own state dir, socket shared with the agent through VAULT_GROUP.
+VAULT_USER="synus-vault"
+VAULT_GROUP="synus-agent-vault"
+VAULT_STATE="/var/lib/synus-vault"
+VAULT_SOCK_DIR="/run/synus"
 # Answers to cron approvals: written by synus-link only, readable by the agent (0755), so the agent
 # can see the user's answer but never forge one. Outside ${LINK_STATE} because that is 0700.
 CRON_DECISIONS="/var/lib/synus-cron-decisions"
@@ -529,6 +534,19 @@ setup_accounts() {
   fi
   passwd -l "$SYNUS_USER" >/dev/null 2>&1 || true   # no password login, ever
   passwd -l "$LINK_USER" >/dev/null 2>&1 || true
+  # Private Vault: synus-vault holds the vault keys and records. It is NOT in the synus or synus-link groups;
+  # the agent and the link reach it only through its socket (group $VAULT_GROUP, members synus and synus-link).
+  getent group "$VAULT_GROUP" >/dev/null || groupadd --system "$VAULT_GROUP"
+  if ! id -u "$VAULT_USER" >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir "$VAULT_STATE" --shell /usr/sbin/nologin --user-group "$VAULT_USER"
+  fi
+  passwd -l "$VAULT_USER" >/dev/null 2>&1 || true
+  usermod -a -G "$VAULT_GROUP" "$SYNUS_USER"
+  usermod -a -G "$VAULT_GROUP" "$LINK_USER"
+  local vg
+  for vg in "$SYNUS_USER" "$LINK_USER" "$SPOOL_GROUP"; do
+    if id -nG "$VAULT_USER" | tr ' ' '\n' | grep -qx "$vg"; then gpasswd -d "$VAULT_USER" "$vg" >/dev/null; fi
+  done
   usermod -a -G "$SPOOL_GROUP" "$SYNUS_USER"
   usermod -a -G "$SPOOL_GROUP" "$LINK_USER"
   # Diagnostics: the link returns service logs (journalctl -u synus-*) to the Synus app.
@@ -546,6 +564,9 @@ setup_accounts() {
   # Link state: root creates the top dir (parent is root-owned), the link user the rest.
   no_symlink "$LINK_STATE" "$SPOOL"
   install -d -m 0700 -o "$LINK_USER" -g "$LINK_USER" "$LINK_STATE"
+  no_symlink "$VAULT_STATE"
+  install -d -m 0700 -o "$VAULT_USER" -g "$VAULT_USER" "$VAULT_STATE"
+  chmod 0700 "$VAULT_STATE"
   as_link mkdir -p "$LINK_STATE/ctl" "$LINK_STATE/tmp"
   as_link chmod 700 "$LINK_STATE/ctl" "$LINK_STATE/tmp"
   install -d -m 2770 -o "$LINK_USER" -g "$SPOOL_GROUP" "$SPOOL"
@@ -717,6 +738,7 @@ install_link_binary() {
   ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-delegate
   ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-send-file
   ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-priv
+  ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-vaultd   # the Private Vault daemon (dispatch by name)
   rm -f "$ETC_DIR/release.pub" "$ETC_DIR/link-release"   # leftovers of the retired signing-key scheme
   LINK_VERSION="$ver"
   log "synus-link: $(/usr/local/bin/synus-link version) (hub version ${ver})"
@@ -880,7 +902,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=
 STATE=/var/lib/synus-link
 HOME_DIR=/home/synus
 AGENT_HOME=/home/synus/.synus
-UNITS="synus-agent synus-link synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-host-uninstall.path synus-link-swap.path"
+UNITS="synus-agent synus-link synus-vaultd synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-host-uninstall.path synus-link-swap.path"
 usage() {
   cat <<'EOF'
 usage: synus <command>
@@ -1063,11 +1085,11 @@ install_uninstaller() {
 
 install_units() {
   STEP_CODE="units_failed"
-  local systemctl agent_hardening link_groups="$SPOOL_GROUP"
+  local systemctl agent_hardening link_groups="$SPOOL_GROUP $VAULT_GROUP"
   systemctl="$(command -v systemctl)"
   agent_hardening="NoNewPrivileges=true
 ProtectSystem=full"
-  if getent group systemd-journal >/dev/null; then link_groups="${SPOOL_GROUP} systemd-journal"; fi
+  if getent group systemd-journal >/dev/null; then link_groups="${SPOOL_GROUP} ${VAULT_GROUP} systemd-journal"; fi
 
   cat > /etc/systemd/system/synus-agent.service <<EOF
 [Unit]
@@ -1108,7 +1130,7 @@ ProtectKernelLogs=true
 ProtectControlGroups=true
 ProtectClock=true
 ReadWritePaths=-${OUTBOX}
-InaccessiblePaths=-${LINK_STATE} -${SPOOL} -${PROXY_ENV} -${INSTALL_LOG}
+InaccessiblePaths=-${LINK_STATE} -${SPOOL} -${PROXY_ENV} -${INSTALL_LOG} -${VAULT_STATE}
 
 [Install]
 WantedBy=multi-user.target
@@ -1337,6 +1359,8 @@ rm -f "$OK"
 mv -f "$work/new" "$BIN"
 log "installed synus-link ${version}; restarting"
 "$SYSTEMCTL" restart synus-link.service || true
+# synus-vaultd is the same binary (symlink): restart it too when it is installed and running (best effort).
+"$SYSTEMCTL" try-restart synus-vaultd.service >/dev/null 2>&1 || true
 
 # The new binary writes the sha256 of its own executable to link-ok once it is connected to the hub.
 for _ in $(seq 1 "$WAIT"); do
@@ -1353,6 +1377,7 @@ cp --no-dereference --preserve=mode,ownership "$BIN.prev" "$work/rb"
 mv -f "$work/rb" "$BIN"
 result "$version" rolled_back
 "$SYSTEMCTL" restart synus-link.service || true
+"$SYSTEMCTL" try-restart synus-vaultd.service >/dev/null 2>&1 || true
 exit 1
 SWAP
   install -m 0755 -o root -g root "$TMP/synus-link-swap" /usr/local/sbin/synus-link-swap
@@ -2061,11 +2086,117 @@ SYNUS_BROKER_EOF
 }
 # --- end broker (U21) ---
 
+# --- Private Vault daemon (synus-vaultd) ---
+# Own account (${VAULT_USER}), state in ${VAULT_STATE} (0700), unix socket ${VAULT_SOCK_DIR}/vault.sock (0660, group
+# ${VAULT_GROUP}: the agent and the link). The daemon holds its own X25519 key and the item keys the user's browser
+# granted to this server; the agent never sees values (fill, http and exec_env act inside the daemon / the approved CLI).
+install_vault() {
+  STEP_CODE="vault_failed"
+  log "installing the Private Vault daemon (synus-vaultd)"
+  # Parent of the socket: root-owned and group-writable by ${VAULT_USER} only (it creates the socket here); anyone can
+  # traverse it, the socket itself is what is access controlled.
+  install -d -m 0755 /etc/tmpfiles.d
+  cat > /etc/tmpfiles.d/synus-vault.conf <<EOF
+d ${VAULT_SOCK_DIR} 0775 root ${VAULT_USER} -
+EOF
+  systemd-tmpfiles --create /etc/tmpfiles.d/synus-vault.conf
+  [ ! -L "$VAULT_SOCK_DIR" ] || die "refusing to use ${VAULT_SOCK_DIR}: it is a symlink"
+  chown root:"$VAULT_USER" "$VAULT_SOCK_DIR"
+  chmod 0775 "$VAULT_SOCK_DIR"
+
+  install -d -m 0755 -o root -g root "$ETC_DIR"
+  printf '{"agent_uid":%s,"link_uid":%s,"cdp_ports":[9222],"socket_group":"%s"}\n' \
+    "$(id -u "$SYNUS_USER")" "$(id -u "$LINK_USER")" "$VAULT_GROUP" > "${ETC_DIR}/vaultd.json.new"
+  chown root:root "${ETC_DIR}/vaultd.json.new"
+  chmod 0644 "${ETC_DIR}/vaultd.json.new"
+  mv -f "${ETC_DIR}/vaultd.json.new" "${ETC_DIR}/vaultd.json"
+
+  cat > /etc/systemd/system/synus-vaultd.service <<EOF
+[Unit]
+Description=Synus Private Vault daemon
+After=local-fs.target
+ConditionPathExists=${ETC_DIR}/vaultd.json
+
+[Service]
+Type=simple
+User=${VAULT_USER}
+Group=${VAULT_USER}
+# Needed to chown the socket to ${VAULT_GROUP}; not a login group of this account.
+SupplementaryGroups=${VAULT_GROUP}
+WorkingDirectory=${VAULT_STATE}
+Environment=HOME=${VAULT_STATE}
+ExecStart=/usr/local/bin/synus-vaultd run --config ${ETC_DIR}/vaultd.json
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=${VAULT_STATE} ${VAULT_SOCK_DIR}
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# The http op needs egress (the SSRF guard is in the daemon), CDP is loopback.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @swap @reboot @module @raw-io @clock @debug @obsolete
+SystemCallErrorNumber=EPERM
+# No capabilities at all. exec_env trusts SO_PEERCRED uid plus a single-use approval token bound to the exact command
+# (the old /proc/<pid>/exe check needed CAP_SYS_PTRACE and was dropped).
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+}
+# --- end Private Vault daemon ---
+
+# Start the vault before the agent and the link so both find the socket; move legacy logins (env.json) into it.
+start_vaultd() {
+  STEP_CODE="vaultd_failed"
+  systemctl enable synus-vaultd.service >/dev/null
+  systemctl restart synus-vaultd.service
+  local i ok=0
+  for i in $(seq 1 20); do
+    if [ -S "${VAULT_SOCK_DIR}/vault.sock" ]; then ok=1; break; fi
+    sleep 1
+  done
+  if [ "$ok" -ne 1 ]; then
+    journalctl -u synus-vaultd.service -n 30 --no-pager >&2 || true
+    # Degrade to a server without a Private Vault (hosts that cannot grant the unit its sandbox or capability):
+    # without the config the link, secrets CLI and vault code keep the pre-vault behaviour.
+    warn "synus-vaultd did not create ${VAULT_SOCK_DIR}/vault.sock within 20 s; continuing WITHOUT the Private Vault (see: journalctl -u synus-vaultd)"
+    systemctl disable --now synus-vaultd.service >/dev/null 2>&1 || true
+    rm -f "${ETC_DIR}/vaultd.json"
+    return 0
+  fi
+  if [ -f "${SYNUS_HOME}/secrets/env.json" ] && [ ! -L "${SYNUS_HOME}/secrets/env.json" ]; then
+    log "moving saved logins from ${SYNUS_HOME}/secrets/env.json into the vault"
+    /usr/local/bin/synus-vaultd migrate-env --file "${SYNUS_HOME}/secrets/env.json" ||
+      fail vaultd_failed "could not move the saved logins into the vault; env.json was left in place"
+  fi
+  log "synus-vaultd is running ($(/usr/local/bin/synus-vaultd version))"
+}
+
 start_services() {
   STEP_CODE="start_failed"
   systemctl daemon-reload
   systemctl enable --now synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-host-uninstall.path synus-link-swap.path >/dev/null
   systemctl enable synus-agent.service synus-link.service >/dev/null
+  start_vaultd
 
   if [ "$AGENT_PROBLEM" != agent_missing ]; then
     systemctl restart synus-agent.service
@@ -2147,6 +2278,7 @@ main() {
   install_helpers
   install_units
   install_broker
+  install_vault
   start_services
   finish
 }

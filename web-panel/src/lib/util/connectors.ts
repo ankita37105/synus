@@ -1,5 +1,5 @@
 // Pure helpers for the Connectors UI (kept out of components so they can be unit-tested).
-import type { CatalogEntry, CatalogKind, Connector } from '$lib/api/types';
+import type { CatalogEntry, CatalogKind, Connector, ConnectorUse } from '$lib/api/types';
 
 export const KIND_LABEL: Record<CatalogKind, string> = {
 	remote_oauth: 'Sign in',
@@ -131,4 +131,67 @@ export function validatePlaceholder(label: string, value: string): string | null
 /** True when connecting needs a dialog (an API key or placeholder values) rather than a direct sign-in. */
 export function needsDialog(entry: CatalogEntry): boolean {
 	return entry.kind === 'remote_key' || urlPlaceholders(entry).length > 0;
+}
+
+// ---- activity log ("used by") and private mode ----
+
+const PURPOSE_TEXT: Record<string, string> = {
+	lease_put: 'unlocked',
+	lease_drop: 'locked',
+	lease_get: 'read the unlock key of',
+	zk_enable: 'switched to private mode',
+	zk_disable: 'switched off private mode',
+	connector_revoke: 'disconnected',
+	hubkey_unwrap: 'read a model key',
+	dek_rotate: 'rotated the data key of'
+};
+
+/** `HH:MM` in the viewer's time zone (the log shows today's rows by time, older ones by date too). */
+export function useTime(at: number, now = Date.now()): string {
+	const d = new Date(at * 1000);
+	const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+	return now - d.getTime() > 20 * 3600_000 ? `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hm}` : hm;
+}
+
+/** One sentence per log row: "Gmail used by server vps-3 for send_email at 14:02". */
+export function describeUse(e: ConnectorUse, now = Date.now()): string {
+	const what = e.connector || typeName(e.connector_type ?? '') || 'A connector';
+	const when = useTime(e.at, now);
+	const mgmt = PURPOSE_TEXT[e.purpose];
+	let text: string;
+	if (mgmt) {
+		const src = e.purpose === 'lease_put' && e.tool ? ` from ${e.tool.startsWith('node:') ? 'a server' : e.tool}` : '';
+		text = `${what} ${mgmt}${src} at ${when}`;
+	} else {
+		const by = e.node_id ? `server ${e.node_name || e.node_id}` : 'your cloud agent';
+		text = `${what} used by ${by}${e.tool ? ` for ${e.tool}` : ''} at ${when}`;
+	}
+	if (!e.ok) text += e.code === 'rate_limited' ? ' (slowed down: too many requests)' : e.code === 'purpose_denied' ? ' (blocked)' : e.code === 'lease_missing' ? ' (locked)' : ' (failed)';
+	return text;
+}
+
+/** Remaining time of a private connector's unlock, "12 min", or '' when locked. */
+export function unlockLeft(until: number | undefined, now = Date.now()): string {
+	if (!until) return '';
+	const s = Math.round(until - now / 1000);
+	if (s <= 0) return '';
+	return s < 90 ? `${s}s` : `${Math.round(s / 60)} min`;
+}
+
+/** 32 random bytes as standard base64: the private-mode connector key made in the browser. */
+export function newConnectorKey(): string {
+	const b = new Uint8Array(32);
+	crypto.getRandomValues(b);
+	let s = '';
+	for (const x of b) s += String.fromCharCode(x);
+	return btoa(s);
+}
+
+/** True when `k` is base64 of exactly 32 bytes. */
+export function validConnectorKey(k: string): boolean {
+	try {
+		return atob(k.trim()).length === 32;
+	} catch {
+		return false;
+	}
 }

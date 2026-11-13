@@ -15,6 +15,7 @@ import (
 
 	"github.com/synus/link/internal/envfile"
 	"github.com/synus/link/internal/fsutil"
+	"github.com/synus/link/internal/vaultd"
 )
 
 // Vault writes decrypted secrets under the agent home. Safe for concurrent use.
@@ -102,6 +103,9 @@ func (v *Vault) PutEnv(id, label string, meta EnvMeta, c EnvCreds) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
+	if vaultd.Installed() {
+		return putEnvVaultd(id, label, meta, c)
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	entries, err := v.readEnvJSON()
@@ -125,6 +129,11 @@ func (v *Vault) PutEnv(id, label string, meta EnvMeta, c EnvCreds) error {
 func (v *Vault) Delete(id string) error {
 	if err := checkID(id); err != nil {
 		return err
+	}
+	if vaultd.Running() {
+		if err := deleteEnvVaultd(id); err != nil {
+			return err
+		}
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -161,6 +170,9 @@ func (v *Vault) Delete(id string) error {
 
 // WipeAll removes all secret material: env.json, the managed .env block and synus-* providers.
 func (v *Vault) WipeAll() error {
+	if vaultd.Installed() {
+		wipeVaultd()
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	var errs []error

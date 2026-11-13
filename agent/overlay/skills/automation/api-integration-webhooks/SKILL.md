@@ -48,7 +48,7 @@ def get(path, **params):
     r.raise_for_status()
     return r.json()
 ```
-- Token comes from the environment (`synus-secrets run <label> -- uv run python sync.py`) or is read from the vault file inside the script. Never in argv, URLs, logs, or the repo.
+- Token comes from the environment (`synus-secrets run <label> -- uv run python sync.py`). Never read vault files directly, and never put a token in argv, URLs, logs, or the repo.
 - Honour `Retry-After` and documented rate limits; add a small sleep between pages.
 - Pagination: follow `next` cursors/links until empty; cap total pages; checkpoint the cursor so a crash resumes.
 - Writes (POST that creates things, charges, messages): send an `Idempotency-Key` header when supported (uuid derived from the source event id), and keep a local `sent` table so retries never duplicate.

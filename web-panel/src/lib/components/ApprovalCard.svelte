@@ -6,6 +6,8 @@
 	import type { ApprovalChoice } from '$lib/api/types';
 	import { live, type ApprovalRow } from '$lib/state/live.svelte';
 	import { toast } from '$lib/state/toast.svelte';
+	import { app } from '$lib/state/app.svelte';
+	import { fleet } from '$lib/state/fleet.svelte';
 	import { approvalRows, connectorToolInfo } from '$lib/util/steps';
 	import Button from './Button.svelte';
 	import Dot from './Dot.svelte';
@@ -22,6 +24,12 @@
 	let reply = $state('');
 
 	const pending = $derived(approval.status === 'pending');
+	// an approval from a task that another task handed to a server says who asks: "vps-3 asks"
+	const asker = $derived.by(() => {
+		const t = live.tasks[taskId];
+		if (!t?.parent_task_id) return '';
+		return app.nodes.find((n) => n.id === t.node_id)?.name || fleet.labelOf(taskId);
+	});
 	const clarify = $derived(approval.kind === 'clarify');
 	const privileged = $derived(approval.kind === 'privileged');
 	// side-effect connector tools (gmail_send ...) show exactly what will be done
@@ -112,10 +120,12 @@
 	data-testid={clarify ? 'clarify' : 'approval'}
 	data-kind={approval.kind ?? 'approval'}
 	data-tool={approval.tool ?? ''}
+	data-child-task={asker ? taskId : undefined}
 >
 	<div class="flex items-center gap-2">
 		<Dot state={pending ? 'waiting' : 'done'} />
 		<span class="eyebrow">{pending ? (clarify ? 'A question for you' : privileged ? 'System change: needs your approval' : 'Needs your approval') : statusText}</span>
+		{#if asker}<span class="rounded-full border border-border px-2 py-px text-xs text-muted" data-testid="approval-asker">{asker} asks</span>{/if}
 		{#if approval.source === 'schedule'}<span class="rounded-full border border-border px-2 py-px text-xs text-subtle">From a scheduled job</span>{/if}
 	</div>
 	{#if info}

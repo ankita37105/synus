@@ -29,6 +29,7 @@ func (s *server) registerConnectors(mux *http.ServeMux) {
 	// single-use state plus the oauthBindingCookie nonce (set when the flow
 	// was started) tie the callback to the browser session that started it.
 	mux.HandleFunc("GET /api/connectors/oauth/callback", s.handleConnectorCallback)
+	s.registerKeyd(mux)
 }
 
 // OAuth browser binding. /start answers with a short-lived HttpOnly,
@@ -105,16 +106,20 @@ func (s *server) callbackSessionUser(r *http.Request) string {
 // connectorJSON is the public view of a connector. It never carries tokens or
 // secrets; the MCP URL is shown without its query string (which may hold a key).
 type connectorJSON struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"`
-	Label     string    `json:"label"`
-	Status    string    `json:"status"`
-	Account   string    `json:"account,omitempty"`
-	Scopes    []string  `json:"scopes"`
-	MCPURL    string    `json:"mcp_url,omitempty"`
-	MCPAuth   string    `json:"mcp_auth,omitempty"`
-	CatalogID string    `json:"catalog_id,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        string   `json:"id"`
+	Type      string   `json:"type"`
+	Label     string   `json:"label"`
+	Status    string   `json:"status"`
+	Account   string   `json:"account,omitempty"`
+	Scopes    []string `json:"scopes"`
+	MCPURL    string   `json:"mcp_url,omitempty"`
+	MCPAuth   string   `json:"mcp_auth,omitempty"`
+	CatalogID string   `json:"catalog_id,omitempty"`
+	// Private: sealed under a key only the user holds (zero-knowledge mode);
+	// UnlockedUntil is the unix time the RAM lease ends (0 = locked).
+	Private       bool      `json:"private"`
+	UnlockedUntil int64     `json:"unlocked_until,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 func toConnectorJSON(c connectors.Connector) connectorJSON {
@@ -131,7 +136,7 @@ func toConnectorJSON(c connectors.Connector) connectorJSON {
 	}
 	return connectorJSON{
 		ID: c.ID, Type: c.Type, Label: c.Label, Status: c.Status, Account: c.Account, Scopes: scopes,
-		MCPURL: mcpURL, MCPAuth: c.MCPAuth, CatalogID: c.CatalogID, CreatedAt: c.CreatedAt,
+		MCPURL: mcpURL, MCPAuth: c.MCPAuth, CatalogID: c.CatalogID, CreatedAt: c.CreatedAt, Private: c.Private,
 	}
 }
 
@@ -172,6 +177,10 @@ func writeConnectorErr(w http.ResponseWriter, err error) {
 			status = http.StatusConflict
 		}
 		writeErrCode(w, status, fe.Code, fe.Msg)
+	case errors.Is(err, connectors.ErrKeyUnavailable):
+		writeErrCode(w, http.StatusServiceUnavailable, "keyd_unavailable", "the key service is not reachable; try again shortly")
+	case errors.Is(err, connectors.ErrLocked):
+		writeErrCode(w, http.StatusLocked, "connector_locked", "this private connector is locked; unlock it first")
 	case errors.Is(err, connectors.ErrDisabled):
 		writeErrCode(w, http.StatusServiceUnavailable, "provider_disabled", "this connector is not enabled on this hub")
 	case errors.Is(err, connectors.ErrLabelTaken):
@@ -201,7 +210,13 @@ func (s *server) handleListConnectors(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]connectorJSON, 0, len(list))
 	for _, c := range list {
-		out = append(out, toConnectorJSON(c))
+		j := toConnectorJSON(c)
+		if c.Private && s.deps.Keyd != nil {
+			if on, exp, err := s.deps.Keyd.LeaseStatus(r.Context(), c.UserID, c.ID); err == nil && on {
+				j.UnlockedUntil = exp.Unix()
+			}
+		}
+		out = append(out, j)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"connectors": out, "available": s.mgr().Available()})
 }

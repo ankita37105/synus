@@ -396,6 +396,13 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
     pointing at the stored full text; inline base64 images become ``[IMAGE: alt]``. URLs carrying secrets are
     refused before any fetch; private-network URLs are blocked per entry. Returns JSON ``{"results": [...]}``.
     """
+    # SYNUS: URLs with {{vault:label.field}} go through the vault daemon (it expands + masks the secret).
+    if any(isinstance(u, str) and "{{" in u for u in urls):
+        import asyncio
+        from agent.vault_backend import web_extract_with_placeholders
+        routed = await asyncio.to_thread(web_extract_with_placeholders, urls)  # fails closed without a vault
+        if routed is not None:
+            return routed
     normalized_urls, normalized_indices, invalid_urls, blocked = _validate_extract_urls(urls)
     if blocked is not None:
         return blocked

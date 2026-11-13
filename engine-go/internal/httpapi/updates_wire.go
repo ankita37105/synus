@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/wire"
 )
 
 // nodeBusy answers the update scheduler's "is this node running work?" question
@@ -78,7 +79,9 @@ func (s *server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		AcceptDelegations *bool `json:"accept_delegations"`
+		AcceptDelegations *bool     `json:"accept_delegations"`
+		Tags              *[]string `json:"tags"`
+		Role              *string   `json:"role"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
@@ -87,19 +90,29 @@ func (s *server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if in.AcceptDelegations == nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_request", "nothing to change (accept_delegations is required)")
+	if in.AcceptDelegations == nil && in.Tags == nil && in.Role == nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_request", "nothing to change (accept_delegations, tags or role)")
 		return
 	}
-	cur, err := s.orch.SetAcceptDelegations(r.Context(), n.UserID, n.ID, *in.AcceptDelegations)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not save the setting")
-		return
+	if in.Tags != nil || in.Role != nil {
+		if !s.patchFleetMeta(w, r, n, in.Tags, in.Role) {
+			return
+		}
+	}
+	cur := n
+	if in.AcceptDelegations != nil {
+		var err error
+		if cur, err = s.orch.SetAcceptDelegations(r.Context(), n.UserID, n.ID, *in.AcceptDelegations); err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not save the setting")
+			return
+		}
 	}
 	if s.deps.Link != nil {
 		s.deps.Link.EmitNodeStatus(r.Context(), n.UserID, n.ID, "", "")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"node": s.nodeView(cur)})
+	view := []wire.Node{s.nodeView(cur)}
+	s.addFleetMeta(r.Context(), n.UserID, view)
+	writeJSON(w, http.StatusOK, map[string]any{"node": view[0]})
 }
 
 // ---- admin: release history, rollback and pin ----

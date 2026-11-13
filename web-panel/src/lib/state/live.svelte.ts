@@ -76,6 +76,8 @@ class Live {
 	/** files the agent created, by task id */
 	files = $state<Record<string, FileInfo[]>>({});
 	progress = $state<Record<string, NodeProgress>>({});
+	/** transient reasoning trace per live message id (channel:"thinking" deltas); never persisted */
+	thinking = $state<Record<string, string>>({});
 	acks = $state<Record<string, Record<string, { ok: boolean; error?: string }>>>({});
 	status = $state<ConnectionStatus>('idle');
 	hooks: LiveHooks = {};
@@ -88,6 +90,7 @@ class Live {
 		this.messages = {};
 		this.files = {};
 		this.progress = {};
+		this.thinking = {};
 		this.acks = {};
 		this.status = 'idle';
 	}
@@ -113,10 +116,22 @@ class Live {
 	 */
 	private endStreaming(threadId: string, taskId: string) {
 		const list = threadId ? this.messages[threadId] : undefined;
-		if (!list?.some((m) => m.streaming && (m.task_id === taskId || !m.task_id))) return;
-		this.messages[threadId] = list.map((m) =>
-			m.streaming && (m.task_id === taskId || !m.task_id) ? { ...m, streaming: false } : m
-		);
+		if (!list) return;
+		const mine = (m: Message) => m.role === 'assistant' && (m.task_id === taskId || !m.task_id);
+		// a reply of this task that never got any text (still streaming, or finished empty) is dropped
+		const empty = (m: Message) => mine(m) && !m.content.trim() && (m.streaming || m.task_id === taskId);
+		if (!list.some((m) => mine(m) && (m.streaming || empty(m)))) return;
+		for (const m of list) if (empty(m)) this.clearThinking(m.id);
+		this.messages[threadId] = list
+			.filter((m) => !empty(m))
+			.map((m) => (m.streaming && mine(m) ? { ...m, streaming: false } : m));
+	}
+
+	private clearThinking(messageId: string) {
+		if (!(messageId in this.thinking)) return;
+		const next = { ...this.thinking };
+		delete next[messageId];
+		this.thinking = next;
 	}
 
 	/** A live reply is still being written (its task runs, or we can't tell and the hub has less). */
@@ -221,16 +236,29 @@ class Live {
 				if (!threadId || !p.message_id) return;
 				const list = this.messages[threadId] ?? [];
 				const cur = list.find((m) => m.id === p.message_id);
+				const isThinking = p.channel === 'thinking';
 				const text = p.text ?? '';
-				// reset: the hub retries this turn, so the partial text so far is dropped
-				if (p.reset && !cur && !text) return;
+				// reset: the hub retries this turn, so the partial text and reasoning so far are dropped
+				if (p.reset) this.clearThinking(p.message_id);
+				// nothing to show, or a replayed delta of a task that already ended: no empty bubble
+				const owner = p.task_id ? this.tasks[p.task_id] : undefined;
+				if (!cur && (!text || (isThinking && owner && !isOpen(owner.status)))) return;
+				if (isThinking) {
+					if (cur && !cur.streaming) return; // a persisted reply has no live trace
+					this.thinking[p.message_id] = (this.thinking[p.message_id] ?? '') + text;
+					if (cur) return;
+				} else if (p.reset && cur?.streaming && !text && !this.thinking[p.message_id]) {
+					// an unpersisted placeholder with nothing left: drop it
+					this.messages[threadId] = list.filter((m) => m.id !== cur.id);
+					break;
+				}
 				const next: Message = cur
 					? { ...cur, content: p.reset ? text : cur.content + text, streaming: true }
 					: {
 							id: p.message_id,
 							thread_id: threadId,
 							role: 'assistant',
-							content: text,
+							content: isThinking ? '' : text,
 							task_id: p.task_id,
 							created_at: ev.createdAt,
 							streaming: true

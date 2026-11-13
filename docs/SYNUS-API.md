@@ -562,3 +562,98 @@ Admin sessions only (`401` without a session, `403 forbidden` for non-admins). *
 | DELETE | /api/admin/releases/pin | – | `200 {ok:true}`. Back to the latest release. |
 
 A pin ends by itself when a newer release is published, so a fixed deploy rolls out without anyone un-pinning it.
+
+## Model pools (load balancing and failover)
+
+A pool is a named group of `(key, model)` members. Its alias (a-z 0-9 `.` `_` `-`, 1-32 characters, `auto` is reserved) is a model name everywhere: cloud chat, server runs and the hub LLM proxy. Aliases are checked before real model names. Members are the user's own keys (hub-stored keys serve cloud chat and the proxy; server-locked keys only serve runs on their server). Deleting a key removes its members.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | /api/pools | – | `200 {pools:[Pool]}` |
+| POST | /api/pools | `{alias, strategy?, allowed_fails?, cooldown_s?, retry_budget?, members:[Member]}` | `201 {pool}`. `400 invalid_alias/alias_reserved/invalid_strategy/invalid_settings/invalid_member/pool_empty/too_many_members`, `404 secret_not_found` (a member names a key that is not the caller's), `409 alias_taken/too_many_pools` |
+| PUT | /api/pools/{id} | any of the create fields (`members` replaces the list) | `200 {pool}`. `404 pool_not_found` |
+| DELETE | /api/pools/{id} | – | `204`. `404 pool_not_found` |
+| POST | /api/pools/{id}/test | – | `200 {results:[{secret_id, model, ok, latency_ms, error?}]}`. Sends a 1-token request to every member; a passing member leaves cooldown. Rate limited like key tests (`429 rate_limited`) |
+| GET | /api/pools/{id}/health | – | `200 {pool_id, alias, strategy, members:[{secret_id, model, enabled, state, fails, cooldown_until?, auth_failed?, in_flight, latency_ms?, successes, failures, last_error?}]}`. `state`: `ok`, `cooldown`, `auth_failed`, `off` (member disabled), `server_locked` (not usable from the hub) |
+
+`Member = {secret_id, model, weight=1 (1-1000), priority=0 (lower first), enabled=true, rpm_limit?, tpm_limit?}`. `Pool = {id, alias, strategy, allowed_fails=3, cooldown_s=60, retry_budget=2, members, created_at}`; `retry_budget` is how many more members are tried after the first fails. Members are returned with `storage` and `label` of their key. `GET /api/models` includes one virtual entry per pool: `{provider:"pool", model:<alias>, label:"Pool: <alias>", storage:"pool", pool:true}`.
+
+Strategies: `priority` (lowest `priority` first, skipping members in cooldown), `weighted` (smooth weighted round-robin), `least_busy` (fewest in-flight requests), `latency` (lowest moving-average latency, a small share of calls explore). Health is in memory per hub process and shared by pools, Auto and fixed-model fallbacks:
+
+- 429: the member cools down for its `Retry-After` (capped at 10 minutes) or `cooldown_s`; it is not counted as a failure.
+- 5xx, network errors, empty replies and filtered replies count toward `allowed_fails`; reaching it starts a `cooldown_s` cooldown. A success resets the count. A model refusal is not a health failure.
+- 401/403: the member is disabled for 1 hour and shown as `auth_failed`; a passing `/test` re-enables it.
+- `rpm_limit`/`tpm_limit` are token buckets per member (TPM is charged from reported usage). When every member is cooling or throttled the call waits up to 2 seconds, then fails with `429 rate_limited`.
+
+Failover happens only before the first output reaches the caller. After output started the error is returned as is; the agent's own retry calls again and gets another member. Auto is a built-in pool over the usable models with the same health: members in cooldown move behind healthy ones. A run on a fixed model that belongs to a pool falls back to the other members of that pool, else to the other keys' default models.
+
+Server runs: choosing an alias resolves to a hub-stored member's key with `model = alias` in the run frame, so the server calls the hub LLM proxy with the alias and the hub balances. Members that live only on the server (server-locked keys) are sent as `run.fallbacks` and the link writes them into the agent's `fallback_providers` (the synus-managed entries only; user entries are kept). With no hub-stored member the first server-locked member carries the run directly.
+
+### Hub LLM proxy scoping
+
+The run frame carries `llm_token`, a per-task token `snl_s.<claims>.<sig>` (HMAC, same key family as the node LLM token). Claims: user, task, node, exactly one of one key id or one pool id, expiry (24 hours). The link writes a per-task provider (`tk_<task_id>`, header `X-Synus-Secret-Id: tk_<task_id>`) with that token and removes it when the task ends. The proxy accepts it only while the task is running or waiting on that node and refuses any key outside the claims (`403 secret_not_allowed`), another task id in `X-Synus-Task-Id` (`403 task_not_allowed`), and bad, expired or foreign tokens (`401`). A pool alias is resolved only for the pool in the claims; any other alias is treated as a plain model name on the key.
+
+Compatibility for one release: the older node-wide token (`snl_<hash>.<sig>`) still works but is limited to what the node could be using: the owner's default hub key, plus the keys and pools of tasks that ran on that node (`403 secret_not_allowed` otherwise). `SYNUS_NODE_LLM_LEGACY_OPEN=1` restores the old owner-wide access. Links that predate scoped tokens keep using the node-wide token; a hub older than the link simply sends no `llm_token`.
+
+## Private Vault and account security
+
+Wire formats are frozen in `docs/specs/PVAULT-API.md` (REST), `PVAULT-CRYPTO.md` (bytes) and `PVAULT-NODE.md` (link frames); this section lists the routes and the hub's behaviour. The hub stores ciphertext, public keys and bookkeeping only: no endpoint returns, and no table holds, anything it could decrypt. All binary fields are URL-safe base64 without padding (strict: `+`, `/`, `=` are rejected). Errors use the usual `{error:{code,message}}` shape.
+
+Every `/api/pvault/*` route sits behind the session cookie, CSRF header and Origin check, and refuses Bearer tokens (`403 cookie_required`). `423 vault_locked` is returned on all of them except `GET /state`, `/reverify/*`, `/recovery/*` and `GET /keywraps` (step-up mode) while `lock_state = reverify`. `403 vault_closed` means the session's 10-minute open flag is missing or expired (run a handshake, silently, and retry).
+
+| Method | Path | Gate | Notes |
+|---|---|---|---|
+| GET | /api/pvault/state | session | `{initialized, lock_state, strict, open_until, enroll_until, sign_pub, inbox_pub, devices, keywraps, has_email, has_2fa, mailer, recovery_pending, idle_lock_s:900}` |
+| POST | /api/pvault/setup | session | creates state, first device and first wrap; the session becomes open. `409 already_initialized` |
+| PUT | /api/pvault/state | open | `{strict}`; strict needs a passkey (`409 passkey_required`) |
+| GET/POST | /api/pvault/keywraps | see below / open | wraps are ciphertext; `recovery` replaces the old one, `node` max 2 and `params.fp` must equal the fingerprint the server reported |
+| DELETE | /api/pvault/keywraps/{id} | open | `409 last_keywrap` |
+| GET | /api/pvault/items?type=&since= | open | ciphertext items; `since` adds tombstones `{id, deleted:true, version}` |
+| PUT | /api/pvault/items/{id} | open | `{type, version:N, ct, wrapped_ik, blind_site?, sites?}`; stores exactly `N+1`; `409 version_conflict {current_version}`; `409 type_immutable`; `409 item_limit` (500); `400` on sizes, base64 or blob header. Granted servers get `pv.put` (not after an item-key change: those grants wait for a re-grant) |
+| DELETE | /api/pvault/items/{id}?version=N | open | tombstone kept 30 days, grants removed, `pv.delete` sent to granted servers |
+| POST/GET | /api/pvault/devices | open or enroll / open | max 10 active; `pub_spki` must be a 91-byte ECDSA P-256 SPKI |
+| DELETE | /api/pvault/devices/{id} | open | revokes and ends its open sessions; the last device only goes if a passphrase or passkey wrap exists (`409 last_device`) |
+| POST | /api/pvault/handshake/begin | session | `{device_id}` returns `{handshake_id, challenge (canonical JSON), expires_at, strict, passkey_request}`; `{device_id:null, mode:"enroll"}` returns `422 use_enroll_flow`; 30 per minute per session |
+| POST | /api/pvault/handshake/complete | session | `{handshake_id, device_id, sig, passkey_assertion?}`; `200 {open_until, lock_state:"ok", device_id}`. Soft failures: `404 handshake_unknown`, `410 handshake_expired`. Any other failed check (session, request Origin, device, signature, passkey, replay) locks the vault (`reverify`), revokes every session of the user, deletes all open flags, mails an alert (verified address and SMTP configured) and answers `423 vault_locked`. An identical retry within 5 s returns the same body (no second window) |
+| POST | /api/pvault/lock | open | closes this session's flag |
+| POST | /api/pvault/reverify/send | session (works locked) | `{purpose: reverify or enroll, method: email, totp or stepup}`; `email`: `202 {sent, expires_in:600}` (`503 mailer_unavailable`, `409 no_verified_email`); `totp`: `202 {}` (`409 totp_not_enabled`); `stepup`: `200 {nonce, expires_in:120}` only when no email or TOTP factor is usable (`409 stepup_not_allowed`); 5 per 10 minutes per user, 20 per hour per IP |
+| POST | /api/pvault/reverify/verify | session (works locked) | `{purpose, email_code?, totp_code?, backup_code?, stepup_sig?}`; every configured factor is required; `200 {ok, lock_state:"ok", enroll_until?}`. Success clears the lock (for both purposes); `enroll` also grants the 10-minute enroll scope (keywraps GET, devices POST, recovery start). `403 invalid_code`, `410 code_expired`, `429 code_locked` (5 tries per code); 10 per 10 minutes per user |
+| POST | /api/pvault/recovery/start | enroll proof | `{node_id, sealed_request}`; the server must hold a `node` wrap; forwards `pv.recover start` and waits for the ack; `202 {recovery_id, status:"pending", ready_at}`; emails a cancel link; 3 per day. `409 node_offline`, `node_unsupported`, `no_node_wrap`, `recovery_in_progress` |
+| GET | /api/pvault/recovery/status | session (works locked) | `{status: none, pending, ready, failed or cancelled, recovery_id, ready_at, attempts_left?, sealed_uvk?}`; once the advisory time passed the hub asks the server (`poll`) |
+| POST | /api/pvault/recovery/cancel | session or emailed token | `{recovery_id, token?}` (the token path needs no session; 10 per hour per IP) |
+| POST | /api/pvault/recovery/pin | open | `{node_id, sealed_request}` (a sealed box of `{"pin":"<10+ digits>"}`); forwarded as `pv.recover` action `set_pin`; `422 pin_weak`, `409 node_offline` or `node_unsupported`; 10 per hour |
+| PUT/GET | /api/pvault/node-grants | open | `{grants:[{item_id,node_id,sealed_ik,version}]}` returns `{results:[{item_id,node_id,state,error?}]}` (`sealed_ik` is an 80-byte sealed box; the node must be yours and in the stored roster; `version` must equal the item's) |
+| DELETE | /api/pvault/node-grants/{item_id}/{node_id} | open | `204`; `pv.delete` is sent to that server |
+| GET | /api/pvault/node-keys | session | vault keys the servers reported (`pv.hello`), untrusted until pinned |
+| PUT/GET | /api/pvault/roster | open / session | PUT `{roster, sig}` is verified with `sign_pub` over `"pv1\|roster\|"+bytes`, canonical form, `user_id`, `inbox_pub`, owned nodes and `ts` greater than the stored one (`409 roster_rollback`, `403 roster_signature_invalid`); it is pushed to listed servers and resent on reconnect |
+| GET/DELETE | /api/pvault/inbox[/{id}] | open | sealed messages from servers |
+| GET | /api/pvault/sessions | session | saved-session health per site (node origin hash) and server: `{sessions:[{blind_site,node_id,node_name,status:fresh|expiring|expired,captured_at,refresh:{state,at,error}}]}`; see PVAULT-API 13 |
+| POST | /api/pvault/sessions/refresh | open | `{blind_site,origin,label,node_id?}` starts the background login refresh task (`202 {task_id,node_id,node_name}`; `409 site_busy|node_offline|no_session_node`, `429 refresh_rate_limited` with `retry_after_s`, once per site per 6 h) |
+| DELETE | /api/pvault/sessions/{blind_site} | open | forget the saved session on every server (`204`) |
+| GET/PUT | /api/pvault/sites[/{blind_site}] | session / open | single-session site rules `{single_session, owner_node}`, pushed to every server |
+
+`GET /api/pvault/keywraps` is allowed with the open or enroll scope. In step-up mode (the account has neither a verified email the hub can mail nor TOTP) a plain fresh session may also read it, even while locked, but only the `passphrase` and `recovery` wraps are returned, so the browser can derive its vault key and sign the step-up proof; the same filter applies to an enroll scope that was granted by step-up. 20 per minute per user.
+
+Step-up proof: `stepup_sig = Ed25519(signKey, "pv1|stepup|" || nonce)`; the nonce lives 120 s, allows 5 tries and is single use. Passkey assertion JSON may omit `type` and `rawId` (the hub fills them); the WebAuthn challenge of a strict handshake is `SHA-256(canonical challenge bytes)`; `passkey_request` and the registration `options` are the inner `publicKey` options objects.
+
+Account security (session or Bearer; the usual CSRF rules for cookies):
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| POST | /api/account/email/set | `{email?}` (default: the login email) | `202 {sent, expires_in:600}`; `503 mailer_unavailable`; 5 per hour per user (set and verify together) |
+| POST | /api/account/email/verify | `{code}` | `200 {email, verified:true}`; `403 invalid_code`, `410 code_expired`, `429 code_locked` |
+| GET | /api/account/security | – | `{email:{address,verified}, totp, backup_codes_left, passkeys, mailer}` |
+| POST | /api/account/2fa/totp/begin | `{}` | `200 {secret, otpauth_uri}`; `409 totp_enabled` |
+| POST | /api/account/2fa/totp/confirm | `{code}` | `200 {backup_codes:[10]}` shown once (Crockford `XXXXX-XXXXX`) |
+| POST | /api/account/2fa/totp/disable | `{password, code or backup_code}` | `204`; wipes the secret and the codes |
+| POST/GET | /api/account/2fa/backup-codes | `{code}` / – | regenerate (TOTP code required) / `{remaining}` |
+| POST | /api/account/passkeys/register/begin | `{name}` | `200 {options}` (WebAuthn creation options; the `prf` extension is requested) |
+| POST | /api/account/passkeys/register/complete | `{name, credential, prf_enabled}` | `201 {id, name, prf}`; `400 passkey_invalid` |
+| GET | /api/account/passkeys | – | `{passkeys:[{id,name,prf,created_at,last_used_at}]}` |
+| DELETE | /api/account/passkeys/{id} | – | `204`; `409 passkey_in_use` (a vault wrap, or strict mode with one passkey, depends on it) |
+
+TOTP is SHA-1, 6 digits, 30 s, +-1 step, and a step is accepted once (`last_step`). Email codes are 6 digits, 10 minutes, 5 tries, stored as `HMAC-SHA256(hubKey, "otp|"+id+"|"+code)`; backup codes as `HMAC-SHA256(hubKey, "bk|"+user+"|"+code)`; the TOTP secret is AES-256-GCM sealed with a key derived from the hub master key (AAD `account_totp|user_id`). Deleting the account removes every `pv_*` and `account_*` row.
+
+Hub configuration: `SYNUS_SMTP_URL=smtp(s)://user:pass@host:port?from=...` (optional; unset means no email: verification codes, lockout alerts and recovery notices are not sent and the vault falls back to factor-free step-up). `smtps` uses implicit TLS, `smtp` upgrades with STARTTLS and refuses to send credentials in the clear to a non-loopback host.
+
+Link frames (`pv.*`, capability `pvault`): hub to node `pv.roster`, `pv.inbox_pub`, `pv.put`, `pv.delete`, `pv.session_sync`, `pv.recover`; node to hub `pv.hello` (stores the node's vault key), `pv.state` (the hub then resends the roster, every grant the node lacks or holds at an older version, and `pv.delete` for records it holds without a grant), `pv.ack` (updates the grant's state, applied version and error), `pv.inbox`, `pv.session_sync` (fanned out only between servers in the user's roster), `pv.recover_result`.

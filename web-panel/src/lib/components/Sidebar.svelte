@@ -5,6 +5,9 @@
 	import { app } from '$lib/state/app.svelte';
 	import { live } from '$lib/state/live.svelte';
 	import { theme } from '$lib/state/theme.svelte';
+	import { prefs } from '$lib/state/prefs.svelte';
+	import { openSettings, settings } from '$lib/state/settings.svelte';
+	import { firstIncomplete, setupComplete, setupSteps } from '$lib/state/setup';
 	import { toast } from '$lib/state/toast.svelte';
 	import { dayBucket } from '$lib/util/time';
 	import type { Thread } from '$lib/api/types';
@@ -13,6 +16,7 @@
 	import AgentAvatar from './AgentAvatar.svelte';
 	import ThreadListItem from './ThreadListItem.svelte';
 	import ConfirmModal from './ConfirmModal.svelte';
+	import type { SectionId } from './settings/registry';
 
 	interface Props {
 		onnavigate?: () => void;
@@ -20,12 +24,12 @@
 	let { onnavigate }: Props = $props();
 
 	const path = $derived(page.url.pathname);
-	const nav = $derived<{ href: string; label: string; icon: IconName }[]>([
+	const nav = $derived<{ href: string; label: string; icon: IconName; section?: SectionId }[]>([
 		{ href: '/projects', label: 'Projects', icon: 'folder' },
 		{ href: '/activity', label: 'Activity', icon: 'activity' },
 		{ href: '/scheduled', label: 'Scheduled', icon: 'clock' },
 		{ href: '/servers', label: 'Servers', icon: 'server' },
-		{ href: '/settings/connectors', label: 'Connectors', icon: 'plug' },
+		{ href: '/settings/connectors', label: 'Connectors', icon: 'plug', section: 'connectors' },
 		...(app.isAdmin ? [{ href: '/admin', label: 'Admin', icon: 'shield' as IconName }] : [])
 	]);
 
@@ -81,6 +85,17 @@
 		}
 	}
 
+	// first-run setup chip: "Finish setup 2/3" opens Settings on the first step still to do
+	const steps = $derived(setupSteps(app.setup));
+	const setupDone = $derived(steps.filter((s) => s.done).length);
+	const showChip = $derived(app.dataLoaded && !prefs.setupDismissed && !setupComplete(steps));
+	const settingsActive = $derived(settings.open);
+
+	function openSection(section?: SectionId) {
+		onnavigate?.();
+		openSettings(section);
+	}
+
 	const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 </script>
 
@@ -106,10 +121,10 @@
 
 	<nav class="mt-3 space-y-0.5 px-3" aria-label="Main">
 		{#each nav as n (n.href)}
-			{@const active = path.startsWith(n.href)}
+			{@const active = n.section ? settings.open && settings.section === n.section : path.startsWith(n.href)}
 			<a
 				href={n.href}
-				onclick={onnavigate}
+				onclick={n.section ? (e) => { e.preventDefault(); openSection(n.section); } : onnavigate}
 				aria-current={active ? 'page' : undefined}
 				class="pressable flex h-9 items-center gap-2.5 rounded-md px-3 text-label font-normal {active
 					? 'bg-hover text-fg'
@@ -166,11 +181,27 @@
 		</p>
 	{/if}
 
+	{#if showChip}
+		{@const next = firstIncomplete(steps)}
+		<div class="px-3 pb-2">
+			<button
+				type="button"
+				data-testid="setup-chip"
+				class="pressable flex h-9 w-full items-center gap-2 rounded-md border border-border px-3 text-sm text-muted hover:border-border-strong hover:bg-hover hover:text-fg"
+				onclick={() => openSection(next?.section)}
+			>
+				<span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+				<span class="flex-1 text-left">Finish setup</span>
+				<span class="text-xs text-subtle">{setupDone}/{steps.length}</span>
+			</button>
+		</div>
+	{/if}
+
 	<div class="flex items-center gap-1 border-t border-border p-2">
-		<a
-			href="/settings/account"
-			onclick={onnavigate}
-			class="pressable flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-surface"
+		<button
+			type="button"
+			onclick={() => openSection('general')}
+			class="pressable flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-surface"
 		>
 			<Avatar name={app.user?.name ?? ''} size={28} />
 			<span class="min-w-0 flex-1">
@@ -180,7 +211,7 @@
 					<span class="truncate">{app.agentName}</span>
 				</span>
 			</span>
-		</a>
+		</button>
 		<button
 			type="button"
 			class="pressable flex h-9 w-9 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg"
@@ -189,14 +220,16 @@
 		>
 			<Icon name={theme.value === 'dark' ? 'sun' : 'moon'} size={16} />
 		</button>
-		<a
-			href="/settings/models"
-			onclick={onnavigate}
+		<button
+			type="button"
+			onclick={() => openSection()}
 			aria-label="Settings"
-			class="pressable flex h-9 w-9 items-center justify-center rounded-full hover:bg-hover hover:text-fg {path.startsWith('/settings') ? 'bg-hover text-fg' : 'text-muted'}"
+			aria-haspopup="dialog"
+			data-testid="settings-open"
+			class="pressable flex h-9 w-9 items-center justify-center rounded-full hover:bg-hover hover:text-fg {settingsActive ? 'bg-hover text-fg' : 'text-muted'}"
 		>
 			<Icon name="sliders" size={16} />
-		</a>
+		</button>
 	</div>
 </div>
 

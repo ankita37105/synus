@@ -141,6 +141,7 @@ func (h *Handler) sendOrQueue(typ string, data any) {
 
 // FlushPending resends queued frames after a reconnect.
 func (h *Handler) FlushPending() {
+	h.pvOnConnected() // vaultframes.go: pv.hello, pv.state and the outbox poller
 	h.mu.Lock()
 	q := h.pending
 	h.pending = nil
@@ -192,6 +193,10 @@ func (h *Handler) enqueueStore(fn func()) {
 // Dispatch routes one frame. Store-changing frames run in order on the store
 // worker; long-running ones (run, update, stop, respond, schedule_set) in their own goroutine.
 func (h *Handler) Dispatch(f Frame) {
+	if isPVFrame(f.Type) { // vaultframes.go
+		h.dispatchPV(f)
+		return
+	}
 	h.Log.Debug("frame", "type", f.Type, "id", f.ID)
 	switch f.Type {
 	case TypePing:
@@ -394,7 +399,7 @@ func (h *Handler) Caps() []string {
 
 // extraCaps lists capabilities whose code lives outside this package's feature
 // files (hub LLM proxy, privileged broker). They are added here once built.
-func extraCaps() []string { return hubLLMCaps() }
+func extraCaps() []string { return append(hubLLMCaps(), pvCaps()...) }
 
 // HelloData is the payload of the hello frame: node id, both component versions and,
 // when an update failed on this node, the failed versions (the hub must not re-announce

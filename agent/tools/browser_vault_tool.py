@@ -702,10 +702,34 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
     return res["raw"] if "raw" in res else json.dumps(res)
 
 
+def _handle_vault_broker(action: str, handle: str, label: str, tid: Optional[str], args: dict[str, Any]) -> str:
+    """SYNUS: route one action to ``synus-vaultd`` (tools/browser_vault_broker.py)."""
+    from tools.browser_vault_broker import handle as broker_handle
+
+    if action in ("list", "unlock"):
+        return broker_handle(action, handle, label, tid) or ""
+    if action not in ("fill", "save_login", "enter_code"):
+        return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, fill, save_login, "
+                                                       "enter_code or unlock."})
+    if (args.get("target") or "browser") != "browser":
+        return json.dumps({"success": False, "error_type": "invalid_target",
+                           "error": "The server vault works on the managed automation browser (target 'browser')."})
+
+    def run() -> str:
+        routed = broker_handle(action, handle, label, tid)
+        # enter_code on a login without an authenticator key: ask the user for their own code, as before.
+        return routed if routed else browser_vault_enter_code(handle="", task_id=tid)
+    return _fenced_page_op(tid, run)
+
+
 def _handle_vault(args: dict[str, Any], **kwargs) -> str:
     tid = kwargs.get("task_id")
     action = str(args.get("action") or "")
     handle, label = str(args.get("handle") or ""), str(args.get("label") or "")
+    # SYNUS: on a Synus server the vault daemon fills/saves; the schema and result shapes stay the same.
+    from agent.vault_backend import get_broker
+    if get_broker() is not None:
+        return _handle_vault_broker(action, handle, label, tid, args)
     if action == "list":
         return browser_vault_list()
     if action == "unlock":

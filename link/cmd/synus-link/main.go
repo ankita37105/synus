@@ -5,6 +5,7 @@
 //	synus-link pubkey [--fingerprint]
 //	synus-link secrets list | run <label> -- cmd...   (also installed as synus-secrets)
 //	synus-link version
+//	synus-vaultd run|migrate-env|trust-reset|status   (symlink to synus-link: the Private Vault daemon)
 //
 // Installer/systemd helpers: apply, install-bundle, set-local.
 package main
@@ -36,6 +37,7 @@ import (
 	"github.com/synus/link/internal/sysinfo"
 	"github.com/synus/link/internal/update"
 	"github.com/synus/link/internal/vault"
+	"github.com/synus/link/internal/vaultd"
 )
 
 func main() {
@@ -53,6 +55,10 @@ func realMain(argv []string) int {
 	}
 	if strings.TrimSuffix(filepath.Base(argv[0]), ".exe") == "synus-send-file" {
 		args = append([]string{"send-file"}, args...)
+	}
+	// Invoked through the synus-vaultd symlink: the Private Vault daemon (internal/vaultd).
+	if strings.TrimSuffix(filepath.Base(argv[0]), ".exe") == "synus-vaultd" {
+		return vaultd.Main(args, os.Stdout, os.Stderr)
 	}
 	if strings.TrimSuffix(filepath.Base(argv[0]), ".exe") == "synus-secrets" {
 		args = append([]string{"secrets"}, args...)

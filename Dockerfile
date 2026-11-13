@@ -174,7 +174,7 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------
 # Stage 6 — slim runtime. Just the binary + CA certs + the node release. Runs as
-# a non-root user; /data is the only writable state.
+# a non-root user (uid 10001, see below); /data is the only writable state.
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim
 
@@ -182,8 +182,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Non-root runtime user; owns the data volume.
-RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin synus \
+# Runtime users (fixed ids: the hub binary relies on them, see docs/specs/KEYD.md).
+#   synus      10001  the web-facing hub process; owns the data volume
+#   synus-keyd 10002  synus-keyd, the key-custody sidecar (master key, refresh tokens)
+RUN groupadd --gid 10001 synus && groupadd --gid 10002 synus-keyd \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin synus \
+    && useradd --uid 10002 --gid 10002 --no-create-home --shell /usr/sbin/nologin synus-keyd \
     && mkdir -p /data/bundles && chown -R synus:synus /data
 
 COPY --from=build /out/synus-hub /usr/local/bin/synus-hub
@@ -197,7 +201,13 @@ COPY --from=release /app/releases/ /app/releases/
 # Skill library for the cloud agent (stage "skills"), read at startup from SYNUS_SKILLS_DIR.
 COPY --from=skills /skills/ /app/skills/
 
-USER synus
+# No USER line on purpose: the hub starts as root only long enough to give
+# synus-keyd its own uid (Postgres deploys) and then drops itself to uid 10001
+# before opening the database or any listener (cmd/synus-hub/keyd_linux.go).
+# It never serves as root; if the drop fails it exits. Started with an explicit
+# non-root user (docker run --user 10001, compose user:) it skips the split and
+# runs keyd as the same uid: the admin panel then shows "isolation: same_uid".
+# SQLite deploys also report same_uid (the database file belongs to uid 10001).
 WORKDIR /data
 
 # Defaults for a Coolify/Traefik deploy (the hub sits behind one reverse proxy),

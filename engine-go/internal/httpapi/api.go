@@ -20,6 +20,7 @@ import (
 	"github.com/synus/hub/internal/httpapi/accountstore"
 	"github.com/synus/hub/internal/hubkeys"
 	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/mailer"
 	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/provision"
 	"github.com/synus/hub/internal/skills"
@@ -103,6 +104,17 @@ type Deps struct {
 	NodeTokens *connectortools.Tokens
 	// ConnectorToolOpts overrides provider endpoints/clients (tests).
 	ConnectorToolOpts connectortools.Options
+
+	// HubKey seals account-security secrets at rest (the TOTP secret) and keys the
+	// HMACs of OTP and backup-code hashes. cmd/synus-hub passes the master key.
+	// Optional: derived from TokenSecret when empty.
+	HubKey []byte
+	// Keyd is the key custodian (synus-keyd): isolation report, private-connector
+	// leases and the "used by" log. Nil: those routes answer 503 keyd_unavailable.
+	Keyd KeydService
+	// Mailer sends verification codes and vault alerts (SYNUS_SMTP_URL). Nil: email
+	// features answer 503 mailer_unavailable and the vault uses factor-free step-up.
+	Mailer mailer.Mailer
 }
 
 // server carries resolved dependencies for the handlers.
@@ -315,6 +327,12 @@ func New(deps Deps) http.Handler {
 
 	// Hub MCP server for servers' agents (connector tools); see mcp.go.
 	s.registerMCP(mux)
+
+	// Pools, Private Vault, account security and fleet: one file per unit.
+	s.registerPools(mux)           // pools.go: model pools / load balancing
+	s.registerPVault(mux)          // pvault.go: Private Vault (ciphertext only)
+	s.registerAccountSecurity(mux) // account_security.go: email OTP, TOTP, passkeys
+	s.registerFleet(mux)           // fleet.go: multi-server plans and claims
 
 	// Sync replay over HTTP and the sync websocket (auth, then hand off to
 	// the hub). /ws is kept as an alias of /api/sync.

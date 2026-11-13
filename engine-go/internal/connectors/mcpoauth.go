@@ -201,7 +201,11 @@ func (m *Manager) clientFor(ctx context.Context, userID string, meta asMeta) (cl
 	aadID := "client:" + meta.Issuer
 	if blob, err := m.st.GetClient(ctx, userID, meta.Issuer); err == nil {
 		var cb clientBlob
-		if m.openJSON(userID, aadID, blob, &cb) == nil && cb.ClientID != "" && cb.RedirectURI == m.redirectURI() {
+		up, oerr := m.openJSON(ctx, PurposeConnectorClient, userID, aadID, blob, &cb)
+		if oerr == nil && cb.ClientID != "" && cb.RedirectURI == m.redirectURI() {
+			if up != nil { // lazy migration of the stored client blob (best effort)
+				_ = m.st.PutClient(ctx, userID, meta.Issuer, up)
+			}
 			return cb, nil
 		}
 	}
@@ -234,7 +238,7 @@ func (m *Manager) clientFor(ctx context.Context, userID string, meta asMeta) (cl
 		return clientBlob{}, flowErr("registration_failed", "the authorization server refused client registration")
 	}
 	cb := clientBlob{ClientID: out.ClientID, ClientSecret: out.ClientSecret, RedirectURI: m.redirectURI()}
-	blob, err := m.sealJSON(userID, aadID, cb)
+	blob, err := m.sealJSON(ctx, PurposeConnectorClient, userID, aadID, cb, nil)
 	if err != nil {
 		return clientBlob{}, err
 	}

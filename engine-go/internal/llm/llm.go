@@ -23,6 +23,11 @@ type Message struct {
 	// (StopEnd, StopLength, StopToolCalls, or the provider's own reason).
 	// Set on replies from Stream; ignored on the wire.
 	StopReason string
+	// Reasoning is the model's visible thinking text, and Refusal its refusal
+	// text, when the provider streamed them. Set on replies from Stream; never
+	// sent back and never the answer.
+	Reasoning string
+	Refusal   string
 }
 
 // Normalised stop reasons.
@@ -30,10 +35,11 @@ const (
 	StopEnd       = "stop"       // the model finished
 	StopLength    = "length"     // cut off by the output token limit
 	StopToolCalls = "tool_calls" // the model wants tools run
+	StopPause     = "pause_turn" // the provider paused a long turn; continue it
 )
 
 // Truncated reports whether the reply was cut off by the output token limit.
-func (m Message) Truncated() bool { return m.StopReason == StopLength }
+func (m Message) Truncated() bool { return m.StopReason == StopLength || m.StopReason == StopPause }
 
 // ToolCall is a model request to call a tool. Arguments is always a JSON
 // object. When the model sent arguments that were not a valid JSON object
@@ -59,12 +65,17 @@ type Request struct {
 	Tools       []Tool
 	MaxTokens   int
 	Temperature *float64
+	// ReasoningEffort (low|medium|high) is sent to reasoning models that accept
+	// it (OpenAI o-series and gpt-5, OpenRouter). Empty means provider default.
+	ReasoningEffort string
 }
 
 // Delta is an incremental streaming update. ToolCalls are only emitted
 // complete (arguments fully assembled), typically right before Done.
 type Delta struct {
-	Text      string
+	Text string
+	// Thinking is a chunk of the model's reasoning, streamed for display only.
+	Thinking  string
 	ToolCalls []ToolCall
 	Done      bool
 	Usage     *Usage

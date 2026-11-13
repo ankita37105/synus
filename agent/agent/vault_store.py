@@ -669,6 +669,13 @@ class VaultStore:
 
 def get_vault_store() -> VaultStore:
     """Default profile-scoped vault store."""
+    # SYNUS: on a Synus server (SYNUS_VAULT_SOCK set, or /run/synus/vault.sock present) the daemon owns
+    # the secrets; hand back its metadata-only view instead of the local Fernet file.
+    from agent.vault_backend import BrokerVaultStore, get_broker
+
+    broker = get_broker()
+    if broker is not None:
+        return BrokerVaultStore(broker)  # type: ignore[return-value]
     return VaultStore()
 
 

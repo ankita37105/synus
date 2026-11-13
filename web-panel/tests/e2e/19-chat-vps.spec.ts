@@ -26,7 +26,7 @@ async function setup(browser: Browser, email: string, opts: { cloudKey?: boolean
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 	if (opts.cloudKey) {
 		// a key stored on Synus: lets "Run in Synus cloud this time" be offered
-		await page.goto('/settings/models');
+		await page.goto('/chat?settings=models');
 		await page.getByLabel('Provider').selectOption('openai');
 		await page.getByLabel('Label').fill('Cloud OpenAI');
 		await page.getByLabel('API key').fill('sk-live-E2E-1234');
@@ -35,6 +35,7 @@ async function setup(browser: Browser, email: string, opts: { cloudKey?: boolean
 		await page.getByLabel('Available models').selectOption('gpt-4.1-mini');
 		await page.getByRole('button', { name: 'Save key' }).click();
 		await expect(page.getByText('Key saved on Synus.')).toBeVisible();
+		await page.getByTestId('settings-close').click(); // the overlay is modal: close it before navigating
 		// client-side navigation: the mock keeps the key's model list in memory only
 		await page.getByRole('link', { name: 'New chat' }).first().click();
 		await expect(page).toHaveURL(/chat$/);

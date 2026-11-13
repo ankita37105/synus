@@ -412,6 +412,12 @@ func (h *Hub) storeMessage(ctx context.Context, c *conn, task contracts.Task, pa
 	if err := json.Unmarshal(payload, &in); err != nil || len(in.Content) > maxMessageBytes {
 		return
 	}
+	if strings.TrimSpace(in.Content) == "" {
+		// A blank assistant message is a model that returned nothing; saving it
+		// would show an empty bubble and poison later history.
+		log.Printf("linkhub: node %s sent an empty assistant message for task %s; dropped", c.nodeID, task.ID)
+		return
+	}
 	id := in.ID
 	if !msgIDPattern.MatchString(id) {
 		id = randomUUID()

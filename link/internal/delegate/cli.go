@@ -41,7 +41,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	fs := flag.NewFlagSet("synus-delegate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	task := fs.String("task", getenv("SYNUS_TASK_ID"), "id of the task you are running (default $SYNUS_TASK_ID)")
-	target := fs.String("target", "auto", "auto or a server id")
+	target := fs.String("target", "auto", "auto, a server id, or tag:<name> (least busy server with that tag)")
 	project := fs.String("project", "", "project slug (only used if it is pinned to the chosen server)")
 	wait := fs.Bool("wait", false, "block until the child finishes and print its result")
 	timeout := fs.Duration("timeout", time.Hour, "max time to wait with --wait")

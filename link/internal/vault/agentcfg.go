@@ -686,3 +686,57 @@ func (v *Vault) deletePlatformToken(id string) error {
 	}
 	return v.writePlatformTokens(reg)
 }
+
+// ManagedProviderPrefix marks the fallback_providers entries Synus owns: the
+// provider ref of a synus-managed model secret ("custom:synus-<hex id>").
+const ManagedProviderPrefix = "custom:synus-"
+
+// FallbackProvider is one entry of the agent's fallback_providers chain.
+type FallbackProvider struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+// SetFallbackProviders makes the synus-managed part of config.yaml's
+// fallback_providers (Hermes tries these in order when the primary fails) equal
+// to entries. Entries the user added by hand (any other provider) stay first and
+// untouched; the key is removed when nothing is left. Entries that are not a
+// synus-managed provider ref, or lack a model, are ignored.
+func (v *Vault) SetFallbackProviders(entries []FallbackProvider) error {
+	if len(entries) == 0 {
+		if _, err := os.Stat(v.ConfigFile()); errors.Is(err, os.ErrNotExist) {
+			return nil // nothing to clear
+		}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return editYAML(v.ConfigFile(), func(root *yaml.Node) error {
+		seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		if cur := mapGet(root, "fallback_providers"); cur != nil && cur.Kind == yaml.SequenceNode {
+			for _, e := range cur.Content {
+				if e.Kind == yaml.MappingNode && strings.HasPrefix(scalarValue(mapGet(e, "provider")), ManagedProviderPrefix) {
+					continue // replaced below
+				}
+				seq.Content = append(seq.Content, e)
+			}
+		}
+		seen := map[string]bool{}
+		for _, fb := range entries {
+			fb.Provider, fb.Model = strings.TrimSpace(fb.Provider), strings.TrimSpace(fb.Model)
+			if !strings.HasPrefix(fb.Provider, ManagedProviderPrefix) || fb.Model == "" || seen[fb.Provider+"|"+fb.Model] {
+				continue
+			}
+			seen[fb.Provider+"|"+fb.Model] = true
+			e := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			mapSet(e, "provider", strNode(fb.Provider))
+			mapSet(e, "model", strNode(fb.Model))
+			seq.Content = append(seq.Content, e)
+		}
+		if len(seq.Content) == 0 {
+			mapDelete(root, "fallback_providers")
+			return nil
+		}
+		mapSet(root, "fallback_providers", seq)
+		return nil
+	})
+}

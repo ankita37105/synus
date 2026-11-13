@@ -105,7 +105,7 @@ test.describe('accessibility', () => {
 		await expect(dialog).toBeVisible();
 		await expect(dialog).toHaveAttribute('aria-describedby', /.+/);
 		// everything else in <body> is inert; the dialog is not
-		await expect(page.locator('body > div[inert]')).toHaveCount(1);
+		await expect(page.locator('body > div[inert]')).toHaveCount(2); // the app and the Settings window behind the modal
 		expect(await opener.evaluate((el) => !!el.closest('[inert]'))).toBe(true); // the trigger is behind the inert layer
 		expect(await dialog.evaluate((el) => !!el.closest('[inert]'))).toBe(false);
 		// focus is trapped
@@ -115,8 +115,11 @@ test.describe('accessibility', () => {
 		}
 		await page.keyboard.press('Escape');
 		await expect(dialog).toHaveCount(0);
-		await expect(page.locator('body > div[inert]')).toHaveCount(0);
+		// the Settings window is still open: the app behind it stays inert until it closes too
+		await expect(page.locator('body > div[inert]')).toHaveCount(1);
 		await expect(opener).toBeFocused();
+		await page.getByTestId('settings-close').click();
+		await expect(page.locator('body > div[inert]')).toHaveCount(0);
 		await ctx.close();
 	});
 

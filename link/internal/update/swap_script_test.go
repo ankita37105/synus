@@ -109,6 +109,10 @@ func (e *swapEnv) restarts(t *testing.T) int {
 	return strings.Count(e.read(t, e.log), "restart synus-link.service")
 }
 
+func (e *swapEnv) vaultdRestarts(t *testing.T) int {
+	return strings.Count(e.read(t, e.log), "try-restart synus-vaultd.service")
+}
+
 func TestSwapScriptSuccess(t *testing.T) {
 	e := newSwapEnv(t)
 	_ = os.WriteFile(filepath.Join(e.tmp, "synus-link.new"), []byte("NEW"), 0o600)
@@ -124,6 +128,10 @@ func TestSwapScriptSuccess(t *testing.T) {
 	}
 	if e.restarts(t) != 1 {
 		t.Fatalf("restarts: %s", e.read(t, e.log))
+	}
+	// synus-vaultd is the same binary: it is restarted (only if running) after the swap.
+	if e.vaultdRestarts(t) != 1 {
+		t.Fatalf("vaultd restarts: %s", e.read(t, e.log))
 	}
 	if _, err := os.Stat(filepath.Join(e.ctl, "swap-link-request")); err == nil {
 		t.Fatal("request not consumed")
@@ -146,6 +154,9 @@ func TestSwapScriptRollsBackWhenNewBinaryNeverReconnects(t *testing.T) {
 	if e.restarts(t) != 2 {
 		t.Fatalf("want a restart for the new and for the restored binary: %s", e.read(t, e.log))
 	}
+	if e.vaultdRestarts(t) != 2 {
+		t.Fatalf("vaultd must follow the link binary on rollback too: %s", e.read(t, e.log))
+	}
 }
 
 func TestSwapScriptRefusesShaMismatch(t *testing.T) {
@@ -154,6 +165,9 @@ func TestSwapScriptRefusesShaMismatch(t *testing.T) {
 	e.request(t, "2.0.0+abc", hexSHA([]byte("something else")))
 	if err := e.run(t, e.systemctl(t, true)); err == nil {
 		t.Fatal("sha256 mismatch accepted")
+	}
+	if e.vaultdRestarts(t) != 0 {
+		t.Fatal("vaultd restarted without a swap")
 	}
 	if e.read(t, e.bin) != "OLD" || e.restarts(t) != 0 {
 		t.Fatalf("binary touched or service restarted (%d)", e.restarts(t))

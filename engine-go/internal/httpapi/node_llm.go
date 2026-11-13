@@ -24,6 +24,7 @@ import (
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/hubkeys"
 	"github.com/synus/hub/internal/llm"
+	"github.com/synus/hub/internal/llm/pool"
 )
 
 // Hub LLM proxy (decision 2, docs/SYNUS-API.md "Hub LLM proxy"): a node calls
@@ -135,7 +136,24 @@ func (s *server) nodeLLMAuth(h http.HandlerFunc) http.Handler {
 		if !ok {
 			tok = strings.TrimSpace(r.Header.Get("x-api-key"))
 		}
-		if tok == "" || len(tok) > 256 {
+		if tok == "" || len(tok) > maxScopedTokenLen {
+			llmErr(w, wireName, http.StatusUnauthorized, "unauthorized", "missing model token")
+			return
+		}
+		if strings.HasPrefix(tok, scopedTokenPrefix) {
+			n, c, code, msg := s.authScopedLLM(r, tok)
+			if code != 0 {
+				llmErr(w, wireName, code, "unauthorized", msg)
+				return
+			}
+			if !s.llmOwnerOK(w, r, wireName, n.UserID) {
+				return
+			}
+			ctx := context.WithValue(context.WithValue(r.Context(), nodeKey, n), claimsCtxKey{}, c)
+			h(w, r.WithContext(ctx))
+			return
+		}
+		if len(tok) > 256 {
 			llmErr(w, wireName, http.StatusUnauthorized, "unauthorized", "missing model token")
 			return
 		}
@@ -149,19 +167,28 @@ func (s *server) nodeLLMAuth(h http.HandlerFunc) http.Handler {
 			llmErr(w, wireName, http.StatusUnauthorized, "unauthorized", "invalid model token")
 			return
 		}
-		if s.acct != nil {
-			flags, err := s.acct.UserFlags(r.Context(), n.UserID)
-			if err != nil {
-				llmErr(w, wireName, http.StatusInternalServerError, "internal", "could not verify node owner")
-				return
-			}
-			if flags.Suspended {
-				llmErr(w, wireName, http.StatusForbidden, "account_suspended", "the owner of this server is suspended")
-				return
-			}
+		if !s.llmOwnerOK(w, r, wireName, n.UserID) {
+			return
 		}
 		h(w, r.WithContext(context.WithValue(r.Context(), nodeKey, n)))
 	})
+}
+
+// llmOwnerOK refuses calls for a suspended owner.
+func (s *server) llmOwnerOK(w http.ResponseWriter, r *http.Request, wireName, userID string) bool {
+	if s.acct == nil {
+		return true
+	}
+	flags, err := s.acct.UserFlags(r.Context(), userID)
+	if err != nil {
+		llmErr(w, wireName, http.StatusInternalServerError, "internal", "could not verify node owner")
+		return false
+	}
+	if flags.Suspended {
+		llmErr(w, wireName, http.StatusForbidden, "account_suspended", "the owner of this server is suspended")
+		return false
+	}
+	return true
 }
 
 var nodeLLMLimiters sync.Map // *server -> Limiter
@@ -337,8 +364,7 @@ type llmTarget struct {
 // and is a hub-stored model key.
 func (s *server) resolveLLM(w http.ResponseWriter, r *http.Request, wireName string) (*llmTarget, bool) {
 	node := nodeFrom(r.Context())
-	rev, ok := s.deps.HubKeys.(hubkeys.Revealer)
-	if s.deps.HubKeys == nil || !ok {
+	if _, ok := s.deps.HubKeys.(hubkeys.Revealer); s.deps.HubKeys == nil || !ok {
 		llmErr(w, wireName, http.StatusServiceUnavailable, "hub_keys_unavailable", "this hub does not store model keys")
 		return nil, false
 	}
@@ -348,7 +374,15 @@ func (s *server) resolveLLM(w http.ResponseWriter, r *http.Request, wireName str
 		llmErr(w, wireName, http.StatusBadRequest, "invalid_secret_id", "invalid X-Synus-Secret-Id")
 		return nil, false
 	}
+	cl, scoped := claimsFrom(r)
+	if scoped && secretID == "tk_"+cl.Task {
+		secretID = "" // the link's per-task provider names the task, not a key: the token's own scope decides
+	}
 	if taskID := strings.TrimSpace(r.Header.Get("X-Synus-Task-Id")); taskID != "" {
+		if scoped && taskID != cl.Task {
+			llmErr(w, wireName, http.StatusForbidden, "task_not_allowed", "this model token belongs to another task")
+			return nil, false
+		}
 		t, err := s.deps.Store.GetTask(ctx, node.UserID, taskID)
 		if err != nil || t.NodeID != node.ID {
 			llmErr(w, wireName, http.StatusForbidden, "task_not_on_node", "that task does not belong to this server")
@@ -358,8 +392,14 @@ func (s *server) resolveLLM(w http.ResponseWriter, r *http.Request, wireName str
 			llmErr(w, wireName, http.StatusForbidden, "task_not_active", "that task is not running")
 			return nil, false
 		}
-		if secretID == "" {
+		if secretID == "" && !scoped {
 			secretID = t.ModelSecretID
+		}
+	}
+	if scoped && secretID == "" {
+		secretID = cl.Secret
+		if secretID == "" {
+			secretID = s.firstPoolSecret(ctx, node.UserID, cl.Pool)
 		}
 	}
 	if secretID == "" {
@@ -374,27 +414,47 @@ func (s *server) resolveLLM(w http.ResponseWriter, r *http.Request, wireName str
 		}
 		secretID = id
 	}
-	meta, key, err := rev.Reveal(ctx, node.UserID, secretID)
-	switch {
-	case errors.Is(err, contracts.ErrNotFound):
-		llmErr(w, wireName, http.StatusNotFound, "secret_not_found", "model key not found")
-		return nil, false
-	case errors.Is(err, hubkeys.ErrNotHubSecret):
-		llmErr(w, wireName, http.StatusBadRequest, "not_hub_key", "that model key is not stored on the hub")
-		return nil, false
-	case err != nil:
-		llmErr(w, wireName, http.StatusBadGateway, "key_unavailable", "the stored key could not be used; re-enter it in the panel")
+	if !s.secretInScope(w, r, wireName, node, secretID) {
 		return nil, false
 	}
-	base, style, err := hubkeys.Endpoint(meta)
-	if err != nil {
-		llmErr(w, wireName, http.StatusBadRequest, "invalid_key_config", err.Error())
+	t, rf := s.targetFor(ctx, node.UserID, secretID)
+	if rf != nil {
+		llmErr(w, wireName, rf.status, rf.code, rf.msg)
 		return nil, false
 	}
 	if rec, ok := w.(*llmRecorder); ok {
 		rec.secret = secretID
 	}
-	return &llmTarget{secretID: secretID, meta: meta, key: key, baseURL: base, style: style}, true
+	return t, true
+}
+
+// resolveFail is a failure to turn a secret id into a usable target.
+type resolveFail struct {
+	status    int
+	code, msg string
+}
+
+// targetFor decrypts the user's hub-stored key and its endpoint. The caller
+// has already checked that the node may use secretID.
+func (s *server) targetFor(ctx context.Context, userID, secretID string) (*llmTarget, *resolveFail) {
+	rev, ok := s.deps.HubKeys.(hubkeys.Revealer)
+	if s.deps.HubKeys == nil || !ok {
+		return nil, &resolveFail{http.StatusServiceUnavailable, "hub_keys_unavailable", "this hub does not store model keys"}
+	}
+	meta, key, err := rev.Reveal(ctx, userID, secretID)
+	switch {
+	case errors.Is(err, contracts.ErrNotFound):
+		return nil, &resolveFail{http.StatusNotFound, "secret_not_found", "model key not found"}
+	case errors.Is(err, hubkeys.ErrNotHubSecret):
+		return nil, &resolveFail{http.StatusBadRequest, "not_hub_key", "that model key is not stored on the hub"}
+	case err != nil:
+		return nil, &resolveFail{http.StatusBadGateway, "key_unavailable", "the stored key could not be used; re-enter it in the panel"}
+	}
+	base, style, err := hubkeys.Endpoint(meta)
+	if err != nil {
+		return nil, &resolveFail{http.StatusBadRequest, "invalid_key_config", err.Error()}
+	}
+	return &llmTarget{secretID: secretID, meta: meta, key: key, baseURL: base, style: style}, nil
 }
 
 func readLLMBody(w http.ResponseWriter, r *http.Request, wireName string) ([]byte, bool) {
@@ -437,14 +497,44 @@ func (s *server) handleNodeLLMModels(w0 http.ResponseWriter, r *http.Request) {
 
 var passResponseHeaders = []string{"Content-Type", "Retry-After", "X-Request-Id", "Request-Id"}
 
+// fwdOpts makes a pass-through attempt failover-friendly: with deferFail set a
+// failure that happens before any byte reaches the client is returned as an
+// *attemptFail instead of being written, so the caller can try another pool
+// member. onOK is told when the answer was committed to the client.
+type fwdOpts struct {
+	deferFail bool
+	onOK      func(latency time.Duration, tokens int)
+}
+
+func (fo *fwdOpts) defers() bool { return fo != nil && fo.deferFail }
+
+func (fo *fwdOpts) ok(start time.Time, tokens int) {
+	if fo != nil && fo.onOK != nil {
+		fo.onOK(time.Since(start), tokens)
+	}
+}
+
+// attemptFail is a failed attempt that wrote nothing to the client yet.
+type attemptFail struct {
+	outcome pool.Outcome
+	skip    bool // not the member's fault (it cannot serve this wire); try the next one
+	replay  func(w http.ResponseWriter)
+}
+
 // forward sends body to the provider unchanged (key injected, default model
 // filled in) and streams the answer back.
 func forward(w http.ResponseWriter, r *http.Request, t *llmTarget, wireName, path string, body []byte) {
+	forwardOpt(w, r, t, wireName, path, body, nil)
+}
+
+func forwardOpt(w http.ResponseWriter, r *http.Request, t *llmTarget, wireName, path string, body []byte, fo *fwdOpts) *attemptFail {
+	start := time.Now()
 	body = withDefaultModel(body, hubkeys.ModelOrDefault(t.meta))
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, t.baseURL+path, bytes.NewReader(body))
 	if err != nil {
-		llmErr(w, wireName, http.StatusBadGateway, "upstream_unreachable", "could not build the provider request")
-		return
+		return failOrWrite(w, fo, pool.Outcome{Status: http.StatusBadGateway}, func(w http.ResponseWriter) {
+			llmErr(w, wireName, http.StatusBadGateway, "upstream_unreachable", "could not build the provider request")
+		})
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "synus-hub")
@@ -470,15 +560,17 @@ func forward(w http.ResponseWriter, r *http.Request, t *llmTarget, wireName, pat
 	resp, err := llm.GuardedHTTPClient().Do(req)
 	if err != nil {
 		if r.Context().Err() != nil {
-			return
+			return nil
 		}
-		llmErr(w, wireName, http.StatusBadGateway, "upstream_unreachable", "could not reach the model provider")
-		return
+		return failOrWrite(w, fo, pool.Outcome{Failed: true}, func(w http.ResponseWriter) {
+			llmErr(w, wireName, http.StatusBadGateway, "upstream_unreachable", "could not reach the model provider")
+		})
 	}
 	defer resp.Body.Close()
+	hdr := http.Header{}
 	for _, h := range passResponseHeaders {
 		if v := resp.Header.Get(h); v != "" {
-			w.Header().Set(h, v)
+			hdr.Set(h, v)
 		}
 	}
 	if resp.StatusCode >= 300 {
@@ -486,15 +578,70 @@ func forward(w http.ResponseWriter, r *http.Request, t *llmTarget, wireName, pat
 		eb, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		eb = bytes.ReplaceAll(eb, []byte(t.key), []byte("[redacted]"))
 		eb = []byte(llm.ScrubKeys(string(eb)))
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(eb)
-		return
+		status := resp.StatusCode
+		out := pool.Outcome{Status: status, RetryAfter: llmRetryAfter(resp.Header.Get("Retry-After"))}
+		return failOrWrite(w, fo, out, func(w http.ResponseWriter) {
+			for k, v := range hdr {
+				w.Header()[k] = v
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write(eb)
+		})
+	}
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		return forwardStreamOpt(w, r, resp, wireName, hdr, fo, start)
+	}
+	// A plain JSON answer: a 200 with nothing in it must not reach the node as
+	// if it were a reply.
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, nonStreamCheckMax+1))
+	if len(data) <= nonStreamCheckMax && jsonReplyEmpty(data) {
+		return failOrWrite(w, fo, pool.Outcome{Kind: llm.KindEmpty}, func(w http.ResponseWriter) { emptyCompletion(w, wireName) })
+	}
+	for k, v := range hdr {
+		w.Header()[k] = v
 	}
 	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(data)
+	if len(data) > nonStreamCheckMax {
+		copyStream(w, resp.Body)
+	}
+	fo.ok(start, 0)
+	return nil
+}
+
+// llmRetryAfter parses a Retry-After header in seconds (0 when absent or a date).
+func llmRetryAfter(v string) time.Duration {
+	if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	return 0
+}
+
+// failOrWrite either writes the failure now (no failover) or hands it back.
+func failOrWrite(w http.ResponseWriter, fo *fwdOpts, o pool.Outcome, write func(http.ResponseWriter)) *attemptFail {
+	if fo.defers() {
+		return &attemptFail{outcome: o, replay: write}
+	}
+	write(w)
+	return nil
+}
+
+// Limits of the empty-completion check on pass-through responses.
+const (
+	holdMaxBytes      = 256 << 10 // stream bytes held while waiting for the first real event
+	nonStreamCheckMax = 8 << 20   // largest JSON reply that is inspected
+)
+
+// holdMaxWait is how long a stream is held before it is passed through
+// regardless (a slow reasoning model may stay quiet for a while). Tests shrink it.
+var holdMaxWait = 15 * time.Second
+
+// copyStream copies body to w, flushing as it goes.
+func copyStream(w http.ResponseWriter, body io.Reader) {
 	fl, _ := w.(http.Flusher)
 	buf := make([]byte, 16<<10)
 	for {
-		n, rerr := resp.Body.Read(buf)
+		n, rerr := body.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
@@ -507,6 +654,277 @@ func forward(w http.ResponseWriter, r *http.Request, t *llmTarget, wireName, pat
 			return
 		}
 	}
+}
+
+// emptyCompletion answers 502 when the provider finished without producing
+// any text, tool call, reasoning or error.
+func emptyCompletion(w http.ResponseWriter, wireName string) {
+	const msg = "the model provider returned an empty response (no text and no tool calls); retry, or pick another model"
+	w.Header().Del("Retry-After")
+	if wireName == wireAnthropic {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"type": "error", "error": map[string]string{"type": "empty_completion", "message": msg}})
+		return
+	}
+	writeJSON(w, http.StatusBadGateway, map[string]any{"error": map[string]string{"type": "empty_completion", "code": "empty_completion", "message": msg}})
+}
+
+// forwardStream passes an SSE answer through, but holds the first bytes
+// (up to holdMaxBytes or holdMaxWait) until a meaningful event arrives, so a
+// stream that ends with nothing can still become a 502 instead of an empty 200.
+func forwardStream(w http.ResponseWriter, r *http.Request, resp *http.Response, wireName string) {
+	forwardStreamOpt(w, r, resp, wireName, nil, nil, time.Now())
+}
+
+// forwardStreamOpt is forwardStream with failover support: with fo.deferFail an
+// empty stream is returned as an attemptFail instead of a 502. hdr (may be nil)
+// is copied to the response when the stream is committed.
+func forwardStreamOpt(w http.ResponseWriter, r *http.Request, resp *http.Response, wireName string, hdr http.Header, fo *fwdOpts, start time.Time) *attemptFail {
+	type piece struct {
+		b   []byte
+		err error
+	}
+	ch := make(chan piece, 8)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		buf := make([]byte, 16<<10)
+		for {
+			n, err := resp.Body.Read(buf)
+			var p piece
+			if n > 0 {
+				p.b = append([]byte(nil), buf[:n]...)
+			}
+			p.err = err
+			select {
+			case ch <- p:
+			case <-stop:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	var (
+		held       bytes.Buffer
+		pending    []byte
+		meaningful bool
+		eof        bool
+	)
+	timer := time.NewTimer(holdMaxWait)
+	defer timer.Stop()
+hold:
+	for !meaningful && !eof && held.Len() < holdMaxBytes {
+		select {
+		case p := <-ch:
+			held.Write(p.b)
+			pending = append(pending, p.b...)
+			for {
+				i := bytes.IndexByte(pending, '\n')
+				if i < 0 {
+					break
+				}
+				line := strings.TrimSpace(string(pending[:i]))
+				pending = pending[i+1:]
+				if d, ok := strings.CutPrefix(line, "data:"); ok && sseMeaningful(strings.TrimSpace(d)) {
+					meaningful = true
+				}
+			}
+			if p.err != nil {
+				eof = true
+			}
+		case <-timer.C:
+			break hold
+		case <-r.Context().Done():
+			return nil
+		}
+	}
+	if eof && !meaningful {
+		if tail := strings.TrimSpace(string(pending)); tail != "" {
+			if d, ok := strings.CutPrefix(tail, "data:"); ok && sseMeaningful(strings.TrimSpace(d)) {
+				meaningful = true
+			}
+		}
+		if !meaningful {
+			return failOrWrite(w, fo, pool.Outcome{Kind: llm.KindEmpty}, func(w http.ResponseWriter) { emptyCompletion(w, wireName) })
+		}
+	}
+	for k, v := range hdr {
+		w.Header()[k] = v
+	}
+	fo.ok(start, 0)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(held.Bytes())
+	fl, _ := w.(http.Flusher)
+	if fl != nil {
+		fl.Flush()
+	}
+	if eof {
+		return nil
+	}
+	for {
+		select {
+		case p := <-ch:
+			if len(p.b) > 0 {
+				if _, werr := w.Write(p.b); werr != nil {
+					return nil
+				}
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+			if p.err != nil {
+				return nil
+			}
+		case <-r.Context().Done():
+			return nil
+		}
+	}
+}
+
+func nonEmptyJSON(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	switch s {
+	case "", "null", `""`, "[]", "{}":
+		return false
+	}
+	return true
+}
+
+// sseMeaningful reports whether one SSE data payload carries something the
+// client can use: text, a tool call, reasoning, a refusal, or an error. It
+// understands the OpenAI chat, OpenAI responses and Anthropic message streams.
+func sseMeaningful(data string) bool {
+	if data == "" || data == "[DONE]" {
+		return false
+	}
+	var e struct {
+		Type         string          `json:"type"`
+		Error        json.RawMessage `json:"error"`
+		Delta        json.RawMessage `json:"delta"`
+		Item         json.RawMessage `json:"item"`
+		ContentBlock struct {
+			Type string `json:"type"`
+		} `json:"content_block"`
+		Choices []struct {
+			Delta   map[string]json.RawMessage `json:"delta"`
+			Message map[string]json.RawMessage `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal([]byte(data), &e); err != nil {
+		return false
+	}
+	if nonEmptyJSON(e.Error) {
+		return true
+	}
+	for _, c := range e.Choices {
+		for _, m := range []map[string]json.RawMessage{c.Delta, c.Message} {
+			for _, k := range []string{"content", "tool_calls", "function_call", "reasoning_content", "reasoning", "reasoning_details", "refusal"} {
+				if nonEmptyJSON(m[k]) {
+					return true
+				}
+			}
+		}
+	}
+	switch {
+	case e.Type == "error" || e.Type == "response.failed":
+		return true
+	case e.Type == "content_block_start":
+		return e.ContentBlock.Type == "tool_use" || e.ContentBlock.Type == "server_tool_use"
+	case e.Type == "content_block_delta":
+		var raw map[string]json.RawMessage
+		if json.Unmarshal(e.Delta, &raw) == nil {
+			for _, k := range []string{"text", "thinking", "partial_json"} {
+				if nonEmptyJSON(raw[k]) {
+					return true
+				}
+			}
+		}
+	case strings.HasPrefix(e.Type, "response.") && strings.HasSuffix(e.Type, ".delta"):
+		// output_text, refusal, reasoning_*, function_call_arguments
+		return nonEmptyJSON(e.Delta)
+	case e.Type == "response.output_item.added":
+		var it struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(e.Item, &it)
+		return it.Type == "function_call"
+	}
+	return false
+}
+
+// jsonReplyEmpty reports whether a successful non-streaming reply is
+// well-formed but has no text and no tool calls. Bodies in an unknown shape
+// are never judged empty.
+func jsonReplyEmpty(data []byte) bool {
+	var top struct {
+		Choices []struct {
+			Message map[string]json.RawMessage `json:"message"`
+		} `json:"choices"`
+		Content json.RawMessage   `json:"content"`
+		Output  []json.RawMessage `json:"output"`
+		Error   json.RawMessage   `json:"error"`
+	}
+	if json.Unmarshal(data, &top) != nil || nonEmptyJSON(top.Error) {
+		return false
+	}
+	switch {
+	case top.Choices != nil:
+		if len(top.Choices) == 0 {
+			return true
+		}
+		m := top.Choices[0].Message
+		if strings.TrimSpace(llm.LenientText(m["content"])) != "" {
+			return false
+		}
+		for _, k := range []string{"tool_calls", "function_call", "refusal"} {
+			if nonEmptyJSON(m[k]) {
+				return false
+			}
+		}
+		return true
+	case top.Content != nil:
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(top.Content, &blocks) != nil {
+			return false
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_use" || b.Type == "server_tool_use" || strings.TrimSpace(b.Text) != "" {
+				return false
+			}
+		}
+		return true
+	case top.Output != nil:
+		for _, raw := range top.Output {
+			var o struct {
+				Type    string          `json:"type"`
+				Content json.RawMessage `json:"content"`
+			}
+			if json.Unmarshal(raw, &o) != nil {
+				return false
+			}
+			if o.Type == "function_call" {
+				return false
+			}
+			var parts []struct {
+				Text    string `json:"text"`
+				Refusal string `json:"refusal"`
+			}
+			if json.Unmarshal(o.Content, &parts) == nil {
+				for _, p := range parts {
+					if strings.TrimSpace(p.Text) != "" || strings.TrimSpace(p.Refusal) != "" {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // withDefaultModel fills "model" when the request left it out.
@@ -544,26 +962,34 @@ func (s *server) handleNodeLLMChat(w0 http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t, ok := s.resolveLLM(w, r, wireOpenAI)
+	t, route, ok := s.resolveLLMBody(w, r, wireOpenAI, body)
 	if !ok {
 		return
 	}
-	noteModel(w, body, t.meta)
-	if t.style == llm.StyleOpenAIChat {
-		forward(w, r, t, wireOpenAI, "/chat/completions", body)
+	if route != nil {
+		s.servePool(w, r, wireOpenAI, epChat, body, route)
 		return
+	}
+	noteModel(w, body, t.meta)
+	serveChat(w, r, t, body, nil)
+}
+
+// serveChat answers POST chat/completions on target t (fo nil: no failover).
+func serveChat(w http.ResponseWriter, r *http.Request, t *llmTarget, body []byte, fo *fwdOpts) *attemptFail {
+	if t.style == llm.StyleOpenAIChat {
+		return forwardOpt(w, r, t, wireOpenAI, "/chat/completions", body, fo)
 	}
 	req, stream, includeUsage, err := parseChatRequest(body, t.meta)
 	if err != nil {
 		llmErr(w, wireOpenAI, http.StatusBadRequest, "invalid_request", err.Error())
-		return
+		return nil
 	}
 	c, err := hubkeys.NewClient(t.meta, t.key)
 	if err != nil {
 		llmErr(w, wireOpenAI, http.StatusBadRequest, "invalid_key_config", err.Error())
-		return
+		return nil
 	}
-	runTranslated(w, r, c, req, stream, &chatOut{model: req.Model, includeUsage: includeUsage})
+	return runTranslatedOpt(w, r, c, req, stream, &chatOut{model: req.Model, includeUsage: includeUsage}, fo)
 }
 
 func (s *server) handleNodeLLMResponses(w0 http.ResponseWriter, r *http.Request) {
@@ -576,18 +1002,32 @@ func (s *server) handleNodeLLMResponses(w0 http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	t, ok := s.resolveLLM(w, r, wireOpenAI)
+	t, route, ok := s.resolveLLMBody(w, r, wireOpenAI, body)
 	if !ok {
 		return
 	}
-	noteModel(w, body, t.meta)
-	prov := strings.ToLower(strings.TrimSpace(t.meta.Provider))
-	if t.style == llm.StyleOpenAIResponses || (prov == "openai" && t.style == llm.StyleOpenAIChat) {
-		forward(w, r, t, wireOpenAI, "/responses", body)
+	if route != nil {
+		s.servePool(w, r, wireOpenAI, epResponses, body, route)
 		return
 	}
-	llmErr(w, wireOpenAI, http.StatusBadRequest, "unsupported_wire",
-		"this key's provider does not offer the OpenAI responses API; use chat/completions or the Anthropic messages endpoint")
+	noteModel(w, body, t.meta)
+	serveResponses(w, r, t, body, nil)
+}
+
+// serveResponses answers POST responses on target t.
+func serveResponses(w http.ResponseWriter, r *http.Request, t *llmTarget, body []byte, fo *fwdOpts) *attemptFail {
+	prov := strings.ToLower(strings.TrimSpace(t.meta.Provider))
+	if t.style == llm.StyleOpenAIResponses || (prov == "openai" && t.style == llm.StyleOpenAIChat) {
+		return forwardOpt(w, r, t, wireOpenAI, "/responses", body, fo)
+	}
+	const msg = "this key's provider does not offer the OpenAI responses API; use chat/completions or the Anthropic messages endpoint"
+	if fo.defers() {
+		return &attemptFail{skip: true, replay: func(w http.ResponseWriter) {
+			llmErr(w, wireOpenAI, http.StatusBadRequest, "unsupported_wire", msg)
+		}}
+	}
+	llmErr(w, wireOpenAI, http.StatusBadRequest, "unsupported_wire", msg)
+	return nil
 }
 
 func (s *server) handleNodeLLMMessages(w0 http.ResponseWriter, r *http.Request) {
@@ -600,26 +1040,34 @@ func (s *server) handleNodeLLMMessages(w0 http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	t, ok := s.resolveLLM(w, r, wireAnthropic)
+	t, route, ok := s.resolveLLMBody(w, r, wireAnthropic, body)
 	if !ok {
 		return
 	}
-	noteModel(w, body, t.meta)
-	if t.style == llm.StyleAnthropic {
-		forward(w, r, t, wireAnthropic, "/messages", body)
+	if route != nil {
+		s.servePool(w, r, wireAnthropic, epMessages, body, route)
 		return
+	}
+	noteModel(w, body, t.meta)
+	serveMessages(w, r, t, body, nil)
+}
+
+// serveMessages answers POST anthropic messages on target t.
+func serveMessages(w http.ResponseWriter, r *http.Request, t *llmTarget, body []byte, fo *fwdOpts) *attemptFail {
+	if t.style == llm.StyleAnthropic {
+		return forwardOpt(w, r, t, wireAnthropic, "/messages", body, fo)
 	}
 	req, stream, err := parseAnthropicRequest(body, t.meta)
 	if err != nil {
 		llmErr(w, wireAnthropic, http.StatusBadRequest, "invalid_request_error", err.Error())
-		return
+		return nil
 	}
 	c, err := hubkeys.NewClient(t.meta, t.key)
 	if err != nil {
 		llmErr(w, wireAnthropic, http.StatusBadRequest, "invalid_key_config", err.Error())
-		return
+		return nil
 	}
-	runTranslated(w, r, c, req, stream, &anthropicOut{model: req.Model})
+	return runTranslatedOpt(w, r, c, req, stream, &anthropicOut{model: req.Model}, fo)
 }
 
 // ---- translation engine ----
@@ -678,14 +1126,28 @@ func (sw *sseWriter) event(name string, v any) {
 }
 
 func runTranslated(w http.ResponseWriter, r *http.Request, c llm.Client, req llm.Request, stream bool, em emitter) {
+	runTranslatedOpt(w, r, c, req, stream, em, nil)
+}
+
+// runTranslatedOpt is runTranslated with failover support: with fo.deferFail an
+// error before any output reached the client is returned as an *attemptFail.
+func runTranslatedOpt(w http.ResponseWriter, r *http.Request, c llm.Client, req llm.Request, stream bool, em emitter, fo *fwdOpts) *attemptFail {
+	start := time.Now()
+	fail := func(err error) *attemptFail {
+		o := pool.OutcomeOf(err, 0, llm.Usage{})
+		return failOrWrite(w, fo, o, func(w http.ResponseWriter) { upstreamErr(w, r, em.wire(), err) })
+	}
 	if !stream {
 		msg, usage, err := c.Stream(r.Context(), req, func(llm.Delta) error { return nil })
 		if err != nil {
-			upstreamErr(w, r, em.wire(), err)
-			return
+			if r.Context().Err() != nil {
+				return nil
+			}
+			return fail(err)
 		}
 		writeJSON(w, http.StatusOK, em.body(msg, usage))
-		return
+		fo.ok(start, usage.InputTokens+usage.OutputTokens)
+		return nil
 	}
 	sw := &sseWriter{w: w}
 	sw.fl, _ = w.(http.Flusher)
@@ -703,19 +1165,20 @@ func runTranslated(w http.ResponseWriter, r *http.Request, c llm.Client, req llm
 	})
 	if err != nil {
 		if r.Context().Err() != nil {
-			return
+			return nil
 		}
 		if !sw.started {
-			upstreamErr(w, r, em.wire(), err)
-			return
+			return fail(err)
 		}
 		em.midError(sw, publicLLMError(err))
-		return
+		return nil
 	}
 	if !began {
 		em.begin(sw)
 	}
 	em.end(sw, msg, usage)
+	fo.ok(start, usage.InputTokens+usage.OutputTokens)
+	return nil
 }
 
 func publicLLMError(err error) string {
@@ -728,6 +1191,10 @@ func publicLLMError(err error) string {
 
 func upstreamErr(w http.ResponseWriter, r *http.Request, wireName string, err error) {
 	if r.Context().Err() != nil {
+		return
+	}
+	if k := llm.KindOf(err); k == llm.KindEmpty || k == llm.KindTruncatedReasoning {
+		emptyCompletion(w, wireName)
 		return
 	}
 	status := http.StatusBadGateway

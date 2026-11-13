@@ -771,6 +771,34 @@ def _take_real_profile_note(route_key: str) -> dict:
     return {"real_profile_unavailable": _real_profile_fallback[route_key]}
 
 
+def _vault_session_note(task_id: Optional[str], code: str) -> Optional[str]:
+    """SYNUS: after a run, apply a saved login session to a freshly opened origin / capture one after a vault
+    login. No-op unless a Synus vault daemon is configured; never raises and never fails the task."""
+    try:
+        from agent.vault_backend import broker_configured
+        if not broker_configured():
+            return None
+        from tools.browser_vault_broker import session_hooks
+        return session_hooks(task_id, code)
+    except Exception as exc:  # health: allow BLE001 -- sessions are a convenience, never a task failure
+        logger.debug("browser_exec: vault session hook skipped (%s)", type(exc).__name__)
+        return None
+
+
+def _vault_session_pre_note(task_id: Optional[str], code: str) -> Optional[str]:
+    """SYNUS: before a run, apply a saved login session while the tab is still blank (see
+    tools/browser_vault_broker.session_pre_hook). No-op without a Synus vault daemon; never raises."""
+    try:
+        from agent.vault_backend import broker_configured
+        if not broker_configured():
+            return None
+        from tools.browser_vault_broker import session_pre_hook
+        return session_pre_hook(task_id, code)
+    except Exception as exc:  # health: allow BLE001 -- sessions are a convenience, never a task failure
+        logger.debug("browser_exec: vault session pre-hook skipped (%s)", type(exc).__name__)
+        return None
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
@@ -834,8 +862,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     timeout = _clamp_timeout(timeout_s)
     started = time.time()
 
+    _vault_pre_notes: list[str] = []
     def dispatch() -> dict[str, Any]:
         _attach_vault_supervisor(env, task_id)
+        pre_note = _vault_session_pre_note(task_id, code)  # SYNUS: apply a saved session before navigation
+        if pre_note:
+            _vault_pre_notes[:] = [pre_note]
         with _driven_daemons_lock:
             daemon = daemon_identity(env)
             _driven_daemons[daemon] = hermes_home_key()
@@ -881,6 +913,11 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if session:
         result["session"] = session
     result.update(_take_real_profile_note(route_key))
+    vault_note = _vault_session_note(task_id, code)  # SYNUS: saved-session apply/capture, best effort
+    if _vault_pre_notes:
+        vault_note = _vault_pre_notes[0] if not vault_note else f"{_vault_pre_notes[0]} {vault_note}"
+    if vault_note:
+        result["vault_session"] = vault_note
     stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
     if len(stderr) > _STDERR_CAP_CHARS:
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"

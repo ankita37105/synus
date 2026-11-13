@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/synus/hub/internal/connectors"
 	"github.com/synus/hub/internal/connectortools"
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/wire"
@@ -238,7 +239,7 @@ func (s *server) mcpOne(ctx context.Context, id connectortools.NodeIdentity, raw
 	case "ping":
 		return ok(map[string]any{})
 	case "tools/list":
-		ts, err := s.mcpTools(ctx, id.UserID, false)
+		ts, err := s.mcpTools(connectors.WithUse(ctx, connectors.Use{NodeID: id.NodeID, Tool: "list_tools", Purpose: connectors.UseMCPCall}), id.UserID, false)
 		if err != nil {
 			return rpcFail(req.ID, -32603, "could not load connector tools")
 		}
@@ -261,7 +262,7 @@ func (s *server) mcpOne(ctx context.Context, id connectortools.NodeIdentity, raw
 		if len(bytes.TrimSpace(p.Arguments)) > 0 && bytes.TrimSpace(p.Arguments)[0] != '{' && string(bytes.TrimSpace(p.Arguments)) != "null" {
 			return rpcFail(req.ID, -32602, "invalid params: arguments must be an object")
 		}
-		ts, err := s.mcpTools(ctx, id.UserID, false)
+		ts, err := s.mcpTools(connectors.WithUse(ctx, connectors.Use{NodeID: id.NodeID, Tool: "list_tools", Purpose: connectors.UseMCPCall}), id.UserID, false)
 		if err != nil {
 			return rpcFail(req.ID, -32603, "could not load connector tools")
 		}
@@ -342,6 +343,9 @@ func (s *server) mcpCall(ctx context.Context, id connectortools.NodeIdentity, to
 	}
 	args = canon
 	task, haveTask := s.nodeTask(ctx, id.UserID, id.NodeID)
+	// Purpose binding: keyd mints credentials only for (user, connector, this
+	// server, this tool) and logs each use.
+	ctx = connectors.WithUse(ctx, connectors.Use{NodeID: id.NodeID, Tool: tool.Name, TaskID: task.ID, Purpose: connectors.UseMCPCall})
 	if tool.SideEffect {
 		if err := s.mcpApprove(ctx, id, task, haveTask, tool, args); err != nil {
 			return toolResult(err.Error(), true)

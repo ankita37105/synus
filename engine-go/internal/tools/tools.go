@@ -119,6 +119,8 @@ func Describe(name string, args json.RawMessage) (title, detail string) {
 		return "Creating " + clipRunes(files.SanitizeName(a.Filename), 80), a.Kind
 	case "read_file":
 		return "Reading a file", clipRunes(a.FileID, 80)
+	case "list_servers", "run_on_server", "run_on_servers", "collect", "stop":
+		return describeFleet(name, args)
 	case "find_skills":
 		return "Looking for skills", clipRunes(a.Query, 120)
 	case "load_skill", "read_skill_file":

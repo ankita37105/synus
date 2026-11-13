@@ -99,7 +99,7 @@ approvals:
   denial_breaker_threshold: 3
   # Hard blocks that apply even in "off" mode. Quoted fnmatch globs, case-insensitive.
   # The secrets patterns are best effort (they stop casual reads of the vault via the terminal;
-  # scripts that read it internally, like vault_login.py, are not affected).
+  # secrets live in the vault daemon (/var/lib/synus-vault, unreadable by the agent user); these are a backstop).
   deny:
     - "rm -rf /"
     - "rm -rf /*"

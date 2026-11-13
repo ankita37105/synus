@@ -32,6 +32,9 @@ const (
 	OpSendFile = "send_file"
 	// OpPrivileged runs one allowlisted root operation through the broker after the user approves it in chat.
 	OpPrivileged = "privileged"
+	// OpSecretRun asks the user (an approval card) to run ONE exact command with the labelled vault secrets in its
+	// environment; the answer carries a single-use token for vaultd exec_env. Used by `synus-secrets run`.
+	OpSecretRun = "secret_run"
 )
 
 // Limits.
@@ -76,6 +79,11 @@ type Request struct {
 	Args    []string `json:"args,omitempty"`
 	Data    []byte   `json:"data,omitempty"`
 	HasData bool     `json:"has_data,omitempty"`
+	// Labels, ArgvSHA256 and Command are OpSecretRun: the vault labels, the hex sha256 of the argv joined with
+	// NUL, and the argv itself (what the card shows; link recomputes the hash from it).
+	Labels     []string `json:"labels,omitempty"`
+	ArgvSHA256 string   `json:"argv_sha256,omitempty"`
+	Command    []string `json:"command,omitempty"`
 }
 
 // Response is what link answers.
@@ -95,6 +103,8 @@ type Response struct {
 	Exit   int    `json:"exit,omitempty"`
 	Output string `json:"output,omitempty"`
 	Code   string `json:"code,omitempty"`
+	// Token is the single-use approval token (OpSecretRun).
+	Token string `json:"token,omitempty"`
 }
 
 // PrivReply is the outcome of one privileged request.
@@ -110,6 +120,20 @@ type PrivReply struct {
 // It blocks until the user answered and the broker ran the operation (or ctx ends).
 type PrivBroker interface {
 	Privileged(ctx context.Context, taskID, verb string, args []string, data []byte) (PrivReply, error)
+}
+
+// SecretReply is the outcome of one secret_run approval.
+type SecretReply struct {
+	Status string // ok | error | denied
+	Code   string
+	Msg    string
+	Token  string
+}
+
+// SecretBroker is optionally implemented by the Broker: vault exec approvals behind a chat card. It blocks
+// until the user answered (or ctx ends).
+type SecretBroker interface {
+	ApproveSecretRun(ctx context.Context, taskID string, labels []string, argvSHA256 string, argv []string) (SecretReply, error)
 }
 
 // Broker is implemented by the link handler.
@@ -158,6 +182,24 @@ func (r *Request) Normalize() error {
 		}
 		if len(r.Args) > 32 {
 			return errors.New("too many arguments")
+		}
+		if r.TaskID != "" && !ValidID(r.TaskID) {
+			return errors.New("invalid task id")
+		}
+	case OpSecretRun:
+		if len(r.Labels) == 0 || len(r.Labels) > 16 {
+			return errors.New("1 to 16 labels are required")
+		}
+		for _, l := range r.Labels {
+			if strings.TrimSpace(l) == "" || len(l) > 128 {
+				return errors.New("invalid label")
+			}
+		}
+		if len(r.Command) == 0 || len(r.Command) > 128 {
+			return errors.New("a command is required")
+		}
+		if len(r.ArgvSHA256) != 64 {
+			return errors.New("argv_sha256 is required")
 		}
 		if r.TaskID != "" && !ValidID(r.TaskID) {
 			return errors.New("invalid task id")
@@ -310,6 +352,21 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 		}
 		s.write(c, Response{OK: rep.Status == "ok", Status: rep.Status, Code: rep.Code, Exit: rep.Exit,
 			Output: rep.Output, Summary: rep.Msg, Error: errIf(rep.Status != "ok", rep.Msg)})
+	case OpSecretRun:
+		sb, ok := s.Broker.(SecretBroker)
+		if !ok {
+			s.write(c, Response{Error: "this synus-link cannot ask for secret approvals"})
+			return
+		}
+		sctx, sc := context.WithTimeout(rctx, 30*time.Minute)
+		defer sc()
+		rep, err := sb.ApproveSecretRun(sctx, req.TaskID, req.Labels, req.ArgvSHA256, req.Command)
+		if err != nil {
+			s.write(c, Response{Error: err.Error(), Code: rep.Code, Status: rep.Status})
+			return
+		}
+		s.write(c, Response{OK: rep.Status == "ok", Status: rep.Status, Code: rep.Code, Token: rep.Token,
+			Summary: rep.Msg, Error: errIf(rep.Status != "ok", rep.Msg)})
 	case OpWait:
 		d := time.Duration(req.TimeoutSec) * time.Second
 		if d <= 0 || d > MaxWait {

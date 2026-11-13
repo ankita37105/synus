@@ -62,6 +62,14 @@ func cleanName(s string) string { return cleanText(s, 64) }
 
 // ApplyConfig writes synus-rules.md and re-renders SOUL.md from its template.
 func ApplyConfig(home string, d PushConfigData) error {
+	if d.FallbacksOnly {
+		return applyFallbacks(home, d.Fallbacks)
+	}
+	if d.Fallbacks != nil {
+		if err := applyFallbacks(home, d.Fallbacks); err != nil {
+			return err
+		}
+	}
 	if err := applyMCP(home, d.MCP); err != nil {
 		return err
 	}
@@ -217,4 +225,12 @@ func (h *Handler) mcpChanged(m *MCPConfig) {
 	if changed {
 		h.agentEnvChanged()
 	}
+}
+
+// applyFallbacks writes the synus-managed part of the agent's fallback_providers chain.
+func applyFallbacks(home string, fb []FallbackProvider) error {
+	if err := (&vault.Vault{Home: home}).SetFallbackProviders(fb); err != nil {
+		return fmt.Errorf("write fallback providers: %w", err)
+	}
+	return nil
 }

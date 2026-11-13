@@ -1673,6 +1673,12 @@ TERMINAL_SCHEMA = {
 def _handle_terminal(args, **kw):
     from agent.terminal_approval_batch import validate_prepared_terminal
     validate_prepared_terminal(args)
+    # SYNUS: a {{vault:label.field}} placeholder never becomes a literal secret in a command line.
+    _cmd = args.get("command")
+    if isinstance(_cmd, str) and "{{" in _cmd:
+        from agent.vault_backend import TERMINAL_PLACEHOLDER_REFUSAL, broker_configured, has_placeholder
+        if broker_configured() and has_placeholder(_cmd):
+            return tool_error(TERMINAL_PLACEHOLDER_REFUSAL)
     # Models sometimes send execute_code's ``code`` here; name the stray
     # argument and the right tool instead of failing on command=None.
     if "command" not in args and "code" in args:

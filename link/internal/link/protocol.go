@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"runtime"
+
+	"github.com/synus/link/internal/vault"
 )
 
 // Frame is the envelope in both directions.
@@ -108,6 +110,17 @@ type RunData struct {
 	// Attachments are files attached to the user's message (v3.3, CapFiles):
 	// download each from GET /api/node/files/{id} into the project dir.
 	Attachments []RunAttachment `json:"attachments,omitempty"`
+	// LLMToken is a per-task hub LLM token scoped to this run's key or pool (hubllm.go).
+	// Empty from older hubs: the node-wide token is used.
+	LLMToken string `json:"llm_token,omitempty"`
+	// Fallbacks are model-pool members that live only on this server (sealed keys).
+	Fallbacks []RunFallback `json:"fallbacks,omitempty"`
+}
+
+// RunFallback is one entry of run.fallbacks.
+type RunFallback struct {
+	SecretID string `json:"secret_id"`
+	Model    string `json:"model"`
 }
 
 // RunAttachment is one entry of run.attachments.
@@ -143,6 +156,9 @@ type ServerRef struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Status string `json:"status"`
+	// Tags and Role are the user's routing labels (fleet); empty on old hubs.
+	Tags []string `json:"tags,omitempty"`
+	Role string   `json:"role,omitempty"`
 }
 
 // StopData is the payload of a stop frame.
@@ -183,11 +199,19 @@ type Rule struct {
 }
 
 // PushConfigData is the payload of a push_config frame.
+// FallbackProvider is one entry of the agent's fallback_providers chain.
+type FallbackProvider = vault.FallbackProvider
+
 type PushConfigData struct {
 	Rules     []Rule `json:"rules"`
 	AgentName string `json:"agent_name"`
 	// MCP is the hub connector endpoint for this node; nil (or null) removes the synus-connectors entry.
 	MCP *MCPConfig `json:"mcp"`
+	// Fallbacks is the managed agent fallback chain (sealed model-pool members): entries
+	// {provider: "custom:synus-<hex id>", model}. Only the synus-managed part of
+	// fallback_providers is replaced. With FallbacksOnly the push changes nothing else.
+	Fallbacks     []FallbackProvider `json:"fallbacks,omitempty"`
+	FallbacksOnly bool               `json:"fallbacks_only,omitempty"`
 }
 
 // UpdateData is the payload of an update frame.

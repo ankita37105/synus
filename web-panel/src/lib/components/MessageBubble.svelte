@@ -3,6 +3,7 @@
 	// markdown text with a quiet action row (copy, retry).
 	import type { Message } from '$lib/api/types';
 	import { toast } from '$lib/state/toast.svelte';
+	import { live } from '$lib/state/live.svelte';
 	import Markdown from './Markdown.svelte';
 	import Icon from './Icon.svelte';
 	import ImageThumb from './ImageThumb.svelte';
@@ -15,6 +16,15 @@
 	}
 	let { message, onretry, canRetry = false }: Props = $props();
 	let copied = $state(false);
+	let traceOpen = $state(false);
+
+	// reasoning trace (transient, only while this session received it) and the empty-reply states
+	const thinking = $derived(live.thinking[message.id] ?? '');
+	const empty = $derived(!message.content.trim());
+	const taskError = $derived.by(() => {
+		const t = message.task_id ? live.tasks[message.task_id] : undefined;
+		return t?.status === 'failed' ? (t.error ?? '') : '';
+	});
 
 	// attachments are sent as "[Attached file: name (file_id: id)]" lines; show them as chips
 	const NEWLINE = /\r?\n/;
@@ -65,8 +75,50 @@
 	<p class="text-center text-sm text-subtle">{message.content}</p>
 {:else}
 	<div class="group rise">
-		<Markdown source={message.content} />
-		{#if message.streaming}
+		{#if thinking}
+			<div class="mb-2" data-testid="thinking">
+				<button
+					type="button"
+					class="pressable flex items-center gap-1.5 text-sm text-subtle hover:text-fg"
+					aria-expanded={traceOpen}
+					aria-controls="trace-{message.id}"
+					onclick={() => (traceOpen = !traceOpen)}
+				>
+					<Icon name="chevron-right" size={13} class="shrink-0 transition-transform {traceOpen ? 'rotate-90' : ''}" />
+					{#if message.streaming && empty}<span style="animation: pulse-dot 1.4s ease-in-out infinite">Thinking…</span>{:else}Thought for a moment{/if}
+				</button>
+				{#if traceOpen}
+					<pre
+						id="trace-{message.id}"
+						class="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l border-border pl-3 font-mono text-xs leading-relaxed text-subtle"
+						data-testid="thinking-trace"
+					>{thinking}</pre>
+				{/if}
+			</div>
+		{/if}
+		{#if empty && !message.streaming}
+			<p class="text-sm text-subtle" data-testid="no-response">No response</p>
+			{#if taskError}<p class="mt-1 text-sm text-danger" data-testid="no-response-error">{taskError}</p>{/if}
+			<div class="-ml-2 mt-2 flex gap-0.5">
+				{#if canRetry && onretry}
+					<button
+						type="button"
+						class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg"
+						onclick={onretry}
+						aria-label="Retry"
+					>
+						<Icon name="retry" size={15} /> Retry
+					</button>
+				{/if}
+			</div>
+		{:else if empty && message.streaming}
+			{#if !thinking}<span class="inline-block h-4 w-[2px] translate-y-[3px] bg-accent" style="animation: pulse-dot 1s ease-in-out infinite" aria-hidden="true"></span>{/if}
+		{:else}
+			<Markdown source={message.content} />
+		{/if}
+		{#if empty}
+			<!-- placeholder states above carry their own actions -->
+		{:else if message.streaming}
 			<span class="ml-0.5 inline-block h-4 w-[2px] translate-y-[3px] bg-accent" style="animation: pulse-dot 1s ease-in-out infinite" aria-hidden="true"></span>
 		{:else}
 			<div class="-ml-2 mt-2 flex gap-0.5">

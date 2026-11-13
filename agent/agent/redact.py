@@ -1721,12 +1721,45 @@ def _is_under_hermes_home(path: str) -> bool:
     return False
 
 
+_VAULT_STORE_PREFIXES = ("/var/lib/synus-vault",)
+
+
+def _is_vault_secret_path(path: str) -> bool:
+    """Synus secret stores: the node vault (``/var/lib/synus-vault``), ``<SYNUS_HOME>/secrets/``
+    (``.synus/secrets``, ``$SYNUS_HOME/secrets``) and any ``env.json`` inside a ``secrets`` directory."""
+    norm = path.strip("\"'").replace("\\", "/")
+    low = norm.lower()
+    for pre in _VAULT_STORE_PREFIXES:
+        if low == pre or low.startswith(pre + "/"):
+            return True
+    parts = [p for p in low.split("/") if p]
+    for i, part in enumerate(parts[:-1]):
+        if part != "secrets":
+            continue
+        if i > 0 and parts[i - 1] in (".synus", "$synus_home", "${synus_home}"):
+            return True
+        if parts[-1] == "env.json":
+            return True
+    home = os.environ.get("SYNUS_HOME", "").strip()
+    if home and "$" not in norm:
+        try:
+            base = os.path.normcase(os.path.realpath(os.path.expanduser(home))).replace("\\", "/")
+            tgt = os.path.normcase(os.path.realpath(os.path.expanduser(norm))).replace("\\", "/")
+        except (OSError, ValueError):
+            return False
+        if tgt == base + "/secrets" or tgt.startswith(base + "/secrets/"):
+            return True
+    return False
+
+
 def _is_secret_file_arg(arg: str) -> bool:
     """``.env``-style or shell rc basename anywhere; ``config.yaml`` only under a
     ``.hermes`` directory, ``$HERMES_HOME``, or the resolved Hermes home (never arbitrary
     YAML). The resolved-home arm is what covers native Windows, where the home directory
     is ``%LOCALAPPDATA%\\hermes`` and carries no ``.hermes`` segment."""
     path = arg.strip("\"'").replace("\\", "/")
+    if _is_vault_secret_path(path):
+        return True
     hermes_home = False
     for prefix in _HERMES_HOME_PREFIXES:
         if path.startswith(prefix):
@@ -1751,7 +1784,7 @@ def _is_secret_file_arg(arg: str) -> bool:
     return hermes_home or ".hermes" in parts[:-1] or _is_under_hermes_home(path)
 
 
-def _command_reads_secret_file(command: str | None) -> bool:
+def _command_reads_secret_file(command: str | None, _pred=None) -> bool:
     """True if ``command`` reads a secret-bearing file (see ``_is_secret_file_arg``) to
     stdout. Defense-in-depth, not a boundary: indirect reads (``sudo cat .env``, ``$(cat
     .env)``, unresolved variable paths) are not detected, matching ``is_env_dump_command``."""
@@ -1767,7 +1800,7 @@ def _command_reads_secret_file(command: str | None) -> bool:
         positional = [arg for arg in tokens[1:] if not arg.startswith("-")]
         if reader in _PATTERN_FIRST_COMMANDS:
             positional = positional[1:]
-        if any(_is_secret_file_arg(arg) for arg in positional):
+        if any((_pred or _is_secret_file_arg)(arg) for arg in positional):
             return True
     return False
 
@@ -1816,8 +1849,11 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     source/config dumps."""
     if not output:
         return output
+    if _command_reads_secret_file(command, _is_vault_secret_path):
+        # Synus secret stores (secrets/env.json, /var/lib/synus-vault): nothing from them may reach the model.
+        return "[redacted: Synus secret store file]"
     code_file = not (is_env_dump_command(command) or _command_reads_secret_file(command))
-    redacted = redact_sensitive_text(output, force=force, code_file=code_file)
+    redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=not code_file)
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.

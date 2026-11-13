@@ -12,6 +12,7 @@
 	import type { SendPayload } from '$lib/api/types';
 	import MessageBubble from '$lib/components/MessageBubble.svelte';
 	import TaskBlock from '$lib/components/TaskBlock.svelte';
+	import PlanLanes from '$lib/components/PlanLanes.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import Dot from '$lib/components/Dot.svelte';
@@ -52,7 +53,7 @@
 	let loadedFiles = $state<FileInfo[]>([]);
 	let filesOpen = $state(false);
 	const fileCount = $derived(new Set([...loadedFiles.map((f) => f.id), ...live.filesOfThread(id).map((f) => f.id)]).size);
-	const repliedTasks = $derived(new Set(messages.filter((m) => m.role === 'assistant' && m.task_id).map((m) => m.task_id!)));
+	const repliedTasks = $derived(new Set(messages.filter((m) => m.role === 'assistant' && m.task_id && m.content.trim()).map((m) => m.task_id!)));
 	// A message sent while a task runs joins that task: its timeline shows once, under the first
 	// message, and its files once, under its last reply.
 	const firstUserOfTask = $derived.by(() => {
@@ -62,7 +63,7 @@
 	});
 	const lastReplyOfTask = $derived.by(() => {
 		const out = new Map<string, string>();
-		for (const m of messages) if (m.role === 'assistant' && m.task_id) out.set(m.task_id, m.id);
+		for (const m of messages) if (m.role === 'assistant' && m.task_id && m.content.trim()) out.set(m.task_id, m.id);
 		return out;
 	});
 
@@ -249,6 +250,7 @@
 					{/if}
 				{/each}
 				{#each orphanTasks as t (t.id)}<TaskBlock taskId={t.id} />{/each}
+				<PlanLanes threadId={id} />
 			{/if}
 		</div>
 	</div>

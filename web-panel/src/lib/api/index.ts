@@ -26,6 +26,9 @@ import type {
 	Connector,
 	ConnectorList,
 	ConnectorTestResult,
+	ConnectorUse,
+	FleetClaim,
+	FleetPlan,
 	CreateNodeBody,
 	DoctorCheck,
 	DoctorReport,
@@ -158,6 +161,16 @@ export const api = {
 	/** PATCH /api/nodes/{id}: off = this server refuses tasks handed over by the user's other servers */
 	setAcceptDelegations: async (id: string, accept: boolean) =>
 		(await request<{ node: SynusNode }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'PATCH', body: { accept_delegations: accept } })).node,
+	/** PATCH /api/nodes/{id}: tags and role used to route work across servers (either may be sent alone) */
+	setNodeFleet: async (id: string, b: { tags?: string[]; role?: string }) =>
+		(await request<{ node: SynusNode }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'PATCH', body: b })).node,
+	/** plans (one per run_on_servers) of a chat, oldest first, each with one lane per server */
+	fleetPlans: async (threadId: string) =>
+		(await request<{ plans: FleetPlan[] }>(`/api/fleet/plans?thread_id=${encodeURIComponent(threadId)}`)).plans ?? [],
+	stopFleetPlan: (planId: string) => request<void>(`/api/fleet/plans/${encodeURIComponent(planId)}/stop`, { method: 'POST', body: {} }),
+	stopFleetLane: (planId: string, label: string) =>
+		request<void>(`/api/fleet/plans/${encodeURIComponent(planId)}/lanes/${encodeURIComponent(label)}/stop`, { method: 'POST', body: {} }),
+	fleetClaims: async () => (await request<{ claims: FleetClaim[] }>('/api/fleet/claims')).claims ?? [],
 	/** GET /api/nodes/{id}/logs (diagnostics, redacted and size-capped by the link) */
 	nodeLogs: async (id: string) => normLogs(await request(`/api/nodes/${encodeURIComponent(id)}/logs`)),
 	restartNode: async (id: string) =>
@@ -570,6 +583,20 @@ export const connectorsApi = {
 	remove: (id: string) => request<void>(`/api/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 	test: (id: string) =>
 		request<ConnectorTestResult>(`/api/connectors/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} }),
+	/** Credential-use log ("Gmail used by server vps-3 for send_email"); connectorId narrows it to one connector. */
+	activity: async (connectorId?: string, limit = 50): Promise<ConnectorUse[]> => {
+		const q = `?limit=${limit}`;
+		const path = connectorId ? `/api/connectors/${encodeURIComponent(connectorId)}/usage${q}` : `/api/connectors/audit${q}`;
+		return (await request<{ entries?: ConnectorUse[] }>(path)).entries ?? [];
+	},
+	/** Private (zero-knowledge) mode. key = base64 of 32 random bytes made in the browser; the hub holds it in RAM for at most 15 minutes. */
+	privateEnable: (id: string, key: string) =>
+		request<{ private: boolean; unlocked_until: number }>(`/api/connectors/${encodeURIComponent(id)}/private`, { method: 'POST', body: { key } }),
+	privateDisable: (id: string) =>
+		request<{ private: boolean }>(`/api/connectors/${encodeURIComponent(id)}/private`, { method: 'DELETE' }),
+	unlock: (id: string, key: string, ttl_s = 900) =>
+		request<{ unlocked_until: number }>(`/api/connectors/${encodeURIComponent(id)}/unlock`, { method: 'POST', body: { key, ttl_s } }),
+	lock: (id: string) => request<{ unlocked_until: number }>(`/api/connectors/${encodeURIComponent(id)}/unlock`, { method: 'DELETE' }),
 	catalog: async (): Promise<CatalogEntry[]> => {
 		const r = await request<CatalogEntry[] | { connectors?: CatalogEntry[]; catalog?: CatalogEntry[] }>('/api/connectors/catalog');
 		return Array.isArray(r) ? r : (r.catalog ?? r.connectors ?? []);

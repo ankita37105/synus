@@ -1,25 +1,22 @@
 // Package secretscli implements `synus-secrets`: a read-only view over the
-// env vault (secrets/env.json) that never prints passwords.
+// env vault (secrets/env.json; or synus-vaultd when installed) that never prints passwords.
 package secretscli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 
 	"github.com/synus/link/internal/vault"
+	"github.com/synus/link/internal/vaultd"
 )
 
-var nonAlnum = regexp.MustCompile(`[^A-Za-z0-9]+`)
-
 // EnvPrefix returns SYNUS_SECRET_<LABEL> for a label (LABEL upper-snake).
-func EnvPrefix(label string) string {
-	return "SYNUS_SECRET_" + strings.ToUpper(strings.Trim(nonAlnum.ReplaceAllString(label, "_"), "_"))
-}
+func EnvPrefix(label string) string { return vaultd.EnvPrefix(label) }
 
 func load(home string) ([]vault.EnvEntry, error) {
 	v := &vault.Vault{Home: home}
@@ -100,6 +97,13 @@ func Run(home, label string, cmd []string, stdout, stderr io.Writer) (int, error
 
 // Main dispatches `list` / `run <label> -- cmd...` and returns the process exit code.
 func Main(home string, args []string, stdout, stderr io.Writer) int {
+	if vaultd.Installed() && len(args) > 0 && (args[0] == "list" || args[0] == "run") {
+		// synus-vaultd is installed: values live there, never in env.json (see vaultmode.go).
+		if args[0] == "list" {
+			return vaultList(stdout, stderr)
+		}
+		return vaultRun(context.Background(), args[1:], stdout, stderr)
+	}
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "usage: synus-secrets list | run <label> -- <command> [args...]")
 		return 2

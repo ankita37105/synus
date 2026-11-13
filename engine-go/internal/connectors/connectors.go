@@ -49,6 +49,9 @@ type Connector struct {
 	MCPHeader string
 	// CatalogID is the catalog entry the connector was created from (may be empty).
 	CatalogID string
+	// Private marks a zero-knowledge connector (sealed under a user-held key; keyd
+	// only holds a short RAM lease while unlocked).
+	Private   bool
 	CreatedAt time.Time
 }
 

@@ -106,6 +106,9 @@ const minBindingLen = 32
 type Manager struct {
 	st     Store
 	master []byte
+	sealer Sealer  // wraps/unwraps blobs (legacy master, keyd, or keyd's own)
+	kd     Custody // non-nil: hub mode, no key and no refresh tokens in this process
+	tcache tokenCache
 	cfg    Config
 	now    func() time.Time
 
@@ -122,13 +125,37 @@ var _ Service = (*Manager)(nil)
 
 // New builds a Manager. master is the hub master key (>= 16 bytes).
 func New(st Store, master []byte, cfg Config) (*Manager, error) {
-	if st == nil {
-		return nil, errors.New("connectors: nil store")
-	}
 	if len(master) < 16 {
 		return nil, errors.New("connectors: master key too short")
 	}
-	m := &Manager{st: st, master: append([]byte(nil), master...), cfg: cfg, now: cfg.Now}
+	m := &Manager{master: append([]byte(nil), master...)}
+	m.sealer = legacySealer{master: m.master}
+	return m.init(st, cfg)
+}
+
+// NewWithCustody builds a hub-mode Manager: the process holds no master key;
+// keyd (kd) wraps/unwraps blobs and mints access tokens.
+func NewWithCustody(st Store, kd Custody, cfg Config) (*Manager, error) {
+	if kd == nil {
+		return nil, errors.New("connectors: nil custody")
+	}
+	return (&Manager{sealer: kd, kd: kd}).init(st, cfg)
+}
+
+// NewCustodian builds the Manager that runs inside keyd, sealing with keyd's
+// own sealer. It is never exposed to users directly.
+func NewCustodian(st Store, sealer Sealer, cfg Config) (*Manager, error) {
+	if sealer == nil {
+		return nil, errors.New("connectors: nil sealer")
+	}
+	return (&Manager{sealer: sealer}).init(st, cfg)
+}
+
+func (m *Manager) init(st Store, cfg Config) (*Manager, error) {
+	if st == nil {
+		return nil, errors.New("connectors: nil store")
+	}
+	m.st, m.cfg, m.now = st, cfg, cfg.Now
 	if m.now == nil {
 		m.now = time.Now
 	}
@@ -198,22 +225,24 @@ type secretBlob struct {
 	Resource     string `json:"res,omitempty"`
 }
 
-func (m *Manager) sealJSON(userID, id string, v any) ([]byte, error) {
+func (m *Manager) sealJSON(ctx context.Context, purpose, userID, id string, v any, prev []byte) ([]byte, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(b)
-	return seal(m.master, userID, id, b)
+	return m.sealer.Wrap(ctx, userID, purpose, id, b, prev)
 }
 
-func (m *Manager) openJSON(userID, id string, blob []byte, v any) error {
-	b, err := open(m.master, userID, id, blob)
+// openJSON decrypts blob into v. upgrade is non-nil when the stored blob is in
+// an old format and a re-encrypted copy should be stored.
+func (m *Manager) openJSON(ctx context.Context, purpose, userID, id string, blob []byte, v any) (upgrade []byte, err error) {
+	b, up, err := m.sealer.Unwrap(ctx, userID, purpose, id, blob)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer clear(b)
-	return json.Unmarshal(b, v)
+	return up, json.Unmarshal(b, v)
 }
 
 func (m *Manager) load(ctx context.Context, userID, id string) (Record, secretBlob, error) {
@@ -222,26 +251,39 @@ func (m *Manager) load(ctx context.Context, userID, id string) (Record, secretBl
 		return Record{}, secretBlob{}, err
 	}
 	var sb secretBlob
-	if err := m.openJSON(userID, id, rec.Blob, &sb); err != nil {
+	up, err := m.openJSON(ctx, PurposeConnector, userID, id, rec.Blob, &sb)
+	if err != nil {
 		return Record{}, secretBlob{}, err
+	}
+	if up != nil { // lazy migration to the current blob format (best effort CAS)
+		next := rec
+		next.Blob = up
+		if m.st.UpdateConnector(ctx, next, rec.Blob) == nil {
+			rec.Blob = up
+		}
 	}
 	return rec, sb, nil
 }
 
 func (m *Manager) save(ctx context.Context, rec Record, sb secretBlob) error {
-	blob, err := m.sealJSON(rec.UserID, rec.ID, sb)
+	return m.savePrev(ctx, rec, sb, nil)
+}
+
+func (m *Manager) savePrev(ctx context.Context, rec Record, sb secretBlob, prev []byte) error {
+	blob, err := m.sealJSON(ctx, PurposeConnector, rec.UserID, rec.ID, sb, prev)
 	if err != nil {
 		return err
 	}
 	rec.Blob = blob
 	rec.UpdatedAt = m.now().UTC()
+	m.tcache.drop(rec.UserID, rec.ID)
 	return m.st.PutConnector(ctx, rec)
 }
 
 // saveIf writes rec only if the stored row still has prevBlob (ErrNotFound
 // when it was deleted or changed meanwhile). Never inserts.
 func (m *Manager) saveIf(ctx context.Context, rec Record, sb secretBlob, prevBlob []byte) error {
-	blob, err := m.sealJSON(rec.UserID, rec.ID, sb)
+	blob, err := m.sealJSON(ctx, PurposeConnector, rec.UserID, rec.ID, sb, prevBlob)
 	if err != nil {
 		return err
 	}
@@ -264,6 +306,7 @@ func (m *Manager) List(ctx context.Context, userID string) ([]Connector, error) 
 		if c.Scopes == nil {
 			c.Scopes = []string{}
 		}
+		c.Private = len(r.Blob) > 0 && r.Blob[0] == blobZK
 		out = append(out, c)
 	}
 	return out, nil
@@ -291,6 +334,9 @@ func fresh(sb secretBlob, now time.Time) bool {
 // AccessToken returns a valid access token, refreshing it when it is about to
 // expire. It works for google, github and mcp connectors with auth "oauth".
 func (m *Manager) AccessToken(ctx context.Context, userID, id string) (Token, error) {
+	if m.kd != nil {
+		return m.hubToken(ctx, userID, id)
+	}
 	rec, sb, err := m.load(ctx, userID, id)
 	if err != nil {
 		return Token{}, err
@@ -448,6 +494,9 @@ func (m *Manager) providerFor(typ string) *provider {
 // MCPSecret returns the credential to present to an MCP connector: the stored
 // secret (bearer/header), a refreshed OAuth access token (oauth) or "" (none).
 func (m *Manager) MCPSecret(ctx context.Context, userID, id string) (string, error) {
+	if m.kd != nil {
+		return m.hubMCPSecret(ctx, userID, id)
+	}
 	rec, sb, err := m.load(ctx, userID, id)
 	if err != nil {
 		return "", err
@@ -604,7 +653,7 @@ func withQuery(base string, q url.Values) string {
 
 func (m *Manager) putPending(ctx context.Context, userID, state string, pb pendingBlob) error {
 	key := stateKey(state)
-	blob, err := m.sealJSON(userID, "pending:"+key, pb)
+	blob, err := m.sealJSON(ctx, PurposeConnectorPending, userID, "pending:"+key, pb, nil)
 	if err != nil {
 		return err
 	}
@@ -625,7 +674,7 @@ func (m *Manager) Callback(ctx context.Context, in CallbackInput) (string, error
 		return "", flowErr("invalid_state", "unknown or expired state")
 	}
 	var pb pendingBlob
-	if err := m.openJSON(pend.UserID, "pending:"+key, pend.Blob, &pb); err != nil {
+	if _, err := m.openJSON(ctx, PurposeConnectorPending, pend.UserID, "pending:"+key, pend.Blob, &pb); err != nil {
 		return "", flowErr("invalid_state", "unknown or expired state")
 	}
 	if pb.Binding == "" || len(in.Binding) < minBindingLen ||
@@ -720,6 +769,7 @@ func (m *Manager) complete(ctx context.Context, userID string, pb pendingBlob, c
 		rec.Scopes = []string{}
 	}
 
+	var prev []byte
 	// Reconnecting the same account/server replaces the old record.
 	existing, err := m.st.ListConnectors(ctx, userID)
 	if err != nil {
@@ -743,9 +793,10 @@ func (m *Manager) complete(ctx context.Context, userID string, pb pendingBlob, c
 			if rec.Label == "" {
 				rec.Label = e.Label
 			}
-			if sb.RefreshToken == "" { // Google only returns it on first consent
+			prev = e.Blob                             // keyd/legacy: a reconnect keeps the old refresh token when none came back
+			if sb.RefreshToken == "" && m.kd == nil { // Google only returns it on first consent
 				var old secretBlob
-				if m.openJSON(userID, e.ID, e.Blob, &old) == nil {
+				if _, err := m.openJSON(ctx, PurposeConnector, userID, e.ID, e.Blob, &old); err == nil {
 					sb.RefreshToken = old.RefreshToken
 				}
 			}
@@ -760,7 +811,7 @@ func (m *Manager) complete(ctx context.Context, userID string, pb pendingBlob, c
 			}
 		}
 	}
-	return m.save(ctx, rec, sb)
+	return m.savePrev(ctx, rec, sb, prev)
 }
 
 func (m *Manager) checkLabelFree(existing []Record, label, exceptID string) error {
@@ -893,12 +944,19 @@ func (m *Manager) Delete(ctx context.Context, userID, id string) error {
 	if err != nil {
 		return err
 	}
-	var sb secretBlob
-	if err := m.openJSON(userID, id, rec.Blob, &sb); err == nil {
+	if m.kd != nil {
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		m.revoke(rctx, rec, sb)
+		_ = m.kd.Revoke(rctx, userID, id) // best effort, like the provider revoke itself
 		cancel()
+	} else {
+		var sb secretBlob
+		if _, err := m.openJSON(ctx, PurposeConnector, userID, id, rec.Blob, &sb); err == nil {
+			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			m.revoke(rctx, rec, sb)
+			cancel()
+		}
 	}
+	m.tcache.drop(userID, id)
 	return m.st.DeleteConnector(ctx, userID, id)
 }
 
@@ -968,7 +1026,8 @@ type TestResult struct {
 
 // Test checks that the connector still works and lists the tools it provides.
 func (m *Manager) Test(ctx context.Context, userID, id string) (TestResult, error) {
-	rec, _, err := m.load(ctx, userID, id)
+	ctx = WithUse(ctx, Use{Tool: "connector_test", Purpose: "connector_test"})
+	rec, err := m.st.GetConnector(ctx, userID, id)
 	if err != nil {
 		return TestResult{}, err
 	}

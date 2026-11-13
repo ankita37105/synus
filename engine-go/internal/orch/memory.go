@@ -68,8 +68,12 @@ func (o *Orch) BuildContext(ctx context.Context, userID, query, projectID string
 		}
 	}
 	if nodes, err := o.st.ListNodes(ctx, userID); err == nil {
+		var meta map[string]contracts.NodeFleet
+		if f := o.Fleet(); f != nil {
+			meta, _ = f.fs.ListNodeFleet(ctx, userID)
+		}
 		for _, n := range nodes {
-			rc.Servers = append(rc.Servers, wire.ServerRef{ID: n.ID, Name: n.Name, Status: n.Status})
+			rc.Servers = append(rc.Servers, wire.ServerRef{ID: n.ID, Name: n.Name, Status: n.Status, Tags: meta[n.ID].Tags, Role: meta[n.ID].Role})
 		}
 	}
 	return rc

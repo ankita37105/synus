@@ -29,8 +29,7 @@ describe('delta reset', () => {
 		live.apply(E('delta', { task_id: 'k1', message_id: 'a1', text: 'Half an ans' }));
 		expect(reply()?.content).toBe('Half an ans');
 		live.apply(E('delta', { task_id: 'k1', message_id: 'a1', text: '', reset: true }));
-		expect(reply()?.content).toBe('');
-		expect(reply()?.streaming).toBe(true);
+		expect(reply()).toBeUndefined(); // an empty live placeholder is dropped
 		live.apply(E('delta', { task_id: 'k1', message_id: 'a1', text: 'A full ' }));
 		live.apply(E('delta', { task_id: 'k1', message_id: 'a1', text: 'answer.' }));
 		expect(reply()?.content).toBe('A full answer.');

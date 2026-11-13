@@ -95,12 +95,14 @@ func (c *anthropicMessages) Stream(ctx context.Context, req Request, onDelta fun
 	defer resp.Body.Close()
 
 	var (
-		text   strings.Builder
-		calls  = map[int]*pendingCall{}
-		usage  Usage
-		room   budget
-		done   bool // message_stop (or a stop_reason) seen
-		reason string
+		thinking strings.Builder
+		rawStop  string
+		text     strings.Builder
+		calls    = map[int]*pendingCall{}
+		usage    Usage
+		room     budget
+		done     bool // message_stop (or a stop_reason) seen
+		reason   string
 	)
 	err = readSSE(resp.Body, func(ev sseEvent) error {
 		if done || ev.Data == "" {
@@ -126,6 +128,7 @@ func (c *anthropicMessages) Stream(ctx context.Context, req Request, onDelta fun
 				Type        string `json:"type"`
 				Text        string `json:"text"`
 				PartialJSON string `json:"partial_json"`
+				Thinking    string `json:"thinking"`
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			Usage struct {
@@ -169,6 +172,13 @@ func (c *anthropicMessages) Stream(ctx context.Context, req Request, onDelta fun
 						return &cbError{err}
 					}
 				}
+			case "thinking_delta":
+				if e.Delta.Thinking != "" && thinking.Len() < maxReasoningBytes {
+					thinking.WriteString(e.Delta.Thinking)
+					if err := onDelta(Delta{Thinking: e.Delta.Thinking}); err != nil {
+						return &cbError{err}
+					}
+				}
 			case "input_json_delta":
 				if p := calls[e.Index]; p != nil {
 					if err := room.take(len(e.Delta.PartialJSON)); err != nil {
@@ -184,6 +194,7 @@ func (c *anthropicMessages) Stream(ctx context.Context, req Request, onDelta fun
 			if e.Delta.StopReason != "" {
 				// All content blocks are complete once a stop_reason arrives.
 				done = true
+				rawStop = e.Delta.StopReason
 				reason = anStopReason(e.Delta.StopReason)
 			}
 		case "message_stop":
@@ -206,7 +217,10 @@ func (c *anthropicMessages) Stream(ctx context.Context, req Request, onDelta fun
 	if !done {
 		return Message{}, usage, c.streamErr(ctx, errStreamEarly)
 	}
-	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls), StopReason: reason}
+	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls), StopReason: reason, Reasoning: thinking.String()}
+	if verr := c.validateReply(msg, rawStop); verr != nil {
+		return Message{}, usage, verr
+	}
 	u := usage
 	if err := onDelta(Delta{ToolCalls: msg.ToolCalls, Done: true, Usage: &u}); err != nil {
 		return Message{}, usage, err
@@ -223,6 +237,8 @@ func anStopReason(r string) string {
 		return StopToolCalls
 	case "end_turn", "stop_sequence":
 		return StopEnd
+	case "pause_turn":
+		return StopPause
 	}
 	return r
 }

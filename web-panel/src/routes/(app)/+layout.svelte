@@ -6,6 +6,8 @@
 	import Sidebar from '$lib/components/Sidebar.svelte';
 	import AnnouncementBanner from '$lib/components/AnnouncementBanner.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import SettingsOverlay from '$lib/components/settings/SettingsOverlay.svelte';
+	import { settingsLinkClick, settingsShortcut } from '$lib/state/settings.svelte';
 
 	let { children } = $props();
 	let drawer = $state(false);
@@ -29,6 +31,11 @@
 
 	// Cmd/Ctrl+K: new chat from anywhere.
 	async function onkey(e: KeyboardEvent) {
+		// Cmd/Ctrl+,: open Settings
+		if (settingsShortcut(e)) {
+			drawer = false;
+			return;
+		}
 		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
 			e.preventDefault();
 			drawer = false;
@@ -40,7 +47,8 @@
 	}
 </script>
 
-<svelte:window onkeydown={onkey} />
+<!-- plain clicks on any /settings/* link open the Settings window instead of navigating -->
+<svelte:window onkeydown={onkey} onclickcapture={settingsLinkClick} />
 
 <a
 	href="#main"
@@ -97,3 +105,5 @@
 	</div>
 </div>
 </div>
+
+<SettingsOverlay />

@@ -62,7 +62,9 @@ async function attach(threadId: string, p: SendPayload): Promise<{ payload: Send
 
 /** The same message for Synus cloud: only a key stored on Synus can run there, otherwise let the hub pick ("Auto model"). */
 function forCloud(p: SendPayload): SendPayload {
-	const hubKey = app.models.some((m) => m.secret_id === p.secretId && m.storage === 'hub');
+	const hubKey =
+		app.models.some((m) => m.secret_id === p.secretId && m.storage === 'hub') ||
+		(!p.secretId && app.models.some((m) => m.pool && m.model === p.model)); // a pool alias
 	return { ...p, nodeId: 'cloud', ...(hubKey ? {} : { secretId: '', model: 'auto' }) };
 }
 

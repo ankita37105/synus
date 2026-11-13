@@ -95,6 +95,9 @@ type llmEnv struct {
 
 func newLLMEnv(t *testing.T, tweak func(*Deps)) *llmEnv {
 	t.Helper()
+	// These tests exercise the legacy owner-wide token path (the compat mode, see llm_scope.go);
+	// node_llm_pool_test.go covers the strict legacy mode and per-task tokens.
+	t.Setenv("SYNUS_NODE_LLM_LEGACY_OPEN", "1")
 	t.Setenv("SYNUS_ALLOW_PRIVATE_HOSTS", "1")
 	e := newE2E(t, e2eOpts{tweak: func(d *Deps) {
 		k, err := hubkeys.New(d.Store, []byte("0123456789abcdef0123456789abcdef"))

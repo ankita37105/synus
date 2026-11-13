@@ -43,10 +43,13 @@ test.describe('Settings > Account', () => {
 		await call(page, 'addSession', 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0');
 		await page.reload();
 
+		// sessions live under Settings > Security
+		await page.getByTestId('settings-nav-security').click();
 		const rows = page.getByTestId('session-row');
 		await expect(rows).toHaveCount(2);
 		await expect(rows.first()).toContainText('This device');
 		await expect(page.getByTestId('session-row').filter({ hasText: 'Firefox on Linux' })).toBeVisible();
+		await page.getByTestId('settings-nav-general').click();
 
 		const cur = page.getByLabel('Current password');
 		const next = page.getByLabel('New password', { exact: true });
@@ -76,7 +79,9 @@ test.describe('Settings > Account', () => {
 		await conf.fill('brand-new-pass-99');
 		await submit.click();
 		await expect(page.getByText(/Password changed\. 1 other session was signed out\./)).toBeVisible();
+		await page.getByTestId('settings-nav-security').click();
 		await expect(rows).toHaveCount(1); // the other device is gone, this one stays
+		await page.getByTestId('settings-nav-general').click();
 
 		// restore the original password for later specs
 		await cur.fill('brand-new-pass-99');
@@ -87,7 +92,7 @@ test.describe('Settings > Account', () => {
 	});
 
 	test('sessions: list and revoke another device', async ({ page }) => {
-		await page.goto('/settings/account');
+		await page.goto('/settings/security');
 		await expect(page.getByRole('heading', { name: 'Active sessions' })).toBeVisible();
 		await hooks(page);
 		await call(page, 'addSession', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15');
@@ -103,7 +108,7 @@ test.describe('Settings > Account', () => {
 
 	test('delete account: needs the password, then signs out and the account is gone', async ({ browser }) => {
 		const { ctx, page } = await newUser(browser, 'delete-me@example.com');
-		await page.goto('/settings/account');
+		await page.goto('/settings/advanced');
 		await page.getByRole('button', { name: 'Delete account…' }).click();
 		const dlg = page.getByRole('dialog', { name: 'Delete your account?' });
 		await dlg.getByRole('button', { name: 'Delete my account' }).click();

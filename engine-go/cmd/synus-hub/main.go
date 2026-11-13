@@ -49,7 +49,17 @@ func loadConfig() Config {
 }
 
 func main() {
+	if len(os.Args) > 1 { // sidecar subcommands (docs/specs/KEYD.md)
+		switch os.Args[1] {
+		case "keyd":
+			os.Exit(runKeyd())
+		case "keyd-supervisor":
+			os.Exit(runSupervisor())
+		}
+	}
 	cfg := loadConfig()
+	rootPhase(cfg)     // uid split + privilege drop when started as root (Linux)
+	cfg = loadConfig() // re-read: the re-exec may have removed SYNUS_MASTER_KEY from the environment
 	log.Printf("synus-hub starting on %s (data=%s)", cfg.Addr, cfg.DataDir)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

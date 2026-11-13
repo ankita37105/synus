@@ -48,6 +48,10 @@ type Node struct {
 	OS             string            `json:"os,omitempty"`
 	Arch           string            `json:"arch,omitempty"`
 	Caps           []string          `json:"caps,omitempty"`
+
+	// Fleet routing metadata (user-chosen; omitted when empty).
+	Tags []string `json:"tags,omitempty"`
+	Role string   `json:"role,omitempty"`
 }
 
 // InstallOpts is node.install_opts and the `install_opts` request field of
@@ -289,6 +293,18 @@ type (
 		// The node downloads each from GET /api/node/files/{id} with its node token
 		// into the project dir before the run starts.
 		Attachments []RunAttachment `json:"attachments,omitempty"`
+		// LLMToken is a per-task hub LLM token (snl_s....) scoped to this run's key or
+		// pool; the node uses it as the API key for the hub proxy for this run only.
+		// Absent from older hubs: the node falls back to its node-wide token.
+		LLMToken string `json:"llm_token,omitempty"`
+		// Fallbacks are model-pool members that only exist on this server (sealed
+		// keys): the node adds them to the agent's fallback chain.
+		Fallbacks []RunFallback `json:"fallbacks,omitempty"`
+	}
+	// RunFallback is one entry of run.fallbacks.
+	RunFallback struct {
+		SecretID string `json:"secret_id"`
+		Model    string `json:"model"`
 	}
 	// RunAttachment is one entry of run.attachments.
 	RunAttachment struct {
@@ -413,9 +429,11 @@ type ProjectRef struct {
 
 // ServerRef is one entry of run.context.servers.
 type ServerRef struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
+	ID     string   `json:"id"`
+	Name   string   `json:"name"`
+	Status string   `json:"status"`
+	Tags   []string `json:"tags,omitempty"`
+	Role   string   `json:"role,omitempty"`
 }
 
 // Delegation frames. DelegateData is node -> hub; the other two are hub -> node.

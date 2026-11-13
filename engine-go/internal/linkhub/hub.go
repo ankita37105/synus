@@ -733,6 +733,9 @@ func (c *conn) readLoop(ctx context.Context) {
 		if err := json.Unmarshal(data, &f); err != nil {
 			continue
 		}
+		if c.hub.readPV(c, f) { // Private Vault frames (pvault_frames.go)
+			continue
+		}
 		c.hub.dispatch(c, f)
 	}
 }

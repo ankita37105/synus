@@ -125,7 +125,7 @@ func (o *Orch) ResolveServer(ctx context.Context, in ResolveIn) (Resolved, error
 	if err != nil {
 		return Resolved{}, err
 	}
-	if res.Model, err = modelFor(in, res.Secret); err != nil {
+	if res.Model, err = o.modelFor(ctx, in, res.Secret); err != nil {
 		return Resolved{}, err
 	}
 	res.Project = proj
@@ -141,7 +141,7 @@ func (o *Orch) ResolveServer(ctx context.Context, in ResolveIn) (Resolved, error
 			if err != nil {
 				return Resolved{}, err
 			}
-			if res.Model, err = modelFor(in, res.Secret); err != nil {
+			if res.Model, err = o.modelFor(ctx, in, res.Secret); err != nil {
 				return Resolved{}, err
 			}
 		}
@@ -226,6 +226,11 @@ func (o *Orch) secretFor(ctx context.Context, in ResolveIn, node contracts.Node)
 			return false, errf(http.StatusInternalServerError, "internal", "could not check model key")
 		}
 		return on || (hubStored(sec) && canProxy(node)), nil
+	}
+	if in.SecretID == "" {
+		if cp, ok := o.poolFor(ctx, in.UserID, in.Model); ok {
+			return o.poolSecret(ctx, in, node, cp)
+		}
 	}
 	if in.SecretID != "" {
 		sec, err := o.st.GetSecret(ctx, in.UserID, in.SecretID)
@@ -340,7 +345,7 @@ func (o *Orch) autoPick(ctx context.Context, in ResolveIn) (Resolved, error) {
 			}
 			continue // no usable key there
 		}
-		if _, merr := modelFor(in, sec); merr != nil {
+		if _, merr := o.modelFor(ctx, in, sec); merr != nil {
 			modelMissing = true // no model requested and this key has no default
 			continue
 		}

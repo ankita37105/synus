@@ -1,0 +1,44 @@
+{
+  "inputs": {
+    "uvk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "ik": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "user_id": "u_test",
+    "item_id": "AAAAAAAAAAAAAAAAAAAAAA",
+    "type": "login",
+    "version": 3,
+    "nonce": "404142434445464748494a4b4c4d4e4f5051525354555657",
+    "passphrase": "correct horse battery staple",
+    "salt": "606162636465666768696a6b6c6d6e6f",
+    "argon2": {
+      "opslimit": 2,
+      "memlimit": 67108864
+    },
+    "wrap_id": "BBBBBBBBBBBBBBBBBBBBBB",
+    "prf_output": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+    "cred_id": "Y3JlZC1pZA",
+    "recovery_raw": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3",
+    "node_seed": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+    "origin_in": "https://Shop.Example:443/login?x=1",
+    "roster_ts": 1760000000,
+    "item_plaintext": "{\"v\":1,\"name\":\"K\",\"value\":\"V\",\"notes\":\"\"}"
+  },
+  "expected": {
+    "hkdf_sign_seed": "7f7048fcba4904c1ff289270c82650e63135cf57e936d6d196cf67eb3ffb22ed",
+    "origin": "https://shop.example",
+    "item_payload_blob": "AUBBQkNERUZHSElKS0xNTk9QUVJTVFVWV0EDG4scV9H9GR-CXcZZwG7beeWVt3t3Jha743msE-t85V8kwF7v3n12cfWtPujNG_v522_nQLuf5zLFT0otRRq-fzVHmvwETIbbigoNL41-jCEZ96WK_ksEhCzvVV280ufYnqObJ9WV6ig1IJoRUljdFOxMofisKy7S1FnhuBc2ux7_o9Lua2vyxAT-WWfab_P9BKhPtGRz7OhDCSC6ZsuJRe7E8INC7ENIMizuz_SiQ9Rs0mWBwTgtSvQIzHmdjXMJCrtfZwLBI3A1hwSuLZOjjGmbVCw_1HBZMi_BiO9zv9rtBVkvKeJ4yg15HKQoKqIYcUITYlwXVQfeUFh4-1zOcrqPCSf3kxvL5yaZMe_2",
+    "wrapped_ik": "AUBBQkNERUZHSElKS0xNTk9QUVJTVFVWV_QYJ1P0xV8xp92tlYOxS72ii5_3J2xlrVIIx341OR2v-he1zqd90_ZH_7-slhclkQ",
+    "passphrase_wrap_key": "9222c82ef6159922a1961554cc82bf6397d7380da52388e2afc3885b26c42eaf",
+    "passphrase_wrapped_uvk": "AUBBQkNERUZHSElKS0xNTk9QUVJTVFVWV_uA9hG_LPvl-66qohkhJ_lDtjqc8bR-RxARzetZwyVItjC0h6oxzE47AEiowH4TUg",
+    "passkey_wrap_key": "21f554557a44d42c60cae582af12b98a17dd995de50af5d0f52b04752d1ce407",
+    "recovery_code": "M2GT-58X4-MPKA-FA59-NANT-SBDE-NYRB-3CNK",
+    "recovery_wrap_key": "138e89f7082dffd141c7bc6db37f7558e242fba525ff50fc459f82fc351a4dc7",
+    "sign_pub": "X8cxiMbZdrjwrPvnY00NcKhCJNyEC56C-oToQ-xWaa0",
+    "inbox_pub": "B1MmOymd6lcPdCEwOIGveVmP75N441Zk28ETsByGkg0",
+    "blind_key": "9171d35ebc151cd8802a3647bd4e216c40e53c4c4dd91c0fac1ba531e80ce900",
+    "blind_site_shop_example": "PTVsToH9Cw57QBYgHSi0H3cmDMOeW8gwXi8aOdZsB6c",
+    "node_pub": "Ek5MoKWu0MgH7L2Ivl46pMD1FJmCOHWfuQps_8iBhV0",
+    "node_fp": "K4WC-MUJX-QJJX-UQAV-ZURJ-6INY-HDRK-3RRZ",
+    "roster_canonical": "{\"inbox_pub\":\"B1MmOymd6lcPdCEwOIGveVmP75N441Zk28ETsByGkg0\",\"nodes\":[{\"fp\":\"K4WC-MUJX-QJJX-UQAV-ZURJ-6INY-HDRK-3RRZ\",\"id\":\"n_1\",\"pub_b64\":\"Ek5MoKWu0MgH7L2Ivl46pMD1FJmCOHWfuQps_8iBhV0\"}],\"ts\":1760000000,\"user_id\":\"u_test\",\"v\":1}",
+    "roster_sig": "oxkDqKsrm0rW0PQkZpmyZ2ixwnRcwZQZfn44fnWN60afqZ0mwAonNly8g8hmSQrgoOetQ_SnFqRpMWozhadFDw"
+  }
+}

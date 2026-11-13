@@ -17,8 +17,8 @@ import (
 	"github.com/synus/hub/internal/embed"
 	"github.com/synus/hub/internal/envcfg"
 	"github.com/synus/hub/internal/httpapi"
-	"github.com/synus/hub/internal/hubkeys"
 	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/mailer"
 	"github.com/synus/hub/internal/provision"
 	"github.com/valkey-io/valkey-go"
 )
@@ -46,7 +46,11 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	opened, err := openStore(ctx, cfg, masterKey)
+	// The hub process keeps no master key for its own needs: the store and the
+	// account-security sealing get a key derived from the signing secret; blob
+	// crypto for connectors and cloud model keys lives in synus-keyd.
+	localKey := deriveLocalKey(tokSecret)
+	opened, err := openStore(ctx, cfg, localKey)
 	if err != nil {
 		return nil, nil, fmt.Errorf("wire: store: %w", err)
 	}
@@ -162,7 +166,9 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 	// The hub is passed as both the websocket server (WS) and the live
 	// publisher (Publish), so a freshly appended event fans out to connected
 	// clients immediately while still being replayable from the vault log.
-	hubKeys, err := hubkeys.New(st, masterKey)
+	kd := startKeyd(ctx, cfg)
+	closers = append(closers, kd.Close)
+	hubKeys, err := kd.HubKeys(st, masterKey)
 	if err != nil {
 		cleanup()
 		return nil, nil, fmt.Errorf("wire: hub keys: %w", err)
@@ -171,7 +177,7 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 	// connector tables (SQLite and Postgres both have them).
 	var connMgr *connectors.Manager
 	if cs, ok := st.(connectors.Store); ok {
-		connMgr, err = connectors.New(cs, masterKey, connectors.Config{
+		connMgr, err = kd.Connectors(cs, masterKey, connectors.Config{
 			PublicURL:          cfg.PublicURL,
 			GoogleClientID:     envcfg.Get("SYNUS_GOOGLE_CLIENT_ID"),
 			GoogleClientSecret: envcfg.Get("SYNUS_GOOGLE_CLIENT_SECRET"),
@@ -185,9 +191,20 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 			return nil, nil, fmt.Errorf("wire: connectors: %w", err)
 		}
 	}
+	// Everything that needed the master key is built: wipe it from this process.
+	kd.Handoff(masterKey)
 	var connSvc connectors.Service // stays a nil interface when connectors are off
 	if connMgr != nil {
 		connSvc = connMgr
+	}
+	// Optional SMTP (SYNUS_SMTP_URL) for verification codes and vault alerts.
+	mail, err := mailer.FromEnv()
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	if !mail.Enabled() {
+		log.Printf("wire: SYNUS_SMTP_URL is not set: email codes and vault alerts are disabled")
 	}
 	handler := httpapi.New(httpapi.Deps{
 		Store:       st,
@@ -207,6 +224,9 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 		Connectors:        connSvc,
 		NodeTokens:        tokens,
 		Files:             fileStore(opened, cfg),
+		HubKey:            localKey,
+		Keyd:              kd,
+		Mailer:            mail,
 	})
 
 	return handler, cleanup, nil

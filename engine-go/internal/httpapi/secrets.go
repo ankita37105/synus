@@ -556,6 +556,8 @@ type modelEntry struct {
 	Storage  string `json:"storage"`
 	// Auto marks the virtual "auto" entry: the hub picks a model per message.
 	Auto bool `json:"auto,omitempty"`
+	// Pool marks a virtual entry for one of the user's model pools; Model is its alias.
+	Pool bool `json:"pool,omitempty"`
 }
 
 // autoModelEntry is the virtual GET /api/models entry for the Auto model.
@@ -577,6 +579,7 @@ func (s *server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	out = append(out, s.poolModelEntries(r.Context(), userID)...)
 	writeJSON(w, http.StatusOK, map[string]any{"models": append(out, list...)})
 }
 

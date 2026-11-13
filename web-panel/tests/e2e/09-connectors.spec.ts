@@ -39,8 +39,8 @@ test.describe('connectors', () => {
 		await hooks(page);
 
 		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Connectors' }).click();
-		await expect(page).toHaveURL(/\/settings\/connectors$/);
-		await expect(page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Connectors' })).toHaveAttribute('aria-current', 'page');
+		await expect(page).toHaveURL(/settings=connectors$/);
+		await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Connectors' })).toHaveAttribute('aria-current', 'page');
 		await expect(page.getByTestId('no-connectors')).toBeVisible();
 
 		// the real catalog is large; every card says how it connects
@@ -157,7 +157,7 @@ test.describe('connectors', () => {
 
 		// back from the provider: toast, and the query string is cleaned up
 		await expect(page.getByText('Google connected.')).toBeVisible();
-		await expect(page).toHaveURL(/\/settings\/connectors$/);
+		await expect(page).toHaveURL(/settings=connectors$/);
 		const row = page.getByTestId('connector-row').filter({ hasText: 'Google' });
 		await expect(row).toContainText('you@gmail.example');
 		await expect(row).toContainText('10 tools');
@@ -169,7 +169,7 @@ test.describe('connectors', () => {
 		// a failed sign-in comes back as ?error=
 		await page.goto('/settings/connectors?error=access_denied');
 		await expect(page.getByText('You cancelled the sign-in, so nothing was connected.')).toBeVisible();
-		await expect(page).toHaveURL(/\/settings\/connectors$/);
+		await expect(page).toHaveURL(/settings=connectors$/);
 
 		await page.getByRole('button', { name: 'Disconnect Google' }).click();
 		const confirm = page.getByRole('dialog', { name: 'Disconnect Google?' });
@@ -178,6 +178,51 @@ test.describe('connectors', () => {
 		await expect(page.getByText('Google disconnected.')).toBeVisible();
 		await expect(page.getByTestId('connector-row')).toHaveCount(0);
 		await expect(page.getByTestId('no-connectors')).toBeVisible();
+		await ctx.close();
+	});
+
+	test('activity log reads like a sentence; private mode needs the saved key to unlock', async ({ browser }) => {
+		const { ctx, page } = await signup(browser, 'private@example.com');
+		await page.goto('/settings/connectors');
+		await builtin(page).getByRole('button', { name: 'Connect Google' }).click();
+		await page.getByRole('dialog', { name: 'Connect Google' }).getByRole('button', { name: 'Continue to Google' }).click();
+		await expect(page.getByText('Google connected.')).toBeVisible();
+
+		// Activity: "Gmail used by server vps-3 for send_email at 14:02"
+		await page.getByRole('button', { name: 'Activity', exact: true }).click();
+		const rows = page.getByTestId('activity-row');
+		await expect(rows.first()).toContainText(/Google used by server vps-3 for gmail_send at \d{2}:\d{2}/);
+		await expect(page.getByTestId('activity-list')).toContainText('your cloud agent');
+		await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+
+		// Private mode: the key is made in the browser, shown once, and needed to unlock again
+		const row = page.getByTestId('connector-row').filter({ hasText: 'Google' });
+		await row.getByRole('button', { name: 'Make Google private' }).click();
+		const dialog = page.getByRole('dialog', { name: /Make Google private/ });
+		await expect(dialog.getByTestId('private-preview-note')).toContainText('Private Vault integration is coming');
+		const key = await dialog.getByLabel('Your key').inputValue();
+		expect(key).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+		await expect(dialog.getByRole('button', { name: 'Make private' })).toBeDisabled(); // until the key is saved
+		await dialog.getByLabel('I saved the key').check();
+		await dialog.getByRole('button', { name: 'Make private' }).click();
+		await expect(page.getByText('Google is private now.')).toBeVisible();
+		await expect(row).toContainText('Private, unlocked');
+
+		await row.getByRole('button', { name: 'Lock Google now' }).click();
+		await expect(row).toContainText('Private, locked');
+		await row.getByRole('button', { name: 'Unlock Google' }).click();
+		const unlock = page.getByRole('dialog', { name: /Unlock Google/ });
+		await unlock.getByLabel('Your key').fill(Buffer.alloc(32, 7).toString('base64'));
+		await unlock.getByRole('button', { name: 'Unlock' }).click();
+		await expect(unlock.getByText('That key does not open this connector.')).toBeVisible();
+		await unlock.getByLabel('Your key').fill(key);
+		await unlock.getByRole('button', { name: 'Unlock' }).click();
+		await expect(page.getByText('Google unlocked for 15 minutes.')).toBeVisible();
+		await expect(row).toContainText('Private, unlocked');
+
+		await row.getByRole('button', { name: 'Turn off private mode for Google' }).click();
+		await expect(row).not.toContainText('Private,');
+		await expectNoSecretsInStorage(page, [key]);
 		await ctx.close();
 	});
 

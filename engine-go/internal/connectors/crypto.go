@@ -18,6 +18,7 @@ import (
 // cannot be moved to another user or connector.
 const (
 	blobVersion = 1
+	blobZK      = 0x03 // keyd zero-knowledge blob (see internal/keyd)
 	kekInfo     = "synus-connectors-v1"
 	nonceSize   = 12
 	dekSize     = 32

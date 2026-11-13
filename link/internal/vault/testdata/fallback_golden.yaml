@@ -1,0 +1,15 @@
+model:
+    provider: custom:synus-6b31
+    default: m1
+providers:
+    synus-6b31:
+        api: https://example.test/v1
+        key_env: SYNUS_KEY_6B31
+# user's own chain entry
+fallback_providers:
+    - provider: openrouter
+      model: some/model
+    - provider: custom:synus-7365616c65642d31
+      model: gpt-4o
+    - provider: custom:synus-7365616c65642d32
+      model: claude-sonnet-5-5

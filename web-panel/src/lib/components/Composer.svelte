@@ -4,6 +4,9 @@
 	// message is handed to the running task, which picks it up at its next turn.
 	// Attachments are uploaded to /api/files by the page right before the message is sent.
 	import { untrack } from 'svelte';
+	import { afterNavigate } from '$app/navigation';
+	import { page } from '$app/state';
+	import { prefill } from '$lib/state/prefill';
 	import type { HubModel, Mode, SendPayload } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
 	import { AUTO_MODEL, nodeReadiness, READINESS_LABEL, resolveRun } from '$lib/state/runtarget';
@@ -79,6 +82,14 @@
 		});
 	}
 
+	// A hand-off set just before goto('/chat') while already on /chat (the Settings window was open) does not
+	// remount the new-chat page, so the page's own onMount never sees it: take it after the navigation.
+	afterNavigate(() => {
+		if (!large || page.url.pathname !== '/chat') return;
+		const pre = prefill.take();
+		if (pre) setText(pre);
+	});
+
 	const onlineNodes = $derived(app.nodes.filter((n) => n.status === 'online'));
 	const project = $derived(
 		app.projects.find((p) => p.id === (projectLocked ? projectId : projectSel))
@@ -114,7 +125,10 @@
 			const rec = recentModels(models, recent);
 			if (rec.length) out.push({ id: 'recent', title: 'Recently used', models: rec });
 		}
-		for (const g of groupModels(hits)) out.push({ id: g.id, title: `${g.label} · ${g.provider}`, models: g.models });
+		// the user's model pools (Settings > Models > Load balancing) get their own group
+		const pools = hits.filter((m) => m.pool);
+		if (pools.length) out.push({ id: 'pools', title: 'Load-balanced', models: pools });
+		for (const g of groupModels(hits.filter((m) => !m.pool))) out.push({ id: g.id, title: `${g.label} · ${g.provider}`, models: g.models });
 		return out;
 	});
 
@@ -349,8 +363,8 @@
 						{@const picked = !auto && model?.secret_id === m.secret_id && model?.model === m.model}
 						<button type="button" role="menuitemradio" aria-checked={picked} data-testid="model-option" data-model={m.model} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-hover" onclick={() => { pickModel(m); close(); }}>
 							<span class="min-w-0 flex-1">
-								<span class="block truncate">{m.model || m.label}</span>
-								<span class="block truncate text-xs text-subtle">{m.label} · {m.provider} · {m.storage === 'hub' ? 'Synus cloud' : 'Your server'}</span>
+								<span class="flex items-center gap-1.5"><span class="truncate">{m.model || m.label}</span>{#if m.pool}<span data-testid="pool-badge" class="shrink-0 rounded-full border border-border px-1.5 text-[10px] font-medium uppercase tracking-wide text-muted">pool</span>{/if}</span>
+								<span class="block truncate text-xs text-subtle">{m.pool ? 'Spreads requests over several keys' : `${m.label} · ${m.provider} · ${m.storage === 'hub' ? 'Synus cloud' : 'Your server'}`}</span>
 							</span>
 							{#if picked}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>

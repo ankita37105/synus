@@ -30,6 +30,9 @@ SYNUS_WORKDIR="${SYNUS_HOME_DIR}/synus"
 LINK_STATE="/var/lib/synus-link"
 SPOOL="/var/spool/synus"
 CRON_DECISIONS="/var/lib/synus-cron-decisions"
+VAULT_USER="synus-vault"
+VAULT_GROUP="synus-agent-vault"
+VAULT_STATE="/var/lib/synus-vault"
 INBOX="/var/lib/synus-inbox"
 OUTBOX="/var/lib/synus-outbox"
 ETC_DIR="/etc/synus"
@@ -122,6 +125,12 @@ main() {
     case "$answer" in y|Y|yes|YES) ;; *) die "aborted" ;; esac
   fi
 
+  # Private Vault first: ask the daemon to overwrite and remove every record and key while it is still up.
+  if [ -S /run/synus/vault.sock ] && [ -x /usr/local/bin/synus-vaultd ]; then
+    log "wiping the Private Vault on this server"
+    /usr/local/bin/synus-vaultd wipe >/dev/null 2>&1 || log "the vault daemon could not wipe itself; its files are removed below"
+  fi
+
   log "stopping and disabling services"
   local unit units
   units="$(all_units)"
@@ -146,7 +155,7 @@ main() {
   log "removing sudoers entry, apt wrapper, helpers and binaries"
   rm -f /etc/sudoers.d/synus /usr/local/sbin/synus-apt-install
   rm -f /usr/local/bin/synus-link /usr/local/bin/synus-link.prev /usr/local/bin/synus-link.new \
-    /usr/local/bin/synus-secrets /usr/local/bin/synus-delegate /usr/local/bin/synus-send-file /usr/local/bin/synus-priv \
+    /usr/local/bin/synus-secrets /usr/local/bin/synus-delegate /usr/local/bin/synus-send-file /usr/local/bin/synus-priv /usr/local/bin/synus-vaultd \
     /usr/local/bin/synus /usr/local/bin/synus-app
   rm -rf /usr/local/bin/synus-link.swap.*
   # Root helpers (synus-link-swap, the broker's, and this uninstaller itself; bash has already read it).
@@ -172,6 +181,11 @@ main() {
     as_user "$LINK_USER" sh -c 'for f in "$1"/key "$1"/state.json "$1"/agent-api-key; do
       [ -f "$f" ] && [ ! -L "$f" ] && shred -u "$f" 2>/dev/null; done; true' _ "$LINK_STATE"
   fi
+  log "removing the vault state (${VAULT_STATE})"
+  if [ -d "$VAULT_STATE" ] && [ ! -L "$VAULT_STATE" ]; then
+    as_user "$VAULT_USER" sh -c 'find "$1" -type f ! -type l -exec shred -u {} + 2>/dev/null; true' _ "$VAULT_STATE"
+  fi
+  rm -rf "$VAULT_STATE" /run/synus /etc/tmpfiles.d/synus-vault.conf
   rm -rf "$LINK_STATE" "$SPOOL" "$CRON_DECISIONS" "$INBOX" "$OUTBOX" "$ETC_DIR"   # rm -rf never follows symlinks (also drops proxy.env)
   # The root broker's queue, grants and used-approval records (files it wrote in /etc/synus-managed stay).
   rm -rf /var/spool/synus-broker /var/lib/synus-broker
@@ -187,6 +201,10 @@ main() {
   if id -u "$LINK_USER" >/dev/null 2>&1; then
     userdel "$LINK_USER" >/dev/null 2>&1 || true
   fi
+  if id -u "$VAULT_USER" >/dev/null 2>&1; then
+    userdel "$VAULT_USER" >/dev/null 2>&1 || true
+  fi
+  if getent group "$VAULT_GROUP" >/dev/null; then groupdel "$VAULT_GROUP" >/dev/null 2>&1 || true; fi
 
   if [ "$PURGE" -eq 1 ]; then
     log "purging ${SYNUS_WORKDIR} and the ${SYNUS_USER} user"

@@ -83,13 +83,14 @@ export function resolveRun(i: RunInput): RunTarget {
 	const usable = base
 		.filter((m) => {
 			// a Synus key runs in the cloud, or on a chosen/pinned server that can use the hub's model proxy
-			if (m.storage === 'hub') return !forced || (forced.status === 'online' && !!forced.caps?.includes('hub_llm'));
+			// a pool (load-balanced group) is served by the hub like a Synus key
+			if (m.storage === 'hub' || m.storage === 'pool') return !forced || (forced.status === 'online' && !!forced.caps?.includes('hub_llm'));
 			if (cloudOnly) return false;
 			const sec = i.secrets.find((s) => s.id === m.secret_id);
 			return !!sec && candidates.some((n) => n.status === 'online' && sec.nodes.includes(n.id));
 		})
 		// server keys first: with "Auto" servers are preferred, the cloud is the fallback
-		.sort((a, b) => Number(a.storage === 'hub') - Number(b.storage === 'hub'));
+		.sort((a, b) => Number(a.storage !== 'node') - Number(b.storage !== 'node'));
 
 	const firstHub = usable.find((m) => m.storage === 'hub');
 	const autoAvailable = !!firstHub && !forced; // Auto model runs in the cloud
@@ -102,12 +103,12 @@ export function resolveRun(i: RunInput): RunTarget {
 	const selected = auto
 		? firstHub
 		: (explicit ??
-			usable.find((m) => m.secret_id === i.secretId && !isAutoModel(i.model)) ??
-			usable.find((m) => m.secret_id === i.secretId) ??
+			(i.secretId ? usable.find((m) => m.secret_id === i.secretId && !isAutoModel(i.model)) : undefined) ??
+			(i.secretId ? usable.find((m) => m.secret_id === i.secretId) : undefined) ??
 			usable[0]);
 
 	let nodeId = 'auto';
-	if (auto || (selected?.storage === 'hub' && !forced)) nodeId = 'cloud';
+	if (auto || ((selected?.storage === 'hub' || selected?.storage === 'pool') && !forced)) nodeId = 'cloud';
 	else if (!selected && cloudOnly) nodeId = 'cloud';
 	else if (threadPin) nodeId = threadPin.id;
 	else if (chosenNode) nodeId = chosenNode.id;

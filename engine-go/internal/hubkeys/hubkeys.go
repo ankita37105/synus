@@ -75,7 +75,7 @@ func ParseMeta(raw json.RawMessage) Meta {
 type vault struct {
 	st     contracts.Store
 	blobs  contracts.HubSecretStore
-	master []byte
+	crypto Crypter
 
 	mu    sync.Mutex
 	cache map[cacheKey]cachedModels
@@ -108,15 +108,33 @@ func New(st contracts.Store, masterKey []byte) (Service, error) {
 	if len(masterKey) < 16 {
 		return nil, errors.New("hubkeys: master key too short")
 	}
-	return &vault{st: st, blobs: blobs, master: append([]byte(nil), masterKey...),
-		cache: map[cacheKey]cachedModels{}, gen: map[string]uint64{}, now: time.Now}, nil
+	return buildVault(st, blobs, legacyCrypter{master: append([]byte(nil), masterKey...)}), nil
+}
+
+// NewWithCrypter builds the service on a key custodian (keyd): this process
+// holds no key; every model key is wrapped and unwrapped by keyd, and blobs in
+// the old format are re-encrypted lazily.
+func NewWithCrypter(st contracts.Store, c Crypter) (Service, error) {
+	blobs, ok := st.(contracts.HubSecretStore)
+	if !ok {
+		return nil, ErrNoStore
+	}
+	if c == nil {
+		return nil, errors.New("hubkeys: nil crypter")
+	}
+	return buildVault(st, blobs, c), nil
+}
+
+func buildVault(st contracts.Store, blobs contracts.HubSecretStore, c Crypter) *vault {
+	return &vault{st: st, blobs: blobs, crypto: c,
+		cache: map[cacheKey]cachedModels{}, gen: map[string]uint64{}, now: time.Now}
 }
 
 func (v *vault) Put(ctx context.Context, userID, secretID, value string) error {
 	if strings.TrimSpace(value) == "" {
 		return errors.New("hubkeys: empty key")
 	}
-	blob, err := seal(v.master, userID, secretID, []byte(value))
+	blob, err := v.crypto.Wrap(ctx, userID, PurposeHubKey, secretID, []byte(value), nil)
 	if err != nil {
 		return err
 	}
@@ -155,10 +173,13 @@ func (v *vault) load(ctx context.Context, userID, secretID string) (Meta, string
 	if err != nil {
 		return Meta{}, "", err
 	}
-	key, err := open(v.master, userID, secretID, blob)
+	key, upgrade, err := v.crypto.Unwrap(ctx, userID, PurposeHubKey, secretID, blob)
 	if err != nil {
 		// Deliberately generic: do not hint at why decryption failed.
 		return Meta{}, "", errors.New("hubkeys: could not decrypt the stored key; re-enter it")
+	}
+	if upgrade != nil {
+		v.storeUpgrade(ctx, userID, secretID, blob, upgrade)
 	}
 	return m, string(key), nil
 }
@@ -264,4 +285,29 @@ func (v *vault) sweepLocked() {
 	if len(v.cache) >= maxCached {
 		v.cache = map[cacheKey]cachedModels{}
 	}
+}
+
+// ClientBuilder is implemented by the service from New: ClientOnly builds the
+// client for a hub-stored key without requiring a default model (pool members
+// name their own model).
+type ClientBuilder interface {
+	ClientOnly(ctx context.Context, userID, secretID string) (llm.Client, error)
+}
+
+// ClientFor returns a client for the user's hub-stored key, preferring
+// ClientOnly when r supports it, and tolerating a key with no default model.
+func ClientFor(ctx context.Context, r Resolver, userID, secretID string) (llm.Client, error) {
+	if cb, ok := r.(ClientBuilder); ok {
+		return cb.ClientOnly(ctx, userID, secretID)
+	}
+	c, _, err := r.Client(ctx, userID, secretID)
+	if c == nil && err == nil {
+		err = ErrNoModel
+	}
+	return c, err
+}
+
+func (v *vault) ClientOnly(ctx context.Context, userID, secretID string) (llm.Client, error) {
+	c, _, err := v.client(ctx, userID, secretID)
+	return c, err
 }

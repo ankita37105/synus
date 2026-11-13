@@ -24,6 +24,8 @@ type Error struct {
 	// dropped, stream cut short, provider overloaded mid-stream). HTTP 429 and
 	// 5xx are retryable regardless; see IsRetryable.
 	Retryable bool
+	// Kind classifies an unusable but transport-complete reply (see ErrKind).
+	Kind ErrKind
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -534,6 +536,12 @@ func IsRetryable(err error) bool {
 	}
 	var e *Error
 	if errors.As(err, &e) {
+		switch e.Kind {
+		case KindEmpty, KindFiltered, KindTruncatedReasoning:
+			return true
+		case KindRefused:
+			return false
+		}
 		switch {
 		case e.Status == 429 || e.Status == 408 || e.Status >= 500:
 			return true
@@ -573,6 +581,9 @@ var outputCaps = []struct {
 
 // ClampMaxTokens lowers want to the model's known output limit, if any.
 func ClampMaxTokens(model string, want int) int {
+	if IsReasoningModel(model) && want < reasoningFloor {
+		want = reasoningFloor
+	}
 	m := strings.ToLower(model)
 	if i := strings.LastIndex(m, "/"); i >= 0 {
 		m = m[i+1:]

@@ -154,10 +154,19 @@ export function registerNodesMock(ctx: NodesMockCtx) {
 	route('PATCH', '/api/nodes/([^/]+)', async ({ uid, m, body }) => {
 		const n = await ctx.getNode(uid, m[1] as string);
 		if (!n) return fail(404, 'not_found', 'Server not found.');
-		if (typeof body.accept_delegations !== 'boolean') return fail(400, 'invalid_request', 'accept_delegations is required.');
-		const install_opts = { ...(n.install_opts ?? {}), no_delegations: !body.accept_delegations || undefined };
-		await ctx.patchNode(uid, n.id, { install_opts });
-		return json(200, { node: { ...n, install_opts } });
+		const hasToggle = typeof body.accept_delegations === 'boolean';
+		const hasFleet = Array.isArray(body.tags) || typeof body.role === 'string';
+		if (!hasToggle && !hasFleet) return fail(400, 'invalid_request', 'accept_delegations, tags or role is required.');
+		const patch: Partial<NodeX> = {};
+		if (hasToggle) patch.install_opts = { ...(n.install_opts ?? {}), no_delegations: !body.accept_delegations || undefined } as NodeX['install_opts'];
+		if (Array.isArray(body.tags)) {
+			const tags = (body.tags as unknown[]).map((t) => String(t).trim().toLowerCase()).filter(Boolean);
+			if (tags.some((t) => !/^[a-z0-9][a-z0-9_.-]{0,31}$/.test(t))) return fail(400, 'invalid_request', 'Tags are one short word each.');
+			patch.tags = [...new Set(tags)].sort();
+		}
+		if (typeof body.role === 'string') patch.role = body.role.trim().toLowerCase() || undefined;
+		await ctx.patchNode(uid, n.id, patch);
+		return json(200, { node: { ...n, ...patch } });
 	});
 
 	route('POST', '/api/nodes/([^/]+)/restart', async ({ uid, m }) => {

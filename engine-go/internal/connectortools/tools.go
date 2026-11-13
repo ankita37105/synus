@@ -160,6 +160,9 @@ type env struct {
 // audited wraps run so every call is recorded (never the arguments).
 func (e *env) audited(connID, name string, run func(ctx context.Context, userID string, args json.RawMessage) (string, error)) func(context.Context, string, string, json.RawMessage) (string, error) {
 	return func(ctx context.Context, userID, taskID string, args json.RawMessage) (string, error) {
+		// Purpose binding: keyd logs which tool used the credential (the node, if
+		// any, was set by the hub MCP endpoint).
+		ctx = connectors.WithUse(ctx, connectors.Use{Tool: name, TaskID: taskID})
 		e.svc.Audit(ctx, userID, connID, name, taskID)
 		if len(bytes.TrimSpace(args)) == 0 {
 			args = json.RawMessage(`{}`)

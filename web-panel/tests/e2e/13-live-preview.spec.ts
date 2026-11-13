@@ -10,7 +10,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByLabel('Password').fill('livey-pass-123');
 	await page.getByRole('button', { name: 'Sign up' }).click();
 	await expect(page).toHaveURL(/\/chat$/);
-	await page.goto('/settings/models');
+	await page.goto('/chat?settings=models');
 	await page.getByLabel('Provider').selectOption('openai');
 	await page.getByLabel('Label').fill('Live OpenAI');
 	await page.getByLabel('API key').fill('sk-live-E2E-1234');
@@ -19,6 +19,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByLabel('Available models').selectOption('gpt-4.1-mini');
 	await page.getByRole('button', { name: 'Save key' }).click();
 	await expect(page.getByText('Key saved on Synus.')).toBeVisible();
+	await page.getByTestId('settings-close').click(); // the overlay is modal: close it before navigating
 	// client-side navigation: the mock keeps the key's model list in memory only
 	await page.getByRole('link', { name: 'New chat' }).first().click();
 	await expect(page).toHaveURL(/chat$/);

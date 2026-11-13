@@ -9,6 +9,7 @@
 	import Button from './Button.svelte';
 	import Icon from './Icon.svelte';
 	import VerifyServer from './VerifyServer.svelte';
+	import ServerRouting from './ServerRouting.svelte';
 
 	interface Props {
 		node: SynusNode;
@@ -141,6 +142,8 @@
 			</span>
 		</p>
 	{/if}
+
+	{#if node.status !== 'installing' && node.status !== 'pending_host_confirm'}<ServerRouting {node} />{/if}
 
 	<div class="mt-5 flex items-center justify-between gap-3 border-t border-border pt-4 text-xs text-subtle">
 		<span>

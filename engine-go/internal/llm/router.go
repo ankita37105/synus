@@ -345,6 +345,21 @@ func PickAuto(models []Candidate, req AutoRequest) []Candidate {
 		items = append(items, item{c: c, tier: t, ver: modelVersion(c.Model), key: keyIdx[c.SecretID], idx: i})
 	}
 	complex := req.Complex()
+	if complex {
+		// Free tiers and the openrouter/auto meta-model are the usual sources of
+		// empty or truncated replies on big tasks; skip them while anything else is left.
+		kept := items[:0:0]
+		for _, it := range items {
+			m := strings.ToLower(it.c.Model)
+			if strings.HasSuffix(m, ":free") || m == "openrouter/auto" || strings.HasSuffix(m, "/auto") {
+				continue
+			}
+			kept = append(kept, it)
+		}
+		if len(kept) > 0 {
+			items = kept
+		}
+	}
 	rank := func(t Tier) int {
 		if complex {
 			return int(TierFrontier - t) // frontier 0, strong 1, fast 2, tiny 3
@@ -366,6 +381,12 @@ func PickAuto(models []Candidate, req AutoRequest) []Candidate {
 		}
 		if ra, rb := rank(a.tier), rank(b.tier); ra != rb {
 			return ra < rb
+		}
+		if !complex {
+			// Short chat: a thinking model burns its budget on reasoning; prefer plain ones.
+			if ta, tb := isThinkingName(a.c.Model), isThinkingName(b.c.Model); ta != tb {
+				return tb
+			}
 		}
 		if a.key != b.key {
 			return a.key < b.key
@@ -408,4 +429,9 @@ func FallbackChain(ordered []Candidate, max int) []Candidate {
 		}
 	}
 	return out
+}
+
+// isThinkingName reports a model whose name marks it as a thinking variant.
+func isThinkingName(model string) bool {
+	return strings.Contains(strings.ToLower(model), "thinking")
 }

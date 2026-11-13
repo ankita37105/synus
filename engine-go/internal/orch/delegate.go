@@ -146,6 +146,11 @@ func (o *Orch) createChild(ctx context.Context, userID string, parent contracts.
 		return contracts.Task{}, errf(http.StatusConflict, "too_many_children", "at most 8 delegated tasks may run at once")
 	}
 
+	// "tag:web" picks the best ready server with that tag (resolved below).
+	tagTarget := ""
+	if strings.HasPrefix(target, "tag:") {
+		tagTarget, target = strings.TrimPrefix(target, "tag:"), autoNodeID
+	}
 	var proj *contracts.Project
 	if slug != "" {
 		p, err := o.st.GetProjectBySlug(ctx, userID, slug)
@@ -169,6 +174,19 @@ func (o *Orch) createChild(ctx context.Context, userID string, parent contracts.
 	// G43: a server may refuse tasks handed over by the user's other servers. Handing work to the
 	// parent's own server is not lateral movement and always works.
 	refuses := func(n contracts.Node) bool { return n.ID != parent.NodeID && n.InstallOpts.NoDelegations }
+	if tagTarget != "" {
+		if proj != nil {
+			if f := o.Fleet(); f == nil || !f.nodeHasTag(ctx, userID, target, tagTarget) {
+				return contracts.Task{}, errf(http.StatusConflict, "project_conflict", "the project lives on a server without the tag "+tagTarget)
+			}
+		} else {
+			id, perr := o.PickByTag(ctx, userID, tagTarget, refuses)
+			if perr != nil {
+				return contracts.Task{}, perr
+			}
+			target = id
+		}
+	}
 	in := ResolveIn{UserID: userID, PreferSecretID: parent.ModelSecretID, Skip: refuses}
 	var res Resolved
 	if target == autoNodeID {
@@ -315,6 +333,10 @@ func (o *Orch) sendChildResult(ctx context.Context, userID, childID string, _ bo
 	if err != nil {
 		delivered = errors.Is(err, contracts.ErrNotFound) // parent gone: nobody waits
 		return !delivered
+	}
+	if parent.NodeID == cloudNodeID {
+		delivered = true // a cloud chat reads its lanes through the fleet tools, not a node frame
+		return false
 	}
 	if contracts.TaskTerminal(parent.Status) {
 		delivered = true // nobody is waiting any more

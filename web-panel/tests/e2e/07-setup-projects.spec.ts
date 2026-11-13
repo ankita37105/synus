@@ -42,9 +42,10 @@ test.describe('skippable setup', () => {
 		await expect(checklist.getByRole('button', { name: 'Dismiss' })).toHaveCount(0);
 
 		// the same checklist sits on top of Settings
-		await page.getByRole('link', { name: 'Settings' }).click();
-		await expect(page).toHaveURL(/\/settings\/models$/);
-		await expect(page.getByTestId('setup-checklist')).toBeVisible();
+		await page.getByRole('button', { name: 'Settings', exact: true }).click();
+		await expect(page).toHaveURL(/settings=general$/);
+		await expect(page.getByRole('dialog', { name: 'Settings' }).getByTestId('setup-checklist')).toBeVisible();
+		await page.keyboard.press('Escape');
 
 		// every onboarding step has "Skip for now"
 		await page.goto('/onboarding');
@@ -70,10 +71,10 @@ test.describe('skippable setup', () => {
 		await expect(page.getByLabel('Message')).toHaveValue('hello there');
 		await expect(page).toHaveURL(/\/chat$/);
 		await notice.getByRole('link', { name: 'Connect a server' }).click();
-		await expect(page).toHaveURL(/\/settings\/servers$/);
+		await expect(page).toHaveURL(/settings=servers$/);
 
 		// Settings > Servers: add-server flow; installer not stamped -> non-technical message
-		await expect(page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Servers' })).toHaveAttribute('aria-current', 'page');
+		await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Servers' })).toHaveAttribute('aria-current', 'page');
 		await expect(page.getByText('No servers yet')).toBeVisible();
 		await hooks(page);
 		await call(page, 'setInstallerStamped', false);
@@ -95,7 +96,7 @@ test.describe('projects and multiple servers', () => {
 		await call(page, 'fastOnboard'); // "Fast VPS" + model key
 		// a busier second server, so "Auto (best available)" deterministically picks Fast VPS
 		await call(page, 'addNode', 'Second VPS', 90);
-		await page.goto('/settings/servers');
+		await page.goto('/chat?settings=servers');
 
 		// ---- Settings > Servers lists every server with a verify flow each ----
 		await expect(page.getByRole('heading', { name: 'Fast VPS' })).toBeVisible();
@@ -103,7 +104,8 @@ test.describe('projects and multiple servers', () => {
 		await expect(page.getByRole('region', { name: 'Verify this server' })).toHaveCount(2);
 		await expect(page.getByRole('button', { name: 'Remove' })).toHaveCount(2);
 		await expect(page.getByRole('button', { name: 'Add server' }).first()).toBeVisible();
-		// the sidebar keeps its own Servers page
+		// the sidebar keeps its own Servers page (the Settings window is modal: close it first)
+		await page.getByTestId('settings-close').click();
 		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Servers' }).click();
 		await expect(page).toHaveURL(/\/servers$/);
 		await expect(page.getByRole('heading', { name: 'Second VPS' })).toBeVisible();

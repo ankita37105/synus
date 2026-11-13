@@ -1,0 +1,257 @@
+package vaultd
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// cdpConn is a minimal Chrome DevTools Protocol client for one page target. It never logs
+// message bodies (Input.insertText and Network.setCookies carry secret values).
+type cdpConn struct {
+	ws      *websocket.Conn
+	mu      sync.Mutex
+	nextID  int64
+	waiters map[int64]chan cdpResp
+	closed  chan struct{}
+	err     error
+}
+
+type cdpResp struct {
+	ID     int64           `json:"id"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// loopbackHost reports whether h is a loopback name/address allowed for CDP.
+func loopbackHost(h string) bool {
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+// parseCDPURL validates cdp_url (http(s) on a loopback host, port in the allow list) and
+// returns the host:port to dial.
+func parseCDPURL(raw string, ports []int) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "ws") || u.Host == "" {
+		return "", errf("no_target", "cdp_url must be http://127.0.0.1:<port>")
+	}
+	if !loopbackHost(u.Hostname()) {
+		return "", errf("no_target", "cdp_url host must be loopback")
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		return "", errf("no_target", "cdp_url needs a port")
+	}
+	ok := false
+	for _, p := range ports {
+		if p == port {
+			ok = true
+		}
+	}
+	if !ok {
+		return "", errf("no_target", "cdp port is not allowed")
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, u.Port()), nil
+}
+
+type cdpTargetInfo struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+}
+
+// dialTarget lists the targets of the browser at cdp_url, requires target_id among them and
+// attaches to its page websocket. The websocket URL is rebuilt from the validated loopback
+// host:port, never taken from the browser's answer.
+func dialTarget(ctx context.Context, cdpURL, targetID string, ports []int) (*cdpConn, error) {
+	hostport, err := parseCDPURL(cdpURL, ports)
+	if err != nil {
+		return nil, err
+	}
+	if !validTargetID(targetID) {
+		return nil, errf("no_target", "bad target_id")
+	}
+	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+hostport+"/json/list", nil)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, errf("cdp_error", "browser debugging port is not reachable")
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil || resp.StatusCode != 200 {
+		return nil, errf("cdp_error", "could not list browser targets")
+	}
+	var targets []cdpTargetInfo
+	if err := json.Unmarshal(body, &targets); err != nil {
+		return nil, errf("cdp_error", "unexpected target list")
+	}
+	found := false
+	for _, t := range targets {
+		if t.ID == targetID && (t.Type == "page" || t.Type == "") {
+			found = true
+		}
+	}
+	if !found {
+		return nil, errf("no_target", "target_id not found")
+	}
+	ws, _, err := websocket.Dial(ctx, "ws://"+hostport+"/devtools/page/"+targetID, nil)
+	if err != nil {
+		return nil, errf("cdp_error", "could not attach to the target")
+	}
+	ws.SetReadLimit(32 << 20)
+	c := &cdpConn{ws: ws, waiters: map[int64]chan cdpResp{}, closed: make(chan struct{})}
+	go c.readLoop()
+	return c, nil
+}
+
+func validTargetID(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *cdpConn) readLoop() {
+	defer close(c.closed)
+	for {
+		_, data, err := c.ws.Read(context.Background())
+		if err != nil {
+			c.mu.Lock()
+			c.err = err
+			for id, ch := range c.waiters {
+				close(ch)
+				delete(c.waiters, id)
+			}
+			c.mu.Unlock()
+			return
+		}
+		var r cdpResp
+		if json.Unmarshal(data, &r) != nil || r.ID == 0 {
+			continue // events are ignored
+		}
+		c.mu.Lock()
+		ch := c.waiters[r.ID]
+		delete(c.waiters, r.ID)
+		c.mu.Unlock()
+		if ch != nil {
+			ch <- r
+		}
+	}
+}
+
+// call sends one command and decodes its result into out (may be nil). Errors carry the CDP
+// error message but never the params.
+func (c *cdpConn) call(ctx context.Context, method string, params any, out any) error {
+	c.mu.Lock()
+	if c.err != nil {
+		c.mu.Unlock()
+		return errf("cdp_error", "browser connection closed")
+	}
+	c.nextID++
+	id := c.nextID
+	ch := make(chan cdpResp, 1)
+	c.waiters[id] = ch
+	c.mu.Unlock()
+	msg, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+	if err != nil {
+		return errf("internal", "encode failed")
+	}
+	if err := c.ws.Write(ctx, websocket.MessageText, msg); err != nil {
+		zero(msg)
+		return errf("cdp_error", "write to the browser failed")
+	}
+	zero(msg)
+	select {
+	case r, ok := <-ch:
+		if !ok {
+			return errf("cdp_error", "browser connection closed")
+		}
+		if r.Error != nil {
+			return errf("cdp_error", "%s: %s", method, r.Error.Message)
+		}
+		if out != nil && len(r.Result) > 0 {
+			if err := json.Unmarshal(r.Result, out); err != nil {
+				return errf("cdp_error", "unexpected %s result", method)
+			}
+		}
+		return nil
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.waiters, id)
+		c.mu.Unlock()
+		return errf("timeout", "browser did not answer %s", method)
+	}
+}
+
+func (c *cdpConn) close() { _ = c.ws.Close(websocket.StatusNormalClosure, "") }
+
+// evalString evaluates a side-effect-free expression and returns its string value.
+func (c *cdpConn) evalString(ctx context.Context, expr string) (string, error) {
+	var res struct {
+		Result struct {
+			Type  string          `json:"type"`
+			Value json.RawMessage `json:"value"`
+		} `json:"result"`
+		ExceptionDetails json.RawMessage `json:"exceptionDetails"`
+	}
+	if err := c.call(ctx, "Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true}, &res); err != nil {
+		return "", err
+	}
+	if len(res.ExceptionDetails) > 0 {
+		return "", errf("cdp_error", "evaluation failed")
+	}
+	var s string
+	if err := json.Unmarshal(res.Result.Value, &s); err != nil {
+		return "", errf("cdp_error", "unexpected evaluation result")
+	}
+	return s, nil
+}
+
+// topOrigin reads the top frame's location.origin (the browser's own value, normalised).
+// about:blank and similar report "null" and are returned as "" with a nil error.
+func (c *cdpConn) topOrigin(ctx context.Context) (string, error) {
+	o, err := c.evalString(ctx, "location.origin")
+	if err != nil {
+		// Cross-origin top is not reachable from a subframe evaluation: treat as no origin.
+		return "", err
+	}
+	if o == "" || o == "null" {
+		return "", nil
+	}
+	n, err := NormOrigin(o)
+	if err != nil {
+		return "", errf("origin_mismatch", "the page origin is not a valid origin")
+	}
+	return n, nil
+}
+
+func cdpSelectorArg(sel string) (string, error) {
+	if sel == "" || len(sel) > 512 || strings.ContainsAny(sel, "\x00") {
+		return "", fmt.Errorf("bad selector")
+	}
+	return sel, nil
+}

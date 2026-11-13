@@ -68,6 +68,9 @@ export interface SynusNode {
 	caps?: string[];
 	/** SSH host key algorithm, e.g. "ssh-ed25519" (host confirmation) */
 	host_key_type?: string;
+	/** fleet routing: tags and role the user gave this server (PATCH /api/nodes/{id} {tags, role}) */
+	tags?: string[];
+	role?: string;
 }
 
 export type InstallPhase = 'connecting' | 'connecting_hub' | 'installing_deps' | 'installing_agent' | 'starting' | 'done';
@@ -158,7 +161,9 @@ export interface HubModel {
 	provider: Provider | string;
 	model: string;
 	label: string;
-	storage: KeyStorage;
+	storage: KeyStorage | 'pool';
+	/** a virtual entry for one of the user's model pools (model = its alias, no key) */
+	pool?: boolean;
 	/** the hub's virtual "auto" entry (model "auto", no key): the hub picks per message */
 	auto?: boolean;
 }
@@ -293,6 +298,8 @@ export interface DeltaPayload {
 	text: string;
 	/** drop the text received so far for this message (the turn is retried) */
 	reset?: boolean;
+	/** "thinking" = a reasoning chunk (transient); absent = answer text */
+	channel?: 'thinking';
 }
 export interface SubagentPayload {
 	task_id: string;
@@ -425,6 +432,25 @@ export interface Connector {
 	tool_count?: number;
 	/** set when it was added from the catalog */
 	catalog_id?: string;
+	/** zero-knowledge ("private") mode: sealed under a key only the user holds */
+	private?: boolean;
+	/** unix seconds the RAM lease ends; absent or 0 = locked */
+	unlocked_until?: number;
+}
+/** One row of the connector activity log: which server used which connector for which tool. */
+export interface ConnectorUse {
+	/** unix seconds */
+	at: number;
+	connector_id: string;
+	connector_type?: string;
+	connector?: string;
+	/** empty = the hub itself (cloud chat) */
+	node_id: string;
+	node_name?: string;
+	tool: string;
+	purpose: string;
+	ok: boolean;
+	code?: string;
 }
 export interface ConnectorAvailability {
 	type: ConnectorType | string;
@@ -696,4 +722,46 @@ export interface AdminRelease {
 export interface UserSettings {
 	/** Update my servers automatically (never while they are running a task). Default true. */
 	auto_update_servers: boolean;
+}
+
+// ---- fleet: the same job on many servers (GET /api/fleet/plans?thread_id=) ----
+
+/** one lane of a plan: the latest attempt of one server's share of the work */
+export interface FleetLane {
+	plan_id: string;
+	/** lane name the agent chose (a server name or tag by default) */
+	label: string;
+	/** server name/id, or "tag:<tag>" */
+	target: string;
+	/** "" while the lane waits for a free slot */
+	task_id: string;
+	/** 1 = first try; 2 = moved to another server because the first one went offline */
+	attempt: number;
+	node_id: string;
+	/** a task status, or "pending" before the lane starts */
+	status: TaskStatus | 'pending';
+	steps_done: number;
+	error?: string;
+	/** the lane's result (at most 2 KB) */
+	summary?: string;
+	/** why it is not running yet, e.g. "waiting for site:shop.example (held by web-2)" */
+	waiting?: string;
+}
+
+export interface FleetPlan {
+	id: string;
+	thread_id: string;
+	status: 'running' | 'done' | 'stopped';
+	created_at: number;
+	lanes: FleetLane[];
+}
+
+/** a live exclusive lock on a resource (GET /api/fleet/claims); it always expires */
+export interface FleetClaim {
+	resource: string;
+	holder: string;
+	label: string;
+	node_id: string;
+	created_at: string;
+	expires_at: string;
 }

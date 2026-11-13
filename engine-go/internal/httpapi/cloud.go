@@ -16,6 +16,7 @@ import (
 	"github.com/synus/hub/internal/envcfg"
 	"github.com/synus/hub/internal/hubkeys"
 	"github.com/synus/hub/internal/llm"
+	"github.com/synus/hub/internal/llm/pool"
 	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/skills"
 	"github.com/synus/hub/internal/tools"
@@ -39,6 +40,15 @@ func (s *server) initCloud() {
 	if s.orch != nil && s.deps.Files != nil {
 		s.orch.SetFiles(s.deps.Files) // message attachments reach server runs
 	}
+	if s.orch != nil {
+		_ = s.orch.Fleet() // first use sweeps expired resource claims left by a previous run
+	}
+	if s.orch != nil {
+		s.orch.SetScopeMinter(func(in orch.ScopeIn) string {
+			return s.mintScopedLLMToken(llmClaims{User: in.UserID, Task: in.TaskID, Node: in.NodeID,
+				Secret: in.SecretID, Pool: in.PoolID, Exp: in.Expires.Unix()})
+		})
+	}
 	if s.deps.HubKeys == nil || s.deps.Link == nil || s.orch == nil {
 		return
 	}
@@ -50,6 +60,9 @@ func (s *server) initCloud() {
 		Store: s.deps.Store, Emit: s.deps.Link, Memory: s.orch, Tools: tb, Files: s.deps.Files,
 	}
 	cfg.Transcribe = transcribeResolver(s.deps.Store, s.deps.HubKeys, nil)
+	if f := s.orch.Fleet(); f != nil {
+		cfg.Fleet = f
+	}
 	var base func(ctx context.Context, userID string) ([]connectortools.Tool, error)
 	if s.deps.Connectors != nil {
 		base = func(ctx context.Context, userID string) ([]connectortools.Tool, error) {
@@ -197,11 +210,36 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, f
 		writeErrCode(w, http.StatusServiceUnavailable, "cloud_unavailable", "Synus cloud is not enabled on this hub")
 		return true
 	}
+	poolRun := false
 	model := strings.TrimSpace(m.model)
 	auto := strings.EqualFold(model, llm.AutoModel)
 	secretID := m.secretID
 	var client llm.Client
-	if !auto {
+	var fallbacks []cloudagent.Fallback
+	if !auto && model != "" {
+		if cp, ok := s.poolByAlias(ctx, userID, model); ok {
+			live := s.livePool(ctx, userID, cp)
+			first := ""
+			for _, pm := range live.Members {
+				if pm.Enabled {
+					first = pm.SecretID
+					break
+				}
+			}
+			if first == "" {
+				if fallback {
+					return false
+				}
+				writeErrCode(w, http.StatusBadRequest, "model_unavailable", "that pool has no usable hub-stored key")
+				return true
+			}
+			// The pool client balances and fails over by itself (before the first
+			// delta); the agent's own retry calls Stream again and gets another member.
+			client, model, secretID = s.poolClient(userID, live), cp.Alias, first
+			poolRun = true
+		}
+	}
+	if !auto && !poolRun {
 		if secretID == "" {
 			id, ok, err := s.deps.HubKeys.Default(ctx, userID)
 			if err != nil {
@@ -238,7 +276,12 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, f
 			}
 		}
 	}
-	var fallbacks []cloudagent.Fallback
+	if !auto && !poolRun {
+		// A fixed model still gets somewhere to go when it returns nothing: the
+		// other members of a pool that holds it, else the default models of the
+		// user's other hub keys.
+		client, fallbacks = s.fixedModelFallbacks(ctx, userID, secretID, model, client)
+	}
 	if auto {
 		pick, ok := s.autoModel(ctx, userID, m)
 		if !ok {
@@ -296,6 +339,37 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, f
 	return true
 }
 
+// otherKeyFallbacks lists the default model of each of the user's other hub
+// keys (no provider calls), at most maxAutoFallbacks, for runs on a fixed model.
+func (s *server) otherKeyFallbacks(ctx context.Context, userID, exclude string) []cloudagent.Fallback {
+	if s.deps.HubKeys == nil {
+		return nil
+	}
+	secs, err := s.deps.Store.ListSecrets(ctx, userID)
+	if err != nil {
+		return nil
+	}
+	var out []cloudagent.Fallback
+	for _, sec := range secs {
+		if len(out) >= maxAutoFallbacks {
+			break
+		}
+		if sec.Kind != "model" || sec.ID == exclude {
+			continue
+		}
+		m := hubkeys.ParseMeta(sec.Meta)
+		if m.Storage != "hub" || strings.TrimSpace(m.DefaultModel) == "" {
+			continue
+		}
+		c, _, err := s.deps.HubKeys.Client(ctx, userID, sec.ID)
+		if c == nil || err != nil {
+			continue
+		}
+		out = append(out, cloudagent.Fallback{Client: c, Model: strings.TrimSpace(m.DefaultModel), SecretID: sec.ID})
+	}
+	return out
+}
+
 // maxAutoFallbacks caps the Auto model's fallback chain.
 const maxAutoFallbacks = 3
 
@@ -319,7 +393,7 @@ func (s *server) autoModel(ctx context.Context, userID string, m cloudMsg) (auto
 	for _, e := range entries {
 		cands = append(cands, llm.NewCandidate(e.SecretID, e.Provider, e.Model))
 	}
-	ordered := llm.PickAuto(cands, llm.AutoRequest{Text: m.content, Images: hasImageAttachment(m.content), Mode: m.mode})
+	ordered := s.healthyFirst(llm.PickAuto(cands, llm.AutoRequest{Text: m.content, Images: hasImageAttachment(m.content), Mode: m.mode}))
 	clients := map[string]llm.Client{}
 	bad := map[string]bool{}
 	clientFor := func(secretID string) llm.Client {
@@ -348,7 +422,8 @@ func (s *server) autoModel(ctx context.Context, userID string, m cloudMsg) (auto
 		return autoPick{}, false
 	}
 	fb := func(c llm.Candidate) cloudagent.Fallback {
-		return cloudagent.Fallback{Client: clients[c.SecretID], Model: c.Model, SecretID: c.SecretID}
+		return cloudagent.Fallback{Client: pool.Track(clients[c.SecretID], s.poolHealth(), pool.Deployment{SecretID: c.SecretID, Model: c.Model}),
+			Model: c.Model, SecretID: c.SecretID}
 	}
 	pick := autoPick{Fallback: fb(usable[0])}
 	for _, c := range llm.FallbackChain(usable, maxAutoFallbacks) {
@@ -462,4 +537,57 @@ func (s *server) StopUser(ctx context.Context, userID string) {
 	for s.cloud.Active(userID) > 0 && time.Now().Before(deadline) {
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// healthyFirst moves candidates whose key/model is in cooldown (rate limited,
+// failing, auth failed) behind the healthy ones, keeping the order otherwise.
+// Auto is a built-in pool over PickAuto/FallbackChain that shares its health
+// with the user's own pools.
+func (s *server) healthyFirst(ordered []llm.Candidate) []llm.Candidate {
+	h := s.poolHealth()
+	healthy := make([]llm.Candidate, 0, len(ordered))
+	var cooling []llm.Candidate
+	for _, c := range ordered {
+		if h.Cooling(pool.Deployment{SecretID: c.SecretID, Model: c.Model}) {
+			cooling = append(cooling, c)
+		} else {
+			healthy = append(healthy, c)
+		}
+	}
+	return append(healthy, cooling...)
+}
+
+// fixedModelFallbacks builds the fallback chain of a run on a fixed (key,
+// model): the other members of the first pool that holds it (healthy ones
+// first), else the default models of the user's other hub keys. The primary
+// client (and every fallback) reports its outcomes to the shared pool health.
+func (s *server) fixedModelFallbacks(ctx context.Context, userID, secretID, model string, primary llm.Client) (llm.Client, []cloudagent.Fallback) {
+	h := s.poolHealth()
+	dep := pool.Deployment{SecretID: secretID, Model: model}
+	primary = pool.Track(primary, h, dep)
+	if ps := s.poolStore(); ps != nil {
+		if pools, err := ps.ListPools(ctx, userID); err == nil {
+			for _, cp := range pools {
+				live := s.livePool(ctx, userID, cp)
+				if !live.Contains(dep) {
+					continue
+				}
+				var out []cloudagent.Fallback
+				for _, m := range live.Others(dep) {
+					if len(out) >= maxAutoFallbacks {
+						break
+					}
+					c, err := hubkeys.ClientFor(ctx, s.deps.HubKeys, userID, m.SecretID)
+					if c == nil || err != nil {
+						continue
+					}
+					out = append(out, cloudagent.Fallback{Client: pool.Track(c, h, m.Deployment), Model: m.Model, SecretID: m.SecretID})
+				}
+				if len(out) > 0 {
+					return primary, out
+				}
+			}
+		}
+	}
+	return primary, s.otherKeyFallbacks(ctx, userID, secretID)
 }

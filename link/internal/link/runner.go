@@ -108,6 +108,13 @@ func (h *Handler) handleRun(f Frame) {
 	if err == nil {
 		err = h.ensureHubProvider(d) // hub-stored key: route through the hub LLM proxy (hubllm.go)
 	}
+	if err == nil && h.taskProvider(d) != "" {
+		err = h.ensureTaskProvider(d) // per-task scoped token (hubllm.go)
+		rr.Provider = vault.ProviderRef(taskProviderID(d.TaskID))
+	}
+	if err == nil {
+		h.applyPoolFallbacks(d) // sealed pool members join the agent's fallback chain
+	}
 	if err == nil {
 		rr.Input = rulesNote(h.RulesFile) + rr.Input
 		rr.Instructions = runInstructions(d.Mode, d.TaskID, h.NodeID, d.Context)
@@ -182,6 +189,7 @@ func (h *Handler) handleRun(f Frame) {
 }
 
 func (h *Handler) dropTask(id string) {
+	defer h.dropTaskProvider(id)
 	h.mu.Lock()
 	t := h.tasks[id]
 	delete(h.tasks, id)
@@ -624,7 +632,7 @@ func (h *Handler) handleRespond(f Frame) {
 		h.ack(f, errors.New("invalid respond payload"), nil)
 		return
 	}
-	if h.handlePrivRespond(f, d) {
+	if h.handlePrivRespond(f, d) || h.handleSecretRespond(f, d) {
 		return
 	}
 	t := h.getTask(d.TaskID)

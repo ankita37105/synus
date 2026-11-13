@@ -121,6 +121,7 @@ func (s *server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	for _, n := range ns {
 		out = append(out, s.nodeView(n))
 	}
+	s.addFleetMeta(r.Context(), userIDFrom(r.Context()), out)
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
 }
 

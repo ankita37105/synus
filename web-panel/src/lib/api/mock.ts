@@ -24,7 +24,9 @@ import { isValidSecretId, mockNodeKeys, pubkeyFingerprint, sha256Hex } from '$li
 import { validateBaseUrl } from '$lib/util/url';
 import { urlPlaceholders } from '$lib/util/connectors';
 import { registerNodesMock } from './mock/nodes';
+import { registerFleetMock } from './mock/fleet';
 import { registerSettingsMock } from './mock/settings';
+import { registerPoolsMock } from './mock/pools';
 import { registerAgentMock, type AgentMockState } from './mock/agent';
 import type {
 	AdminUser,
@@ -1004,6 +1006,8 @@ registerNodesMock({
 	json,
 	fail
 });
+// fleet plans and claims (mock/fleet.ts)
+registerFleetMock({ route: (method, path, h) => route(method, path, true, h), json, fail });
 // agent admin proxy: /api/nodes/{id}/agent/*, /agent-config, /platform-token (mock/agent.ts)
 registerAgentMock({
 	route: (method, path, h) => route(method, path, true, h),
@@ -1111,6 +1115,14 @@ const MODEL_LISTS: Record<string, string[]> = {
 	ollama: ['llama3.2', 'qwen2.5'],
 	custom: ['custom-model-1', 'custom-model-2']
 };
+// model pools (mock/pools.ts): GET/POST /api/pools, PUT/DELETE /api/pools/{id}, /test, /health
+const poolsMock = registerPoolsMock({
+	route: (method, path, h) => route(method, path, true, h),
+	json,
+	fail,
+	keys: (uid) => mine(S.secrets, uid).filter((s) => s.kind === 'model').map((s) => ({ id: s.id, label: s.label, hub: isHub(s) })),
+	keyValue: (id) => hubKeys.get(id)
+});
 function createHubSecret(uid: string, body: Record<string, any>): Response {
 	if (body.kind !== 'model') return fail(400, 'invalid_kind', 'Only model keys can be stored on Synus.');
 	const meta = (body.meta ?? {}) as Record<string, any>;
@@ -1175,7 +1187,7 @@ route('GET', '/api/models', true, ({ uid }) => {
 	}
 	// like the hub: a virtual "auto" entry when a key stored on Synus can run
 	if (out.some((x) => x.storage === 'hub')) out.unshift({ secret_id: '', provider: 'auto', model: 'auto', label: 'Auto (best for each task)', storage: 'hub' });
-	return json(200, { models: out });
+	return json(200, { models: [...out, ...poolsMock.modelEntries(uid)] });
 });
 route('PUT', '/api/secrets/([^/]+)', true, async ({ uid, body, m }) => {
 	const s = S.secrets.find((x) => x.id === m[1] && x.user_id === uid);
@@ -1207,6 +1219,7 @@ route('DELETE', '/api/secrets/([^/]+)', true, ({ uid, m }) => {
 	S.secrets = S.secrets.filter((x) => !(x.id === m[1] && x.user_id === uid));
 	hubKeys.delete(m[1] as string);
 	hubModelLists.delete(m[1] as string);
+	poolsMock.dropSecret(m[1] as string);
 	save();
 	return json(204);
 });
@@ -1535,8 +1548,16 @@ const TOOLS_BY_TYPE: Record<string, string[]> = {
 };
 const pubConnector = (c: Owned<Connector>) => {
 	const out = strip(c);
-	return { ...out, tool_count: (out.tools ?? []).length };
+	const pk = mockPrivate.get(c.id);
+	return {
+		...out,
+		tool_count: (out.tools ?? []).length,
+		private: !!pk,
+		...(pk && pk.until * 1000 > Date.now() ? { unlocked_until: pk.until } : {})
+	};
 };
+// private (zero-knowledge) mode, in memory like the rest of the mock: connector id -> key and lease end (unix s)
+const mockPrivate = new Map<string, { key: string; until: number }>();
 const unreachable = (url: string) => /unreachable|down\.|offline/i.test(url);
 
 function addConnector(uid: string, c: Omit<Connector, 'id' | 'created_at' | 'status'>): Owned<Connector> {
@@ -1632,6 +1653,42 @@ route('DELETE', '/api/connectors/([^/]+)', true, ({ uid, m }) => {
 	S.connectors.splice(i, 1);
 	save();
 	return json(204);
+});
+
+// synus-keyd: the activity log and private mode (sentences like "Gmail used by server vps-3 for send_email at 14:02")
+function mockUse(uid: string, only: string) {
+	const now = Math.floor(Date.now() / 1000);
+	return mine(S.connectors, uid)
+		.filter((c) => !only || c.id === only)
+		.flatMap((c) => [
+			{ at: now - 180, connector_id: c.id, connector_type: c.type, connector: c.label, node_id: 'node-demo', node_name: 'vps-3', tool: c.type === 'google' ? 'gmail_send' : 'search', purpose: 'mcp_call', ok: true },
+			{ at: now - 3600, connector_id: c.id, connector_type: c.type, connector: c.label, node_id: '', tool: c.type === 'google' ? 'gmail_search' : 'search', purpose: 'mcp_call', ok: true }
+		]);
+}
+route('GET', '/api/connectors/audit', true, ({ uid }) => json(200, { entries: mockUse(uid, '') }));
+route('GET', '/api/connectors/([^/]+)/usage', true, ({ uid, m }) => json(200, { entries: mockUse(uid, m[1]!) }));
+route('POST', '/api/connectors/([^/]+)/private', true, ({ uid, body, m }) => {
+	const c = S.connectors.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!c) return fail(404, 'connector_not_found', 'Connector not found.');
+	const until = Math.floor(Date.now() / 1000) + 900;
+	mockPrivate.set(c.id, { key: String(body.key ?? ''), until });
+	return json(200, { private: true, unlocked_until: until });
+});
+route('DELETE', '/api/connectors/([^/]+)/private', true, ({ m }) => {
+	mockPrivate.delete(m[1]!);
+	return json(200, { private: false });
+});
+route('POST', '/api/connectors/([^/]+)/unlock', true, ({ body, m }) => {
+	const p = mockPrivate.get(m[1]!);
+	if (!p) return fail(409, 'private_mode_state', 'This connector is not in private mode.');
+	if (p.key !== String(body.key ?? '')) return fail(403, 'wrong_key', 'That key does not open this connector.');
+	p.until = Math.floor(Date.now() / 1000) + 900;
+	return json(200, { unlocked_until: p.until });
+});
+route('DELETE', '/api/connectors/([^/]+)/unlock', true, ({ m }) => {
+	const p = mockPrivate.get(m[1]!);
+	if (p) p.until = 0;
+	return json(200, { unlocked_until: 0 });
 });
 
 route('GET', '/api/schedules', true, ({ uid }) => json(200, { schedules: mine(S.schedules, uid).map(strip) }));

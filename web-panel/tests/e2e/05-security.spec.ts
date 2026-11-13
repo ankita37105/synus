@@ -24,7 +24,7 @@ async function rawCall(page: Page, method: string, path: string, headers: Record
 }
 
 test('auth is cookie-only: no session token in any JS-readable storage', async ({ page }) => {
-	await page.goto('/settings/account');
+	await page.goto('/chat?settings=security');
 	await expect(page.getByRole('heading', { name: 'Active sessions' })).toBeVisible();
 	await mockReady(page);
 
@@ -47,7 +47,7 @@ test('auth is cookie-only: no session token in any JS-readable storage', async (
 });
 
 test('every mutation needs the X-Synus-CSRF header; reads do not', async ({ page }) => {
-	await page.goto('/settings/account');
+	await page.goto('/chat?settings=security');
 	await expect(page.getByRole('heading', { name: 'Active sessions' })).toBeVisible();
 	await mockReady(page);
 
@@ -62,6 +62,7 @@ test('every mutation needs the X-Synus-CSRF header; reads do not', async ({ page
 	expect(withHeader.status).toBe(404); // got past the CSRF gate
 
 	// and the app itself always sends it: a UI mutation works end to end
+	await page.getByTestId('settings-nav-general').click();
 	await page.getByLabel('Current password').fill('wrong-password-123');
 	await page.getByLabel('New password', { exact: true }).fill('another-pass-1234');
 	await page.getByLabel('Confirm new password').fill('another-pass-1234');
@@ -70,8 +71,8 @@ test('every mutation needs the X-Synus-CSRF header; reads do not', async ({ page
 });
 
 test('sealed envelope: browser-generated id, full metadata, re-seal shows what the server will be told', async ({ page }) => {
-	await page.goto('/settings/models');
-	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Settings');
+	await page.goto('/chat?settings=models');
+	await expect(page.getByTestId('settings-title')).toHaveText('Models');
 	await mockReady(page);
 
 	// A new key: capture the id the browser POSTs (the mock only accepts an id that matches the envelope).
@@ -107,7 +108,7 @@ test('sealed envelope: browser-generated id, full metadata, re-seal shows what t
 	// Re-seal ("Replace"): metadata is shown for confirmation and the full envelope is rebuilt.
 	const row = page.locator('li', { hasText: 'Envelope test' });
 	await row.getByRole('button', { name: 'Replace' }).click();
-	const dlg = page.getByRole('dialog');
+	const dlg = page.getByRole('dialog').last();
 	const meta = dlg.locator('dl[aria-label="What the server will be told"]');
 	await expect(meta).toContainText('Provider');
 	await expect(meta).toContainText('anthropic');
@@ -124,12 +125,12 @@ test('sealed envelope: browser-generated id, full metadata, re-seal shows what t
 
 	// clean up so later specs see the original list
 	await row.getByRole('button', { name: 'Delete Envelope test' }).click();
-	await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+	await page.getByRole('dialog').last().getByRole('button', { name: 'Delete' }).click();
 	await expect(page.locator('li', { hasText: 'Envelope test' })).toHaveCount(0);
 });
 
 test('custom provider: plain http base URLs are refused with a clear message', async ({ page }) => {
-	await page.goto('/settings/models');
+	await page.goto('/chat?settings=models');
 	await page.getByLabel('Provider').selectOption('custom');
 	await page.getByLabel('API key').fill('sk-custom-never-sent');
 	await page.getByLabel('Default model').fill('local-model');
@@ -148,7 +149,7 @@ test('custom provider: plain http base URLs are refused with a clear message', a
 	// remove it again
 	const row = page.locator('li', { hasText: 'Custom (OpenAI-compatible)' });
 	await row.getByRole('button', { name: /^Delete / }).click();
-	await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+	await page.getByRole('dialog').last().getByRole('button', { name: 'Delete' }).click();
 	await expect(row).toHaveCount(0);
 });
 
@@ -168,10 +169,11 @@ test('pin mismatch: a changed node key blocks sealing and shows a red warning un
 	await expect(page.getByTestId('verified')).toHaveCount(0);
 
 	// nothing can be sealed to it: the key form is replaced by a notice
-	await page.goto('/settings/models');
+	await page.goto('/chat?settings=models');
 	await expect(page.getByText('A server’s key changed')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Encrypt and save key' })).toHaveCount(0);
-	await page.goto('/settings/env');
+	await page.goto('/chat?settings=vault');
+	await expect(page.getByTestId('settings-title')).toHaveText('Vault');
 	await expect(page.getByRole('button', { name: 'Encrypt and save login' })).toHaveCount(0);
 
 	// the old pin is untouched until the user explicitly trusts the new key
@@ -184,6 +186,6 @@ test('pin mismatch: a changed node key blocks sealing and shows a red warning un
 	await region.getByLabel('It matches. Trust this server’s key.').check();
 	await region.getByRole('button', { name: 'Trust the new key' }).click();
 	await expect(page.getByTestId('verified')).toBeVisible();
-	await page.goto('/settings/models');
+	await page.goto('/chat?settings=models');
 	await expect(page.getByRole('button', { name: 'Encrypt and save key' })).toBeVisible();
 });

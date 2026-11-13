@@ -83,6 +83,8 @@ type Config struct {
 	// ConnectorTools lists the user's connector tools (connectortools.ForUser).
 	// Optional: nil means built-in tools only.
 	ConnectorTools func(ctx context.Context, userID string) ([]connectortools.Tool, error)
+	// Fleet, when set, gives the agent the server tools (list_servers, run_on_server(s), collect, stop).
+	Fleet contracts.FleetAPI
 	// Transcribe resolves the user's transcription provider for the
 	// transcribe_audio tool (offered only when Files is set). Optional: nil
 	// means the tool tells the user to add an OpenAI or Groq key.
@@ -396,6 +398,9 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 	if a.cfg.Files != nil {
 		specs = append(specs, viewImageSpec, transcribeTool())
 	}
+	if a.fleetOffered(ctx, t.UserID) {
+		specs = append(specs, fleetSpecs()...)
+	}
 	conn := a.connectorTools(ctx, t.UserID)
 	for _, ct := range conn {
 		specs = append(specs, llm.Tool{Name: ct.Name, Description: ct.Description, Parameters: ct.Params})
@@ -435,7 +440,7 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 		if len(reply.ToolCalls) == 0 {
 			content := st.prefix + reply.Content
 			if r.closeIfEmpty() {
-				a.answer(ctx, r, st.msgID, content)
+				a.answer(ctx, r, st, content)
 				return
 			}
 			// New messages arrived while the model answered: keep this answer
@@ -552,6 +557,8 @@ func (a *Agent) discard(r *run, b *bubble) {
 
 const (
 	continueNote  = "Your previous reply was cut off by the output length limit. Continue exactly where it stopped: do not repeat anything and do not start over."
+	emptyNote     = "Your previous reply was empty. Reply now: answer the user's request in plain text, or call a tool if you need one."
+	maxBumpTokens = 32768 // output budget of the retry after reasoning used the whole budget
 	truncCallNote = "Your previous reply was cut off by the output length limit while writing a tool call, so the call was lost. " +
 		"Try again with a more compact call: keep the file shorter, or split the content across several smaller create_file calls."
 )
@@ -587,6 +594,11 @@ func (a *Agent) modelTurn(ctx context.Context, r *run, b *bubble, msgs *[]llm.Me
 		more, err := a.streamRetry(ctx, r, b, msgs, build(
 			llm.Message{Role: "assistant", Content: text}, llm.Message{Role: "user", Content: continueNote}))
 		if err != nil {
+			if llm.KindOf(err) != llm.KindNone && ctx.Err() == nil {
+				// The continuation came back empty: the text so far is the answer.
+				reply = llm.Message{Role: "assistant", Content: text, StopReason: llm.StopEnd}
+				break
+			}
 			return llm.Message{Role: "assistant", Content: text}, err
 		}
 		more.Content = text + more.Content
@@ -603,8 +615,21 @@ func (a *Agent) modelTurn(ctx context.Context, r *run, b *bubble, msgs *[]llm.Me
 // rejects images is retried once without them.
 func (a *Agent) streamRetry(ctx context.Context, r *run, b *bubble, msgs *[]llm.Message, build func() llm.Request) (llm.Message, error) {
 	retries := 0
+	var (
+		nudge     bool // retry after an empty reply: add a short user note
+		bump      bool // retry after reasoning ate the budget: more tokens, low effort
+		emptyDone bool // the same-model empty retry was used on this model
+		truncDone bool
+	)
 	for {
 		req := build()
+		if nudge {
+			req.Messages = append(append([]llm.Message(nil), req.Messages...), llm.Message{Role: "user", Content: emptyNote})
+		}
+		if bump {
+			req.MaxTokens = llm.ClampMaxTokens(r.in.Model, min(req.MaxTokens*2, maxBumpTokens))
+			req.ReasoningEffort = "low"
+		}
 		reply, err := a.streamOnce(ctx, r, b, req)
 		if err == nil {
 			return reply, nil
@@ -621,6 +646,45 @@ func (a *Agent) streamRetry(ctx context.Context, r *run, b *bubble, msgs *[]llm.
 			b.prefix = noVisionNote
 			b.shown += noVisionNote
 			a.delta(r, b, noVisionNote)
+			continue
+		}
+		switch kind := llm.KindOf(err); kind {
+		case llm.KindEmpty, llm.KindTruncatedReasoning:
+			// Same model once (with a nudge, or a bigger budget), then a fallback.
+			if kind == llm.KindEmpty && !emptyDone {
+				emptyDone, nudge = true, true
+				a.discard(r, b)
+				a.step(r, a.nextStepID(r), "The model returned nothing, retrying", "done", "", clip(modelError(err), 300), time.Now())
+				continue
+			}
+			if kind == llm.KindTruncatedReasoning && !truncDone {
+				truncDone, bump = true, true
+				a.discard(r, b)
+				a.step(r, a.nextStepID(r), "The model ran out of room while thinking, retrying with more room", "done", "", clip(modelError(err), 300), time.Now())
+				continue
+			}
+			failed := r.in.Model
+			fb, ok := a.switchModel(r)
+			if !ok {
+				what := "an empty reply twice"
+				if kind == llm.KindTruncatedReasoning {
+					what = "no answer twice (it used all its output on thinking)"
+				}
+				return reply, &llm.Error{Kind: kind, Message: fmt.Sprintf(
+					"%s returned %s and no fallback model is configured. Try another model or add a second key.", failed, what)}
+			}
+			a.discard(r, b)
+			a.step(r, a.nextStepID(r), "The model returned nothing, switching to "+fb, "done", "", clip(modelError(err), 300), time.Now())
+			nudge, bump, emptyDone, truncDone = false, false, false, false
+			continue
+		case llm.KindRefused, llm.KindFiltered:
+			fb, ok := a.switchModel(r)
+			if !ok {
+				return reply, &llm.Error{Kind: kind, Message: "The model declined to answer (" + refusalReason(err) + ")."}
+			}
+			a.discard(r, b)
+			a.step(r, a.nextStepID(r), "The model declined, switching to "+fb, "done", "", clip(modelError(err), 300), time.Now())
+			nudge, bump, emptyDone, truncDone = false, false, false, false
 			continue
 		}
 		if !llm.IsRetryable(err) {
@@ -655,6 +719,20 @@ func (a *Agent) streamRetry(ctx context.Context, r *run, b *bubble, msgs *[]llm.
 	}
 }
 
+// refusalReason is the provider's reason for a refusal or filtered reply,
+// without the "provider: " prefix.
+func refusalReason(err error) string {
+	var le *llm.Error
+	msg := err.Error()
+	if errors.As(err, &le) {
+		msg = le.Message
+	}
+	if i := strings.Index(msg, ": "); i >= 0 && i < 24 {
+		msg = msg[i+2:]
+	}
+	return clip(redact(msg), 200)
+}
+
 // switchModel moves the run to its next usable fallback model and records it
 // on the task; it returns the new model name.
 func (a *Agent) switchModel(r *run) (string, bool) {
@@ -675,7 +753,12 @@ func (a *Agent) switchModel(r *run) (string, bool) {
 // streamOnce runs one model call, streaming its text into the bubble.
 func (a *Agent) streamOnce(ctx context.Context, r *run, b *bubble, req llm.Request) (llm.Message, error) {
 	co := newCoalescer(func(text string) { a.delta(r, b, text) })
+	tco := newCoalescer(func(text string) { a.thinkingDelta(r, b, text) })
 	reply, _, err := r.in.Client.Stream(ctx, req, func(d llm.Delta) error {
+		if d.Thinking != "" {
+			// Shown live, never saved as the answer.
+			tco.add(d.Thinking)
+		}
 		if d.Text != "" {
 			b.cur.WriteString(d.Text)
 			co.add(d.Text)
@@ -683,13 +766,31 @@ func (a *Agent) streamOnce(ctx context.Context, r *run, b *bubble, req llm.Reque
 		return ctx.Err()
 	})
 	co.flush()
+	tco.flush()
+	if err == nil && len(reply.ToolCalls) == 0 && strings.TrimSpace(reply.Content) == "" {
+		// A client that did not classify the empty reply itself.
+		e := &llm.Error{Kind: llm.KindEmpty, Message: "the model returned an empty reply"}
+		if reply.Truncated() {
+			e.Kind = llm.KindTruncatedReasoning
+			e.Message = "the output limit was reached before the model wrote an answer"
+		}
+		return reply, e
+	}
 	return reply, err
 }
 
+// thinkingDelta streams a chunk of the model's reasoning to the browser, in a
+// separate channel so it never lands in the answer bubble.
+func (a *Agent) thinkingDelta(r *run, b *bubble, text string) {
+	a.emit(r, wire.KindDelta, map[string]any{"task_id": r.in.Task.ID, "message_id": b.msgID, "text": text, "channel": "thinking"})
+}
 func (a *Agent) callTool(ctx context.Context, r *run, env tools.Env, conn []connectortools.Tool, tc llm.ToolCall) (string, *files.File, error) {
 	if tc.ArgsError != "" {
 		// Truncated or malformed arguments: never run the tool on a guessed {}.
 		return "", nil, fmt.Errorf("tool call rejected: %s; call it again with a complete JSON object", tc.ArgsError)
+	}
+	if txt, ok, ferr := a.fleetCall(ctx, r, tc.Name, tc.Arguments); ok {
+		return txt, nil, ferr
 	}
 	if tc.Name == transcribe.ToolName {
 		if a.cfg.Files == nil {
@@ -750,12 +851,14 @@ func (a *Agent) saveAssistant(r *run, msgID, content string) (contracts.Message,
 }
 
 // answer stores the final assistant message and completes the task.
-func (a *Agent) answer(ctx context.Context, r *run, msgID, content string) {
+func (a *Agent) answer(ctx context.Context, r *run, b *bubble, content string) {
 	t := r.in.Task
+	msgID := b.msgID
 	r.close()
 	content = strings.TrimSpace(content)
 	if content == "" {
-		a.fail(r, "Model request", "the model returned an empty answer")
+		// Keep any narration the user already saw before failing.
+		a.failPartial(r, b, "Model request", "the model returned an empty answer")
 		return
 	}
 	if _, err := a.saveAssistant(r, msgID, content); err != nil {
@@ -880,6 +983,16 @@ func redact(s string) string {
 // modelError turns a provider/gateway error into a readable message without
 // key material.
 func modelError(err error) string {
+	if llm.KindOf(err) != llm.KindNone {
+		var le *llm.Error
+		if errors.As(err, &le) && (strings.Contains(le.Message, "no fallback") || strings.HasPrefix(le.Message, "The model declined")) {
+			return le.Message
+		}
+		if llm.KindOf(err) == llm.KindRefused || llm.KindOf(err) == llm.KindFiltered {
+			return "The model declined to answer (" + refusalReason(err) + ")."
+		}
+		return "The model returned an empty reply."
+	}
 	raw := redact(err.Error())
 	l := strings.ToLower(raw)
 	switch {

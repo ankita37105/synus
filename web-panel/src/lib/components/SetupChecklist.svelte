@@ -1,18 +1,16 @@
 <script lang="ts">
-	// Compact "finish setting up" card. Replaces the old forced onboarding: every step is
+	// Compact first-run "finish setting up" card (top of Settings > General and the chat empty state). Replaces the old forced onboarding: every step is
 	// optional and links to where it can be done. Once everything is done it can be dismissed.
 	import { app } from '$lib/state/app.svelte';
 	import { prefs } from '$lib/state/prefs.svelte';
+	import { setupComplete, setupSteps } from '$lib/state/setup';
 	import Icon from './Icon.svelte';
 
-	// A model key is enough to start (it can run on Synus without a server), so the server is optional.
-	const items = $derived([
-		{ id: 'key', label: 'Add a model key', href: '/settings/models', done: app.setup.key, optional: false },
-		{ id: 'server', label: 'Connect a server', href: '/settings/servers', done: app.setup.server, optional: true },
-		{ id: 'agent', label: 'Name your agent', href: '/settings/account', done: app.setup.agent, optional: false }
-	]);
+	// Steps are shared with the sidebar chip. Each links to its Settings section (the link is
+	// intercepted into the Settings window; opened in a new tab it redirects to the same place).
+	const items = $derived(setupSteps(app.setup));
 	const doneCount = $derived(items.filter((i) => i.done).length);
-	const complete = $derived(items.every((i) => i.done || i.optional));
+	const complete = $derived(setupComplete(items));
 
 	// Remember that the user actually saw an incomplete checklist, so people who set
 	// everything up long ago never see a "all done" card.
