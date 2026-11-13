@@ -1,19 +1,19 @@
 ---
 name: contract-drafting-assistant
-description: "Draft contracts (NDA, services, SOW, consulting) from open templates when the user needs a first draft to review with a lawyer."
+description: "Draft agreements (NDA, services, SOW, consulting, residential lease / rental agreement, simple licence) from open templates as a first draft to review with a lawyer; delivered as .docx or .pdf."
 version: 1.0.0
 author: Synus
 license: MIT
-platforms: [linux]
+platforms: [linux, macos, windows]
 metadata:
   hermes:
-    tags: [legal, contracts, nda, templates, docx, pdf, pandoc, drafting]
+    tags: [legal, contracts, contract, agreement, nda, lease, rental-agreement, tenancy, templates, docx, pdf, pandoc, drafting]
     related_skills: [privacy-policy-and-terms-generator, document-redline-compare]
 ---
 
 # Contract drafting assistant
 
-Use when the user wants a first draft of a common business agreement: mutual/one-way NDA, freelance or services agreement, statement of work, consulting/contractor agreement, simple licence, or a plain-language summary of a contract they received.
+Use when the user wants a first draft of a common agreement: mutual/one-way NDA, freelance or services agreement, statement of work, consulting/contractor agreement, simple licence, residential lease / rental (tenancy) agreement, or a plain-language summary of a contract they received.
 
 **Not legal advice.** Every draft is a starting point for the user and their lawyer. Say so in the summary and put a visible notice at the top of the document. Never tell the user a draft is "enforceable", "safe to sign" or "compliant"; you cannot know that for their jurisdiction.
 
@@ -62,6 +62,17 @@ command -v libreoffice || echo "PDF via LibreOffice needs: sudo apt-get install 
 
 To summarise a contract the user received: extract text (`pdftotext -layout in.pdf -`, or pandoc for .docx), then report parties, term, money, termination, liability cap, IP, auto-renewal, unusual clauses, and deadlines, each with the clause number.
 
+## In Synus cloud (no shell)
+Skip every `bash` block (mkdir, git, pandoc, libreoffice, weasyprint, `fill_template.py`, `unzip`, `pdfinfo`, `pdftotext`). Instead:
+1. Gather inputs (section 1) in one message. If the user uploaded a contract or template, `read_file` it; a public template page can be read with `fetch_url` (keep its licence/attribution).
+2. Fill the template in-model: write the full agreement as Markdown with every `[[PLACEHOLDER]]` replaced by the user's value. Anything still unknown stays as a visible bracketed blank like `[[LANDLORD_ADDRESS]]` and is listed in your reply. Before creating the file, re-scan your text for `[[` and check names, dates, amounts and currency are identical everywhere.
+3. Markdown layout that converts cleanly: first line `**DRAFT - for discussion only. Not legal advice. Review with a qualified lawyer in <jurisdiction> before signing.**`; `# <AGREEMENT TITLE>`; a short parties/effective-date paragraph; numbered clauses as `## 1. Definitions`, `## 2. Term` with sub-clauses written as `2.1`, `2.2` at the start of paragraphs (do not rely on auto-numbered lists); commercials in `## Schedule 1 - Fees` (a Markdown table is fine); signature blocks as plain lines (`Signed by: ____________  Name:  Title:  Date:`) for each party.
+4. `create_file kind=docx` with that Markdown (editable; the default for drafts). Also `create_file kind=pdf` with the same content if the user wants a print/share copy. Name files like `nda-acme-beta-draft-v1.docx`.
+5. Put assumptions, open points, risky clauses and questions for the lawyer in your reply (or `create_file kind=md` named `issues.md` if long). Template source + licence go in the reply too.
+6. Contract summary of an upload: `read_file` it, then report the same items as the summary paragraph in section 3, with clause numbers.
+
+**Lease / rental agreement checklist** (residential; commercial leases: outline only, insist on a lawyer): parties (landlord, all tenants, guarantor), premises address and what is included (furniture, parking, storage); term (fixed or periodic), start date, renewal; rent amount, due day, method, late fee (check local caps), rent increases; security deposit amount, where held, return deadline and deductions (many places cap and regulate deposits); utilities and who pays; use and occupancy limits, subletting, pets, smoking; maintenance and repairs split, entry notice for landlord; alterations; termination and notice periods, early-termination; move-in/move-out inspection; required local disclosures (e.g. lead paint, mould, energy rating, deposit scheme); governing law; signatures and date. Tenancy law is heavily local and mandatory terms override the draft; say so.
+
 ## Clause checklist (each present or deliberately omitted)
 Parties and recitals; definitions; scope/services; fees, invoicing, late payment, taxes; term and termination (cause, convenience, effect); confidentiality; IP ownership and licences; warranties and disclaimers; indemnities; limitation of liability (cap + exclusions); data protection (separate DPA if personal data is processed); non-solicit; independent-contractor status; force majeure; assignment; notices; governing law and venue/dispute resolution; entire agreement, amendment, severability, counterparts, e-signature; signature blocks.
 
@@ -74,7 +85,7 @@ Parties and recitals; definitions; scope/services; fees, invoicing, late payment
 
 ## Pitfalls
 - Local law (non-competes, consumer protection, worker classification, e-signature validity, stamp duty, mandatory notice periods) overrides template defaults. Flag it, do not resolve it.
-- Employment contracts, equity, loans, real estate, immigration, litigation and regulated industries: give an outline at most and insist on a lawyer.
+- Employment contracts, equity, loans, real estate purchases and commercial leases, immigration, litigation and regulated industries: give an outline at most and insist on a lawyer.
 - Mixing two templates creates conflicting definitions; draft from one base.
 - Pandoc does not preserve Word auto-numbering from markdown; use a reference .docx if numbering style matters.
 

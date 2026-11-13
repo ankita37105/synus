@@ -1,6 +1,6 @@
 ---
 name: cold-email-sequence
-description: "Write a short, honest B2B outreach sequence that complies with CAN-SPAM, GDPR and CASL; draft only, send only with approval."
+description: "B2B outbound sales prospecting: a multi-step cold outreach sequence to leads/prospects at companies (first touch plus nudges) that books meetings and complies with CAN-SPAM, GDPR and CASL. Draft only, send only with approval."
 version: 1.0.0
 author: Synus
 license: MIT

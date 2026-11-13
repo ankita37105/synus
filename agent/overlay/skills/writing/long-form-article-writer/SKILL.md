@@ -7,13 +7,20 @@ license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [writing, article, blog, essay, research, editing, markdown, citations]
+    tags: [writing, article, blog, blog-post, long-form, essay, guide, newsletter, white-paper, research, editing, markdown, citations]
     related_skills: [technical-documentation, translation-and-localization, docx-pdf-xlsx-generation]
 ---
 
 # Long-form article writer
 
 Use when the user wants a finished piece of writing to publish: a blog post, guide, essay, newsletter issue, white paper or report. For SEO keyword strategy, pair it with the seo skills. For docs about software, use `technical-documentation`.
+
+## In Synus cloud (no shell)
+No shell, git, trafilatura, pandoc, npx or `text_stats.py`: skip step 2 and the shell blocks in steps 3, 5 and 6; keep the brief, notes, outline and drafts in your working context instead of files.
+- Research: `web_search` for candidates, then `fetch_url` each source you cite (instead of trafilatura) and keep a `fact | URL | short quote` list. Uploaded sources: `read_file`. Only cite URLs you actually fetched.
+- Edit pass: do it yourself; estimate word count and reading time (~230 words/min), scan for passive voice, hedges and sentences over ~30 words.
+- Deliver with `create_file`: `kind=md` (default: title, H2 sections, Sources list; put the 3 title options and meta description in your chat reply); `kind=docx` or `kind=pdf` with the same Markdown if the user wants a document; `kind=html` (one complete `<!DOCTYPE html>` document, inline CSS, readable 65-75ch column) for a web-ready version.
+- Link check: `fetch_url` any link you are unsure of; drop dead ones.
 
 ## 1. Inputs to ask for (one message, then start)
 - Topic and the one claim or question the piece answers.

@@ -7,7 +7,7 @@ license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [education, quiz, flashcards, anki, spaced-repetition, assessment, csv]
+    tags: [education, quiz, flashcards, study, exam, anki, spaced-repetition, assessment, csv]
     related_skills: [lesson-plan-builder, step-by-step-tutor, docx-pdf-xlsx-generation, source-verification]
 ---
 

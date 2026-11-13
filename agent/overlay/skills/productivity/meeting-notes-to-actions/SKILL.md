@@ -7,7 +7,7 @@ license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [productivity, meetings, action-items, minutes, transcripts, tasks, follow-up]
+    tags: [productivity, meetings, meeting-notes, meeting-minutes, meeting-summary, minutes, action-items, decisions, transcripts, notes, tasks, follow-up]
     related_skills: [audio-transcription-whisper, sales-call-summary, email-draft-assistant, weekly-planning-and-review, docx-pdf-xlsx-generation]
 ---
 
@@ -51,6 +51,15 @@ command -v ffmpeg pandoc python3                        # pandoc: docx in/out (s
 6. Optional exports: `pandoc minutes.md -o minutes.docx` (or PDF via `docx-pdf-xlsx-generation`); `actions.csv` with columns `title,owner,due,status,notes` for import into Trello/Jira/Notion/Sheets; `.ics` for personal reminders.
 7. Optional follow-up email: draft it with `email-draft-assistant`. Draft only; sending is always ask-first.
 8. Recurring meetings: keep `~/synus/projects/<slug>/actions-log.csv` and, at the next meeting, list carried-over open items first.
+
+## In Synus cloud (no shell)
+No shell, ffmpeg, pandoc, pdftotext, whisper or `extract_actions.py`: skip the Setup block and the script in step 2 (do the candidate scan yourself: checkboxes, TODO/Action lines, @mentions, "X will...", "by <date>").
+- Inputs: `read_file` for txt/vtt/srt/docx/pdf uploads (ignore cue numbers and timings, keep speaker labels). Recordings are transcribed by the platform's `transcribe_audio` tool; use that transcript (with timestamps if given) as the source. Do not send audio anywhere else.
+- Deliver with `create_file`:
+  - `kind=md` minutes in the step 5 structure (default), or `kind=docx`/`kind=pdf` with the same Markdown.
+  - `kind=csv` (or `xlsx`) actions with header `title,owner,due,status,notes`, ISO dates, `?` for unknowns.
+  - Reminders: `kind=txt` named `actions.ics` with a complete iCalendar (`BEGIN:VCALENDAR`, `VERSION:2.0`, `PRODID:-//Synus//Actions//EN`, one all-day `VEVENT` per dated action with `UID`, `DTSTAMP`, `DTSTART;VALUE=DATE:YYYYMMDD`, `SUMMARY:<owner>: <action>`, `END:VCALENDAR`); tell the user to rename to `.ics` if needed.
+- Follow-up email: draft in chat only; never send.
 
 ## Definition of done
 - Every action has a verb, a named owner (or explicit `?`), and a due date (or explicit `?`); no duplicates.

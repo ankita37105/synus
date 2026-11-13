@@ -1,19 +1,28 @@
 ---
 name: translation-and-localization
-description: "Translate and localize documents, app strings (JSON/PO/XLIFF) and sites with a glossary and QA checks. Use when content must read natively in another language."
+description: "Translate text or documents into another language (Spanish, French, Hindi, German, Chinese, etc.) so it reads natively; also localize app strings (JSON/PO/XLIFF) and websites with a glossary and QA checks."
 version: 1.0.0
 author: Synus
 license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [translation, localization, i18n, l10n, gettext, json, xliff, glossary]
+    tags: [translate, translation, language, spanish, french, hindi, localize, localization, i18n, glossary]
     related_skills: [long-form-article-writer, technical-documentation, fullstack-webapp]
 ---
 
 # Translation and localization
 
 Use when the user wants text, documents, app UI strings or a website in another language, or wants an existing translation reviewed. Localization adapts meaning, tone, formats and examples; it is not word-for-word replacement.
+
+## In Synus cloud (no shell)
+No `pandoc`, `msgfmt`, translate-toolkit, Babel, Argos or the bundled `l10n_check.py`. Skip sections 2 and 5's commands; translate in-model:
+1. Short text pasted in chat: answer inline with the translation (and a one-line note on register or any ambiguous term). No file unless asked.
+2. Uploaded document (docx, pdf, txt, md): `read_file` it. If it ends with `[truncated]`, say so, translate what you have, and ask for the rest in parts. Then `create_file` in the source's kind: `kind=docx` or `kind=pdf` with Markdown content that mirrors the original structure (same headings, lists, tables as Markdown tables, bold/italic kept); `kind=md` / `kind=txt` for plain text. Name it `<original-name>-<locale>.<ext>`, e.g. `offer-letter-es-MX.docx`. Formatting beyond Markdown (fonts, columns, images) is not preserved; say so.
+3. App strings: `kind=json`, `kind=yaml` or `kind=xml` (XLIFF) with the same keys in the same order, values translated; `.po` files as `kind=txt` named `<lang>.po`. Before creating, self-check in your reasoning: key count equal to source, every placeholder/tag/ICU keyword unchanged, plural forms complete, no empty values.
+4. Spreadsheet of strings: `kind=xlsx` from a Markdown table `Key | Source | Translation | Note`.
+5. Website: translate visible text, `<title>`, meta description and alt text; return one complete document with `kind=html` and set `lang` (and `dir="rtl"` for ar/he/fa/ur).
+6. Put low-confidence segments in a short "Review notes" list in your reply (or a final section of the document if the user wants it bundled).
 
 ## 1. Inputs to ask for
 - Source and target languages with locale (pt-BR vs pt-PT, es-MX vs es-ES, zh-Hans vs zh-Hant).

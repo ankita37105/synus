@@ -7,11 +7,17 @@ license: MIT
 platforms: [linux, macos]
 metadata:
   hermes:
-    tags: [research, report, web, citations, synthesis]
+    tags: [research, report, research-report, research-summary, summary, brief, web, sources, citations, synthesis, deep-research, fact-check]
     related_skills: [source-verification, competitor-research, docx-pdf-xlsx-generation]
 ---
 
 # Web research report
+
+## In Synus cloud (no shell)
+No subagents, shell or project folders: keep the brief, plan and notes in your working context and work the sub-questions yourself, one after another.
+- Gather: several `web_search` phrasings per sub-question, then `fetch_url` every page you will cite (primary sources first); `read_file` for uploads. Keep a `claim | quote/number | URL | publisher | date` list. Only cite URLs you actually fetched.
+- Short asks ("summarize", "brief me"): answer in chat with executive summary + key findings + sources; no file unless asked.
+- Full report: `create_file kind=md` (default) or `kind=docx`/`kind=pdf` with the same Markdown in the section 5 structure (one `#` title, `##` sections, numbered Sources list with URL and access date, confidence labels). Comparison data the user may reuse: also `kind=xlsx` from a Markdown table.
 
 ## 1. Scope (write to `~/synus/projects/<slug>/BRIEF.md`)
 The exact question, decision it feeds, audience, depth (1-page vs 15-page), date range, geography, what to exclude, format of deliverable. If ambiguous in a way that changes the search, ask once; otherwise state assumptions and go.

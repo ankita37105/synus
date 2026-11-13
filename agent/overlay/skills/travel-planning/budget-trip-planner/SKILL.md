@@ -1,19 +1,27 @@
 ---
 name: budget-trip-planner
-description: "Plan a trip to a budget: sourced cost estimates per category, per day and per person, a buffer, and ways to cut cost."
+description: "Travel budget planner: estimate how much a trip or vacation will cost (flights, hotels, food, local transport, activities, visas) per day and per person, with sources, a buffer, currency conversion and ways to travel cheaper."
 version: 1.0.0
 author: Synus
 license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [travel, budget, trip-planning, cost-estimate, currency, csv, spreadsheet]
+    tags: [travel, travel-budget, trip-cost, vacation, trip-planning, cost-estimate, currency]
     related_skills: [itinerary-builder, visa-and-document-checklist, personal-budget-analysis, price-and-competitor-tracking, web-research-report, docx-pdf-xlsx-generation]
 ---
 
 # Budget trip planner
 
 Use when the user asks "how much will this trip cost", "plan a trip for under X", or wants to compare destinations or dates by cost. Produces a cost sheet with a source for every number, a total with buffer, and concrete savings options. Informational only: prices are estimates that change; this is not financial advice.
+
+## In Synus cloud (no shell)
+No `curl`, Python or the bundled `trip_budget.py`. Skip section 2's commands and step 3's script; do the same work with tools and in-model math:
+1. Prices: `web_search` + `fetch_url` for 2-3 real quotes per big item (flights, lodging, passes) on official or booking pages, Wikivoyage "Costs", official transit fares. Note URL and access date per line. Exchange rate: `fetch_url` https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml (rates per 1 EUR; convert to "1 foreign = X home") and state the date.
+2. Math in your reasoning: line total = amount x qty x units (nights, days, people), converted to home currency; sum by category, then total; add the buffer (10% default, 15-20% for long or mostly unbooked trips); compute per person and per person-day. Cross-check: category totals equal the grand total.
+3. Spreadsheet: `create_file kind=xlsx` from a Markdown table with computed values (no formulas): `Category | Item | Amount | Currency | Unit | Qty | Total (home) | Status | Source`, followed by rows for Subtotal, Buffer %, Grand total, Per person, Per person-day, Budget, Over/under. One sheet only; put savings options and assumptions in the report.
+4. Report: `create_file kind=docx` or `kind=pdf` from Markdown: summary, cost table, ranked savings options with estimated effect, assumptions (comfort level, rate and date, exclusions). For a quick question, answer inline with a short table instead.
+5. Price watching needs a scheduled server run; offer it, do not pretend to schedule.
 
 ## 1. Ask for (once, then proceed with sensible defaults)
 - Origin, destination(s) or "suggest somewhere", dates or flexible window, number of days.

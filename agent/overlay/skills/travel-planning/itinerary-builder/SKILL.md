@@ -7,7 +7,7 @@ license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [travel, itinerary, trip-planning, ics, calendar, maps, openstreetmap]
+    tags: [travel, itinerary, trip, trip-planning, travel-plan, vacation, day-by-day, schedule, ics, calendar, maps, openstreetmap]
     related_skills: [budget-trip-planner, visa-and-document-checklist, packing-list-generator, web-research-report, source-verification, docx-pdf-xlsx-generation]
 ---
 
@@ -49,6 +49,16 @@ Everything needed is free: OpenStreetMap Nominatim (geocoding), OSRM public demo
    Fix every warning or explain it in the notes. PDF: `pandoc itinerary.md -o itinerary.pdf` (needs a TeX engine) or use `docx-pdf-xlsx-generation`.
 7. Add an "Essentials" section: emergency number, embassy/consulate link, local transit card, tipping norms, time zone, plug type, and a pointer to the visa checklist. Each fact with a source.
 8. Deliver: `itinerary.md`/PDF, `itinerary.ics`, and a list of OpenStreetMap links (`https://www.openstreetmap.org/?mlat=<lat>&mlon=<lon>#map=17/<lat>/<lon>`) per day.
+
+## In Synus cloud (no shell)
+No curl, Python, pandoc or `itinerary_tool.py`: skip step 2 and the shell commands in steps 3 and 6. Instead:
+- Hours/closures: `web_search` + `fetch_url` on official and Wikivoyage pages; note URL and access date.
+- Geocode: `fetch_url` `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=<place, city, country, URL-encoded>` (one place per call, keep calls few, check `display_name`). Estimate travel times with the speeds in step 4, or one `fetch_url` to the OSRM URL.
+- Do the `check` step by hand: no overlapping times, transfer gaps >= travel time, nothing on a closure day, lodging every night.
+- Deliver with `create_file`:
+  - `kind=md` itinerary: title, trip summary (dates, bases, pace, assumptions), then `## Day N - Weekday YYYY-MM-DD - Base` with a table `Time | What | Where (OSM link) | Notes/booking`, a meals line and a backup option; then Essentials and Sources. `kind=pdf` or `kind=docx` with the same Markdown if asked.
+  - Calendar: `kind=txt`, file name `itinerary.ics`, content = complete iCalendar text: `BEGIN:VCALENDAR`, `VERSION:2.0`, `PRODID:-//Synus//Itinerary//EN`, one `BEGIN:VEVENT`...`END:VEVENT` per item with `UID` (unique, e.g. `d1-i2@synus`), `DTSTAMP:YYYYMMDDTHHMMSSZ`, `DTSTART;TZID=<zone>:YYYYMMDDTHHMMSS`, `DTEND;TZID=...`, `SUMMARY`, `LOCATION`, optional `DESCRIPTION` (escape `,` and `;` with `\`), then `END:VCALENDAR`. Tell the user to rename to `.ics` if the download keeps `.txt`.
+  - Optional `kind=csv` of all items (`date,start,end,title,location,lat,lon,notes`).
 
 ## itinerary.json format
 ```json

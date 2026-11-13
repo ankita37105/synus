@@ -1,19 +1,48 @@
 ---
 name: resume-and-cover-letter
-description: "Write or tailor a truthful, ATS-friendly resume and cover letter to a job posting, exported to PDF/DOCX. Use for job applications."
+description: "Write your own resume/CV and cover letter: create, rewrite or tailor a truthful, ATS-friendly resume to a job posting and export it as DOCX/PDF. Use when the user is applying for a job (resume writer, CV writer, job application)."
 version: 1.0.0
 author: Synus
 license: MIT
-platforms: [linux]
+platforms: [linux, macos, windows]
 metadata:
   hermes:
-    tags: [resume, cv, cover-letter, job-search, ats, pdf, docx, career]
+    tags: [resume-writer, resume-builder, make-resume, resume, cv, job-application, cover-letter, cv-writer, cv-builder, job-search, ats, pdf, docx, career]
     related_skills: [long-form-article-writer, docx-pdf-xlsx-generation, translation-and-localization]
 ---
 
 # Resume and cover letter
 
 Use when the user wants a new resume/CV, a resume tailored to a specific job, a cover letter, or a review of what they have. Everything must be true; you improve wording and focus, never facts.
+
+## In Synus cloud (no shell)
+Skip every `bash` block (mkdir, git, pandoc, pdftotext, trafilatura, weasyprint, hunspell). Instead:
+1. Read inputs: `read_file` on the uploaded resume (pdf/docx/txt); `fetch_url` on the job posting URL (or use the pasted text). Do steps 3-5 in your head/reply, not in files.
+2. Write the resume as clean Markdown with this ATS-friendly structure (single column, no tables, no images, no columns, no emoji/icons):
+   ```markdown
+   # Firstname Lastname
+   City, Country | email@example.com | +1 555 000 0000 | linkedin.com/in/handle
+
+   ## Summary
+   Two or three lines aimed at the target role.
+
+   ## Experience
+   ### Job Title, Employer (City)
+   *Mmm YYYY - Present*
+   - Action verb + what + measurable result.
+
+   ## Skills
+   Languages: ... | Tools: ... | Certifications: ...
+
+   ## Education
+   ### Degree, Institution
+   *YYYY*
+   ```
+3. Call `create_file` with `kind: "docx"` and that Markdown, filename `Firstname-Lastname-Resume.docx` (editable copy for the user). Call it again with `kind: "pdf"` and the same Markdown, filename `Firstname-Lastname-Resume.pdf` (the copy to submit). Default to both unless the user asked for one.
+4. Cover letter: same two calls with its Markdown (name/contact line, date, greeting, 3-4 paragraphs, sign-off), filenames `...-Cover-Letter.docx` / `.pdf`. No headings inside the letter body.
+5. Instead of `pdftotext`/`hunspell`, proofread the Markdown yourself before calling `create_file`: tense, date format, typos, one page (about 450-600 words) or two pages max.
+6. Reply with: what you changed, keyword coverage vs the posting, and gaps the user must fill or confirm (bracket any unconfirmed number as `[X%]` rather than inventing it).
+On server (VPS) runs with a shell, the steps below still apply.
 
 ## 1. Inputs to ask for
 - Current resume (any format) or, if none, work history: titles, employers, dates, what they did, results with numbers.

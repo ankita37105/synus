@@ -1,19 +1,28 @@
 ---
 name: resume-screening-rubric
-description: "Build a job-related weighted rubric and screen resumes consistently with evidence notes and human review. Use for applicant shortlists."
+description: "For recruiters and hiring managers evaluating candidates: build a job-related weighted rubric, screen and score applicant resumes consistently with evidence notes, and draft a shortlist for human review. Not for job seekers."
 version: 1.0.0
 author: Synus
 license: MIT
-platforms: [linux]
+platforms: [linux, macos, windows]
 metadata:
   hermes:
-    tags: [hr, recruiting, resume-screening, rubric, shortlist, fair-hiring]
+    tags: [recruiter, hiring, screening, candidate-evaluation, hr, recruiting, resume-screening, rubric, shortlist, fair-hiring]
     related_skills: [job-description-writer, interview-question-bank, resume-and-cover-letter, docx-pdf-xlsx-generation]
 ---
 
 # Resume screening rubric
 
 Use when the user has a role and a pile of resumes (PDF, DOCX, TXT) and wants a fair, consistent first-pass shortlist. You build the rubric, extract evidence and draft scores; a human makes every advance/reject decision. Informational only, not legal or employment advice.
+
+## In Synus cloud (no shell)
+Skip Setup (section 2) and the `screen_resumes.py` script; there is no Python or chmod. Instead:
+1. `read_file` each uploaded resume (pdf/docx/txt) and the JD. If a file returns no text (scanned PDF), list it as a parse failure; do not guess.
+2. Build the rubric exactly as in step 3.1 and show it to the user to calibrate before scoring everyone.
+3. Score each candidate yourself against the anchors (1/3/5 per criterion), with a short evidence quote per score, must-have gaps, and the weighted score 0-100. Refer to candidates by ID (C01, C02...) in notes; leave contact details out of evidence quotes.
+4. Deliver with `create_file`: `kind: "xlsx"` with the Scores table as a markdown table or CSV text (columns: candidate_id, name, one column per criterion, must_have_gaps, weighted_score, notes), filename `shortlist.xlsx`; optionally a second `kind: "csv"` file for Evidence (candidate_id, criterion, score, evidence, reason); and `kind: "md"` (or `docx` if asked) `summary.md` with top N, borderline cases, must-have failures and parse failures, titled "Draft for human review".
+5. Rows are one per candidate; any cell starting with `=`, `+`, `-` or `@` gets a leading apostrophe to block spreadsheet formulas.
+On server (VPS) runs with a shell, sections 2-3 below still apply.
 
 ## 1. Ask for (once, then proceed)
 - The job description (or run `job-description-writer` first). Must-haves vs nice-to-haves.

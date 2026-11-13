@@ -1,19 +1,29 @@
 ---
 name: personal-budget-analysis
-description: "Categorize bank/card CSV exports into a monthly budget report with trends and savings ideas. Use when asked where money goes."
+description: "Analyze personal expenses and build a budget spreadsheet: categorize bank/card CSV or Excel exports, monthly spending by category, income vs spend, subscriptions, savings ideas. Use for an expense tracker or when asked where money goes."
 version: 1.0.0
 author: Synus
 license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [finance, budget, personal-finance, csv, pandas, spending, savings]
+    tags: [budget, expenses, expense-tracker, excel, spreadsheet, xlsx, personal-finance, spending, savings, csv]
     related_skills: [data-analysis-python, charts-and-visualization, docx-pdf-xlsx-generation, invoice-and-bookkeeping-automation]
 ---
 
 # Personal budget analysis
 
 Use when the user uploads bank, card or wallet exports (CSV/xlsx/OFX) and wants to know where money goes, set a budget, or track it monthly. Informational only: you are not a licensed financial advisor; say so in the report.
+
+## In Synus cloud (no shell)
+No Python, pandas, `uv`, `pdftotext` or the bundled script. Skip sections 2 and the shell commands in 3; follow the same logic in-model:
+1. `read_file` each upload (csv, xlsx, pdf statement). If the result ends with `[truncated]`, say so, analyze only the rows you saw, and ask the user to split the file by month; never present partial totals as complete. If the user has no file, build an empty tracker (step 5) from their stated income and bills.
+2. Normalize in your reasoning: map columns (date, description, amount or debit/credit), fix sign per file (expenses negative), check a day > 12 to settle DD/MM vs MM/DD, drop duplicates and internal transfers/card payments, and list what you removed.
+3. Categorize each row with the default categories below using merchant keywords; keep a short rules list (`pattern -> category`) to show the user. Leave doubtful rows as Uncategorized and list them.
+4. Arithmetic: sum per category per month in chunks of ~10 rows and write subtotals; cross-check that category totals equal the month total and month totals equal the grand total. Round money to 2 decimals only at the end.
+5. Workbook: `create_file kind=xlsx` with content as a Markdown table (header row first). It makes ONE sheet; write computed values, no Excel formulas. Recommended single-sheet layout, top to bottom: Summary rows (`Section | Item | Amount | Note`: Income, Total spend, Net saved, Savings rate %), then `Category | Month1 | Month2 | ... | Monthly avg | Proposed budget`, then the top 10 merchants. If the user wants the categorized transactions too, emit a second file `transactions-categorized.xlsx` (`Date | Account | Description | Category | Amount`) only if you read the whole file. For an empty tracker, give columns `Date | Description | Category | Amount | Payment method | Note` plus a few example rows.
+6. Report: `create_file kind=docx` or `kind=pdf` from Markdown: 5-8 findings each with a number, a summary table, 3 savings ideas with estimated monthly impact, and the "not financial advice" note. Charts, if asked: `kind=html` with inline SVG bars (see `charts-and-visualization`).
+7. Mask account numbers to the last 4 digits everywhere. Recurring monthly tracking needs a server run; offer it instead of pretending to schedule.
 
 ## 1. Ask for (once, then proceed with sensible defaults)
 - Export files and which account each is (checking, credit card, cash). Date range wanted.

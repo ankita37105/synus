@@ -7,7 +7,7 @@ license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [design, svg, logo, icon, favicon, branding, svgo, inkscape]
+    tags: [design, svg, logo, logo-design, icon, icon-set, app-icon, favicon, wordmark, brand-mark, branding, vector, svgo]
     related_skills: [ui-design-system-tokens, landing-page-design-review, fullstack-webapp]
 ---
 
@@ -66,6 +66,14 @@ uv venv .venv && . .venv/bin/activate && uv pip install cairosvg pillow   # Ubun
    ```
 6. Icon sets: draw on one grid (24x24, 2px stroke, 2px padding), consistent corner radius and terminals. Prefer extending a permissive open set (Lucide ISC, Heroicons MIT, Tabler MIT) over drawing from scratch; keep their license file.
 7. Write `brand/BRAND.md`: chosen concept, colors (hex), clear space, minimum size, do/don't (no stretching, no recoloring outside palette), file index. Copy `dist/` and `BRAND.md` to `~/synus/outputs/<slug>/brand/` and zip if many files.
+
+## In Synus cloud (no shell)
+No rsvg-convert, inkscape, ImageMagick, cairosvg, svgo or xmllint: skip the Tools block and the render/optimize/export commands in steps 3-5. PNG/ICO export is not possible here; say so and deliver SVGs.
+1. Hand-write each concept as a complete, already-minimal SVG (rules in step 2): `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img">` + `<title>`, integer coordinates, flat fills, no `<text>` in the final logo (draw letterforms as paths), no comments or editor metadata.
+2. Contact sheet instead of PNG renders: `create_file kind=html`, one complete HTML document showing every concept as inline SVG at 16, 32, 64 and 256 px (`width`/`height` attributes) on a light tile, a dark tile and in monochrome (`fill="currentColor"`), labelled. The user previews it in chat and picks one.
+3. Final files: one `create_file kind=svg` per asset (`mark.svg`, `logo-horizontal.svg`, `logo-stacked.svg`, `favicon.svg` with a solid rounded-square background so it reads at 16 px; UI icons on a 24 grid with `stroke="currentColor"`).
+4. `BRAND.md` via `create_file kind=md` (colors, clear space, min size, do/don't, file list, the `<link rel="icon">` snippet). Tell the user PNG/ICO sizes can be exported on a server run or with any SVG-to-PNG tool.
+Self-check before each call: `viewBox` present, tags balanced, no external refs, no strokes thinner than ~1/16 of the box.
 
 ## Definition of done
 - Valid SVGs (`xmllint --noout dist/*.svg` or open in the browser), `viewBox` present, no raster or external refs, optimized.

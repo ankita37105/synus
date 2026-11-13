@@ -7,13 +7,20 @@ license: MIT
 platforms: [linux, macos]
 metadata:
   hermes:
-    tags: [seo, audit, crawl, lighthouse, schema, sitemap]
+    tags: [seo, technical-seo, seo-audit, site-audit, audit, crawl, indexing, robots, sitemap, canonical, meta-tags, structured-data, schema, core-web-vitals, lighthouse]
     related_skills: [on-page-optimization, keyword-research, web-research-report]
 ---
 
 # Technical SEO audit
 
 Only audit sites the user owns or has permission to audit, at a polite rate (1-2 req/s).
+
+## In Synus cloud (no shell)
+No curl, Python, jq, `audit_page.py` or Lighthouse/Chromium: skip those commands. Instead:
+- Site level: `fetch_url` `https://<site>/robots.txt` and the sitemap it lists (or `/sitemap.xml`, `/sitemap_index.xml`); `fetch_url` the http:// and www variants and compare final URLs to judge redirects and canonical host (hop counts may not be visible: mark as inferred).
+- Pages: `fetch_url` the homepage plus 5-20 key sitemap URLs (stay polite). For each, read the raw HTML for title (length), meta description (length), canonical, robots meta, H1 count, rough word count, images without alt, JSON-LD types (check they parse), hreflang, Open Graph, viewport meta. Fetch one made-up URL to check it returns a real 404.
+- Performance: Lighthouse cannot run. Note obvious issues visible in the HTML (render-blocking scripts/CSS, huge inline scripts, images without width/height or `loading="lazy"`) and tell the user to run PageSpeed Insights (pagespeed.web.dev) for measured Core Web Vitals; never invent LCP/CLS/INP numbers.
+- Deliver: `create_file kind=md` (or `kind=docx`/`pdf` with the same Markdown) with the section 5 structure, plus `kind=xlsx` of the issues table (`Severity | Issue | URLs affected | Example URL | Why it matters | Fix`). Label every finding "measured" or "inferred".
 
 ## 1. Site-level checks
 ```bash

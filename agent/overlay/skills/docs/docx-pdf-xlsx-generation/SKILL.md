@@ -7,11 +7,19 @@ license: MIT
 platforms: [linux, macos]
 metadata:
   hermes:
-    tags: [docx, pdf, xlsx, office, reports, python-docx, openpyxl, reportlab]
+    tags: [docx, pdf, xlsx, word, excel, spreadsheet, document, report, export, office, python-docx, openpyxl, reportlab]
     related_skills: [web-research-report, data-analysis-python, charts-and-visualization]
 ---
 
 # DOCX, PDF and XLSX generation
+
+## In Synus cloud (no shell)
+No Python, pip, pandoc, LibreOffice or scripts: skip the install, `md_to_docx.py`, weasyprint/reportlab/openpyxl code and the `soffice`/`pdftoppm` checks. Use `create_file`:
+- **Word**: `kind=docx`, content = Markdown. One `#` title, `##`/`###` sections (become real heading styles), short paragraphs, `-`/`1.` lists, `**bold**`, pipe tables (header row + `---` separator, keep to ~6 columns). No raw HTML, no images (put chart data in a table instead).
+- **PDF**: `kind=pdf`, same Markdown. Title, a one-line subtitle (date/author), then sections; split very wide tables in two.
+- **Excel/CSV**: `kind=xlsx` or `kind=csv`, content = a Markdown table or CSV text, header row first, one row per record, plain numbers (no currency symbols or thousands separators inside numeric cells; put units in the header, e.g. `Price (USD)`), ISO dates. Formulas and styling are not available: compute totals yourself and add a clearly labelled total row.
+- Several files: one `create_file` call per file, descriptive names (`q3-sales-report.docx`).
+Verify by re-reading your content before the call: no placeholders, numbers match the source, the same column count on every table row. Then tell the user the file name and what is in it.
 
 ```bash
 uv pip install python-docx openpyxl reportlab weasyprint markdown pypdf
