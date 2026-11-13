@@ -8,6 +8,9 @@ export default defineConfig(({ mode }) => {
 	const hub = loadEnv(mode, '.', '').SYNUS_HUB || 'http://localhost:8642';
 	return {
 		plugins: [sveltekit()],
+		// The vault's Argon2 worker lazy-loads libsodium (code splitting), which
+		// the default "iife" worker format cannot bundle.
+		worker: { format: 'es' },
 		server: {
 			port: 5173,
 			// mock mode reads the repo's connectors-catalog/catalog.json (outside this folder)
