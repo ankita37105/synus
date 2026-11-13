@@ -396,8 +396,14 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request, node contracts.N
 
 	prev := node.Status
 	now := time.Now().UTC()
-	online := contracts.NodeStatusOnline
-	if _, err := h.st.UpdateNode(ctx, node.UserID, node.ID, contracts.NodePatch{Status: &online, LastSeen: &now}); err != nil {
+	patch := contracts.NodePatch{LastSeen: &now}
+	// An update in progress ends when the update scheduler says so, not when
+	// the link reconnects after its own restart.
+	if prev != contracts.NodeStatusUpdating {
+		online := contracts.NodeStatusOnline
+		patch.Status = &online
+	}
+	if _, err := h.st.UpdateNode(ctx, node.UserID, node.ID, patch); err != nil {
 		log.Printf("linkhub: mark %s online: %v", node.ID, err)
 	}
 	phase := ""
@@ -420,6 +426,11 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request, node contracts.N
 
 	c.readLoop(ctx)
 
+	{
+		fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		h.flushDeltas(fctx, c) // text received before the link dropped
+		fcancel()
+	}
 	cancel()
 	_ = ws.CloseNow()
 	h.mu.Lock()
@@ -465,6 +476,10 @@ type conn struct {
 	lastHello time.Time
 	closeOnce sync.Once
 	mcp       *wire.MCPConfig // this node's connector endpoint + token (nil: none)
+
+	dmu    sync.Mutex // guards pend and dtimer (delta coalescing, events.go)
+	pend   map[string]*pendingDelta
+	dtimer *time.Timer
 }
 
 // withMCP returns d with this connection's connector endpoint attached.
@@ -542,21 +557,35 @@ func (h *Hub) scheduleReconcile(userID, nodeID string) {
 }
 
 func (h *Hub) failNodeTasks(userID, nodeID string) {
+	h.failNodeTasksWhere(userID, nodeID, "server went offline", nil)
+}
+
+// failNodeTasksWhere fails the node's unfinished tasks (running, waiting, and
+// queued chats already handed to the node) that match keep (nil = all).
+func (h *Hub) failNodeTasksWhere(userID, nodeID, msg string, keep func(contracts.Task) bool) {
 	f, ok := h.hdl().(taskFailer)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(h.bgCtx, 30*time.Second)
 	defer cancel()
-	for _, status := range []string{contracts.TaskRunning, contracts.TaskWaiting} {
+	for _, status := range []string{contracts.TaskRunning, contracts.TaskWaiting, contracts.TaskQueued} {
 		list, err := h.st.ListTasks(ctx, userID, status)
 		if err != nil {
 			log.Printf("linkhub: reconcile tasks of %s: %v", nodeID, err)
 			continue
 		}
 		for _, t := range list {
-			if t.NodeID == nodeID {
-				f.Fail(userID, t, "server went offline")
+			if t.NodeID != nodeID {
+				continue
+			}
+			// A queued task with a project waits for the project lock; only a quick
+			// chat (no project) has been dispatched to the node.
+			if status == contracts.TaskQueued && t.ProjectID != "" {
+				continue
+			}
+			if keep == nil || keep(t) {
+				f.Fail(userID, t, msg)
 			}
 		}
 	}
@@ -746,6 +775,10 @@ type HelloInfo struct {
 	AgentVersion string
 	LinkVersion  string
 	Arch         string // optional: "amd64" or "arm64"
+	// v3.3: protocol version (0 = 1), capabilities and the versions the node reports as failed.
+	Protocol     int
+	Caps         []string
+	UpdateFailed map[string]string
 }
 
 // HelloHook is called in the background after each stored hello.

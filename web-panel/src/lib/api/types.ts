@@ -54,6 +54,58 @@ export interface SynusNode {
 	resources: Resources | null;
 	last_seen: string | number | null;
 	created_at: string | number;
+
+	/** v3.3 install and health fields (all optional; absent on older hubs) */
+	install_phase?: InstallPhase | string;
+	install_error?: string;
+	install_log_tail?: string;
+	install_opts?: InstallOpts;
+	link_version?: string;
+	update_failed?: Record<string, string>;
+	agent_ok?: boolean;
+	os?: string;
+	arch?: string;
+	caps?: string[];
+	/** SSH host key algorithm, e.g. "ssh-ed25519" (host confirmation) */
+	host_key_type?: string;
+}
+
+export type InstallPhase = 'connecting' | 'connecting_hub' | 'installing_deps' | 'installing_agent' | 'starting' | 'done';
+
+/** installer options a user can pick (POST /api/nodes, /join-token, /retry-install) */
+export interface InstallOpts {
+	with_docker?: boolean;
+	with_browser?: boolean;
+	no_swap?: boolean;
+}
+
+/** body of the 409 no_server_ready error: offer "Run in Synus cloud this time" (re-post with node_id "cloud") and "Wait" */
+export interface NoServerReady {
+	node_id?: string;
+	node_name?: string;
+	reason: 'offline' | 'installing' | 'updating' | 'agent_down' | 'error' | 'no_model_key';
+	cloud_available: boolean;
+}
+
+/** approval choices (respond.choice); privileged approvals only allow once and deny */
+export type ApprovalChoice = 'once' | 'session' | 'always' | 'deny';
+
+export interface PrivilegedAction {
+	verb: string;
+	args?: string[];
+	path?: string;
+	detail?: string;
+	size?: number;
+	sha256?: string;
+}
+
+/** clarify_request sync event payload; answer with respond {approval_id: clarify_id, decision:"answer", text} */
+export interface ClarifyPayload {
+	task_id: string;
+	clarify_id: string;
+	question: string;
+	choices?: string[];
+	expires_at?: number;
 }
 
 export interface NodeAuth {
@@ -61,6 +113,8 @@ export interface NodeAuth {
 	password?: string;
 	private_key?: string;
 	passphrase?: string;
+	/** key login (or a different password) plus sudo: the password sudo asks for */
+	sudo_password?: string;
 }
 export interface CreateNodeBody {
 	name: string;
@@ -68,6 +122,7 @@ export interface CreateNodeBody {
 	port: number;
 	username: string;
 	auth: NodeAuth;
+	install_opts?: InstallOpts;
 }
 
 export type Provider =
@@ -104,6 +159,8 @@ export interface HubModel {
 	model: string;
 	label: string;
 	storage: KeyStorage;
+	/** the hub's virtual "auto" entry (model "auto", no key): the hub picks per message */
+	auto?: boolean;
 }
 export interface KeyTestResult {
 	ok: boolean;
@@ -186,6 +243,8 @@ export interface Task {
 	status: TaskStatus;
 	mode: Mode;
 	model: string;
+	/** the hub picked the model ("Auto model"); model is the one it chose */
+	auto?: boolean;
 	started_at: string | number;
 	finished_at?: string | number | null;
 	steps_done: number;
@@ -232,6 +291,8 @@ export interface DeltaPayload {
 	task_id: string;
 	message_id: string;
 	text: string;
+	/** drop the text received so far for this message (the turn is retried) */
+	reset?: boolean;
 }
 export interface SubagentPayload {
 	task_id: string;
@@ -245,6 +306,13 @@ export interface ApprovalPayload {
 	approval_id: string;
 	summary: string;
 	command?: string;
+	/** "command" (default) or "privileged" (root broker action, see privileged) */
+	kind?: 'command' | 'privileged';
+	choices?: ApprovalChoice[];
+	privileged?: PrivilegedAction;
+	/** "chat" (default) or "schedule" (queued by a cron job) */
+	source?: 'chat' | 'schedule';
+	expires_at?: number;
 	/** set for connector side-effect tools (gmail_send, calendar_create_event, ...) */
 	tool?: string;
 	/** the connector tool's arguments, shown so the user sees exactly what will happen */
@@ -268,6 +336,7 @@ export type SyncKind =
 	| 'step'
 	| 'subagent_delta'
 	| 'approval_request'
+	| 'clarify_request'
 	| 'task_update'
 	| 'node_status'
 	| 'secret_ack'
@@ -401,4 +470,230 @@ export interface McpConnectorBody {
 	secret?: string;
 	/** header name when auth is "header" */
 	header?: string;
+}
+
+// ---- server install / repair / diagnostics ----
+/** POST /api/nodes/{id}/retry-install and /repair. SSH nodes need credentials again (never stored). */
+export interface RetryInstallBody {
+	username?: string;
+	auth?: NodeAuth;
+	install_opts?: InstallOpts;
+}
+/** retry-install answers {node} (SSH) or {node, join_token, command} (one-command nodes). */
+export interface RetryInstallResult {
+	node: SynusNode;
+	join_token?: string;
+	command?: string;
+}
+
+/** GET /api/nodes/{id}/logs (diagnostics, redacted and size-capped by the link). */
+export interface NodeLogs {
+	collected_at?: number | string;
+	/** journal tails by unit: agent, link, apply, ... */
+	logs: Record<string, string>;
+	versions?: Record<string, string>;
+	agent_ok?: boolean;
+	agent_error?: string;
+	disk?: { used_gb?: number; total_gb?: number };
+	mem?: { used_mb?: number; total_mb?: number };
+	truncated?: boolean;
+}
+/** POST /api/nodes/{id}/restart */
+export interface RestartResult {
+	ok: boolean;
+	error?: string;
+}
+
+// ---- managing the agent on a user's server: skills, toolsets, model options, sessions, memory,
+// scheduled jobs, doctor, agent config and the Telegram/Discord gateway. The hub proxies these to
+// the node over the link: GET|POST|PATCH|DELETE /api/nodes/{id}/agent/<path>,
+// GET|PUT /api/nodes/{id}/agent-config, POST|DELETE /api/nodes/{id}/platform-token ----
+export interface AgentSkill {
+	name: string;
+	description?: string;
+	category?: string;
+	/** false when the skill is installed but switched off in the agent's config */
+	enabled?: boolean;
+	/** "builtin" | "hub" | "user" ... (display only) */
+	source?: string;
+}
+
+export interface AgentToolset {
+	name: string;
+	label?: string;
+	description?: string;
+	enabled: boolean;
+	/** the toolset has the keys / setup it needs */
+	configured?: boolean;
+	tools?: string[];
+}
+
+export interface ModelProviderOption {
+	slug: string;
+	name?: string;
+	models: string[];
+	configured?: boolean;
+}
+export interface ModelOptions {
+	providers: ModelProviderOption[];
+	current_provider?: string;
+	current_model?: string;
+}
+
+export interface AgentSession {
+	id: string;
+	title?: string | null;
+	source?: string;
+	model?: string;
+	message_count?: number;
+	started_at?: string | number | null;
+	last_active?: string | number | null;
+}
+export interface AgentSessionMessage {
+	role: 'user' | 'assistant' | 'tool' | 'system' | string;
+	content: string;
+	timestamp?: string | number | null;
+}
+
+/** The agent's long-term memory files (~/.hermes/memories): MEMORY.md (agent notes) and USER.md. */
+export interface AgentMemoryFile {
+	name: string;
+	content: string;
+	/** character limit the agent enforces for this file */
+	limit?: number;
+	updated_at?: string | number | null;
+}
+
+export interface AgentJobRepeat {
+	times: number | null;
+	completed: number;
+}
+/** One cron job from the agent's jobs API (agent/cron/jobs.py create_job). */
+export interface AgentJob {
+	id: string;
+	name: string;
+	prompt: string;
+	/** the agent returns a parsed object; schedule_display is the human form */
+	schedule: string | { display?: string; expr?: string; kind?: string };
+	schedule_display?: string;
+	enabled: boolean;
+	state?: 'scheduled' | 'paused' | 'running' | string;
+	next_run_at?: string | number | null;
+	last_run_at?: string | number | null;
+	last_status?: string | null;
+	last_error?: string | null;
+	skills?: string[];
+	deliver?: string;
+	repeat?: AgentJobRepeat;
+}
+export interface AgentJobInput {
+	name: string;
+	/** cron expression ("0 2 * * *") or the agent's shorthand ("every 2h", "30m") */
+	schedule: string;
+	prompt: string;
+	skills?: string[];
+	repeat?: number | null;
+	enabled?: boolean;
+}
+export interface AgentJobRun {
+	id: string;
+	started_at: string | number;
+	finished_at?: string | number | null;
+	status: 'ok' | 'error' | 'running' | string;
+	error?: string | null;
+	/** first lines of the output */
+	preview?: string;
+	/** the per-server "Scheduled" chat thread the output was posted to (U15) */
+	thread_id?: string;
+}
+
+export type DoctorStatus = 'ok' | 'warn' | 'fail';
+export interface DoctorCheck {
+	name: string;
+	status: DoctorStatus;
+	detail?: string;
+}
+export interface DoctorReport {
+	ok: boolean;
+	checks: DoctorCheck[];
+	ran_at?: string | number;
+}
+
+export type ApprovalMode = 'smart' | 'manual' | 'off';
+export type CronApprovals = 'queue_to_chat' | 'deny';
+export type GatewayPlatform = 'telegram' | 'discord';
+
+export interface AgentPlatformConfig {
+	enabled: boolean;
+	/** user ids allowed to talk to the bot, besides paired users */
+	allowed_users?: string[];
+}
+/** Allowlisted agent config (PUT /api/nodes/{id}/agent-config takes any subset). */
+export interface AgentConfig {
+	approvals: {
+		mode: ApprovalMode;
+		/** seconds an approval card waits before it is denied */
+		timeout: number;
+		/** "always allow" may be chosen on approval cards */
+		allow_always?: boolean;
+		/** what cron jobs do with a dangerous step */
+		cron?: CronApprovals;
+	};
+	model?: { provider?: string; default?: string };
+	disabled_toolsets: string[];
+	platforms?: Partial<Record<GatewayPlatform, AgentPlatformConfig>>;
+}
+export type AgentConfigPatch = {
+	approvals?: Partial<AgentConfig['approvals']>;
+	model?: AgentConfig['model'];
+	disabled_toolsets?: string[];
+	platforms?: Partial<Record<GatewayPlatform, Partial<AgentPlatformConfig>>>;
+};
+
+export interface PendingPairing {
+	code: string;
+	user?: string;
+	created_at?: string | number;
+}
+export interface PlatformStatus {
+	platform: GatewayPlatform;
+	/** a bot token is stored on the server (the value itself never leaves it) */
+	token_set: boolean;
+	enabled: boolean;
+	state: 'not_configured' | 'disabled' | 'starting' | 'connected' | 'error';
+	error?: string | null;
+	bot_name?: string | null;
+	pending_pairings?: PendingPairing[];
+	approved_users?: number;
+}
+
+/** Envelope for a gateway bot token; sealed to one node like model keys (docs "Sealed envelope (v1)"). */
+export interface PlatformTokenEnvelope {
+	v: 1;
+	id: string;
+	kind: 'platform_token';
+	label: string;
+	platform: GatewayPlatform;
+	env: string;
+	value: string;
+	ts: number;
+}
+
+// ---- release admin (hub updates): GET /api/admin/releases, POST /api/admin/releases/rollback, POST|DELETE /api/admin/releases/pin ----
+export interface AdminRelease {
+	id: string;
+	agent_version: string;
+	link_version: string;
+	/** Unix seconds when the hub archived the release. */
+	added_at: number;
+	/** The newest published release. */
+	latest?: boolean;
+	/** The release the hub is serving to servers now. A pinned release is active but not latest. */
+	active?: boolean;
+}
+
+// ---- per-user settings: GET/PATCH /api/me/settings ----
+export interface UserSettings {
+	/** Update my servers automatically (never while they are running a task). Default true. */
+	auto_update_servers: boolean;
 }

@@ -23,6 +23,7 @@
 	let adding = $state(false);
 	let removing = $state<SynusNode | null>(null);
 	let addSecret = $state<{ secret: Secret; node: SynusNode } | null>(null);
+	let redo = $state<{ node: SynusNode; kind: 'retry' | 'repair' } | null>(null);
 
 	async function remove() {
 		const n = removing;
@@ -68,12 +69,13 @@
 	{:else}
 		<div class="grid gap-4 {embedded ? '' : 'md:grid-cols-2'}">
 			{#each app.nodes as n (n.id)}
-				<ServerCard node={n} onremove={() => (removing = n)} onaddsecret={(s) => (addSecret = { secret: s, node: n })} />
+				<ServerCard node={n} onremove={() => (removing = n)} onaddsecret={(s) => (addSecret = { secret: s, node: n })} onretry={(kind) => (redo = { node: n, kind })} />
 			{/each}
 		</div>
 {/if}
 
 <AddServerModal open={adding} onclose={() => (adding = false)} />
+<AddServerModal open={!!redo} target={redo} onclose={() => (redo = null)} />
 
 <ConfirmModal
 	open={!!removing}

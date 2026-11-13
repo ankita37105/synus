@@ -23,7 +23,9 @@ Synus stores the key encrypted and never shows it again. For more detail, see [M
 
 Open a new chat and describe what you want done. The agent can search the web, read pages and create files for you, such as Word documents, PowerPoint slides and spreadsheets. You can also attach files and pictures. You see each step as it runs, and you can stop a task at any time.
 
-The model list has a search box and scrolls, so type part of a model name to find it quickly. To have the agent look at pictures, pick a model that can see images, such as Claude Opus 5.5, a GPT model or a Gemini model.
+The model list starts on **Auto model**. Synus then picks a good model from your keys for each message, and one that can see images when you attach pictures. To use a specific model instead, open the list, type part of its name in the search box and click it. See [Chats](chats.md#auto-model).
+
+You can keep typing while the agent works. It picks up your new message at its next step.
 
 Tasks that run on Synus have some limits, listed in [Files and tools](files-and-tools.md#limits-on-synus).
 

@@ -233,7 +233,7 @@ func TestInstallFollowsRequirements(t *testing.T) {
 	want := []string{
 		"bash " + filepath.Join(dir, "scripts", "synus", "preflight.sh") + " --json --install-dir " + home,
 		"uv python install --no-bin --no-registry 3.14",
-		"uv sync --locked --no-dev --python 3.14 --extra messaging",
+		"uv " + strings.Join(UVSyncArgs(), " "),
 		"bash " + filepath.Join(dir, "scripts", "synus", "install_overlay.sh"),
 		"synus --version",
 	}

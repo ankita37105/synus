@@ -155,3 +155,9 @@ func TestProcessSkipsWithdrawnJob(t *testing.T) {
 		t.Fatal("withdraw of a claimed job must fail")
 	}
 }
+
+func TestBlobPathAcceptsPlusInVersionNames(t *testing.T) {
+	if _, err := BlobPath(t.TempDir(), "bundle-v0.23.1-synus.2+0000000b0b00.tar.gz"); err != nil {
+		t.Fatalf("release-style bundle name rejected: %v", err)
+	}
+}

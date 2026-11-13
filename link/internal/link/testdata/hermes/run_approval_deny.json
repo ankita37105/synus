@@ -1,0 +1,188 @@
+{
+  "scenario": "run_approval_deny",
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/v1/runs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json",
+        "X-Hermes-Session-Key": "thread_capture_0001"
+      },
+      "request_body": {
+        "input": "SCN=deny Clean the scratch dir."
+      },
+      "status": 202,
+      "response_headers": {
+        "X-Hermes-Session-Key": "thread_capture_0001",
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+        "status": "started",
+        "replayed": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs/run_3b1de98935a340c6a835f24d198400c3/approval",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {
+        "request_id": "a0c6934bc33e43cd9444f8437454945e",
+        "execution_generation": 5,
+        "choice": "deny"
+      },
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+        "status": "resolved",
+        "prompt_id": "a0c6934bc33e43cd9444f8437454945e"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/run_3b1de98935a340c6a835f24d198400c3",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.run",
+        "model": "synus",
+        "runtime": {
+          "provider": "",
+          "model": "",
+          "route_source": "global"
+        },
+        "created_at": 1794487282.3172684,
+        "pending_controls": [],
+        "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+        "status": "completed",
+        "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+        "admission_id": "f9920007616649bcb68ce56da3146f72",
+        "execution_generation": 5,
+        "output": "Capture deny done. STUB-FINAL-OK",
+        "usage": {
+          "input_tokens": 20,
+          "output_tokens": 20,
+          "total_tokens": 40
+        }
+      }
+    }
+  ],
+  "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+  "sse_response_headers": {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "Transfer-Encoding": "chunked",
+    "Date": "Thu, 12 Nov 2026 12:41:22 GMT",
+    "Server": "Python/3.14 aiohttp/3.14.5",
+    "Connection": "close"
+  },
+  "events": [
+    {
+      "event": "tool.started",
+      "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+      "timestamp": 1794487283.0968301,
+      "tool": "terminal",
+      "preview": "rm -rf ./capture-scratch",
+      "tool_call_id": "call_stub_1794487282859",
+      "seq": 0
+    },
+    {
+      "event": "approval.request",
+      "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+      "timestamp": 1794487283.1418808,
+      "kind": "approval",
+      "prompt_id": "a0c6934bc33e43cd9444f8437454945e",
+      "execution_generation": 5,
+      "command": "rm -rf ./capture-scratch",
+      "description": "recursive delete",
+      "choices": [
+        "once",
+        "deny",
+        "session",
+        "always"
+      ],
+      "seq": 1
+    },
+    {
+      "event": "approval.settled",
+      "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+      "timestamp": 1794487283.453199,
+      "prompt_id": "a0c6934bc33e43cd9444f8437454945e",
+      "execution_generation": 5,
+      "seq": 2
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+      "timestamp": 1794487283.5450723,
+      "tool": "terminal",
+      "duration": 0,
+      "error": true,
+      "tool_call_id": "call_stub_1794487282859",
+      "preview": "",
+      "seq": 3
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+      "timestamp": 1794487283.6281705,
+      "delta": "\n\nCapture ",
+      "seq": 4
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+      "timestamp": 1794487283.6551127,
+      "delta": "deny ",
+      "seq": 5
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+      "timestamp": 1794487283.6901493,
+      "delta": "done. ",
+      "seq": 6
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+      "timestamp": 1794487283.7234755,
+      "delta": "STUB-FINAL-OK",
+      "seq": 7
+    },
+    {
+      "event": "run.completed",
+      "run_id": "run_3b1de98935a340c6a835f24d198400c3",
+      "timestamp": 1794487284.3527036,
+      "output": "Capture deny done. STUB-FINAL-OK",
+      "usage": {
+        "input_tokens": 20,
+        "output_tokens": 20,
+        "total_tokens": 40
+      },
+      "runtime": {
+        "provider": "",
+        "model": "",
+        "route_source": "global"
+      },
+      "completed": true,
+      "partial": false,
+      "interrupted": false,
+      "seq": 8
+    }
+  ]
+}

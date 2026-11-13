@@ -1,0 +1,161 @@
+{
+  "scenario": "run_steer",
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/v1/runs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json",
+        "X-Hermes-Session-Key": "thread_capture_0001"
+      },
+      "request_body": {
+        "input": "SCN=steer Wait a bit."
+      },
+      "status": 202,
+      "response_headers": {
+        "X-Hermes-Session-Key": "thread_capture_0001",
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+        "status": "started",
+        "replayed": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs/run_fab9d1fdc6b14aceb5e159c4960dc99b/steer",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {
+        "input": "Also mention the word STEERED."
+      },
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.run.steer",
+        "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+        "accepted": true
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/run_fab9d1fdc6b14aceb5e159c4960dc99b",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.run",
+        "model": "synus",
+        "runtime": {
+          "provider": "",
+          "model": "",
+          "route_source": "global"
+        },
+        "created_at": 1794487285.8704195,
+        "pending_controls": [],
+        "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+        "status": "completed",
+        "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+        "admission_id": "4b8f6b3b802d4f16bac9b9d1c00d2ffa",
+        "execution_generation": 7,
+        "output": "Stub reply. STUB-FINAL-OK",
+        "usage": {
+          "input_tokens": 20,
+          "output_tokens": 20,
+          "total_tokens": 40
+        }
+      }
+    }
+  ],
+  "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+  "sse_response_headers": {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "Transfer-Encoding": "chunked",
+    "Date": "Thu, 12 Nov 2026 12:41:25 GMT",
+    "Server": "Python/3.14 aiohttp/3.14.5",
+    "Connection": "close"
+  },
+  "events": [
+    {
+      "event": "tool.started",
+      "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+      "timestamp": 1794487287.1075752,
+      "tool": "terminal",
+      "preview": "sleep 6",
+      "tool_call_id": "call_stub_1794487286938",
+      "seq": 0
+    },
+    {
+      "event": "run.steered",
+      "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+      "timestamp": 1794487288.1176565,
+      "accepted": true,
+      "seq": 1
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+      "timestamp": 1794487295.421068,
+      "tool": "terminal",
+      "duration": 0,
+      "error": false,
+      "tool_call_id": "call_stub_1794487286938",
+      "preview": "",
+      "seq": 2
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+      "timestamp": 1794487295.5206296,
+      "delta": "\n\nStub ",
+      "seq": 3
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+      "timestamp": 1794487295.5553021,
+      "delta": "reply. ",
+      "seq": 4
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+      "timestamp": 1794487295.5897532,
+      "delta": "STUB-FINAL-OK",
+      "seq": 5
+    },
+    {
+      "event": "run.completed",
+      "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b",
+      "timestamp": 1794487295.906751,
+      "output": "Stub reply. STUB-FINAL-OK",
+      "usage": {
+        "input_tokens": 20,
+        "output_tokens": 20,
+        "total_tokens": 40
+      },
+      "runtime": {
+        "provider": "",
+        "model": "",
+        "route_source": "global"
+      },
+      "completed": true,
+      "partial": false,
+      "interrupted": false,
+      "seq": 6
+    }
+  ]
+}

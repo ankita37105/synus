@@ -37,11 +37,13 @@ Denying an action stops it, and the agent will not retry it. Ask again if you st
 
 Each account can run at most two tasks on Synus at the same time. Wait for one to finish, or stop one, then send your message again.
 
+To add to a task that is already running, write in the same chat. That message goes to the running task and does not start a new one.
+
 ### Task stopped after a restart
 
 If Synus restarted while a task on Synus was running, the task is marked **stopped**. Send the request again.
 
-### Task stopped after 12 steps, or after 10 minutes
+### Task stopped after 30 steps, or after 20 minutes
 
 The task was too big for one run. Ask for a smaller piece of work, or split it into several messages. For bigger jobs, connect a [server](servers.md).
 
@@ -52,6 +54,10 @@ Your uploaded files use up your 500 MB total. Delete old files, then upload agai
 ### File is too large ([file_too_large])
 
 Each file can be up to 20 MB. Split the file or export a smaller version.
+
+### "Connection dropped, retrying"
+
+The link to the model provider broke during the answer. Synus tries again on its own, up to 3 times, so you usually do not need to do anything. If all tries fail, the task is marked failed but keeps the text it already got. Send the message again, or pick another model. See [Chats](chats.md#when-the-connection-drops).
 
 ### Messages from the model provider
 
@@ -80,6 +86,10 @@ If the agent still cannot see your picture:
 - **Too many images**: a message can include up to 4 images. Send the rest in a second message.
 - **Too large**: "the image is too large (over 40 megapixels)". Take a smaller screenshot or crop the picture.
 - **Not a supported picture**: use PNG, JPG, GIF, WebP, BMP or TIFF. Photos saved as HEIC (the default on many iPhones) must be exported as JPG first.
+
+### A web page preview looks broken or empty
+
+Previews run in a sealed box that cannot reach the network or your account. A page that loads data or scripts from the internet will be missing those parts. Images and fonts from `https://` addresses still show. Click **Download** and open the file in your browser to see it fully. See [Chats](chats.md#web-pages-are-kept-apart).
 
 ### Audio or video is too large
 

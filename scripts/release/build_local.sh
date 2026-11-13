@@ -5,14 +5,15 @@
 #
 # Usage: scripts/release/build_local.sh --out DIR
 #
-# Environment:
-#   SOURCE_COMMIT   optional. Same role as the Coolify build arg: the version's commit part is its
-#                   first 12 chars. Without it, the first 12 chars of the bundle sha256 are used.
+# Versions are content based (scripts/release/content_version.sh):
+#   agent version = <agent/SYNUS_VERSION>+<content id of agent/>
+#   link version  = <agent/SYNUS_VERSION>+<content id of link/>
+# so a change outside agent/ and link/ (web panel, hub) gives no new node version, and a change to
+# one of them updates only that component. SYNUS_AGENT_ID / SYNUS_LINK_ID override the ids.
 #
 # Output in DIR (the same files the image puts in /app/releases):
-#   synus-agent-<VERSION>.tar.gz   synus-link-linux-amd64   synus-link-linux-arm64
-#   install.sh                     manifest.json
-# where <VERSION> = <agent/SYNUS_VERSION>+<12 chars>.
+#   synus-agent-<AGENT_VERSION>.tar.gz   synus-link-linux-amd64   synus-link-linux-arm64
+#   install.sh                           manifest.json
 #
 # Requires: bash, git, tar, gzip, coreutils, go (1.26+). The bundle is built from the working tree
 # of agent/ (tracked and untracked-but-not-ignored files), the same set the image sees from a clean
@@ -70,6 +71,7 @@ mv "$RAW" "$OUT/synus-agent-${VERSION}.tar.gz"
 
 # 3. Installer and manifest.
 cp "$ROOT/deploy/node/install.sh" "$OUT/install.sh"
+cp "$ROOT/deploy/node/uninstall.sh" "$OUT/uninstall.sh"   # the hub serves /uninstall.sh from its bundle dir
 sh "$ROOT/scripts/release/write_manifest.sh" "$OUT" "$VERSION"
 
 echo "build_local: done. Files in $OUT:"

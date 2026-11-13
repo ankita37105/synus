@@ -36,7 +36,23 @@ type Node struct {
 	Resources       Resources `json:"resources"`
 	LastSeen        *int64    `json:"last_seen"`
 	CreatedAt       int64     `json:"created_at"`
+
+	// v3.3 install and health fields (all omitted when empty).
+	InstallPhase   string            `json:"install_phase,omitempty"`
+	InstallError   string            `json:"install_error,omitempty"`
+	InstallLogTail string            `json:"install_log_tail,omitempty"`
+	InstallOpts    *InstallOpts      `json:"install_opts,omitempty"`
+	LinkVersion    string            `json:"link_version,omitempty"`
+	UpdateFailed   map[string]string `json:"update_failed,omitempty"`
+	AgentOK        *bool             `json:"agent_ok,omitempty"`
+	OS             string            `json:"os,omitempty"`
+	Arch           string            `json:"arch,omitempty"`
+	Caps           []string          `json:"caps,omitempty"`
 }
+
+// InstallOpts is node.install_opts and the `install_opts` request field of
+// POST /api/nodes, /api/nodes/join-token and /api/nodes/{id}/retry-install.
+type InstallOpts = contracts.InstallOpts
 
 // NodeOf converts a stored node.
 func NodeOf(n contracts.Node) Node {
@@ -44,6 +60,12 @@ func NodeOf(n contracts.Node) Node {
 		ID: n.ID, Name: n.Name, Host: n.Host, Port: n.Port, Status: n.Status,
 		HostFingerprint: n.HostFingerprint, PubKey: n.PubKey, PubKeyFP: PubKeyFingerprint(n.PubKey), AgentVersion: n.AgentVersion,
 		Resources: Resources(n.Resources), CreatedAt: n.CreatedAt.Unix(),
+		InstallPhase: n.InstallPhase, InstallError: n.InstallError, InstallLogTail: n.InstallLogTail,
+		LinkVersion: n.LinkVersion, UpdateFailed: n.UpdateFailed, AgentOK: n.AgentOK, OS: n.OS, Arch: n.Arch, Caps: n.Caps,
+	}
+	if n.InstallOpts != (contracts.InstallOpts{}) {
+		o := n.InstallOpts
+		v.InstallOpts = &o
 	}
 	if !n.LastSeen.IsZero() {
 		ls := n.LastSeen.Unix()
@@ -69,6 +91,9 @@ type Task struct {
 	ProjectID    string `json:"project_id,omitempty"`
 	ParentTaskID string `json:"parent_task_id,omitempty"`
 	Summary      string `json:"summary,omitempty"`
+	// Auto is set on live cloud-run events when the hub picked the model
+	// (the Auto model). It is not stored, so task listings omit it.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // TaskOf converts a stored task.
@@ -182,6 +207,27 @@ const (
 	FrameDelegateResult = "delegate_result"
 	// FrameScheduleSet is NOT in the contract yet: {schedule_id, enabled}.
 	FrameScheduleSet = "schedule_set"
+
+	// v3.3 VPS runtime (docs/SYNUS-API.md "VPS runtime frames"). Every one is
+	// answered by an `ack`; a link without the matching capability answers
+	// {ok:false, code:"not_implemented"} (or "unknown frame type" when older).
+
+	// FrameSteer adds a user message to a running task: SteerData. Cap: CapSteer.
+	FrameSteer = "steer"
+	// FrameAgentAPI proxies one allowlisted agent admin call: AgentAPIData; the
+	// reply is in the ack (AgentAPIReply). Cap: CapAgentAPI.
+	FrameAgentAPI = "agent_api"
+	// FrameAgentConfig reads or changes allowlisted agent config keys:
+	// AgentConfigData; ack: AgentConfigReply. Cap: CapAgentConfig.
+	FrameAgentConfig = "agent_config"
+	// FrameDiagnostics collects redacted logs and health: DiagnosticsData; ack:
+	// DiagnosticsReply. Cap: CapDiagnostics.
+	FrameDiagnostics = "diagnostics"
+	// FrameRestartAgent restarts the agent service: RestartAgentData; ack:
+	// RestartAgentReply. Cap: CapDiagnostics.
+	FrameRestartAgent = "restart_agent"
+	// FrameScheduleRunAck answers a node's schedule_run frame: ScheduleRunAckData.
+	FrameScheduleRunAck = "schedule_run_ack"
 )
 
 // Node -> hub frame types.
@@ -194,6 +240,10 @@ const (
 	FramePong      = "pong"
 	// FrameDelegate asks the hub to run a sub-task on another server (v2.1).
 	FrameDelegate = "delegate"
+	// FrameScheduleRun announces that an agent cron job started a run, so the hub
+	// can give it a task in the server's "Scheduled" thread: ScheduleRunData.
+	// The hub answers with schedule_run_ack (v3.3).
+	FrameScheduleRun = "schedule_run"
 )
 
 // Sync event kinds.
@@ -208,6 +258,11 @@ const (
 	KindSecretAck     = "secret_ack"
 	// KindTaskSummary is node -> hub only: {task_id, summary}.
 	KindTaskSummary = "task_summary"
+	// KindClarify is the agent asking the user a question mid-run: ClarifyRequest.
+	// The answer goes back through POST /api/tasks/{id}/respond (decision "answer").
+	KindClarify = "clarify_request"
+	// KindFile (file.go) is also a node event kind: NodeFileEvent node -> hub, the
+	// usual {task_id, file} sync event hub -> browser.
 )
 
 // Link payloads (hub -> node) mirroring link/internal/link/protocol.go.
@@ -230,14 +285,32 @@ type (
 		Mode     string        `json:"mode"`
 		// Context is the unified memory + project + servers (v2.1).
 		Context *RunContext `json:"context,omitempty"`
+		// Attachments are files the user attached to the message (v3.3, CapFiles).
+		// The node downloads each from GET /api/node/files/{id} with its node token
+		// into the project dir before the run starts.
+		Attachments []RunAttachment `json:"attachments,omitempty"`
+	}
+	// RunAttachment is one entry of run.attachments.
+	RunAttachment struct {
+		FileID string `json:"file_id"`
+		Name   string `json:"name"`
+		Mime   string `json:"mime"`
+		Size   int64  `json:"size"`
 	}
 	StopData struct {
 		TaskID string `json:"task_id"`
 	}
+	// RespondData answers an approval_request or a clarify_request. ApprovalID
+	// carries the approval_id or the clarify_id. Decision is "approve" | "deny"
+	// (approvals, understood by every link) or "answer" (clarify). Choice (v3.3,
+	// CapApprovalChoices) refines an approval: once | session | always | deny;
+	// when set, Decision is "deny" for choice deny and "approve" otherwise. Text
+	// is the clarify answer (or an optional note on a denial).
 	RespondData struct {
 		TaskID     string `json:"task_id"`
 		ApprovalID string `json:"approval_id"`
 		Decision   string `json:"decision"`
+		Choice     string `json:"choice,omitempty"`
 		Text       string `json:"text,omitempty"`
 	}
 	PushSecretData struct {

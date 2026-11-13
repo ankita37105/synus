@@ -860,7 +860,10 @@ loop:
 	node.ws.CloseNow()
 	eventually(t, "node offline", func() bool { return nodeStatusOf(e, tokA, node.id) == "offline" })
 	code, m = e.do("POST", "/api/threads/"+threadID+"/messages", tokA, map[string]any{"content": "are you there"})
-	e.expectStatus(409, "node_offline", code, m, "post to offline node")
+	e.expectStatus(409, "no_server_ready", code, m, "post to offline node")
+	if d := m["error"].(map[string]any); d["reason"] != "offline" || d["node_id"] != node.id || d["cloud_available"] != false {
+		t.Fatalf("no_server_ready detail = %v", d)
+	}
 	if _, l := e.do("GET", "/api/tasks", tokA, nil); len(l["tasks"].([]any)) != 3 {
 		t.Fatal("a rejected message must not leave a task behind")
 	}
@@ -879,15 +882,15 @@ loop:
 		p, _ := e.st.PendingSecrets(context.Background(), node.id)
 		return len(p) == 0
 	})
-	var sawFail bool
-	for _, x := range e.events(tokA) {
-		if x.Kind == "secret_ack" && x.Payload["ok"] == false && x.Payload["error"] == "disk full" {
-			sawFail = true
+	// the event is published just after the store row is acked, so wait for it
+	eventually(t, "failed secret_ack event", func() bool {
+		for _, x := range e.events(tokA) {
+			if x.Kind == "secret_ack" && x.Payload["ok"] == false && x.Payload["error"] == "disk full" {
+				return true
+			}
 		}
-	}
-	if !sawFail {
-		t.Error("failed secret_ack event missing")
-	}
+		return false
+	})
 
 	// Delete the node: uninstall relayed, token dies.
 	un := node.answer(wire.FrameUninstall, true, "")
@@ -1160,8 +1163,8 @@ func TestE2E_ProvisionFlowAndCredentialsNeverPersisted(t *testing.T) {
 	connErr := make(chan error, 1)
 	srv := startFakeSSH(t, "root", password, func(cmd string, stdin []byte, out io.Writer) int {
 		switch {
-		case cmd == "id -u":
-			fmt.Fprintln(out, "0")
+		case strings.Contains(cmd, "id -u"):
+			fmt.Fprintln(out, "SYNUS_UID=0")
 		case strings.Contains(cmd, "bash -s --"):
 			if strings.Contains(cmd, "SYNUS_JOIN_TOKEN") || strings.Contains(cmd, "snj_") {
 				connErr <- fmt.Errorf("join token visible in argv %q", cmd)
@@ -1279,7 +1282,7 @@ func TestE2E_ProvisionFlowAndCredentialsNeverPersisted(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"connecting", "installing_deps", "installing_agent", "starting", "done"} {
+	for _, want := range []string{"connecting", "installing_deps", "installing_agent", "starting"} {
 		if !contains(phases, want) {
 			t.Errorf("phase %q missing from %v", want, phases)
 		}
@@ -1355,8 +1358,8 @@ func TestE2E_ProvisionHostKeyChangeAndExpiry(t *testing.T) {
 	e := newE2E(t, e2eOpts{allowPrivate: true})
 	tok := e.user("a@example.com")
 	srv := startFakeSSH(t, "root", "pw-1234567890", func(cmd string, _ []byte, out io.Writer) int {
-		if cmd == "id -u" {
-			fmt.Fprintln(out, "0")
+		if strings.Contains(cmd, "id -u") {
+			fmt.Fprintln(out, "SYNUS_UID=0")
 		}
 		return 0
 	})

@@ -1,0 +1,19 @@
+: open
+
+id: 0
+data: {"event": "message.delta", "run_id": "run_36e73b6727064df69c2d2542363fb73b", "timestamp": 1794504074.8038437, "delta": "Capture ", "seq": 0}
+
+id: 1
+data: {"event": "message.delta", "run_id": "run_36e73b6727064df69c2d2542363fb73b", "timestamp": 1794504074.8329058, "delta": "text ", "seq": 1}
+
+id: 2
+data: {"event": "message.delta", "run_id": "run_36e73b6727064df69c2d2542363fb73b", "timestamp": 1794504075.0404196, "delta": "done. ", "seq": 2}
+
+id: 3
+data: {"event": "message.delta", "run_id": "run_36e73b6727064df69c2d2542363fb73b", "timestamp": 1794504075.3027906, "delta": "STUB-FINAL-OK", "seq": 3}
+
+id: 4
+data: {"event": "run.completed", "run_id": "run_36e73b6727064df69c2d2542363fb73b", "timestamp": 1794504076.0826254, "output": "Capture text done. STUB-FINAL-OK", "usage": {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20}, "runtime": {"provider": "", "model": "", "route_source": "global"}, "completed": true, "partial": false, "interrupted": false, "seq": 4}
+
+: stream closed
+

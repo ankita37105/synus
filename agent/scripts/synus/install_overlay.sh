@@ -7,10 +7,12 @@
 #   - installs SYNUS.md as $SYNUS_HOME/SYNUS.md (global context, loaded every session by the agent);
 #     nothing is written into the workdir, and a stale $SYNUS_WORKDIR/.hermes.md that an earlier
 #     version of this script created (byte-identical to the guide) is removed
-#   - renders config.yaml from overlay/config/config.yaml.tmpl if absent; if present, only makes sure
-#     skills.external_dirs lists $SYNUS_HOME/overlay/skills
+#   - renders config.yaml from overlay/config/config.yaml.tmpl if absent; if present, makes sure
+#     skills.external_dirs lists $SYNUS_HOME/overlay/skills and ADDS keys that newer templates carry
+#     and the file lacks (approvals.* such as cron_mode and timeout, the approvals.deny patterns,
+#     clarify in platform_toolsets.api_server). Values the user already set are never changed.
 #   - copies helper scripts (backup.sh, uptime_check.sh) to $SYNUS_WORKDIR/bin
-#   - optionally upserts API server settings into $SYNUS_HOME/.env (only when SYNUS_API_SERVER_KEY is set)
+#   - seeds SYNUS_GATEWAY_PLATFORMS= (empty) in $SYNUS_HOME/.env if absent; upserts API server settings (only when SYNUS_API_SERVER_KEY is set)
 #
 # Environment (all optional):
 #   SYNUS_HOME           agent home                         (default: $HOME/.synus)
@@ -19,8 +21,9 @@
 #   SYNUS_AGENT_NAME     persona name (default: the name recorded in $SYNUS_HOME/.agent_name, else Synus)
 #   SYNUS_PROVIDER / SYNUS_MODEL / SYNUS_BASE_URL            config template values (default: empty)
 #   SYNUS_APPROVAL_MODE  smart | manual | off               (default: smart)
+#   SYNUS_APPROVAL_TIMEOUT seconds an approval card waits in chat (default 600)
 #   SYNUS_API_SERVER_KEY if set: write API_SERVER_ENABLED/HOST/PORT/KEY to $SYNUS_HOME/.env (0600);
-#                        host is always 127.0.0.1; SYNUS_API_SERVER_PORT overrides 8642
+#                        host is always 127.0.0.1; SYNUS_API_SERVER_PORT overrides 8650
 #   SYNUS_PYTHON         python with ruamel.yaml or PyYAML, for editing an existing config.yaml
 #                        (default: python3)
 #   SYNUS_OWNER          user[:group] to chown the result to (when run as root)
@@ -41,6 +44,7 @@ PROVIDER="${SYNUS_PROVIDER:-}"
 MODEL="${SYNUS_MODEL:-}"
 BASE_URL="${SYNUS_BASE_URL:-}"
 APPROVAL_MODE="${SYNUS_APPROVAL_MODE:-smart}"
+APPROVAL_TIMEOUT="${SYNUS_APPROVAL_TIMEOUT:-600}"
 PYTHON="${SYNUS_PYTHON:-python3}"
 
 die() { echo "install_overlay: $*" >&2; exit 1; }
@@ -58,6 +62,7 @@ for pair in "SYNUS_HOME:$SYNUS_HOME" "SYNUS_WORKDIR:$SYNUS_WORKDIR" "AGENT_NAME:
 done
 [ "${#AGENT_NAME}" -le 40 ] || die "SYNUS_AGENT_NAME is longer than 40 characters"
 case "$APPROVAL_MODE" in smart|manual|off) ;; *) die "SYNUS_APPROVAL_MODE must be smart, manual or off" ;; esac
+case "$APPROVAL_TIMEOUT" in ''|*[!0-9]*) die "SYNUS_APPROVAL_TIMEOUT must be a number of seconds" ;; esac
 case "$SYNUS_HOME" in /*) ;; *) die "SYNUS_HOME must be an absolute path" ;; esac
 case "$SYNUS_WORKDIR" in /*) ;; *) die "SYNUS_WORKDIR must be an absolute path" ;; esac
 
@@ -162,7 +167,7 @@ CONFIG="$SYNUS_HOME/config.yaml"
 if [ ! -f "$CONFIG" ]; then
   render_yaml "$OVERLAY_SRC/config/config.yaml.tmpl" \
     "PROVIDER=$PROVIDER" "MODEL=$MODEL" "BASE_URL=$BASE_URL" \
-    "SYNUS_HOME=$CFG_HOME" "SYNUS_WORKDIR=$CFG_WORKDIR" "APPROVAL_MODE=$APPROVAL_MODE" \
+    "SYNUS_HOME=$CFG_HOME" "SYNUS_WORKDIR=$CFG_WORKDIR" "APPROVAL_MODE=$APPROVAL_MODE" "APPROVAL_TIMEOUT=$APPROVAL_TIMEOUT" \
     | write_file "$CONFIG" 600
   # Comment lines in the template legitimately mention placeholders; only live YAML lines matter.
   if grep -v '^[[:space:]]*#' "$CONFIG" | grep -q '{{[A-Z_]*}}'; then
@@ -233,6 +238,85 @@ if ext not in [str(d) for d in dirs]:
 else:
     print("install_overlay: skills.external_dirs already lists", ext)
 PY
+  # Newer defaults for an existing config (installs from before they existed): add what is missing.
+  MERGE_TMPL="$(mktemp "$SYNUS_HOME/.config-tmpl.XXXXXX")"
+  render_yaml "$OVERLAY_SRC/config/config.yaml.tmpl"     "PROVIDER=$PROVIDER" "MODEL=$MODEL" "BASE_URL=$BASE_URL"     "SYNUS_HOME=$CFG_HOME" "SYNUS_WORKDIR=$CFG_WORKDIR" "APPROVAL_MODE=$APPROVAL_MODE" "APPROVAL_TIMEOUT=$APPROVAL_TIMEOUT"     > "$MERGE_TMPL"
+  "$PYTHON" - "$CONFIG" "$(native_path "$MERGE_TMPL")" <<'PY' || { rm -f "$MERGE_TMPL"; die "could not merge new defaults into $CONFIG"; }
+import sys
+
+path, tmpl_path = sys.argv[1], sys.argv[2]
+try:
+    from ruamel.yaml import YAML
+
+    yaml = YAML()
+    yaml.preserve_quotes = True
+    load = yaml.load
+
+    def dump(d):
+        with open(path, "w", encoding="utf-8") as fh:
+            yaml.dump(d, fh)
+except ImportError:
+    try:
+        import yaml as pyyaml
+    except ImportError:
+        print("install_overlay: no YAML library; new approval defaults were not merged (set SYNUS_PYTHON)")
+        sys.exit(0)
+    load = pyyaml.safe_load
+
+    def dump(d):
+        with open(path, "w", encoding="utf-8") as fh:
+            pyyaml.safe_dump(d, fh, sort_keys=False)
+
+with open(path, encoding="utf-8") as fh:
+    cfg = load(fh) or {}
+with open(tmpl_path, encoding="utf-8") as fh:
+    tmpl = load(fh) or {}
+
+added = []
+
+
+def section(parent, key):
+    cur = parent.get(key)
+    if cur is None:
+        parent[key] = {}
+        cur = parent[key]
+    return cur if isinstance(cur, dict) else None
+
+
+t_app = tmpl.get("approvals") or {}
+app = section(cfg, "approvals")
+if app is not None:
+    for key, value in t_app.items():
+        if key != "deny" and key not in app:
+            app[key] = value
+            added.append("approvals." + key)
+    deny = app.get("deny")
+    if deny is None:
+        app["deny"] = deny = []
+    if isinstance(deny, list):
+        have = {str(x).lower() for x in deny}
+        fresh = [p for p in t_app.get("deny") or [] if str(p).lower() not in have]
+        deny.extend(fresh)
+        if fresh:
+            added.append("approvals.deny (+%d)" % len(fresh))
+
+pt = section(cfg, "platform_toolsets")
+if pt is not None:
+    api = pt.get("api_server")
+    if api is None:
+        pt["api_server"] = list((tmpl.get("platform_toolsets") or {}).get("api_server") or ["hermes-api-server", "clarify"])
+        added.append("platform_toolsets.api_server")
+    elif isinstance(api, list) and "clarify" not in [str(x) for x in api]:
+        api.append("clarify")
+        added.append("platform_toolsets.api_server clarify")
+
+if added:
+    dump(cfg)
+    print("install_overlay: config.yaml gained:", ", ".join(added))
+else:
+    print("install_overlay: config.yaml already has the current defaults")
+PY
+  rm -f "$MERGE_TMPL"
   chmod 600 "$CONFIG"
 fi
 
@@ -245,19 +329,21 @@ for helper in devops/backups/scripts/backup.sh devops/monitoring/scripts/uptime_
   fi
 done
 
-# 6. API server settings (loopback only, key required). Only when the installer hands us a key.
+# 6. .env: messaging gateway stays off (G34), then API server settings (loopback only, key required)
+ENV_FILE="$SYNUS_HOME/.env"
+touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
+upsert_env() { # name value
+  local tmp; tmp="$(mktemp "$ENV_FILE.XXXXXX")"
+  grep -v "^$1=" "$ENV_FILE" > "$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  chmod 600 "$tmp"; mv -f "$tmp" "$ENV_FILE"
+}
+# Seed empty (no platform allowed) only when absent: synus-link owns the value once the user configures a bot.
+grep -q "^SYNUS_GATEWAY_PLATFORMS=" "$ENV_FILE" || upsert_env SYNUS_GATEWAY_PLATFORMS ""
 if [ -n "${SYNUS_API_SERVER_KEY:-}" ]; then
   case "$SYNUS_API_SERVER_KEY" in *$'\n'*|*\"*|*\'*) die "SYNUS_API_SERVER_KEY has unsafe characters" ;; esac
-  API_PORT="${SYNUS_API_SERVER_PORT:-8642}"
+  API_PORT="${SYNUS_API_SERVER_PORT:-8650}"
   case "$API_PORT" in ''|*[!0-9]*) die "SYNUS_API_SERVER_PORT must be numeric" ;; esac
-  ENV_FILE="$SYNUS_HOME/.env"
-  touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
-  upsert_env() { # name value
-    local tmp; tmp="$(mktemp "$ENV_FILE.XXXXXX")"
-    grep -v "^$1=" "$ENV_FILE" > "$tmp" || true
-    printf '%s=%s\n' "$1" "$2" >> "$tmp"
-    chmod 600 "$tmp"; mv -f "$tmp" "$ENV_FILE"
-  }
   upsert_env API_SERVER_ENABLED true
   upsert_env API_SERVER_HOST 127.0.0.1
   upsert_env API_SERVER_PORT "$API_PORT"

@@ -6,8 +6,6 @@
 #   E2E_KEEP=1          keep the temp run dir (it is always kept on failure)
 #   E2E_SKIP_BUILD=1    reuse binaries from the previous run (E2E_BIN_DIR)
 #   E2E_BUILD_TRIES=N   rebuild attempts if the tree is mid-edit (default 4, 20 s apart)
-#   E2E_WORKAROUNDS=default-provider
-#                       get past known bug F1 (see FINDINGS.md) so the rest of the pipeline is still exercised
 #   E2E_CLOUD=1         also run the cloud-mode scenario (hub-stored key, hub agent, no server/node)
 #   E2E_CLOUD=only      run only the cloud-mode scenario (no synus-link build, no agent; ~1 minute)
 #   E2E_CONNECTORS=1    also run the connectors scenario (fake remote MCP server + approvals); =only runs just that

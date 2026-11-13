@@ -33,6 +33,7 @@ and reject unsigned, mismatched, or `seq <= last_installed_seq` (no downgrade). 
 | POST | /api/login | `{email, password}` | `{token, user}` |
 | POST | /api/logout | – | 204 |
 | GET | /api/me | – | `{user, onboarding:{has_model, has_node, has_agent_name}}` |
+| GET, PATCH | /api/me/settings | PATCH `{auto_update_servers: bool}` (default true) | 200 `{auto_update_servers}` — "Update my servers automatically"; off stops automatic server updates, manual update still works |
 | GET/PUT | /api/agent | `{name, avatar:{shape:"orb"|"square"|"blob"|"spark", color:"#rrggbb"}}` | agent profile |
 | GET | /api/health | – | `{ok:true, version}` |
 
@@ -45,11 +46,12 @@ and reject unsigned, mismatched, or `seq <= last_installed_seq` (no downgrade). 
 | Method | Path | Body | Result |
 |---|---|---|---|
 | GET | /api/nodes | – | `{nodes:[node]}` |
-| POST | /api/nodes | `{name, host, port, username, auth:{type:"password"|"key", password?, private_key?, passphrase?}}` | 202 `{node}` — hub connects, reads host key, status `pending_host_confirm`. Credentials kept **in memory only** (max 10 min) and never written to disk/DB/logs. |
-| POST | /api/nodes/{id}/confirm-host | `{fingerprint}` | 202 `{node}` — must equal the shown SHA256 fingerprint; starts install, then credentials are dropped |
-| POST | /api/nodes/join-token | `{name}` | `{node, join_token, command}` — manual one-line install (`curl -fsSL --proto '=https' https://<hub>/install.sh | SYNUS_JOIN_TOKEN=<t> sudo --preserve-env=SYNUS_JOIN_TOKEN bash -s -- --hub https://<hub>`), token valid 30 min, single use |
+| POST | /api/nodes | `{name, host, port, username, install_opts?, auth:{type:"password"|"key", password?, private_key?, passphrase?, sudo_password?}}` | 202 `{node, host_key_type, keygen_command}` — hub connects, reads the host key, status `pending_host_confirm`. `host_key_type` (e.g. `ssh-ed25519`) and `keygen_command` (e.g. `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) let the user check the fingerprint. Credentials kept **in memory only** (max 10 min) and never written to disk/DB/logs. `sudo_password` is for a non-root user who logs in with a key. |
+| POST | /api/nodes/{id}/confirm-host | `{fingerprint, install_opts?}` | 202 `{node}` — must equal the shown SHA256 fingerprint (400 `fingerprint_mismatch`); starts the install, then credentials are dropped. `install_opts` replaces the options chosen when the server was added. Errors: 409 `invalid_state` (not waiting for confirmation), 409 `already_installing`, 410 `credentials_expired` (the 10-minute window passed; add the server again), 503 `busy` |
+| POST | /api/nodes/join-token | `{name, install_opts?}` | 201 `{node, join_token, command, expires_at}` — one-line install (see "One-line command" under VPS runtime). Token valid 30 min, single use |
 | DELETE | /api/nodes/{id} | – | 204 (sends `uninstall` to link if online) |
 | POST | /api/nodes/{id}/update | `{version?}` | 202 |
+| PATCH | /api/nodes/{id} | `{accept_delegations: bool}` | 200 `{node}` — owner only; see "Node settings" under VPS runtime |
 
 Install progress arrives as sync events `node_status` (see below).
 
@@ -76,7 +78,7 @@ Install progress arrives as sync events `node_status` (see below).
 | POST | /api/threads | `{title?, node_id}` | 201 `{thread}` |
 | GET | /api/threads/{id}/messages | – | `{messages:[message]}` |
 | DELETE | /api/threads/{id} | – | 204 |
-| POST | /api/threads/{id}/messages | `{content, node_id?, model_secret_id?, model?, mode:"fast"|"deep"|"team"}` | 202 `{message, task}` |
+| POST | /api/threads/{id}/messages | `{content, node_id?, model_secret_id?, model?: "<id>"|"auto", mode:"fast"|"deep"|"team"}` | 202 `{message, task}` (while the thread's cloud run works: 202 with that running task, see Cloud mode) |
 | GET | /api/tasks?status= | – | `{tasks:[task]}` |
 | POST | /api/tasks/{id}/stop | – | 202 |
 | POST | /api/tasks/{id}/respond | `{approval_id, decision:"approve"|"deny", text?}` | 202 |
@@ -88,7 +90,7 @@ Install progress arrives as sync events `node_status` (see below).
 `GET /api/sync` WebSocket. Client sends `{"last_seq_id": N}`; hub replays then streams.
 Event: `{seq_id, thread_id?, kind, payload, created_at}`. Kinds:
 - `message` — full message object
-- `delta` — `{task_id, message_id, text}` streamed assistant text
+- `delta` — `{task_id, message_id, text, reset?}` streamed assistant text. `reset:true` (cloud runs, before a retry after a dropped stream) means: drop the text accumulated so far for that `message_id`, then append `text` (usually "").
 - `step` — `{task_id, step_id, title, state:"running"|"done"|"error", tool?, detail?, elapsed_ms}`
 - `subagent_delta` — `{task_id, subagent_id, goal, state, text?}`
 - `approval_request` — `{task_id, approval_id, summary, command?}`
@@ -241,6 +243,7 @@ ack {ref_id, ok:false, error, code}
 | --- | --- |
 | `invalid_request` | The frame is malformed, or `target` or `project_slug` is too long |
 | `invalid_goal` | The goal is empty or longer than 8000 characters |
+| `delegation_refused` | The target server has turned off accepting delegations from your other servers (`PATCH /api/nodes/{id}`, `accept_delegations: false`) |
 | `task_not_found` | The parent task is not one of your tasks on the calling server |
 | `task_finished` | The parent task already finished |
 | `delegation_depth` | The depth limit of 3 is reached |
@@ -272,7 +275,7 @@ A success is a `delegate_ack {task_id, child_task_id, node_id, ref_id, ok:true}`
 - The socket never carries secrets or keys. It sends a goal, a target and a slug in, and a child id, a status and a summary out.
 
 **Known gaps (v2.1).**
-- **An offline server can hold the project lock.** If the server running a task goes offline, the task stays `running`. Nothing fails it on disconnect, and a stop cannot reach the node. The project stays locked: new tasks queue, and moving the project returns 409 `project_busy`. The lock clears when the node reconnects and reports the task's end, or when a stop reaches the node.
+- **An offline server can hold the project lock.** If the server running a task goes offline, the task stays `running`. Nothing fails it on disconnect, and a stop cannot reach the node. The project stays locked: new tasks queue, and moving the project returns 409 `project_busy`. When the server reconnects with a link that has the `reattach` capability, the hub fails the tasks that the link no longer lists in `hello.active_tasks` (after a 30-second grace), which clears the lock. Older links clear it when they report the task's end, or when a stop reaches the node.
 - **Queued tasks wait after a hub restart.** The hub does not start queued project tasks at boot. A queued task starts when the running task of its project finishes, or when another task is sent to that project.
 
 ## Updates v3 (supersedes "Signed releases" above)
@@ -316,12 +319,14 @@ logged. `PUT` accepts a new `value`. Decrypted only in memory for a request.
 - `provider`: openai | anthropic | openrouter | google | xai | groq | deepseek | mistral | together | fireworks | ollama | custom
 - `api_style`: `openai_chat` (/v1/chat/completions) | `openai_responses` (/v1/responses) | `anthropic_messages` (/v1/messages) — default by provider; custom requires base_url (https; http allowed only if SYNUS_ALLOW_PRIVATE_HOSTS=1).
 - `POST /api/secrets/{id}/test` → `{ok, models?:[...], error?}` (lists models when the API supports it).
-- `GET /api/models` → `{models:[{secret_id, provider, model, label, storage}]}` (hub-stored: live/cached model list or default_model; node-stored: default_model).
+- `GET /api/models` → `{models:[{secret_id, provider, model, label, storage, auto?}]}` (hub-stored: live/cached model list or default_model; node-stored: default_model). When cloud mode is on and the user has a hub-stored key, the list starts with the virtual entry `{secret_id:"", provider:"auto", model:"auto", label:"Auto (best for each task)", storage:"hub", auto:true}`.
 
 ### Hub agent ("Synus cloud")
 - `POST /api/threads/{id}/messages` with `node_id:"cloud"` → runs on the hub. With `node_id` omitted/"auto": servers first (if any usable), else cloud if the user has a hub-stored key, else 409 `no_server_available`.
 - Same task + sync events as server runs (`delta`, `step`, `task_update`, `message`, `approval_request`), `task.node_id = "cloud"`.
-- Tool loop (max 12 steps, 10 min wall clock, per-user concurrency 2). Tools:
+- **Auto model**: `model:"auto"` (also used when no model is given and the key has no model) makes the hub choose per message from all of the user's hub-stored keys and their listed models, by a name heuristic (no extra model call): images attached → a vision-capable model; Deep/Team mode, a long message (>400 chars), code, or asks to build/code/page/website/app/document/report/analyse/slides/design → the best frontier model (opus, gpt-5+, o3/o4, gemini pro, grok-4, kimi-k2+, qwen-max, deepseek-r/v4, sonnet 5+); short chat → a fast model (flash, mini, haiku) if any, else the best. Unknown models count as strong; embeddings/speech/image models are skipped. `model_secret_id` is ignored with Auto. Up to 3 fallback models (other keys first) are tried when the chosen one keeps failing. `task.model` / `model_secret_id` hold the concrete choice. No usable model → 400 `model_required`.
+- **Messages during a run**: a message posted to a thread whose cloud run is still working (with `node_id` omitted, "auto" or "cloud") does not start a second run: it is saved with `task_id` = the running task, a `message` event is emitted, and the answer is 202 `{message, task}` with the existing task (no 429). The run reads it at its next turn and answers it before finishing. Server (node) runs are steered with the `steer` link frame (see "VPS runtime"): a message to a thread with a running server task on a node announcing the `steer` capability is delivered to that run; older links still start a new task (project threads queue behind the project lock).
+- Tool loop (max 30 steps, 20 min wall clock, per-user concurrency 2). Tools:
   - `web_search {query, max_results≤8}` — default provider DuckDuckGo HTML (no key); optional `SYNUS_SEARCH_PROVIDER` = brave|tavily|searxng with key/URL env.
   - `fetch_url {url}` — HTTPS/HTTP GET, SSRF-guarded (no private/loopback/metadata IPs, re-check after redirects), 2 MB cap, HTML→text.
   - `create_file {kind:"docx"|"pdf"|"xlsx"|"md"|"csv"|"txt"|"html", filename, content}` — content is Markdown for docx/pdf/html/md, rows for xlsx/csv; produces a downloadable file.
@@ -384,3 +389,176 @@ connector token (`Authorization: Bearer <token>`), scoped to that node's user. s
 agent's config.yaml, token stored in `.env` (0600) referenced by env var. Rotating: hub issues a new token on each
 link (re)connect. The cloud agent calls the same tool registry in-process.
 Every connector call is audit-logged (user, tool, connector, task, time — never message bodies).
+
+## VPS runtime (v3.3)
+
+Contract for running the agent on the user's own server with scoped root access, a hub LLM proxy and
+panel-managed agent settings. Go types: `engine-go/internal/wire/{wire,vps,file}.go` and
+`contracts/nodes.go`; link mirror: `link/internal/link/protocol.go`. A link that lacks a capability is never sent the frame or field for it. A route answers `501 {"error":{"code":"not_implemented"}}` only when the server's link is too old for it.
+
+### Hello, capabilities, resources
+- `hello` adds `protocol` (2; absent = 1), `caps` (`steer`, `files`, `clarify`, `approval_choices`, `agent_api`, `agent_config`, `diagnostics`, `schedule_runs`, `sessions`, `hub_llm`, `privileged`, `reattach`), `link_version`, `arch`, `update_failed`, `active_tasks` (hub task ids still running; with `reattach` the hub fails the node's other running tasks). The hub sends a v3.3 frame or field only to a node whose caps list it.
+- `resources` (and `hello.resources`) adds `agent_ok`, `agent_pid`, `agent_error` (`agent_down`, `agent_missing`, ...).
+- `node` adds (omitted when empty): `install_phase`, `install_error` (`<code>: <message>`), `install_log_tail` (redacted, <= 16 KiB), `install_opts`, `link_version`, `update_failed` (`{agent|link: version}`), `agent_ok`, `os`, `arch`, `caps`.
+- `install_opts` = `{with_docker, with_browser, no_swap, no_delegations}`. The first three are installer flags, accepted by `POST /api/nodes`, `/api/nodes/join-token`, `/api/nodes/{id}/join-token`, `/api/nodes/{id}/retry-install` and `/api/nodes/{id}/confirm-host`. `no_delegations` is not an installer flag: it changes only through `PATCH /api/nodes/{id}`. `allow_apt` is still accepted and stored for compatibility but no longer adds an installer flag. There is no full-sudo option: root work goes through the approval-gated broker (`synus-priv`), which every installer run sets up.
+- `node` also carries `pubkey_fingerprint`, `install_phase` (`connecting | installing_deps | installing_agent | starting | done`), `install_error` (`<code>: <message>`, or `install_timeout`), `install_log_tail` (redacted, <= 16 KiB), `install_opts`, `link_version`, `update_failed`, `agent_ok`, `os`, `arch` and `caps`.
+
+### New hub -> node frames (all acked: `ack {ref_id, ok, error?, code?}` plus the reply fields)
+| Frame | Data | Ack extra |
+|---|---|---|
+| `steer` | `{task_id, message_id?, text}` one more user message for a running task | `code: not_running` |
+| `agent_api` | `{method, path, query?, body?}`, allowlist `wire.AgentAPIRoutes` (hub and link both enforce; `code: not_allowed`) | `{status, body}` (<= 512 KiB) |
+| `agent_config` | `{op:"get"\|"set", values?}`, keys `wire.AgentConfigKeys` | `{values?, applied?, restart_pending?}`. `mcp_servers` accepts only remote servers (a `url`; no commands) and `get` redacts header and env values. |
+| `diagnostics` | `{sections?, lines?}` (`agent, link, apply, preflight, release, system`; the old names `agent_log, link_log, apply_log` are also accepted) | `{sections:{name:text}, truncated?, collected_at}` (keys `agent, link, apply, versions, preflight, release, system`) redacted, <= 1 MiB |
+| `restart_agent` | `{force?}` (without force waits for running tasks) | `{restarted?, deferred?}` |
+| `schedule_run_ack` | `{ref_id, ok, task_id?, thread_id?, code?, error?}` answers `schedule_run`; `code` is `rate_limited` when a server starts more than 60 runs per hour | – |
+
+`run` adds `attachments:[{file_id, name, mime, size}]`; `respond` adds `choice` (`once|session|always|deny`) and `text`, and decision `answer` replies to a clarify. A node that lacks the service a frame needs (for example `restart_agent` on a node without a supervisor) acks `{ok:false, code:"not_implemented"}`; `busy` means an update was refused because a task runs.
+
+### New node -> hub frames and events
+- `schedule_run {request_id, schedule_id, name?, started_at?}`: a cron job started a run; the hub creates a task in the node's "Scheduled" thread and answers `schedule_run_ack`.
+- Event `clarify_request {task_id, clarify_id, question, choices?, expires_at?}`: answer with `POST /api/tasks/{id}/respond {approval_id:<clarify_id>, decision:"answer", text}`.
+- Event `file {task_id, file}` (link `file` kind): a file the agent produced on the node (see Files).
+- `approval_request` adds `kind` (`command` default | `privileged`), `choices`, `privileged {verb, args, path?, detail?}`, `source` (`chat`|`schedule`), `expires_at`. Privileged = a root broker call (`apt_install`, `systemctl`, `nginx`, `certbot`, `ufw`, `write_file` under `/etc/synus-managed`); every call needs its own approval, choices are `once|deny` only. The `privileged` payload also carries `size` and `sha256` of the content to write; content over 4 KiB is refused.
+
+### Errors
+- **409 `no_server_ready`** (never a silent cloud fallback) on `POST /api/threads/{id}/messages`: `{"error":{"code":"no_server_ready","message":"...","node_id","node_name","reason":"offline|installing|updating|agent_down|error|no_model_key","cloud_available":bool}}`. The panel shows "Your server is offline/installing" with "Run in Synus cloud this time" (re-post with `node_id:"cloud"`; only when `cloud_available`) and "Wait". `no_server_available` stays for "no server at all".
+- `409 busy`: an update was refused, or a relayed call hit a running task. Retry later; it is not an update failure.
+- `409 not_running`: steer or respond for a task the server is not running.
+- `403 not_allowed`: an agent route or config key that is not on the allowlist.
+- `501 not_implemented`: the server's link is too old for the route (update the server).
+- A quick chat stays on the server of its last run (the server of its latest task) and gets the same 409 when that server is not ready. `auto` never falls back to the cloud while the user has a server.
+
+Server install and admin errors:
+
+| Code | HTTP | Meaning |
+| --- | --- | --- |
+| `no_pinned_key` | 409 | Retry or repair needs the SSH host key, but the server was added with a join command. Request a new join command. |
+| `install_running` | 409 | An install for this server is already running. |
+| `host_not_allowed` | 400 | The address is refused (private, loopback, reserved or a blocked name; see SECURITY 4.5). |
+| `invalid_auth` | 400 | Missing or oversized password, key or sudo password, or an unknown `auth.type`. |
+| `ssh_unreachable` | 502 | The server could not be reached over SSH. |
+| `install_script_unavailable` | 503 | The installer is not available on this hub. |
+| `public_url_not_configured` | 503 | The hub has no public URL (`SYNUS_PUBLIC_URL`, or `COOLIFY_URL`/`COOLIFY_FQDN` on Coolify). |
+| `busy` | 503 | Too many installs are queued; try again shortly. |
+| `rate_limited` | 429 | Too many server additions, repairs, join-token re-issues or install reports. |
+| `unauthorized` | 401 | An install report with a missing or unknown token. |
+| `invalid_phase`, `invalid_json` | 400 | A malformed install report. |
+| `node_not_ready` | 409 | A platform token was pushed before the server registered its key. |
+
+Failed SSH installs record an `install_error` code: `ssh_unreachable`, `ssh_auth_failed`, `ssh_mfa_unsupported` (the server asks for a one-time code), `host_key_changed`, `invalid_credentials`, `ssh_session_failed`, `sudo_password_required`, `sudo_password_rejected` (checked in a session of its own, so the join token never reaches sudo), `join_token_failed`, `unsafe_arguments`, `install_timeout` (the job exceeded `SYNUS_INSTALL_TIMEOUT`), `installer_failed`, `cancelled`, `link_not_connected`, `agent_missing`, `credentials_expired`. Installer-side codes (`SYNUS_ERROR` lines and install reports) include `apt_failed`, `join_token_invalid`, `hub_mismatch`, `download_failed`, `preflight_failed`, `register_failed`, `agent_install_failed`, `units_failed`, `broker_failed`, `link_not_connected`, `agent_missing`, `agent_unhealthy`.
+
+### Approval and clarify answers
+
+`POST /api/tasks/{id}/respond {approval_id, decision?, choice?, text?}`:
+- `choice` is `once`, `session`, `always` or `deny`. Without `decision` it implies `approve` (or `deny`). Any other value → `400 invalid_choice`. A `choice` that disagrees with `decision` → `400 invalid_choice`.
+- A root action (approval kind `privileged`, from the broker) offers only `once` and `deny`. `session` or `always` → `400 invalid_choice` ("a root action can only be approved once or denied").
+- Command approvals carry the choices the agent offers, in `approval_request.choices`: `once`, `session`, `always`, `deny`. The node refuses a choice the agent did not offer.
+- `decision: "answer"`, with `approval_id` set to the clarify id, answers a clarify question; `text` is the answer.
+- `text` (up to 2000 characters) reaches the agent on a clarify answer. On an approval it is accepted but not passed to the agent yet.
+
+### Install report (node -> hub)
+`POST /api/node/install-report`, `Authorization: Bearer <join token or node token>`, rate-limited, body (as install.sh sends it):
+`{phase, error, error_code, log_tail, os, arch, link_version, agent_version, installer_version, install_opts:{with_docker, with_browser, no_swap?, swap, reregister}}`.
+`phase` is one of `connecting | installing_deps | installing_agent | starting | done`. `error` is empty while healthy; `done` with no error is success; `done` with `error_code` `agent_missing|agent_install_failed|agent_unhealthy` means the link is connected and the agent needs a retry (node stays online, `install_error` set). Any other error moves an installing node to `error`. Answer `204`. Errors: `401 unauthorized` (missing or unknown token), `429 rate_limited` (per IP), `400 invalid_json` or `invalid_phase`. Body cap 64 KiB.
+
+The hub stores the report (`contracts.InstallReport`). A failed report (an error while the phase is not `done`) moves an `installing` or `pending_host_confirm` server to `error` and records `install_error` as `<code>: <message>`. A `done` report with an `agent_*` code keeps the server online and records only `install_error`. A clean `done` clears `install_error`. `log_tail` is redacted again and capped at 16 KiB. The stuck-install sweeper (every minute) marks an `installing` or `pending_host_confirm` server whose last install activity is more than 25 minutes old as `error` with `install_error` `install_timeout`, and emits a `node_status` event.
+
+### Install, retry, repair and re-issue
+| Method | Path | Body | Result |
+|---|---|---|---|
+| POST | /api/nodes/{id}/retry-install | `{username?, auth:{type:"password"\|"key", password?, private_key?, passphrase?, sudo_password?}, install_opts?, reregister?}` | 202 `{node}`. Re-runs the install over SSH with fresh credentials, against the host key pinned when the server was added (no new trust decision). `install_opts` replaces the stored options when sent; `no_delegations` is kept. |
+| POST | /api/nodes/{id}/repair | the same body, without `install_opts` | 202 `{node}`. Same as retry with the stored options; keeps the registration and keys. |
+| POST | /api/nodes/{id}/join-token | `{install_opts?}` (body optional) | 200 `{node, join_token, command, expires_at}`. A fresh single-use join token for a server stuck before it registered. For a server that already registered, `command` includes `--reregister`. An `error` or `pending_host_confirm` server moves to `installing`. |
+| GET | /uninstall.sh | – | The uninstall script (`text/x-shellscript`, `no-store`) with the hub URL filled in. Same trust as `/install.sh`. `503 uninstall_script_unavailable` if the hub has no copy. |
+
+Retry and repair return `409 no_pinned_key` for a server added with a join command (there is no SSH key to trust), `409 install_running`, `400 host_not_allowed` or `invalid_auth`, and `503 busy`. They are rate limited per user and IP. Re-issue returns `409 install_running` while an install runs.
+
+**One-line command.** Returned by `POST /api/nodes/join-token` and `/api/nodes/{id}/join-token`:
+
+```sh
+curl -fsSL --proto '=https' https://<hub>/install.sh | SYNUS_JOIN_TOKEN=<token> $( [ "$(id -u)" = 0 ] || echo "sudo --preserve-env=SYNUS_JOIN_TOKEN" ) bash -s -- --hub https://<hub> [--with-docker] [--with-browser] [--no-swap] [--reregister]
+```
+
+The token travels in the environment, never in the arguments. `sudo` is added only when the user is not root. The flags follow the install options the user ticked.
+
+**Join token format.** `snj_` + two hex digits (length of the user id) + two hex digits (length of the node id) + user id + node id + random part. The embedded ids are hints only: the hub honours a join token for install reports only while its hash is a live, unused, unexpired join token in the store. Valid 30 minutes, single use.
+
+### Managing the agent (owner-checked, rate limited, audited; relayed over the link)
+Every route below is owner-checked (`404 node_not_found` for another user's server), rate limited per user and server per minute, and relayed over the link. Shared errors: `503 link_unavailable`, `409 node_offline`, `504 node_timeout`, `501 not_implemented` (the link is too old), `429 rate_limited`.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| any | /api/nodes/{id}/agent/{path...} | GET, POST, PUT, PATCH or DELETE; JSON body <= 512 KiB | Allowlisted agent API call (`wire.AgentAPIRoutes`). `200 {status, body}`, where `status` is the agent's own HTTP status. A path that is not on the list → `403 not_allowed`. 120 calls per minute. |
+| GET | /api/nodes/{id}/agent-config | – | `200 {values}` for the allowlisted keys (`wire.AgentConfigKeys`: approvals mode, timeout, allow_always, cron_mode, toolsets, platform toolsets, delegation.enabled, web backend, MCP servers, platform enablement). `approvals.allow_always` is stored but the agent does not read it yet. |
+| PUT | /api/nodes/{id}/agent-config | `{values:{key: value}}` | `200 {applied, restart_pending}`. A key that is not on the list → `403 not_allowed`; empty `values` → `400 invalid_value`. 20 per minute. |
+| GET | /api/nodes/{id}/logs?sections=&lines= | – | `200` `{sections:{name: text}, truncated?, collected_at}` (`wire.DiagnosticsReply`). Sections: `agent`, `link`, `apply`, `preflight`, `release`, `system` (the older `agent_log`, `link_log`, `apply_log` are accepted too); all when omitted. The reply keys are `agent`, `link`, `apply`, `versions`, `preflight`, `release`, `system`. Redacted on the server; capped at 256 KiB per request. `lines` is a positive number (default 200). 20 per minute. |
+| POST | /api/nodes/{id}/restart | `{force?}` (body optional) | `200 {restarted, deferred}`. Without `force`, the restart waits until no task runs on that server; the reply then has `deferred: true`. 6 per minute. |
+| POST | /api/nodes/{id}/platform-token | `{platform: telegram\|discord\|slack\|slack_app, id, sealed, label?}` | `202 {secret}`. `sealed` is a base64 `crypto_box_seal` of a `platform_token` envelope addressed to this server; `id` is the secret id inside that envelope. The hub stores a `platform_token` secret and pushes it; the server writes the token to its managed `.env` block. A new token replaces the platform's earlier one. Errors: `400 invalid_platform`, `400 invalid_id`, `400 invalid_sealed`, `409 node_not_ready` (no key registered yet), `409 id_taken`. 10 per minute. |
+| DELETE | /api/nodes/{id}/platform-token/{platform} | – | `204`. Removes the platform's token(s) from the server. `400 invalid_platform` for an unknown platform. |
+| POST | /api/node/files | node token; multipart `{task_id, file}` | Node-token upload, scoped to a task of that server; `201 {file}`. Max 20 MB per file; `413 quota_exceeded` when the owner's 500 MB is full. `429 rate_limited` after 120 uploads per hour per server, `429 node_daily_budget` after 200 MB per day per server. |
+| GET | /api/node/files/{id} | node token | Downloads an attachment of a task or thread of that server. `404 file_not_found` otherwise. |
+
+Platform names and their `.env` variables: `telegram` → `TELEGRAM_BOT_TOKEN`, `discord` → `DISCORD_BOT_TOKEN`, `slack` → `SLACK_BOT_TOKEN`, `slack_app` → `SLACK_APP_TOKEN`. Gateway platforms run on the server only when they are switched on: `platforms.telegram.enabled` and `platforms.discord.enabled` in `agent-config` (Slack has no switch key yet).
+
+### Schedules (the agent's cron jobs, managed from the hub)
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /api/schedules | – | `{schedules:[{id, node_id, name, cron, enabled, next_run, last_status}]}`. `next_run` is unix seconds or `null`. |
+| POST | /api/schedules | `{node_id, name, cron, prompt, enabled?}` | `201 {schedule}`. Created on the server's agent (`/api/jobs`). `enabled: false` creates it paused. Errors: `400 invalid_name` (1-200 characters), `invalid_cron` (1-100 characters, one line), `invalid_prompt` (1-5000 characters), `400 invalid_schedule` (the agent refused it). |
+| PUT | /api/schedules/{id} | `{name?, cron?, prompt?, enabled?}` (at least one) | `200 {schedule}`. `400 nothing_to_change` when empty. |
+| DELETE | /api/schedules/{id} | – | `204`. Removed on the server and from the hub's list. |
+| POST | /api/schedules/{id}/enable · /disable | – | `202`. Sent to the server as `schedule_set`. |
+| POST | /api/schedules/{id}/run | – | `202 {}`. Marks the job due; the agent's scheduler (60-second tick) starts it. |
+| GET | /api/schedules/{id}/runs | – | `{runs:[{task_id, thread_id, status, started_at, finished_at?}]}`, newest first, at most 50. |
+
+Errors: `404 schedule_not_found`, `404 node_not_found`, `409 node_offline`, `429 rate_limited` (60 changes per minute per user and server), `502 cron_unavailable` (the server's scheduler is not running), `502 agent_error`. Each run's output arrives as messages in the server's **Scheduled** thread. An approval asked by a scheduled run carries `source:"schedule"` and waits in that thread (`approvals.cron_mode: queue_to_chat`, the default) or is denied (`deny`).
+
+### Hub LLM proxy
+A server can run on the user's **Use on Synus** keys without the key ever leaving the hub. The link writes a provider `synus-hub` whose base URL is `<hub>/api/node/llm/openai/v1` or `<hub>/api/node/llm/anthropic`, and calls it with an LLM-only token the link gets from `POST /api/node/llm-token`. The routes are OpenAI- and Anthropic-compatible:
+
+- `GET /api/node/llm/openai/v1/models`
+- `POST /api/node/llm/openai/v1/chat/completions`
+- `POST /api/node/llm/openai/v1/responses`: only for providers that offer that API; otherwise `400 unsupported_wire`
+- `POST /api/node/llm/anthropic/v1/messages`
+
+`POST /api/node/llm-token` (node-token auth, `Authorization: Bearer <node token>`) returns `{token, expires_at}`: an `snl_` token derived from `SYNUS_TOKEN_SECRET` that is good for the model routes only. The model routes (`/api/node/llm/*`) accept only that token; a node token gets `401` there. Send it as `Authorization: Bearer <snl_ token>`; `x-api-key` is accepted as well, on all four routes.
+
+Optional headers: `X-Synus-Secret-Id` picks a hub-stored key. Without it the run's key is used, else the owner's first hub-stored key (`404 no_hub_key` when there is none). `X-Synus-Task-Id` names the run; it must be an active (running or waiting) task of the calling server (`403 task_not_active`).
+
+When the key's provider speaks the requested wire style, the request is forwarded unchanged (streaming passes straight through). Otherwise chat and messages are translated. Errors from the provider are returned with the key redacted.
+
+Capability: a server can use hub-stored keys only when its link announces `hub_llm`. Keys locked to a server (`storage: "node"`) keep going straight from the server to the provider.
+
+Limits and errors: 600 requests per minute per server (`429 rate_limited`, `Retry-After: 30`); body up to 8 MiB (`413 body_too_large`); a daily budget per user (`SYNUS_NODE_LLM_DAILY_BUDGET`, default 5000 requests per day, `429`); `404 secret_not_found`; `400 not_hub_key` (a server-locked key was named); `400 invalid_key_config`; `502 key_unavailable` (re-enter the key); `502 upstream_unreachable`; `upstream_error` with the provider's HTTP status (502 when unknown); `503 hub_keys_unavailable`. Errors use the client's shape: OpenAI `{"error":{"message","type":"synus_error","code"}}`; Anthropic `{"type":"error","error":{"type","message"}}`.
+
+### Node settings: PATCH /api/nodes/{id}
+`{accept_delegations: bool}` (required) → `200 {node}`. Owner only (`404 node_not_found` for anyone else); `400 invalid_request` when the field is missing.
+
+`accept_delegations: false` stores `install_opts.no_delegations: true`. The server then refuses tasks that the user's other servers hand to it (`delegation_refused`, `403`). Handovers from the server to itself are not affected. **Not built yet:** a switch for this in the panel; the setting is API-only.
+
+### Agent admin routes (served by the agent, reached through the agent proxy)
+These run on the server's agent (`agent/gateway/platforms/synus_admin.py`) and are reached through `/api/nodes/{id}/agent/<path>`, on the allowlist (`wire.AgentAPIRoutes`). They all need the agent's own API key, which the link holds.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /synus/memory | – | `{dir, files:{memory:{name,exists,chars}, user:{…}}, memory:{content,entries}, user:{content,entries}, content, entries, limits:{memory, user}}` |
+| PUT | /synus/memory | `{target:"memory"\|"user", content}` or `{target, entries:[string]}` | `{ok, target, chars, entries}`. `422 memory_rejected` (over the character limit, or a blocked pattern); `400 invalid_target`, `missing_content`, `invalid_entries`. |
+| GET | /synus/doctor | – | `{ok, checks:[{name, ok, detail, status?}]}`. `status: "warn"` marks a warning that does not fail `ok`. |
+| GET | /synus/skills | – | `{object:"list", data:[…], skills:[{name, description, category, source, trust, enabled}]}` |
+| POST | /synus/skills/install | `{name}` or `{url}`, `force?` | `200 {ok:true, status:"installed", name, log}`. `409` with `status:"noop"` (already installed or not confirmed). `422` with `status:"failed"` (not found, fetch error, or blocked by the security scan). `400 invalid_name` or `missing_identifier`; `502 install_failed`. |
+| DELETE | /synus/skills/{name} | – | `{ok, name, message}`. `404` when the skill was not installed from the hub; `422` otherwise. Names with a `/` cannot pass the hub's allowlist yet (it matches one path segment). |
+| GET | /synus/platforms | – | An array: `[{name, configured, enabled, state, error, bot_name?, pending_pairings?}]`. `state` is `not_configured`, `disabled`, `stopped`, or the gateway's own state (for example `starting`, `running`). `enabled` needs both a configured token and the gateway allowlist. |
+| GET | /synus/cron/outputs | query `job_id?`, `since?` (epoch seconds or ISO 8601), `limit?` (1-100, default 20) | `{object:"list", data:[{job_id, job_name, run_id, finished_at, ts, output, truncated}], outputs:[…same…], now}`, oldest first. Output is capped at 20,000 characters. |
+
+### Release admin (admin only)
+Admin sessions only (`401` without a session, `403 forbidden` for non-admins). **No panel control yet**; the routes are for operators.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /api/admin/releases | – | `{releases:[{id, agent_version, link_version, added_at, latest?, active?}]}`, newest first. The hub keeps the last 3 releases in `<SYNUS_BUNDLE_DIR>/history` (`/data/bundles/history` on the Coolify image). |
+| POST | /api/admin/releases/rollback | – | `200 {release}`. Serves the release published before the one being served, and checks every server for updates. `409 no_previous` when there is none; `409 no_history` when the hub has no bundle volume. |
+| POST | /api/admin/releases/pin | `{id}` (a `releases[].id`) | `200 {release}`. Serves that archived release. `404 release_not_found`. Pinning the latest release clears the pin. |
+| DELETE | /api/admin/releases/pin | – | `200 {ok:true}`. Back to the latest release. |
+
+A pin ends by itself when a newer release is published, so a fixed deploy rolls out without anyone un-pinning it.

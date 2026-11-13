@@ -19,7 +19,7 @@ var stop = map[string]bool{
 	"a": true, "an": true, "the": true, "and": true, "or": true, "of": true, "to": true, "for": true,
 	"in": true, "on": true, "with": true, "my": true, "me": true, "i": true, "is": true, "it": true,
 	"this": true, "that": true, "some": true, "please": true, "can": true, "you": true, "do": true,
-	"make": true, "write": true, "create": true, "help": true, "need": true, "want": true,
+	"write": true, "help": true, "need": true, "want": true,
 }
 
 // tokens lower-cases, splits on non-alphanumerics and lightly stems.

@@ -101,6 +101,9 @@ func (s *SpoolStore) ApplyConfig(ctx context.Context, d PushConfigData) error {
 // ApplyJob executes one spool job inside the agent home. It runs in `synus-link apply`
 // as the agent user, so it has exactly the agent's own permissions there.
 func ApplyJob(ctx context.Context, home, spoolDir string, j spool.Job) spool.Result {
+	if res, ok := applyAdminJob(home, j); ok { // admin.go: agent config and platform tokens
+		return res
+	}
 	err := applyJob(ctx, home, spoolDir, j)
 	if err != nil {
 		return spool.Result{Error: err.Error()}

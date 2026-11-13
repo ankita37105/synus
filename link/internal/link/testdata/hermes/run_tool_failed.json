@@ -1,0 +1,141 @@
+{
+  "scenario": "run_tool_failed",
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/v1/runs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json",
+        "X-Hermes-Session-Key": "thread_capture_0001"
+      },
+      "request_body": {
+        "input": "SCN=fail List a missing dir."
+      },
+      "status": 202,
+      "response_headers": {
+        "X-Hermes-Session-Key": "thread_capture_0001",
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+        "status": "started",
+        "replayed": false
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/run_cffcf67314874a419fc0e4e98873dba2",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.run",
+        "model": "synus",
+        "runtime": {
+          "provider": "",
+          "model": "",
+          "route_source": "global"
+        },
+        "created_at": 1794487274.53484,
+        "pending_controls": [],
+        "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+        "status": "completed",
+        "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+        "admission_id": "54997b8129b04b0295e6fcc725eeacc6",
+        "execution_generation": 3,
+        "output": "Capture fail done. STUB-FINAL-OK",
+        "usage": {
+          "input_tokens": 20,
+          "output_tokens": 20,
+          "total_tokens": 40
+        }
+      }
+    }
+  ],
+  "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+  "sse_response_headers": {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "Transfer-Encoding": "chunked",
+    "Date": "Thu, 12 Nov 2026 12:41:14 GMT",
+    "Server": "Python/3.14 aiohttp/3.14.5",
+    "Connection": "close"
+  },
+  "events": [
+    {
+      "event": "tool.started",
+      "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+      "timestamp": 1794487275.6628067,
+      "tool": "terminal",
+      "preview": "ls /definitely/not/here-capture",
+      "tool_call_id": "call_stub_1794487275478",
+      "seq": 0
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+      "timestamp": 1794487277.517871,
+      "tool": "terminal",
+      "duration": 0,
+      "error": true,
+      "tool_call_id": "call_stub_1794487275478",
+      "preview": "",
+      "seq": 1
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+      "timestamp": 1794487277.658966,
+      "delta": "\n\nCapture ",
+      "seq": 2
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+      "timestamp": 1794487277.688619,
+      "delta": "fail ",
+      "seq": 3
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+      "timestamp": 1794487277.7357788,
+      "delta": "done. ",
+      "seq": 4
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+      "timestamp": 1794487277.7553663,
+      "delta": "STUB-FINAL-OK",
+      "seq": 5
+    },
+    {
+      "event": "run.completed",
+      "run_id": "run_cffcf67314874a419fc0e4e98873dba2",
+      "timestamp": 1794487278.1493394,
+      "output": "Capture fail done. STUB-FINAL-OK",
+      "usage": {
+        "input_tokens": 20,
+        "output_tokens": 20,
+        "total_tokens": 40
+      },
+      "runtime": {
+        "provider": "",
+        "model": "",
+        "route_source": "global"
+      },
+      "completed": true,
+      "partial": false,
+      "interrupted": false,
+      "seq": 6
+    }
+  ]
+}

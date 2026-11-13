@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -21,12 +23,23 @@ type taskState struct {
 	messageID                     string
 
 	mu        sync.Mutex
-	approvals map[string]string // approval_id -> agent request_id ("" when the agent sent none)
+	approvals map[string]pendingControl // approval_id / clarify_id -> what the agent is waiting for
 	stepTitle map[string]string
 	stepsDone int
 	sawDelta  bool
-	text      strings.Builder // streamed text (bounded); the summary source when the run has no final output
+	text      strings.Builder // streamed text (bounded); the final-message fallback and summary source
 	stopping  bool
+	lastSeq   int // last agent stream seq handled (set to -1 for a fresh run)
+
+	cancel func() // stops the task's helpers (outbox watcher) when it ends
+}
+
+// pendingControl is an approval.request or clarify.request the user has not answered yet.
+type pendingControl struct {
+	reqID      string   // the agent's prompt_id ("" for an agent that sent none)
+	generation int      // execution_generation from the event, -1 when absent
+	choices    []string // approval choices the agent offered (nil = not stated)
+	clarify    bool
 }
 
 var providerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.-]{0,79}$`)
@@ -38,6 +51,12 @@ var modeInstructions = map[string]string{
 }
 
 func buildRunRequest(d RunData) (hermes.RunRequest, error) {
+	return buildRunRequestOpts(d, false)
+}
+
+// buildRunRequestOpts builds the agent request. With sessionExists (the agent already has this
+// thread's conversation, keyed by X-Hermes-Session-Key) only the new input is sent.
+func buildRunRequestOpts(d RunData, sessionExists bool) (hermes.RunRequest, error) {
 	msgs := d.Messages
 	last := -1
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -52,8 +71,12 @@ func buildRunRequest(d RunData) (hermes.RunRequest, error) {
 	if last < 0 || strings.TrimSpace(msgs[last].Content) == "" {
 		return hermes.RunRequest{}, errors.New("run has no user message")
 	}
-	rr := hermes.RunRequest{Input: msgs[last].Content, Instructions: modeInstructions[d.Mode], Model: d.Model.Model}
+	rr := hermes.RunRequest{Input: msgs[last].Content, Instructions: modeInstructions[d.Mode], Model: d.Model.Model,
+		SessionKey: d.ThreadID, IdempotencyKey: d.TaskID}
 	for _, m := range msgs[:last] {
+		if sessionExists {
+			break
+		}
 		if m.Content == "" || (m.Role != "user" && m.Role != "assistant" && m.Role != "system") {
 			continue
 		}
@@ -81,7 +104,10 @@ func (h *Handler) handleRun(f Frame) {
 		h.ack(f, errors.New("invalid run payload"), nil)
 		return
 	}
-	rr, err := buildRunRequest(d)
+	rr, err := buildRunRequestOpts(d, h.runs().hasThread(d.ThreadID))
+	if err == nil {
+		err = h.ensureHubProvider(d) // hub-stored key: route through the hub LLM proxy (hubllm.go)
+	}
 	if err == nil {
 		rr.Input = rulesNote(h.RulesFile) + rr.Input
 		rr.Instructions = runInstructions(d.Mode, d.TaskID, h.NodeID, d.Context)
@@ -94,7 +120,7 @@ func (h *Handler) handleRun(f Frame) {
 	t := &taskState{
 		taskID: d.TaskID, threadID: d.ThreadID, mode: d.Mode, model: d.Model.Model,
 		messageID: "m_" + d.TaskID,
-		approvals: map[string]string{}, stepTitle: map[string]string{},
+		approvals: map[string]pendingControl{}, stepTitle: map[string]string{}, lastSeq: -1,
 	}
 	h.ensureProjectDir(d.Context)
 	h.mu.Lock()
@@ -108,6 +134,21 @@ func (h *Handler) handleRun(f Frame) {
 	}
 	h.tasks[d.TaskID] = t
 	h.mu.Unlock()
+
+	// Attachments land in the project dir before the run starts. A failed download never
+	// aborts the run: the files that arrived are listed and the agent is told what is missing.
+	if len(d.Attachments) > 0 {
+		actx, acancel := context.WithTimeout(h.base(), 5*time.Minute)
+		paths, aerr := h.prepareAttachments(actx, d, attachmentDir(d, h.Home))
+		acancel()
+		if len(paths) > 0 {
+			rr.Input += "\n\nAttached files (saved on this server):\n- " + strings.Join(paths, "\n- ")
+		}
+		if aerr != nil {
+			h.Log.Warn("some attachments failed", "task_id", d.TaskID, "error", aerr)
+			rr.Input += "\n\n(Some attached files could not be downloaded to this server: " + truncate(aerr.Error(), 500) + ". Tell the user which ones are missing.)"
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(h.base(), 30*time.Second)
 	runID, err := h.Agent.StartRun(ctx, rr)
@@ -125,6 +166,9 @@ func (h *Handler) handleRun(f Frame) {
 	t.runID = runID
 	stopEarly := t.stopping
 	t.mu.Unlock()
+	h.runs().putTask(&savedTask{TaskID: d.TaskID, ThreadID: d.ThreadID, RunID: runID, LastSeq: -1,
+		Mode: d.Mode, Model: d.Model.Model, MessageID: t.messageID, StartedAt: time.Now().Unix()})
+	h.startTaskAux(t)
 	h.Log.Info("run started", "task_id", d.TaskID, "run_id", runID, "mode", d.Mode)
 	h.ack(f, nil, map[string]any{"run_id": runID})
 	if stopEarly {
@@ -139,9 +183,54 @@ func (h *Handler) handleRun(f Frame) {
 
 func (h *Handler) dropTask(id string) {
 	h.mu.Lock()
+	t := h.tasks[id]
 	delete(h.tasks, id)
 	h.mu.Unlock()
+	if t != nil {
+		t.mu.Lock()
+		cancel := t.cancel
+		t.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+	h.runs().removeTask(id)
 }
+
+// startTaskAux starts the helpers that live as long as the task (the outbox watcher).
+func (h *Handler) startTaskAux(t *taskState) {
+	ctx, cancel := context.WithCancel(h.base())
+	t.mu.Lock()
+	t.cancel = cancel
+	t.mu.Unlock()
+	go h.watchOutbox(ctx, t.taskID)
+}
+
+// InboxEnv names a directory shared with the agent (installer: /var/lib/synus-inbox, setgid group synus)
+// where attachments land when the link cannot write the agent's home. Unset: the project directory when
+// the run has one, else <agent home's parent>/synus/inbox/<task> (same root as the outbox).
+const InboxEnv = "SYNUS_INBOX"
+
+// attachmentDir is where a run's attachments are downloaded. agentHome is the agent's home (h.Home).
+func attachmentDir(d RunData, agentHome string) string {
+	if root := strings.TrimSpace(os.Getenv(InboxEnv)); root != "" {
+		return filepath.Join(root, d.TaskID)
+	}
+	root := os.Getenv(ProjectsDirEnv)
+	home, _ := os.UserHomeDir()
+	if agentHome != "" {
+		home = filepath.Dir(filepath.Clean(agentHome))
+	}
+	if d.Context != nil && d.Context.Project != nil && slugRe.MatchString(d.Context.Project.Slug) {
+		if root == "" {
+			root = filepath.Join(home, "synus", "projects")
+		}
+		return filepath.Join(root, d.Context.Project.Slug)
+	}
+	return filepath.Join(home, "synus", "inbox", d.TaskID)
+}
+
+func asAPIError(err error, target **hermes.APIError) bool { return errors.As(err, target) }
 
 func (h *Handler) getTask(id string) *taskState {
 	h.mu.Lock()
@@ -173,7 +262,10 @@ func event(t *taskState, kind string, payload map[string]any) map[string]any {
 
 func (h *Handler) streamRun(t *taskState) {
 	ctx := h.base()
-	lastSeq := -1
+	t.mu.Lock()
+	lastSeq := t.lastSeq
+	t.mu.Unlock()
+	store := h.runs()
 	for retries := 0; ctx.Err() == nil; retries++ {
 		done := false
 		err := h.Agent.Stream(ctx, t.runID, lastSeq, func(ev hermes.Event) bool {
@@ -181,6 +273,9 @@ func (h *Handler) streamRun(t *taskState) {
 				lastSeq = ev.Seq
 			}
 			done = h.mapEvent(t, ev)
+			if !done {
+				store.seq(t.taskID, ev.Seq, ev.Name != "message.delta")
+			}
 			return !done
 		})
 		if done {
@@ -191,6 +286,12 @@ func (h *Handler) streamRun(t *taskState) {
 				out, _ := st["output"].(string)
 				msg, _ := st["error"].(string)
 				h.finish(t, s, out, msg)
+				return
+			}
+		} else {
+			var ae *hermes.APIError
+			if errors.As(serr, &ae) && ae.Status == 404 {
+				h.finish(t, "failed", "", "the agent no longer has this run (it was restarted or reset)")
 				return
 			}
 		}
@@ -207,6 +308,124 @@ func (h *Handler) streamRun(t *taskState) {
 	}
 }
 
+// pendingID is the id the hub uses for an approval/clarify: the agent's prompt_id, else the
+// older request_id / approval_id, else one derived from the event position.
+func pendingID(t *taskState, ev hermes.Event, kind string) string {
+	return firstNonEmpty(ev.Str("prompt_id"), ev.Str("request_id"), ev.Str("approval_id"), fmt.Sprintf("%s-%s-%d", t.runID, kind, ev.Seq))
+}
+
+func eventGeneration(ev hermes.Event) int {
+	if f, ok := ev.Fields["execution_generation"].(float64); ok && f >= 0 {
+		return int(f)
+	}
+	return -1
+}
+
+func stringList(v any) []string {
+	var out []string
+	if l, ok := v.([]any); ok {
+		for _, x := range l {
+			if s, ok := x.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// emitApproval records and forwards an approval.request (or one found pending on re-attach).
+func (h *Handler) emitApproval(t *taskState, ev hermes.Event) {
+	id := pendingID(t, ev, "apr")
+	choices := stringList(ev.Fields["choices"])
+	t.mu.Lock()
+	_, seen := t.approvals[id]
+	t.approvals[id] = pendingControl{reqID: firstNonEmpty(ev.Str("prompt_id"), ev.Str("request_id"), ev.Str("approval_id")),
+		generation: eventGeneration(ev), choices: choices}
+	t.mu.Unlock()
+	if seen {
+		return
+	}
+	req := ApprovalRequest{
+		ApprovalID: id, Kind: ApprovalKindCommand, Source: "chat",
+		Summary: firstNonEmpty(ev.Str("description"), ev.Str("command"), "The agent needs your approval"),
+		Command: ev.Str("command"), Choices: choices,
+	}
+	h.sendOrQueue(TypeEvent, event(t, KindApproval, structMap(req)))
+	h.send(TypeEvent, h.taskEvent(t, "waiting", ""))
+}
+
+// clarifySkipRe matches the "Reply skip" hint the agent appends to every clarify question.
+var clarifySkipRe = regexp.MustCompile(`(?i)\n*Reply "?skip"? to skip this question\.?\s*$`)
+
+// emitClarify records and forwards a clarify.request.
+func (h *Handler) emitClarify(t *taskState, ev hermes.Event) {
+	id := pendingID(t, ev, "clr")
+	t.mu.Lock()
+	_, seen := t.approvals[id]
+	t.approvals[id] = pendingControl{reqID: firstNonEmpty(ev.Str("prompt_id"), ev.Str("request_id")), generation: eventGeneration(ev), clarify: true}
+	t.mu.Unlock()
+	if seen {
+		return
+	}
+	req := ClarifyRequest{ClarifyID: id, Question: clarifySkipRe.ReplaceAllString(ev.Str("question"), ""), Choices: stringList(ev.Fields["choices"])}
+	h.sendOrQueue(TypeEvent, event(t, KindClarify, structMap(req)))
+	h.send(TypeEvent, h.taskEvent(t, "waiting", ""))
+}
+
+// structMap turns a contract struct into the generic map event() extends with task_id.
+func structMap(v any) map[string]any {
+	b, _ := json.Marshal(v)
+	m := map[string]any{}
+	_ = json.Unmarshal(b, &m)
+	return m
+}
+
+// settle forgets an approval/clarify the agent reports as settled (answered here or elsewhere).
+func (h *Handler) settle(t *taskState, ev hermes.Event) {
+	pid := ev.Str("prompt_id")
+	if pid == "" {
+		return
+	}
+	t.mu.Lock()
+	for id, pc := range t.approvals {
+		if pc.reqID == pid {
+			delete(t.approvals, id)
+		}
+	}
+	t.mu.Unlock()
+}
+
+// syncPending re-announces approvals/clarifications that were already waiting when the link
+// re-attached (their events are before the persisted lastSeq): GET /v1/runs/{id}
+// lists them in pending_controls.
+func (h *Handler) syncPending(t *taskState, status map[string]any) {
+	list, _ := status["pending_controls"].([]any)
+	gen := -1
+	if f, ok := status["execution_generation"].(float64); ok {
+		gen = int(f)
+	}
+	for i, it := range list {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		fields := map[string]any{}
+		for k, v := range m {
+			fields[k] = v
+		}
+		if _, has := fields["execution_generation"]; !has && gen >= 0 {
+			fields["execution_generation"] = float64(gen)
+		}
+		ev := hermes.Event{Seq: -1 - i, Fields: fields}
+		switch m["kind"] {
+		case "approval":
+			h.emitApproval(t, ev)
+		case "clarify":
+			h.emitClarify(t, ev)
+		}
+	}
+}
+
 // mapEvent translates one agent SSE event to link event frames; true when the run ended.
 func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 	switch ev.Name {
@@ -216,7 +435,7 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 			t.sawDelta = true
 			t.addText(text)
 			t.mu.Unlock()
-			h.send(TypeEvent, event(t, KindDelta, map[string]any{"message_id": t.messageID, "text": text}))
+			h.sendStream(event(t, KindDelta, map[string]any{"message_id": t.messageID, "text": text}))
 		}
 	case "message.interim":
 		if text := ev.Str("text"); text != "" && !ev.Bool("already_streamed") {
@@ -224,7 +443,7 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 			t.sawDelta = true
 			t.addText(text + "\n\n")
 			t.mu.Unlock()
-			h.send(TypeEvent, event(t, KindDelta, map[string]any{"message_id": t.messageID, "text": text + "\n\n"}))
+			h.sendStream(event(t, KindDelta, map[string]any{"message_id": t.messageID, "text": text + "\n\n"}))
 		}
 	case "tool.started":
 		id := stepID(ev)
@@ -232,7 +451,7 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 		t.mu.Lock()
 		t.stepTitle[id] = title
 		t.mu.Unlock()
-		h.send(TypeEvent, event(t, KindStep, map[string]any{
+		h.sendStream(event(t, KindStep, map[string]any{
 			"step_id": id, "title": title, "state": "running", "tool": ev.Str("tool"),
 			"detail": ev.Str("preview"), "elapsed_ms": 0,
 		}))
@@ -246,12 +465,12 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 		title := firstNonEmpty(t.stepTitle[id], ev.Str("tool"))
 		t.stepsDone++
 		t.mu.Unlock()
-		h.send(TypeEvent, event(t, KindStep, map[string]any{
+		h.sendStream(event(t, KindStep, map[string]any{
 			"step_id": id, "title": title, "state": state, "tool": ev.Str("tool"),
 			"detail": ev.Str("preview"), "elapsed_ms": int64(ev.Num("duration") * 1000),
 		}))
 	case "reasoning.available":
-		h.send(TypeEvent, event(t, KindStep, map[string]any{
+		h.sendStream(event(t, KindStep, map[string]any{
 			"step_id": fmt.Sprintf("reasoning-%d", ev.Seq), "title": "Thinking", "state": "done",
 			"detail": ev.Str("text"), "elapsed_ms": 0,
 		}))
@@ -270,21 +489,42 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 		if txt := firstNonEmpty(ev.Str("summary"), ev.Str("output_tail"), ev.Str("preview")); txt != "" {
 			p["text"] = txt
 		}
-		h.send(TypeEvent, event(t, KindSubagentDelta, p))
-	case "approval.request":
-		id := firstNonEmpty(ev.Str("request_id"), ev.Str("approval_id"), fmt.Sprintf("%s-apr-%d", t.runID, ev.Seq))
+		h.sendStream(event(t, KindSubagentDelta, p))
+	case "tool.failed":
+		id := stepID(ev)
 		t.mu.Lock()
-		t.approvals[id] = firstNonEmpty(ev.Str("request_id"), ev.Str("approval_id"))
+		title := firstNonEmpty(t.stepTitle[id], ev.Str("tool"), ev.Str("tool_name"))
+		t.stepsDone++
 		t.mu.Unlock()
-		p := map[string]any{
-			"approval_id": id,
-			"summary":     firstNonEmpty(ev.Str("description"), ev.Str("command"), "The agent needs your approval"),
+		h.sendStream(event(t, KindStep, map[string]any{
+			"step_id": id, "title": title, "state": "error", "tool": firstNonEmpty(ev.Str("tool"), ev.Str("tool_name")),
+			"detail": firstNonEmpty(ev.Str("error"), ev.Str("preview")), "elapsed_ms": int64(ev.Num("duration") * 1000),
+		}))
+	case "tool.progress":
+		tool := firstNonEmpty(ev.Str("tool"), ev.Str("tool_name"))
+		if d := firstNonEmpty(ev.Str("delta"), ev.Str("preview")); d != "" {
+			h.sendStream(event(t, KindStep, map[string]any{
+				"step_id": stepID(ev), "title": firstNonEmpty(tool, "Working"), "state": "running", "tool": tool,
+				"detail": d, "elapsed_ms": 0,
+			}))
 		}
-		if c := ev.Str("command"); c != "" {
-			p["command"] = c
+	case "run.steered":
+		state, title := "done", "Your message reached the agent"
+		if v, ok := ev.Fields["accepted"].(bool); ok && !v {
+			state, title = "error", "The agent could not take your message"
 		}
-		h.sendOrQueue(TypeEvent, event(t, KindApproval, p))
-		h.send(TypeEvent, h.taskEvent(t, "waiting", ""))
+		h.sendStream(event(t, KindStep, map[string]any{
+			"step_id": fmt.Sprintf("steer-%d", ev.Seq), "title": title, "state": state, "detail": "", "elapsed_ms": 0,
+		}))
+	case "replay.truncated":
+		h.Log.Warn("agent event replay was truncated", "task_id", t.taskID)
+	case "approval.request":
+		h.emitApproval(t, ev)
+	case "clarify.request":
+		h.emitClarify(t, ev)
+	case "approval.settled", "clarify.settled":
+		h.settle(t, ev)
+		h.send(TypeEvent, h.taskEvent(t, "running", ""))
 	case "approval.responded":
 		h.send(TypeEvent, h.taskEvent(t, "running", ""))
 	case "run.completed":
@@ -338,8 +578,9 @@ func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
 		}
 	}
 	if status == "done" && (output != "" || saw) {
+		// The run's own output wins; the streamed text stands in when the agent sent none.
 		h.sendOrQueue(TypeEvent, event(t, KindMessage, map[string]any{
-			"id": t.messageID, "thread_id": t.threadID, "role": "assistant", "content": output,
+			"id": t.messageID, "thread_id": t.threadID, "role": "assistant", "content": firstNonEmpty(output, streamed),
 			"created_at": time.Now().UTC().Format(time.RFC3339),
 		}))
 	}
@@ -375,28 +616,24 @@ func (h *Handler) handleStop(f Frame) {
 }
 
 func (h *Handler) handleRespond(f Frame) {
+	if h.handleScheduleRespond(f) {
+		return
+	}
 	var d RespondData
 	if err := json.Unmarshal(f.Data, &d); err != nil || d.TaskID == "" {
 		h.ack(f, errors.New("invalid respond payload"), nil)
 		return
 	}
-	t := h.getTask(d.TaskID)
-	if t == nil {
-		h.ack(f, errors.New("task is not running on this node"), nil)
+	if h.handlePrivRespond(f, d) {
 		return
 	}
-	var choice string
-	switch d.Decision {
-	case "approve":
-		choice = "once"
-	case "deny":
-		choice = "deny"
-	default:
-		h.ack(f, errors.New("decision must be approve or deny"), nil)
+	t := h.getTask(d.TaskID)
+	if t == nil {
+		h.ack(f, errors.New("task is not running on this node"), map[string]any{"code": CodeNotRunning})
 		return
 	}
 	t.mu.Lock()
-	reqID, known := t.approvals[d.ApprovalID]
+	pc, known := t.approvals[d.ApprovalID]
 	runID := t.runID
 	t.mu.Unlock()
 	if !known {
@@ -405,7 +642,21 @@ func (h *Handler) handleRespond(f Frame) {
 	}
 	ctx, cancel := context.WithTimeout(h.base(), 15*time.Second)
 	defer cancel()
-	err := h.Agent.Approve(ctx, runID, choice, reqID)
+	var err error
+	if pc.clarify {
+		if d.Decision != DecisionAnswer || strings.TrimSpace(d.Text) == "" {
+			h.ack(f, errors.New("a clarification needs an answer"), nil)
+			return
+		}
+		err = h.Agent.Clarify(ctx, runID, pc.reqID, pc.generation, truncate(d.Text, 8<<10))
+	} else {
+		choice, cerr := approvalChoice(d, pc)
+		if cerr != nil {
+			h.ack(f, cerr, nil)
+			return
+		}
+		err = h.Agent.ApproveGen(ctx, runID, choice, pc.reqID, pc.generation)
+	}
 	if err == nil {
 		t.mu.Lock()
 		delete(t.approvals, d.ApprovalID)
@@ -414,7 +665,39 @@ func (h *Handler) handleRespond(f Frame) {
 	h.ack(f, err, nil)
 }
 
-const maxStreamedText = 16 << 10
+// approvalChoice maps a respond frame to the agent's choice: approve + choice
+// once|session|always (default once), or deny. A choice the agent did not offer is refused.
+func approvalChoice(d RespondData, pc pendingControl) (string, error) {
+	var choice string
+	switch d.Decision {
+	case DecisionApprove:
+		choice = firstNonEmpty(d.Choice, ChoiceOnce)
+		if choice == ChoiceDeny {
+			return ChoiceDeny, nil
+		}
+		if choice != ChoiceOnce && choice != ChoiceSession && choice != ChoiceAlways {
+			return "", errors.New("unknown approval choice")
+		}
+	case DecisionDeny:
+		return ChoiceDeny, nil
+	default:
+		return "", errors.New("decision must be approve or deny")
+	}
+	if choice != ChoiceOnce && len(pc.choices) > 0 {
+		offered := false
+		for _, c := range pc.choices {
+			if c == choice {
+				offered = true
+			}
+		}
+		if !offered {
+			return "", errors.New("that approval choice is not offered for this request")
+		}
+	}
+	return choice, nil
+}
+
+const maxStreamedText = 128 << 10
 
 // addText keeps the first maxStreamedText bytes of streamed output (t.mu held).
 func (t *taskState) addText(s string) {

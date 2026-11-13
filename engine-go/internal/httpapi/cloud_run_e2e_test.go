@@ -273,6 +273,38 @@ func TestCloud(t *testing.T) {
 		}
 	})
 
+	t.Run("a server that is not ready asks instead of falling back", func(t *testing.T) {
+		sw.set(replyLLM("cloud this time"))
+		tok := e.user("notready@example.com")
+		node, _ := e.readyNode(tok, "beta", 5)
+		thread := e.newThread(tok, map[string]any{})
+		node.cancel()
+		node.ws.CloseNow()
+		eventually(t, "node offline", func() bool { return nodeStatusOf(e, tok, node.id) == "offline" })
+
+		for _, body := range []map[string]any{{"content": "hi"}, {"content": "hi", "node_id": "auto"}, {"content": "hi", "node_id": node.id}} {
+			code, m := e.do("POST", "/api/threads/"+thread+"/messages", tok, body)
+			e.expectStatus(409, "no_server_ready", code, m, "offline server")
+			d := m["error"].(map[string]any)
+			if d["reason"] != "offline" || d["node_id"] != node.id || d["node_name"] != "beta" || d["cloud_available"] != true {
+				t.Fatalf("detail = %v", d)
+			}
+		}
+		if _, l := e.do("GET", "/api/tasks", tok, nil); len(l["tasks"].([]any)) != 0 {
+			t.Fatal("a refused message must not leave a task behind")
+		}
+		// "Run in Synus cloud this time": the same message with node_id cloud.
+		task := e.say(tok, thread, map[string]any{"content": "hi", "node_id": "cloud"})
+		if task["node_id"] != "cloud" {
+			t.Fatalf("task = %v", task)
+		}
+		e.waitTask(tok, task["id"].(string), "done")
+		// The thread was not re-pinned to the cloud: the next plain message
+		// asks again.
+		code, m := e.do("POST", "/api/threads/"+thread+"/messages", tok, map[string]any{"content": "and again"})
+		e.expectStatus(409, "no_server_ready", code, m, "after a one-off cloud run")
+	})
+
 	t.Run("thread bound to the cloud", func(t *testing.T) {
 		sw.set(replyLLM("ok"))
 		tok := e.user("bound@example.com")
@@ -330,11 +362,10 @@ func TestCloud(t *testing.T) {
 		sw.set(block)
 		tokA := e.user("stopper@example.com")
 		tokB := e.user("other@example.com")
-		thread := e.newThread(tokA, map[string]any{})
-
+		// One thread per run: a message to a thread with a live run joins that run.
 		var ids []string
 		for i := 0; i < cloudagent.MaxPerUser; i++ {
-			task := e.say(tokA, thread, map[string]any{"content": "long job", "node_id": "cloud"})
+			task := e.say(tokA, e.newThread(tokA, map[string]any{}), map[string]any{"content": "long job", "node_id": "cloud"})
 			ids = append(ids, task["id"].(string))
 			<-block.started
 		}
@@ -342,6 +373,7 @@ func TestCloud(t *testing.T) {
 			e.waitTask(tokA, id, "running")
 		}
 		// A third concurrent run is refused without creating a task.
+		thread := e.newThread(tokA, map[string]any{})
 		code, m := e.do("POST", "/api/threads/"+thread+"/messages", tokA, map[string]any{"content": "one more", "node_id": "cloud"})
 		e.expectStatus(429, "too_many_runs", code, m, "third run")
 		_, tl := e.do("GET", "/api/tasks", tokA, nil)

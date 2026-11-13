@@ -273,9 +273,6 @@ class Agent:
         return wait_for(self.healthy, timeout, 1.0)
 
 
-WORKAROUNDS = set(filter(None, os.environ.get("E2E_WORKAROUNDS", "").split(",")))
-
-
 def prepare_agent_config():
     """Environment accommodation, applied before EVERY agent (re)start.
     On Windows the agent's truststore ignores SSL_CERT_FILE for self-signed anchors, so the provider block
@@ -295,18 +292,9 @@ def prepare_agent_config():
 
 
 def apply_workarounds():
-    """Opt-in (E2E_WORKAROUNDS=default-provider) patches that get past KNOWN bugs (see FINDINGS.md)
-    so the rest of the pipeline can still be exercised. Never on by default."""
+    """Kept as the one hook run before every agent (re)start. There are no product workarounds any more:
+    F1 (default provider) is fixed, so the node's config is used as the link wrote it."""
     prepare_agent_config()
-    if "default-provider" in WORKAROUNDS:
-        cfg = SYNUS_HOME / "config.yaml"
-        txt = cfg.read_text(encoding="utf-8")
-        m = re.search(r"^\s+(synus-[0-9a-f]+):\s*$", txt, re.M)
-        if m and 'provider: "custom:%s"' % m.group(1) not in txt:
-            txt = re.sub(r'^(\s+)provider: ""', r'\1provider: "custom:%s"' % m.group(1), txt, count=1, flags=re.M)
-            txt = re.sub(r'^(\s+)default: ""', r'\1default: "stub-model"', txt, count=1, flags=re.M)
-            cfg.write_text(txt, encoding="utf-8")
-            log("workaround default-provider: model.provider -> custom:%s" % m.group(1))
 
 
 def ctl_watcher(agent, stop_evt):
@@ -492,6 +480,7 @@ def scenario():
     crt, ckey = make_stub_cert(RUN)
     spawn("stub-llm", [sys.executable, "-u", str(HERE / "stub_llm.py"), "--port", str(stub_port),
                        "--log", str(stub_log), "--model", "stub-model", "--tool-command", TOOL_CMD,
+                       "--link-bin", to_fwd(BIN / ("synus-link" + EXE)),
                        "--tls-cert", str(crt), "--tls-key", str(ckey)], base_env)
     need("stub LLM up", wait_for(lambda: http("GET", stub, "/v1/models", timeout=2)[0] == 200, 20))
     c, models = http("GET", stub, "/v1/models")
@@ -526,7 +515,7 @@ def scenario():
     oenv = dict(base_env)
     oenv.update({
         "SYNUS_HOME": to_msys(SYNUS_HOME), "SYNUS_WORKDIR": to_msys(WORKDIR),
-        "SYNUS_OVERLAY_DIR": to_msys(AGENT_REPO / "overlay"), "SYNUS_APPROVAL_MODE": "off",
+        "SYNUS_OVERLAY_DIR": to_msys(AGENT_REPO / "overlay"), "SYNUS_APPROVAL_MODE": "manual",
         "SYNUS_API_SERVER_KEY": agent_key, "SYNUS_API_SERVER_PORT": str(agent_port),
         "SYNUS_PYTHON": to_msys(AGENT_VENV / "Scripts" / "python.exe") if os.name == "nt" else "python3",
         "HOME": to_msys(USER_HOME),
@@ -552,7 +541,11 @@ def scenario():
 
     # 3c. link register + run
     lenv = dict(base_env)
-    lenv.update({"SYNUS_HOME": str(SYNUS_HOME), "SYNUS_JOIN_TOKEN": join_token})
+    spool = RUN / "priv-spool"                     # stands in for /var/spool/synus-broker (no broker runs here)
+    (spool / "requests").mkdir(parents=True, exist_ok=True)
+    lenv.update({"SYNUS_HOME": str(SYNUS_HOME), "SYNUS_JOIN_TOKEN": join_token,
+                 "SYNUS_PRIV_SPOOL": str(spool), "SYNUS_OUTBOX": str(WORKDIR / "outbox"),
+                 "HOME": str(USER_HOME), "USERPROFILE": str(USER_HOME)})   # link saves attachments under ~/synus/inbox
     link = str(BIN / ("synus-link" + EXE))
     r = subprocess.run([link, "register", "--hub", hub, "--insecure-dev"], env=lenv,
                        capture_output=True, text=True, timeout=60)
@@ -659,6 +652,17 @@ def scenario():
               "pid before=%s after=%s" % (pid0, pid1), sev="warn")
         time.sleep(2)
 
+    # The hub refuses a chat with 409 no_server_ready/agent_down until the link's next heartbeat reports the
+    # restarted agent (see FINDINGS.md N3), so wait for that like a user would.
+    def _agent_ok():
+        return next((n for n in http("GET", hub, "/api/nodes", token=tok)[1].get("nodes", [])
+                     if n["id"] == node_id and n.get("agent_ok") is not False and n["status"] == "online"), None)
+    node_now = wait_for(_agent_ok, 90, 1.0)
+    check("hub sees the restarted agent as ok", bool(node_now), "node never reported agent_ok")
+    check("node announces the v3.3 capabilities this harness drives",
+          {"steer", "files", "clarify", "approval_choices", "agent_api", "schedule_runs", "hub_llm", "privileged"}
+          <= set((node_now or {}).get("caps") or []), "caps=%s" % ((node_now or {}).get("caps"),))
+
     # 5. chat
     c, r = http("POST", hub, "/api/threads", {"title": "e2e", "node_id": node_id}, token=tok)
     need("create thread", c == 201, "%s %s" % (c, r))
@@ -733,6 +737,17 @@ def scenario():
     check("rename pushes push_config and SOUL.md is re-rendered", bool(ok),
           "SOUL.md still: " + soul.read_text(encoding="utf-8")[:120])
 
+    # 5b. server scenarios (approvals, stop, steer, files, clarify, admin proxy, privileged, cron, hub key)
+    hub_stub_port = free_port()
+    hub_stub_log = RUN / "hub-stub-requests.jsonl"
+    spawn("hub-stub-llm", [sys.executable, "-u", str(HERE / "stub_llm.py"), "--port", str(hub_stub_port),
+                           "--log", str(hub_stub_log), "--model", "stub-model", "--tool-command", TOOL_CMD], base_env)
+    need("plain-http stub LLM up (for the hub-key run)",
+         wait_for(lambda: http("GET", "http://127.0.0.1:%d" % hub_stub_port, "/v1/models", timeout=2)[0] == 200, 20))
+    ctx = {"hub": hub, "tok": tok, "node_id": node_id, "sync": sync, "stub_log": stub_log, "spool": spool,
+           "stub_http": "http://127.0.0.1:%d" % hub_stub_port, "hub_stub_log": hub_stub_log}
+    node_extras(ctx)
+
     # 6. security greps (stop hub first: flushes SQLite, releases files)
     sync.ws.close()
     time.sleep(1)
@@ -753,7 +768,319 @@ def scenario():
           bool(scan_for(KEY_PLAIN, [], [SYNUS_HOME / ".env"])))
     check("agent log does not contain the plaintext key", not scan_for(KEY_PLAIN, [], [LOGS / "agent.log"]),
           sev="warn")
+    hk = ctx.get("hub_key")
+    if hk:
+        check("hub-stored model key: no plaintext in the hub data dir / hub log / browser events / link log",
+              not scan_for(hk, [HUB_DATA], [LOGS / "hub.log", LOGS / "sync-events.jsonl", LOGS / "link.log"]),
+              str(scan_for(hk, [HUB_DATA], [LOGS / "hub.log", LOGS / "sync-events.jsonl", LOGS / "link.log"])))
+        check("hub-stored model key: no plaintext in any live DB row", not sqlite_live_hits(hk, HUB_DATA))
     stop_evt.set()
+
+
+# ---------------------------------------------------------------- node scenarios (VPS runtime, docs/SYNUS-API.md v3.3)
+
+def node_extras(c):
+    """Server-run scenarios on the node the main scenario set up. `c` carries hub, tok, node_id, sync, the stub log,
+    the plain-http stub used for the hub-key run and the broker spool. Each block uses its own thread."""
+    hub, tok, node_id, sync = c["hub"], c["tok"], c["node_id"], c["sync"]
+
+    def stub_reqs(path=None):
+        p = path or c["stub_log"]
+        return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()] if p.exists() else []
+
+    def new_thread(title):
+        code, r = http("POST", hub, "/api/threads", {"title": "e2e " + title, "node_id": node_id}, token=tok)
+        need("%s: create thread" % title, code == 201, "%s %s" % (code, r))
+        return r["thread"]["id"]
+
+    def say(thread_id, text, secret=None, **extra):
+        body = {"content": text, "node_id": node_id, "model_secret_id": secret or SECRET_ID, "model": "stub-model",
+                "mode": "fast"}
+        body.update(extra)
+        return http("POST", hub, "/api/threads/%s/messages" % thread_id, body, token=tok)
+
+    def start(title, text, secret=None):
+        tid = new_thread(title)
+        code, r = say(tid, text, secret)
+        need("%s: POST message accepted (202)" % title, code == 202 and r.get("task"), "%s %s" % (code, r))
+        return tid, r["task"]["id"]
+
+    def of_task(task_id, kind):
+        return lambda e: e.get("kind") == kind and (e.get("payload") or {}).get("task_id") == task_id
+
+    def finished(task_id, timeout=120):
+        return sync.wait(lambda e: e.get("kind") == "task_update" and e["payload"].get("id") == task_id
+                         and e["payload"].get("status") in ("done", "failed", "stopped"), timeout)
+
+    def cards(task_id):
+        return [e["payload"] for e in sync.snapshot() if of_task(task_id, "approval_request")(e)]
+
+    def nth_approval(task_id, n, timeout=90):
+        """The n-th (0-based) approval_request of the task, in arrival order."""
+        end = time.time() + timeout
+        while time.time() < end:
+            cs = cards(task_id)
+            if len(cs) > n:
+                return cs[n]
+            time.sleep(0.5)
+        return None
+
+    def respond(task_id, approval_id, **body):
+        b = {"approval_id": approval_id}
+        b.update(body)
+        return http("POST", hub, "/api/tasks/%s/respond" % task_id, b, token=tok)
+
+    def status_of(fin):
+        return (fin or {}).get("payload", {}).get("status")
+
+    def why(fin):
+        return json.dumps((fin or {}).get("payload"))[:300]
+
+    demo = USER_HOME / "synus" / "projects" / "demo"
+
+    # ---- approvals in manual mode: deny, once (does not persist), session, always ----
+    # chmod2 = two terminal calls, each a "world/other-writable permissions" command that needs approval.
+    tag = "den"
+    tid, task = start("approval deny", "NODE=chmod2 TAG=%s please chmod" % tag)
+    a0 = nth_approval(task, 0)
+    check("approval[deny]: manual mode raises an approval_request for the dangerous command", a0 is not None)
+    if a0:
+        check("approval[deny]: card names the command and offers once/session/always/deny",
+              "chmod" in json.dumps(a0) and {"once", "session", "always", "deny"} <= set(a0.get("choices") or []),
+              json.dumps(a0)[:400])
+        check("approval[deny]: kind is command (not privileged), source chat",
+              a0.get("kind", "command") == "command" and a0.get("source", "chat") == "chat", json.dumps(a0)[:300])
+        code, r = respond(task, a0["approval_id"], choice="bogus")
+        check("approval[deny]: unknown choice -> 400 invalid_choice",
+              code == 400 and (r.get("error") or {}).get("code") == "invalid_choice", "%s %s" % (code, r))
+        code, r = respond(task, a0["approval_id"], choice="deny")
+        check("approval[deny]: respond choice=deny accepted (202)", code == 202, "%s %s" % (code, r))
+        a1 = nth_approval(task, 1)
+        check("approval[deny]: a denial does not persist (the next dangerous command asks again)", a1 is not None)
+        if a1:
+            respond(task, a1["approval_id"], choice="deny")
+    fin = finished(task)
+    check("approval[deny]: task finished 'done' (the agent is told, the run continues)", status_of(fin) == "done", why(fin))
+    check("approval[deny]: the denied commands did not run",
+          not (demo / ("%s-a.txt" % tag)).exists() and not (demo / ("%s-b.txt" % tag)).exists())
+
+    tag = "once"
+    tid, task = start("approval once", "NODE=chmod2 TAG=%s please chmod" % tag)
+    a0 = nth_approval(task, 0)
+    if check("approval[once]: card raised", a0 is not None):
+        code, r = respond(task, a0["approval_id"], choice="once")
+        check("approval[once]: respond choice=once accepted (202)", code == 202, "%s %s" % (code, r))
+        a1 = nth_approval(task, 1)
+        check("approval[once]: once covers one command only (the second asks again)", a1 is not None)
+        if a1:
+            respond(task, a1["approval_id"], decision="deny")
+    fin = finished(task)
+    check("approval[once]: task done", status_of(fin) == "done", why(fin))
+    check("approval[once]: the approved command ran, the denied one did not",
+          (demo / ("%s-a.txt" % tag)).exists() and not (demo / ("%s-b.txt" % tag)).exists())
+
+    tag = "ses"
+    tid, task = start("approval session", "NODE=chmod2 TAG=%s please chmod" % tag)
+    a0 = nth_approval(task, 0)
+    if check("approval[session]: card raised", a0 is not None):
+        code, r = respond(task, a0["approval_id"], choice="session")
+        check("approval[session]: respond choice=session accepted (202)", code == 202, "%s %s" % (code, r))
+    fin = finished(task)
+    check("approval[session]: task done", status_of(fin) == "done", why(fin))
+    check("approval[session]: the second command ran without a second card",
+          len(cards(task)) == 1 and (demo / ("%s-a.txt" % tag)).exists() and (demo / ("%s-b.txt" % tag)).exists(),
+          "cards=%d" % len(cards(task)))
+
+    tag = "alw"
+    tid, task = start("approval always", "NODE=chmod2 TAG=%s please chmod" % tag)
+    a0 = nth_approval(task, 0)
+    if check("approval[always]: card raised", a0 is not None):
+        code, r = respond(task, a0["approval_id"], choice="always")
+        check("approval[always]: respond choice=always accepted (202)", code == 202, "%s %s" % (code, r))
+    fin = finished(task)
+    check("approval[always]: task done, both commands ran, one card",
+          status_of(fin) == "done" and len(cards(task)) == 1 and (demo / ("%s-b.txt" % tag)).exists(), why(fin))
+    tag = "alw2"
+    tid, task = start("approval always persisted", "NODE=chmod2 TAG=%s please chmod" % tag)
+    fin = finished(task)
+    check("approval[always]: a later run of the same kind of command is not asked again",
+          status_of(fin) == "done" and not cards(task) and (demo / ("%s-b.txt" % tag)).exists(),
+          "status=%s cards=%d" % (status_of(fin), len(cards(task))))
+
+    # ---- stop ----
+    tid, task = start("stop", "NODE=sleep please wait")
+    check("stop: the run reached its tool call", sync.wait(of_task(task, "step"), 60) is not None)
+    code, r = http("POST", hub, "/api/tasks/%s/stop" % task, {}, token=tok)
+    check("stop: POST /api/tasks/{id}/stop accepted", code in (200, 202), "%s %s" % (code, r))
+    t0 = time.time()
+    fin = finished(task, 60)
+    check("stop: the task ends 'stopped' (well before the 90 s tool call ends)",
+          status_of(fin) == "stopped" and time.time() - t0 < 45, why(fin))
+
+    # ---- steer: a message while the run is working reaches that run ----
+    token = "STEER-" + secrets.token_hex(3)
+    tid, task = start("steer", "NODE=steer please work")
+    check("steer: the run reached its tool call", sync.wait(of_task(task, "step"), 60) is not None)
+    code, r = say(tid, "also remember " + token)
+    check("steer: a message to a thread with a running server task is accepted (202) as part of that task",
+          code == 202 and (r.get("task") or {}).get("id") == task and (r.get("message") or {}).get("task_id") == task,
+          "%s %s" % (code, json.dumps(r)[:300]))
+    st = sync.wait(lambda e: of_task(task, "step")(e) and "reached the agent" in (e["payload"].get("title") or ""), 30)
+    check("steer: the agent confirms it took the message (step 'Your message reached the agent')", st is not None)
+    fin = finished(task)
+    check("steer: task done", status_of(fin) == "done", why(fin))
+    check("steer: the model saw the steer text in a later request",
+          any(token in (x.get("steer_tokens") or []) for x in stub_reqs()))
+
+    # ---- file return: the agent writes ~/synus/outbox/<task>/e2e-report.txt ----
+    tag = "ob" + secrets.token_hex(2)
+    tid, task = start("outbox", "NODE=outbox TAG=%s please write the report" % tag)
+    fev = sync.wait(of_task(task, "file"), 90)
+    fin = finished(task)
+    check("outbox: task done", status_of(fin) == "done", why(fin))
+    if check("outbox: a file event arrives for the task (the file appears in the thread)", fev is not None,
+             "no file event; see logs/link.log"):
+        f = fev["payload"].get("file") or {}
+        check("outbox: file event names e2e-report.txt", f.get("name") == "e2e-report.txt", json.dumps(f))
+        code, r = http("GET", hub, "/api/files?thread_id=" + tid, token=tok)
+        check("outbox: GET /api/files?thread_id lists it",
+              code == 200 and any(x.get("id") == f.get("id") for x in r.get("files", [])), "%s %s" % (code, json.dumps(r)[:300]))
+        code, _, blob = http_raw("GET", hub, "/api/files/%s/download" % f.get("id"), token=tok)
+        check("outbox: the download has the content the agent wrote",
+              code == 200 and ("OUTBOX-BODY-" + tag).encode() in blob, "%s %r" % (code, blob[:80]))
+
+    # ---- attachments: an uploaded file reaches the node ----
+    mark = "ATTACH-BODY-" + secrets.token_hex(4)
+    tid = new_thread("attachment")
+    code, r = upload_file(hub, tok, "notes-e2e.txt", (mark + "\n").encode(), "text/plain", thread_id=tid)
+    need("attachment: upload to the thread", code in (200, 201) and (r.get("file") or {}).get("id"), "%s %s" % (code, r))
+    fid = r["file"]["id"]
+    code, r = say(tid, "NODE=attach please read it\n[Attached file: notes-e2e.txt (file_id: %s)]" % fid)
+    need("attachment: POST message accepted (202)", code == 202 and r.get("task"), "%s %s" % (code, r))
+    task = r["task"]["id"]
+    fin = finished(task)
+    check("attachment: task done", status_of(fin) == "done", why(fin))
+    landed = list(USER_HOME.rglob("notes-e2e*.txt")) + list(SYNUS_HOME.rglob("notes-e2e*.txt"))
+    check("attachment: the file was downloaded to the node with its content",
+          any(mark in p.read_text(encoding="utf-8", errors="replace") for p in landed), "found: %s" % landed)
+    check("attachment: the run input names the saved path",
+          any("Attached files (saved on this server)" in (x.get("last_user") or "") for x in stub_reqs()))
+    check("attachment: the agent read the file (the content came back as a tool result)",
+          any(mark in t for x in stub_reqs() for t in (x.get("tool_results") or [])))
+
+    # ---- clarify ----
+    tid, task = start("clarify", "NODE=clarify TAG=cq please ask me")
+    cl = sync.wait(of_task(task, "clarify_request"), 90)
+    if check("clarify: a clarify_request event arrives", cl is not None, "none (is the clarify tool offered to runs?)"):
+        p = cl["payload"]
+        check("clarify: it carries the question and choices, without the 'Reply skip' hint",
+              "Which colour" in p.get("question", "") and "skip" not in p.get("question", "").lower()
+              and [x.split(" (")[0] for x in (p.get("choices") or [])] == ["red", "blue"], json.dumps(p)[:300])   # agent adds " (Recommended)"
+        code, r = respond(task, p["clarify_id"], decision="answer", text="blue")
+        check("clarify: the answer is accepted (202)", code == 202, "%s %s" % (code, r))
+    fin = finished(task)
+    check("clarify: task done", status_of(fin) == "done", why(fin))
+    check("clarify: the model got the answer back",
+          any("blue" in t for x in stub_reqs() if x["mode"] == "final" for t in (x.get("tool_results") or [])))
+
+    # ---- agent admin proxy ----
+    base = "/api/nodes/%s/agent" % node_id
+    code, r = http("GET", hub, base + "/synus/doctor", token=tok, timeout=60)
+    body = r.get("body") or {}
+    check("admin proxy: GET /synus/doctor -> {status:200, body:{ok, checks[]}}",
+          code == 200 and r.get("status") == 200 and isinstance(body.get("checks"), list) and "ok" in body,
+          "%s %s" % (code, json.dumps(r)[:400]))
+    code, r = http("GET", hub, base + "/synus/skills", token=tok, timeout=60)
+    body = r.get("body") or {}
+    check("admin proxy: GET /synus/skills lists skills (the overlay ships hundreds)",
+          code == 200 and r.get("status") == 200 and len(body.get("skills") or []) > 10, "%s %s" % (code, json.dumps(r)[:300]))
+    code, r = http("GET", hub, base + "/synus/platforms", token=tok, timeout=60)
+    body = r.get("body")
+    check("admin proxy: GET /synus/platforms -> an array with a state per platform, telegram not configured",
+          code == 200 and r.get("status") == 200 and isinstance(body, list) and all("state" in x for x in body)
+          and any(x.get("name") == "telegram" and x.get("configured") is False for x in body),
+          "%s %s" % (code, json.dumps(r)[:300]))
+    code, r = http("GET", hub, base + "/v1/chat/completions", token=tok)
+    check("admin proxy: a path that is not on the allowlist -> 403 not_allowed",
+          code == 403 and (r.get("error") or {}).get("code") == "not_allowed", "%s %s" % (code, r))
+    code, r = http("GET", hub, "/api/nodes/%s/agent-config" % node_id, token=tok, timeout=60)
+    check("admin proxy: GET agent-config reports the approvals mode (manual)",
+          code == 200 and "manual" in json.dumps(r), "%s %s" % (code, json.dumps(r)[:300]))
+
+    # ---- privileged request (synus-priv): the card and the deny path (the broker itself is Linux-only) ----
+    tid, task = start("privileged", "NODE=priv TAG=pv please install nginx")
+    pa = nth_approval(task, 0)
+    if check("privileged: a synus-priv call raises an approval_request", pa is not None, "no card; see logs/link.log"):
+        pv = pa.get("privileged") or {}
+        check("privileged: kind=privileged with the verb and its arguments",
+              pa.get("kind") == "privileged" and "apt" in (pv.get("verb") or "") and "nginx" in json.dumps(pv.get("args")),
+              json.dumps(pa)[:400])
+        check("privileged: only once and deny are offered", set(pa.get("choices") or []) == {"once", "deny"},
+              str(pa.get("choices")))
+        code, r = respond(task, pa["approval_id"], choice="always")
+        check("privileged: 'always' is refused (400 invalid_choice)",
+              code == 400 and (r.get("error") or {}).get("code") == "invalid_choice", "%s %s" % (code, r))
+        code, r = respond(task, pa["approval_id"], choice="session")
+        check("privileged: 'session' is refused (400 invalid_choice)", code == 400, "%s %s" % (code, r))
+        code, r = respond(task, pa["approval_id"], choice="deny")
+        check("privileged: deny accepted (202)", code == 202, "%s %s" % (code, r))
+    fin = finished(task)
+    check("privileged: task done after the denial", status_of(fin) == "done", why(fin))
+    check("privileged: the agent was told the request was denied",
+          any("denied" in t.lower() for x in stub_reqs() if x["mode"] == "final" for t in (x.get("tool_results") or [])))
+    spooled = [p for p in c["spool"].rglob("*") if p.is_file()]
+    check("privileged: nothing was queued for the broker (no grant, no request)", not spooled, str(spooled))
+
+    # ---- cron: a scheduled job's output lands in the server's "Scheduled" thread ----
+    mark = "cr" + secrets.token_hex(3)
+    code, r = http("POST", hub, "/api/schedules", {"node_id": node_id, "name": "e2e-cron", "cron": "0 3 * * *",
+                                                    "prompt": "NODE=cron CRONMARK=%s say hi" % mark}, token=tok, timeout=60)
+    if check("cron: POST /api/schedules creates the job on the server's agent (201)", code == 201 and (r.get("schedule") or {}).get("id"),
+             "%s %s" % (code, json.dumps(r)[:300])):
+        sid = r["schedule"]["id"]
+        code, r = http("POST", hub, "/api/schedules/%s/run" % sid, {}, token=tok, timeout=60)
+        check("cron: POST /run accepted (202)", code == 202, "%s %s" % (code, r))
+
+        def scheduled_has_output():
+            code, r = http("GET", hub, "/api/threads", token=tok)
+            th = next((t for t in r.get("threads", []) if t.get("title") == "Scheduled" and t.get("node_id") == node_id), None)
+            if not th:
+                return None
+            code, r = http("GET", hub, "/api/threads/%s/messages" % th["id"], token=tok)
+            hit = [m for m in r.get("messages", []) if ("CRONOUT-" + mark) in (m.get("content") or "")]
+            return (th, hit) if hit else None
+        got = wait_for(scheduled_has_output, 200, 3.0)   # the agent's scheduler ticks every 60 s
+        check("cron: the job's output lands in the server's Scheduled thread", got is not None,
+              "no message with CRONOUT-%s in the Scheduled thread" % mark)
+        code, r = http("GET", hub, "/api/schedules/%s/runs" % sid, token=tok)
+        runs = r.get("runs") or []
+        check("cron: GET /runs lists the run, finished", code == 200 and runs and runs[0].get("status") in ("done", "completed"),
+              "%s %s" % (code, json.dumps(r)[:300]))
+        http("DELETE", hub, "/api/schedules/%s" % sid, token=tok)
+
+    # ---- hub LLM proxy: a run on a hub-stored key; the node never holds it ----
+    hub_key = "sk-e2e-hubkey-" + secrets.token_hex(16)
+    hsid = "sec-hub-" + secrets.token_hex(4)
+    code, r = http("POST", hub, "/api/secrets", {"id": hsid, "kind": "model", "label": "Hub stub", "value": hub_key,
+                   "meta": {"storage": "hub", "provider": "custom", "api_style": "openai_chat",
+                            "base_url": c["stub_http"] + "/v1", "default_model": "stub-model"}}, token=tok)
+    need("hub-key: POST /api/secrets storage=hub (201)", code == 201, "%s %s" % (code, r))
+    n1 = len(stub_reqs())
+    tid, task = start("hub key", "Please create hello.txt in my demo project (hub key run).", secret=hsid)
+    fin = finished(task, 240)
+    check("hub-key: task done on the server using the hub-stored key", status_of(fin) == "done", why(fin))
+    hreqs = stub_reqs(c["hub_stub_log"])
+    check("hub-key: the model API got the hub's key (the hub proxied the call)",
+          any(x["authorization"] == "Bearer " + hub_key and x["mode"] in ("tool", "final") for x in hreqs),
+          str({x["authorization"][:24] for x in hreqs}))
+    check("hub-key: the run did not go to the server-locked key's endpoint",
+          not [x for x in stub_reqs()[n1:] if x["mode"] in ("tool", "final")])
+    hits = scan_for(hub_key, [SYNUS_HOME, USER_HOME], [LOGS / "agent.log", LOGS / "link.log"])
+    check("hub-key: the key never reached the node (config, .env, home, agent log, link log)", not hits, str(hits))
+    cfg = (SYNUS_HOME / "config.yaml").read_text(encoding="utf-8")
+    check("hub-key: the node's config points a provider at the hub's /api/node/llm route",
+          "/api/node/llm/" in cfg, "providers: " + ", ".join(re.findall(r"api: (\S+)", cfg)))
+    c["hub_key"] = hub_key
 
 
 # ---------------------------------------------------------------- cloud mode (v3.1): no server, no node

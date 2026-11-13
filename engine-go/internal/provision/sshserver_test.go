@@ -34,8 +34,15 @@ type testSSH struct {
 	cmds     []string
 	stdins   [][]byte
 
+	// kbdQuestions, when set, makes the server offer only keyboard-interactive
+	// login with these questions (password auth is disabled). kbdAnswers records
+	// what the client answered.
+	kbdQuestions []string
+	kbdAnswers   [][]string
+
 	handshakes   atomic.Int32 // completed key exchanges (successful or aborted by the client)
 	authAttempts atomic.Int32 // any auth callback invocation
+	keepalives   atomic.Int32 // keepalive@openssh.com global requests received
 }
 
 func newSigner(t *testing.T) ssh.Signer {
@@ -92,7 +99,7 @@ func (s *testSSH) stdinOf(i int) []byte {
 func (s *testSSH) serve(nc net.Conn) {
 	defer nc.Close()
 	s.mu.Lock()
-	hk, user, pw, pub := s.hostKey, s.user, s.password, s.pubKey
+	hk, user, pw, pub, kq := s.hostKey, s.user, s.password, s.pubKey, s.kbdQuestions
 	s.mu.Unlock()
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(c ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
@@ -110,6 +117,21 @@ func (s *testSSH) serve(nc net.Conn) {
 			return nil, io.EOF
 		},
 	}
+	if len(kq) > 0 {
+		cfg.PasswordCallback = nil
+		cfg.KeyboardInteractiveCallback = func(c ssh.ConnMetadata, ch ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			s.authAttempts.Add(1)
+			echos := make([]bool, len(kq))
+			ans, err := ch("", "", kq, echos)
+			s.mu.Lock()
+			s.kbdAnswers = append(s.kbdAnswers, ans)
+			s.mu.Unlock()
+			if err == nil && len(kq) == 1 && len(ans) == 1 && ans[0] == pw {
+				return nil, nil
+			}
+			return nil, io.EOF
+		}
+	}
 	cfg.AddHostKey(hk)
 	sc, chans, reqs, err := ssh.NewServerConn(nc, cfg)
 	s.handshakes.Add(1)
@@ -117,7 +139,16 @@ func (s *testSSH) serve(nc net.Conn) {
 		return
 	}
 	defer sc.Close()
-	go ssh.DiscardRequests(reqs)
+	go func() {
+		for r := range reqs {
+			if r.Type == "keepalive@openssh.com" {
+				s.keepalives.Add(1)
+			}
+			if r.WantReply {
+				_ = r.Reply(false, nil)
+			}
+		}
+	}()
 	for nch := range chans {
 		if nch.ChannelType() != "session" {
 			_ = nch.Reject(ssh.UnknownChannelType, "no")

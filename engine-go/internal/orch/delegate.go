@@ -166,12 +166,18 @@ func (o *Orch) createChild(ctx context.Context, userID string, parent contracts.
 		target = p.NodeID
 	}
 
-	in := ResolveIn{UserID: userID, PreferSecretID: parent.ModelSecretID}
+	// G43: a server may refuse tasks handed over by the user's other servers. Handing work to the
+	// parent's own server is not lateral movement and always works.
+	refuses := func(n contracts.Node) bool { return n.ID != parent.NodeID && n.InstallOpts.NoDelegations }
+	in := ResolveIn{UserID: userID, PreferSecretID: parent.ModelSecretID, Skip: refuses}
 	var res Resolved
 	if target == autoNodeID {
 		res, err = o.autoPick(ctx, in)
 	} else {
 		res, err = o.useNode(ctx, in, target)
+	}
+	if err == nil && refuses(res.Node) {
+		return contracts.Task{}, errf(http.StatusForbidden, "delegation_refused", "that server does not accept tasks handed over by your other servers (turn on \"accept delegations\" for it)")
 	}
 	if err != nil {
 		var e *Error
@@ -423,3 +429,13 @@ func (o *Orch) rememberAccepted(key, childID string) {
 func (o *Orch) ackAccepted(ctx context.Context, nodeID, frameID, parentID string, child contracts.Task) {
 	o.sendAck(ctx, nodeID, wire.DelegateAckData{RefID: frameID, TaskID: parentID, ChildTaskID: child.ID, NodeID: child.NodeID, OK: true})
 }
+
+// SetAcceptDelegations turns the per-node "accept delegations" setting (G43) on or off. Off makes
+// the server refuse tasks handed over by the user's other servers; default is on. It is kept in
+// the node's option set, so it survives restarts like the other install options.
+func (o *Orch) SetAcceptDelegations(ctx context.Context, userID, nodeID string, accept bool) (contracts.Node, error) {
+	return o.UpdateInstallOpts(ctx, userID, nodeID, func(opts *contracts.InstallOpts) { opts.NoDelegations = !accept }, contracts.NodePatch{})
+}
+
+// AcceptsDelegations reports the node's setting (true = accepts, the default).
+func AcceptsDelegations(n contracts.Node) bool { return !n.InstallOpts.NoDelegations }

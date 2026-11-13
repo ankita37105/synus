@@ -65,7 +65,8 @@ func (s *Set) Specs() []Spec {
 		},
 		{
 			Name: "create_file",
-			Description: "Create a downloadable file for the user. Markdown kinds: docx, pdf, html and md take Markdown (headings, paragraphs, bold/italic, lists, tables). " +
+			Description: "Create a downloadable file for the user. Markdown kinds: docx, pdf and md take Markdown (headings, paragraphs, bold/italic, lists, tables). " +
+				"html takes one complete, self-contained HTML document (<!doctype html> with inline CSS and JS, no external files needed) and is saved as written; it can be previewed in the chat (Markdown is also accepted and converted). " +
 				"pptx makes a 16:9 slide deck from Markdown: start each slide with a '# Title' line (or separate slides with a line of '---'; a first '## Heading' after '---' is the title), " +
 				"then bullet or numbered lists, short paragraphs, bold/italic and Markdown tables; a line 'Notes:' starts the speaker notes of that slide; the first slide with only a title and a subtitle line becomes the title slide; " +
 				"keep slides short (at most about 6 bullets each). " +
@@ -74,7 +75,7 @@ func (s *Set) Specs() []Spec {
 				"The file appears in the chat; do not paste its whole content again afterwards.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["docx","pptx","pdf","xlsx","md","csv","txt","html","json","yaml","xml","svg"]},` +
 				`"filename":{"type":"string","description":"File name, for example report.docx or deck.pptx"},` +
-				`"content":{"type":"string","description":"The content: Markdown (docx, pptx, pdf, html, md), rows (xlsx, csv) or the text itself (txt, json, yaml, xml, svg)"}},"required":["kind","filename","content"]}`),
+				`"content":{"type":"string","description":"The content: Markdown (docx, pptx, pdf, md), a complete HTML document (html), rows (xlsx, csv) or the text itself (txt, json, yaml, xml, svg)"}},"required":["kind","filename","content"]}`),
 		},
 		{
 			Name: "read_file",
@@ -118,6 +119,18 @@ func Describe(name string, args json.RawMessage) (title, detail string) {
 		return "Creating " + clipRunes(files.SanitizeName(a.Filename), 80), a.Kind
 	case "read_file":
 		return "Reading a file", clipRunes(a.FileID, 80)
+	case "find_skills":
+		return "Looking for skills", clipRunes(a.Query, 120)
+	case "load_skill", "read_skill_file":
+		var s struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(args, &s)
+		if n := clipRunes(strings.TrimSpace(s.Name), 80); n != "" {
+			return "Using skill: " + n, clipRunes(s.Path, 120)
+		}
+		return "Using a skill", ""
 	}
 	return name, ""
 }

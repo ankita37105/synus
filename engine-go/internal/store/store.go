@@ -133,6 +133,10 @@ func New(dataDir string, masterKey []byte) (contracts.Store, error) {
 		control.Close()
 		return nil, fmt.Errorf("store: migrate users: %w", err)
 	}
+	if err := migrateNodes(control); err != nil {
+		control.Close()
+		return nil, fmt.Errorf("store: migrate nodes: %w", err)
+	}
 	if err := migrateProjects(control); err != nil {
 		control.Close()
 		return nil, fmt.Errorf("store: migrate projects: %w", err)

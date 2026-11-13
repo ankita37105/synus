@@ -1588,6 +1588,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("POST", "/api/jobs/{job_id}/run", self._handle_run_job)]
         routes.extend(_room_grants._http_routes(self))
         routes.extend(_api_runs._http_routes(self))
+        from gateway.platforms import synus_admin as _synus_admin  # Synus panel admin API (/synus/*)
+        routes.extend(_synus_admin.routes(self))
         if _CRON_AVAILABLE:
             # Chronos fire webhook (NAS -> agent): authenticated by a NAS-minted JWT.
             routes.append(("POST", "/api/cron/fire", self._handle_cron_fire))
@@ -2386,9 +2388,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         try:
             from tools.skills_tool import find_all_skills, sort_skills
             skills = sort_skills(
-                find_all_skills(
-                    skip_disabled=False, include_editorial=True
-                )
+                find_all_skills(skip_disabled=False)
             )
         except Exception:
             logger.exception("GET /v1/skills failed")

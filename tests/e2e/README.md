@@ -1,11 +1,37 @@
 # Synus local e2e harness
 
 ```
-bash tests/e2e/run.sh                                  # strict: fails on known bugs (see FINDINGS.md)
-E2E_WORKAROUNDS=default-provider bash tests/e2e/run.sh # get past F1, exercise the rest
+bash tests/e2e/run.sh                                  # server (node) scenario, strict, ~6 minutes
 E2E_CLOUD=only bash tests/e2e/run.sh                   # cloud mode only (no server/node), ~1 minute
-E2E_CLOUD=1 bash tests/e2e/run.sh                      # server scenario, then cloud mode
+E2E_CLOUD=1 E2E_CONNECTORS=1 bash tests/e2e/run.sh     # server scenario, then cloud mode and connectors
 ```
+
+There are no product workarounds: a plain run must pass. The only accommodation is environmental (on Windows the agent
+trusts the stub's self-signed cert through a per-provider `ssl_ca_cert`, see FINDINGS.md F3).
+
+**Server (node) scenario**: the overlay is installed with `approvals.mode: manual`; link runs with `SYNUS_PRIV_SPOOL`
+(a temp stand-in for `/var/spool/synus-broker`, so the node announces `privileged`), `SYNUS_OUTBOX` and HOME = the agent's
+HOME. After the basic chat (model key sealed to the node, deltas, steps, rename push_config, no plaintext key anywhere)
+`node_extras()` drives, each on its own thread and task (stub `--script node`, scenario chosen by a `NODE=<kind>` token in
+the user text; see the stub docstring):
+- approvals in manual mode: a dangerous command (`chmod 777`) raises an `approval_request` with the choices
+  once/session/always/deny; unknown choice is `400 invalid_choice`; deny runs nothing and does not persist; once covers one
+  command only; session lets the second command in the run through without a card; always is remembered for a later run;
+- stop (`POST /api/tasks/{id}/stop` ends a `sleep 90` tool call as `stopped` in well under 45 s);
+- steer (a message posted while the run works is accepted as part of the running task, the agent confirms
+  "Your message reached the agent", the model sees the text in a later request);
+- file return (the agent writes `~/synus/outbox/<task>/e2e-report.txt` -> `file` event, `/api/files` listing, download);
+- attachments (`[Attached file: ... (file_id: ..)]` -> downloaded to `~/synus/inbox/<task>/`, named in the run input, the agent reads it);
+- clarify (`clarify_request` with question and choices; answering with `decision:"answer"` reaches the model);
+- cron (a schedule created with `POST /api/schedules`, run now; its output lands in the server's "Scheduled" thread, `/runs`
+  lists it; takes up to a minute because the agent's scheduler ticks every 60 s);
+- agent admin proxy (`/api/nodes/{id}/agent/synus/doctor`, `/synus/skills`, `/synus/platforms`; a path off the allowlist is
+  `403 not_allowed`; `agent-config` reports the approvals mode);
+- privileged request (the agent runs `synus-link priv apt.install nginx` through the link's local socket: `approval_request`
+  kind `privileged`, choices exactly once/deny, `always`/`session` refused with `400 invalid_choice`, deny reaches the agent,
+  nothing is queued in the spool). The root broker itself is Linux-only and is not run here, so the "once" path is not covered;
+- hub LLM proxy (a hub-stored key, `storage:"hub"`, selected for a server run: the hub proxies the model call with the real
+  key to a plain-http stub, and the key is nowhere on the node: config, `.env`, home, agent and link logs).
 
 **Cloud mode scenario** (docs/SYNUS-API.md "Cloud mode (v3.1)"): own hub (SQLite, random `SYNUS_MASTER_KEY`,
 `SYNUS_ALLOW_PRIVATE_HOSTS=1`, `SYNUS_SEARCH_PROVIDER=searxng` + `SYNUS_SEARXNG_URL` = the stub, so `web_search` is
@@ -28,7 +54,7 @@ request, no API response / sync event / LLM request / hub log / data dir / live 
 secret, and the audit table has the calls. If the hub never raises `approval_request` for cloud connector runs the
 approval checks are reported as WARN with a "NOT WIRED" banner (unless the side-effect tool ran unguarded, which FAILs).
 
-Runs fully local, no Docker, no real LLM, native Windows (Git Bash), about 3 minutes (the agent cold-starts twice).
+Runs fully local, no Docker, no real LLM, native Windows (Git Bash), about 6 minutes for the node scenario (the agent cold-starts twice).
 WSL was not needed: the Python agent runs on Windows.
 
 What it starts (all on 127.0.0.1, ephemeral ports, temp dir under `%TEMP%`):

@@ -296,3 +296,61 @@ func TestDanglingAndMissingDefaultAndUserDefaultKept(t *testing.T) {
 		t.Fatalf("injection: %q %v", d, root)
 	}
 }
+
+func TestPutModelHubProxy(t *testing.T) {
+	v := &Vault{Home: t.TempDir()}
+	base := HubProxyURL("https://hub.example.com/")
+	if base != "https://hub.example.com/api/node/llm/openai/v1" {
+		t.Fatalf("base: %s", base)
+	}
+	if err := v.PutModel("hubk", "x", ModelMeta{Provider: HubProviderKind, BaseURL: base}, "snl_token-1"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := os.ReadFile(v.ConfigFile())
+	for _, want := range []string{ProviderName("hubk"), base, "api_key: snl_token-1", "X-Synus-Secret-Id: hubk"} {
+		if !strings.Contains(string(cfg), want) {
+			t.Errorf("config lacks %q:\n%s", want, cfg)
+		}
+	}
+	if env, _ := os.ReadFile(v.EnvFile()); strings.Contains(string(env), "snl_token-1") {
+		t.Error("token must not be in .env")
+	}
+	// A refreshed token replaces the old one.
+	if err := v.PutModel("hubk", "x", ModelMeta{Provider: HubProviderKind, BaseURL: base}, "snl_token-2"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = os.ReadFile(v.ConfigFile())
+	if strings.Contains(string(cfg), "snl_token-1") || !strings.Contains(string(cfg), "snl_token-2") {
+		t.Errorf("token not refreshed:\n%s", cfg)
+	}
+	if err := v.Delete("hubk"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = os.ReadFile(v.ConfigFile())
+	if strings.Contains(string(cfg), ProviderName("hubk")) {
+		t.Errorf("provider not removed:\n%s", cfg)
+	}
+	// Validation: remote http and a missing URL are rejected; loopback http (dev hub) is fine.
+	if err := v.PutModel("h2", "x", ModelMeta{Provider: HubProviderKind, BaseURL: "http://evil.example.com/api"}, "snl_t"); !errors.Is(err, CodeBaseURLMustBeHTTPS) {
+		t.Errorf("remote http: %v", err)
+	}
+	if err := v.PutModel("h2", "x", ModelMeta{Provider: HubProviderKind}, "snl_t"); !errors.Is(err, CodeBaseURLRequired) {
+		t.Errorf("missing url: %v", err)
+	}
+	if err := v.PutModel("h2", "x", ModelMeta{Provider: HubProviderKind, BaseURL: HubProxyURL("http://127.0.0.1:8080")}, "snl_t"); err != nil {
+		t.Errorf("loopback http: %v", err)
+	}
+}
+
+func TestPutModelHubProxyRefusesNodeToken(t *testing.T) {
+	v := &Vault{Home: t.TempDir()}
+	base := HubProxyURL("https://hub.example.com")
+	for _, tok := range []string{"snt_nodetokennodetoken", "node-token-1", "sk-abc"} {
+		if err := v.PutModel("hubk", "x", ModelMeta{Provider: HubProviderKind, BaseURL: base}, tok); !errors.Is(err, CodeHubTokenInvalid) {
+			t.Errorf("%q: err = %v, want hub_token_invalid", tok, err)
+		}
+	}
+	if cfg, err := os.ReadFile(v.ConfigFile()); err == nil && strings.Contains(string(cfg), "snt_") {
+		t.Errorf("a refused token must not reach config.yaml:\n%s", cfg)
+	}
+}

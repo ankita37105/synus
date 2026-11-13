@@ -44,7 +44,7 @@
 	{#if files.length}
 		<ul class="space-y-2 pb-2" data-testid="files-list">
 			{#each files as f (f.id)}
-				<li><FileCard file={f} ondelete={() => (deleting = f)} /></li>
+				<li><FileCard file={f} ondelete={() => (deleting = f)} onpreview={onclose} /></li>
 			{/each}
 		</ul>
 	{:else}

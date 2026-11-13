@@ -1,0 +1,9 @@
+[Unit]
+Description=Synus privileged request queue (requests the user approved in chat)
+
+[Path]
+DirectoryNotEmpty=/var/spool/synus-broker/requests
+Unit=synus-broker.service
+
+[Install]
+WantedBy=multi-user.target

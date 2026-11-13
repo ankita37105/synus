@@ -1,222 +1,280 @@
 # Synus security
 
-Status: current as of 2026-11-11. Each control is tagged:
+Status: checked against the code on 2026-11-13. Each control is tagged:
 
-- **Built**: in the code now. The file is named.
-- **Specified**: written in [SYNUS-API.md](SYNUS-API.md), not in the code yet.
-- **Gap**: a known weakness. There is a planned fix.
+- **Built**: in the code on `main` now. The file is named.
+- **Partly built**: the main part is in the code. The text says what is missing.
+- **Not built**: a decision or a plan that is not in the code yet.
+- **Gap**: a known weakness with no fix in progress.
+- **Deferred**: the owner decided not to build it now.
 
 Report vulnerabilities privately to the project owner. Do not open a public issue.
 
 ## 1. Honest limits (read this first)
 
-1. **Users are root on their own VPS.** A user (or anyone with root there) can read everything installed, including the agent code, its config and the files that hold keys. We rebrand what users normally see: names, paths, service names and the UI. We do not hide or obfuscate the code, and we do not try to stop a user from looking.
-2. **The hub serves the web app.** The web JavaScript comes from the hub. A hub that changes that JavaScript could read what a user types before it is sealed. Planned mitigations: signed static releases, subresource integrity, and a pinned build hash shown in Settings. Until then this is a residual risk.
-3. **The hub is the update source.** Servers take agent and synus-link updates from the hub over HTTPS, and check only the sha256 the hub announces. A compromised hub, Coolify account or GitHub account can push code to every server. The browser also trusts the node public key the hub shows. Section 2 explains this. Key pinning is specified but not built. Protect the accounts: enable two-factor login on GitHub and Coolify.
-4. **The agent is a fork of Hermes Agent (MIT).** The upstream `LICENSE` must stay in the install folder, and our `NOTICE` ships with it. The bundle build fails if `LICENSE` changes. We do not use Nous or Hermes trademarks.
-5. **SSH passwords are used once, in memory.** They are dropped after setup. This is still a trust moment: give Synus a dedicated password or key, and rotate it after setup. The one-line join-token install avoids giving Synus any SSH access, so use that if you care most about this.
-6. **Prompt injection cannot be fully fixed.** The agent reads web pages and files. Those can contain instructions meant to hijack it. We limit the damage. We do not claim to stop it.
+1. **Users are root on their own VPS.** A user, or anyone with root there, can read everything installed: the agent code, its config and the files that hold keys. We rebrand names, paths, services and the UI. We do not hide or obfuscate the code.
+2. **The hub serves the web app.** The web JavaScript comes from the hub. A hub that changes it could read what a user types before it is sealed. There is no signed or pinned web build. Residual risk.
+3. **The hub is the update source.** Servers take agent and synus-link updates from the hub over HTTPS and check only the sha256 the hub announces. There are no release signing keys (owner decision, 2026-11-11). A compromised hub, Coolify account or GitHub account can push code to every server. Protect those accounts with two-factor login.
+4. **Keys used on Synus cloud live on the hub.** A model key set to **Use on Synus** is stored on the hub, encrypted with the hub master key. The hub decrypts it in memory for each call. This is a different trust model from **Locked to my server** keys (section 2).
+5. **The agent is a fork of Hermes Agent (MIT).** The upstream `LICENSE` stays in the install folder, and our `NOTICE` ships with it. The bundle build fails if `LICENSE` changes. We do not use Nous or Hermes trademarks.
+6. **SSH passwords are used once, in memory.** They are dropped after setup. Give Synus a dedicated password or key and rotate it after setup. The one-line command gives Synus no SSH access at all.
+7. **Prompt injection cannot be fully fixed.** The agent reads web pages, files and emails. Those can carry instructions meant to hijack it. Approvals and hard blocks limit the damage. They do not stop it.
 
-## 2. Who the zero-knowledge claim covers
+## 2. Where each kind of key lives
 
-Our claim: **the hub cannot read your model keys or website logins from its stored data.** Here is exactly what that covers and what it does not.
+| Key type | Where the plain value exists | What the hub stores | Who can use it |
+| --- | --- | --- | --- |
+| Model key, **Use on Synus** | Hub memory, during a call | AES-256-GCM blob, data key wrapped by a key derived from `SYNUS_MASTER_KEY` (`engine-go/internal/hubkeys/crypto.go`). The blob is bound to `user_id|secret_id`. | Synus cloud chats, and VPS runs through the hub model proxy (section 4.13). |
+| Model key, **Locked to my server** | The VPS only, in the agent's `.env` | Ciphertext sealed in the browser, only until the server confirms it | Runs on that one server |
+| Website login (env vault) | The VPS only, `~/.synus/secrets/env.json` | Ciphertext only until confirmed | The agent on that server, through `synus-secrets run` |
+| Connector tokens (Gmail, GitHub and others) | Hub memory, during a call | AES-256-GCM blob under a separate key derived from the master key (`engine-go/internal/connectors/crypto.go`) | Synus cloud and the user's servers through the hub |
+| Telegram or Discord bot token | The VPS only, in the agent's `.env` | Ciphertext only until confirmed | The agent's chat gateway on that server, switched on from the server page (section 4.18). |
 
-**Covered (protects against):**
+**What "zero knowledge" covers.** For keys **Locked to my server** and website logins, the hub cannot read the value from its stored data:
 
-- A stolen hub database or backup. Secrets are stored only as ciphertext, and the ciphertext is deleted once the VPS confirms it.
-- A curious operator who reads storage or logs. Secret values are never returned by the API, and install logs are redacted.
-- Bugs that leak stored rows. The stored rows hold no plain-text secrets.
+- A stolen hub database or backup holds only ciphertext, and the ciphertext is deleted once the server confirms it (`AckSecret`, `engine-go/internal/store/secrets.go` and `store/pg/secrets.go`).
+- `GET /api/secrets` never returns ciphertext or key values.
+- Install output is redacted.
 
-**Not covered (a fully compromised hub can still do these):**
+It does not cover keys set to **Use on Synus** or connector tokens. Those are encrypted at rest, but the hub holds the master key, so a hub operator with the environment and the database can decrypt them.
 
-- **Serve modified web JavaScript.** The browser runs whatever code the hub sends, so it can seal to a key the attacker picked, or send secrets anywhere. Planned fix: signed static releases plus a pinned hash shown to the user.
-- **Substitute the node public key.** The browser seals to the public key the hub reports for each node. A hub that reports its own key receives the secret. Planned fix: the user confirms the node's fingerprint once in the browser, the browser pins it, and it blocks and warns if the hub later reports a different key. The contract specifies this (`synus-link pubkey --fingerprint`, pinned `{node_id: pubkey}`). **Not built today.**
-- **Send run, approval and update frames to a node.** The hub can ask the agent to do anything in its power, including reading a secret file the agent can access, or asking for a website login to be used. Planned fix: a browser-held device key that signs `run`, `respond`, `push_secret` and `update` frames. The node checks those signatures against a key it was paired with out of band. **Not built.**
-- **Replace the agent or synus-link with a malicious version.** The hub builds the files and announces their sha256, so a compromised hub can ship malicious code to every server. This is an accepted trade-off (owner decision, 2026-11-11: no release signing keys). The controls are account security (two-factor login on GitHub and Coolify, and limited push access to `main`) and not shipping unreviewed changes.
-- **Swap or replay sealed blobs.** A hub can send one secret's ciphertext under another secret's id, or send old ciphertext again. Today nothing checks this. Planned fix: a sealed envelope v1 that includes the secret `id`, `kind` and a timestamp, which the node checks against the frame and against the last value it accepted. The contract specifies this. **Not built.**
-- **See SSH setup credentials.** During SSH setup the hub holds the password or key in memory for up to 10 minutes. A hub that is compromised at that moment can read them. The join-token path (the user pastes one command on the VPS) never gives the hub SSH access. For security-conscious users, use that path.
-- **See chat text.** Chat messages and agent events are stored in plain text, so the operator can read them.
+**What a fully compromised hub can still do** (to locked keys too):
 
-**Bottom line:** the zero-knowledge claim protects stored data. It does not protect against a hub that is actively malicious. Until the planned signing and pinning are built, do not describe Synus as "nobody can see your keys" without this caveat.
+- **Serve modified web JavaScript** that seals to a key the attacker picked, or sends secrets elsewhere. No fix built.
+- **Send run, approval and update frames.** The hub can ask the agent to do anything in its power, including approving its own approval cards. Device-signed frames are **Deferred** (owner decision, 2026-11-12).
+- **Ship a malicious agent or synus-link.** Accepted trade-off. See limit 3.
+- **See SSH setup credentials** during the up to 10 minutes it holds them.
+- **Read chats.** Chat text, agent events and uploaded files are stored in plain text.
+
+What it can no longer do:
+
+- **Substitute the node public key without notice.** **Built.** The user confirms a server's key fingerprint once. The browser pins `{node_id: pubkey}` in localStorage and refuses to seal, with a warning, if the hub later reports a different key (`web-panel/src/lib/crypto/seal.ts`, `web-panel/src/lib/state/pins.svelte.ts`). The fingerprint is computed in the browser, never taken from the hub. Limit: the pin lives in that browser. A new browser trusts on first use again, so confirm the fingerprint against `synus fingerprint` or `sudo synus-link pubkey --fingerprint` on the server.
+- **Swap or replay sealed blobs.** **Built.** The browser seals an envelope v1 `{v, id, kind, provider…, ts, value}`. The node checks that `id` and `kind` match the frame, takes every security field from the envelope rather than the frame, and refuses an envelope older than the last one it accepted for that id. Deletes leave a tombstone, so a deleted secret cannot be re-sent (`link/internal/envelope/envelope.go`, `replay.go`).
+
+**Bottom line:** do not describe Synus as "nobody can see your keys". Say: keys locked to your server are never stored readable on the hub; keys used on Synus cloud are stored encrypted on the hub and used there.
 
 ## 3. What we protect, and from whom
 
 | Asset | Where it lives | If it leaks |
 | --- | --- | --- |
-| Model API keys | VPS `~/.synus/.env`. Ciphertext on the hub only until the VPS confirms. | Someone spends the user's money |
-| Website logins | VPS `~/.synus/secrets/env.json`. Ciphertext on the hub only until confirmed. | Account takeover on those sites |
+| Model API keys | See section 2 | Someone spends the user's money |
+| Website logins | VPS `~/.synus/secrets/env.json` | Account takeover on those sites |
+| Connector tokens | Hub, encrypted | Access to the user's mail, files, repos |
 | SSH setup credential | Hub memory, up to 10 minutes | Root on the user's VPS |
-| Node private key | VPS `~/.synus/link/key` (0600) | Decrypts future secrets sent to that node |
-| Node token | VPS `link/state.json` (0600). Hub stores only a hash. | Impersonate the VPS to the hub |
-| Session token | Browser cookie | Act as the user until it expires |
-| Chat history | Hub SQLite vault | Private conversations |
-| Hub secrets (`SYNUS_TOKEN_SECRET`, `SYNUS_MASTER_KEY`) | Coolify environment | Forge sessions, open hub-sealed data |
+| Node private key | VPS `/var/lib/synus-link/key` (0600, owner `synus-link`) | Decrypts future secrets sent to that node |
+| Node token | VPS `/var/lib/synus-link/state.json` (0600). The hub stores only a hash. | Impersonate the VPS to the hub |
+| Session token | Browser cookie | Act as the user until the session is deleted or expires |
+| Chats, events, files | Hub database (Postgres, or SQLite in `/data`) | Private conversations |
+| `SYNUS_TOKEN_SECRET`, `SYNUS_MASTER_KEY` | Coolify environment | Forge sessions; decrypt hub-stored keys and connector tokens |
 
-**Who might attack:** an anonymous internet visitor; a registered user trying to reach another user's data; a web page or file the agent reads (prompt injection); a model that produces bad output; an operator who makes a mistake (leaked environment, wrong volume).
+**Who might attack:** an anonymous internet visitor; a registered user trying to reach another user's data; a web page, file or email the agent reads (prompt injection); a model that produces bad output; an operator mistake (leaked environment, wrong volume).
 
-**Trust boundaries:** browser to hub (HTTPS). Hub to VPS (WSS with a node token, and SSH during setup). VPS to agent (loopback only). Agent to the internet (web pages, model providers, sites where logins are used).
+**Trust boundaries:** browser to hub (HTTPS). Hub to VPS (WSS with a node token; SSH during setup). synus-link to agent (loopback only). Agent to the internet. Hub to model providers and connector APIs (Synus cloud).
 
 ## 4. Controls
 
 ### 4.1 Sealed secrets
 
-- **Built.** The browser encrypts each secret with libsodium `crypto_box_seal` to the target node's X25519 public key (`web-panel/src/lib/crypto/seal.ts`). There is one ciphertext per node.
-- **Built.** The hub keeps the ciphertext only while the node has not confirmed it, and clears it on confirmation (`AckSecret` in `engine-go/internal/store/secrets.go`).
-- **Built.** `GET /api/secrets` never returns ciphertext or key values.
-- **Built.** synus-link opens the box with its private key. It logs only the secret ID and label, never the value.
-- **Specified, not built.** Envelope v1 (id, kind, timestamp checked by the node), node key fingerprint pinning, and the device signature on frames. See section 2.
-- **Limit.** A secret sent to node A cannot be read on node B. A new VPS needs its secrets entered again. "Copy from node A" is planned.
-- **Limit.** The hub still sees labels and metadata (provider, site URL, notes).
+- **Built.** The browser encrypts each locked secret with libsodium `crypto_box_seal` to the target node's X25519 public key (`web-panel/src/lib/crypto/seal.ts`). One ciphertext per node.
+- **Built.** Envelope v1, fingerprint pinning and replay checks (section 2).
+- **Built.** synus-link opens the box with its private key and logs only the secret id and label (`link/README.md`, covered by a debug-level test).
+- **Limit.** A secret sent to node A cannot be read on node B. A new server needs its locked secrets entered again.
+- **Limit.** The hub sees labels and metadata (provider, base URL, site URL, notes).
 
-### 4.2 SSH setup credentials
+### 4.2 Hub-stored keys and connector tokens
 
-- **Built.** Used once for setup. Held in memory only, for up to 10 minutes before the user must confirm (`CredTTL`, `engine-go/internal/provision/provision.go`). Wiped after use.
-- **Built.** Never written to disk, the database, or sync events.
-- **Built.** Install output is redacted before it reaches the user. Passwords, tokens, PEM keys, bearer tokens and long random strings become `[redacted]` (`provision/redact.go`). Lines are capped at 400 characters.
+- **Built.** Envelope encryption: a random data key per record, AES-256-GCM, wrapped by a key derived from `SYNUS_MASTER_KEY` with HKDF-SHA256. Model keys and connector tokens use different derived keys (`hubkeys/crypto.go`, `connectors/crypto.go`).
+- **Built.** The additional data binds each blob to its user and secret id, so a blob moved to another row fails to decrypt.
+- **Built.** Plain values exist only in memory for one request. Model lists cached per key are scoped to the owner (`hubkeys_test.go`).
+- **Built.** If `SYNUS_MASTER_KEY` is unset, it is derived from `SYNUS_TOKEN_SECRET` (`engine-go/cmd/synus-hub/wire.go`). Either secret must decode to at least 32 bytes or the hub refuses to start.
+- **Limit.** Changing the master key (or, when it is derived, the token secret) makes every hub-stored key and connector token unreadable. Users must enter them again.
 
-### 4.3 Host key pinning (SSH setup)
+### 4.3 SSH setup credentials
 
-- **Built.** The hub reads the server's host key first and shows its SHA256 fingerprint. Setup runs only if the user's confirmed fingerprint matches (`ErrFingerprintMismatch`).
-- **Built.** The SSH session then accepts only that exact key (`ssh.FixedHostKey`), so a change in the middle is refused.
+- **Built.** Used once, held in memory only, for at most 10 minutes before the user confirms (`CredTTL`, `engine-go/internal/provision/provision.go`). Wiped after use. Never written to disk, the database or sync events.
+- **Built.** Install output is redacted before the user sees it: passwords, tokens, PEM keys, bearer tokens and long random strings become `[redacted]`. Lines are capped at 400 characters (`provision/redact.go`).
+- **Built.** A key login can come with a separate sudo password. A wrong sudo password fails clearly (`sudo_password_rejected`), checked in a session of its own so the join token never reaches sudo's prompt. SSH keepalives run during the install. A server that asks for a one-time code is refused with a clear message (`provision/job.go`, `sshconn.go`).
+- **Built.** The install runs under a hub-side timeout (`SYNUS_INSTALL_TIMEOUT`, default 45 minutes), reported as `install_timeout`. A server whose installer stops reporting for 25 minutes (for example after a hub restart) is marked failed with that reason instead of staying "installing".
 
-### 4.4 Address checks (SSRF deny-list, setup path)
+### 4.4 Host key pinning (SSH setup)
 
-- **Built.** Refused: loopback, private, link-local (this includes cloud metadata at 169.254.169.254), reserved and unspecified addresses (`engine-go/internal/provision/hostcheck.go`).
-- **Built.** Refused before DNS: `localhost`, `*.localhost`, `*.internal`, `*.local`, `*.localdomain`, `*.home.arpa`, `*.lan`, `metadata.google.internal`.
-- **Built.** If a name resolves to any blocked address, it is refused, even when another address is public.
-- **Built.** The hub connects to the checked IP, not the name. This blocks DNS rebinding.
-- **Built.** Ports allowed: 22 and 1024 to 65535.
-- **Built.** `SYNUS_ALLOW_PRIVATE_HOSTS=1` turns the check off. Development only.
-- **Limit.** The check covers setup. The agent's own browsing runs on the VPS and is not covered.
+- **Built.** The hub reads the server's host key first and shows its SHA256 fingerprint. Setup runs only if the user confirmed that fingerprint (`ErrFingerprintMismatch`). The session then accepts only that exact key (`ssh.FixedHostKey`).
+- **Built.** The key type is shown with the fingerprint, with the matching `ssh-keygen` command (`provision/provision.go`). A host key that differs from the confirmed one stops the install (`host_key_changed`).
 
-### 4.5 Tokens
+### 4.5 Address checks (SSRF)
 
-- **Built.** Node tokens and join tokens are stored as SHA-256 hashes. The plain value is never stored.
-- **Built.** Join token: valid 30 minutes, works once.
+- **Built, setup path** (`engine-go/internal/provision/hostcheck.go`): refuses loopback, private, link-local (including 169.254.169.254), multicast, reserved and unspecified addresses; refuses `localhost`, `*.localhost`, `*.internal`, `*.local`, `*.localdomain`, `*.home.arpa`, `*.lan` before DNS; refuses a name if any address it resolves to is blocked; connects to the checked IP, not the name; allows only port 22 and 1024 to 65535.
+- **Built, Synus cloud tools.** `fetch_url` and file downloads go through an SSRF guard (`engine-go/internal/tools/ssrf.go`). MCP and OAuth connector calls use their own guard that also blocks special-purpose ranges (`connectors/netguard.go`). Custom model base URLs for hub-stored keys get the strict check (`httpapi/secrets.go`).
+- **Built.** `SYNUS_ALLOW_PRIVATE_HOSTS=1` turns these checks off. Development only.
+- **Limit.** The agent's own browsing on a VPS runs on the VPS and is not covered.
+
+### 4.6 Tokens
+
+- **Built.** Node tokens and join tokens are stored as SHA-256 hashes.
+- **Built.** Join token: valid 30 minutes, works once (`joinTokenTTL`, `httpapi/nodes.go`).
 - **Built.** Node token: sent only in the `Authorization: Bearer` header.
-- **Built.** Node registration and bundle downloads are rate limited per IP.
+- **Built.** Per-IP rate limits on node registration (30 per 10 minutes) and bundle downloads (60 per 10 minutes); node creation is limited per user and IP.
+- **Built (installer side).** The installer reports its phase and, on failure, a code, a message and a redacted log tail to `POST /api/node/install-report`, authenticated by the join token or the node token (`deploy/node/install.sh`).
+- **Built.** The hub side of that route is rate limited per IP, keeps the log tail capped at 16 KiB and shows it on the server card. `POST /api/nodes/{id}/join-token`, `/retry-install` and `/repair` re-run the install over SSH with the host key the user confirmed, or issue a fresh join token for a server stuck before it registered.
+- **Built.** The one-command install adds `sudo` only when the user is not root, and carries the install options the user ticked. The token travels in the environment, never in the arguments.
 
-### 4.6 Passwords and sessions
+### 4.7 Passwords and sessions
 
-- **Built.** Passwords use bcrypt (default cost). Minimum 8 characters (`auth.go`, `handlers.go`).
-- **Built.** Session token: HMAC-SHA256 signed, valid 30 days (`sessionTTL`). The signing key is `SYNUS_TOKEN_SECRET`. The hub refuses to start with a key shorter than 32 bytes.
+- **Built.** Passwords use bcrypt (default cost), minimum 8 characters (`httpapi/auth.go`, `handlers.go`).
+- **Built.** Session tokens are HMAC-SHA256 signed, valid 30 days, and bound to a server-side session row. Logging out deletes the row, which revokes the token. Session lookups are cached for 10 seconds, so a revoke can take up to 10 seconds to apply (`sessions.go`, `sessioncache.go`).
 - **Built.** Cookie `synus_session`: HttpOnly, Secure, SameSite=Lax.
-- **Built.** Login: 10 attempts per 15 minutes, per IP and per account. Register: 30 per 10 minutes per IP.
-- **Gap.** Tokens cannot be revoked before they expire. Logout only clears the cookie. Rate-limit counters live in memory and reset on restart. Planned: a per-user token version and shorter sessions.
+- **Built.** Login: 10 attempts per 15 minutes per IP and per account. With Valkey configured the counters are shared and survive restarts; without it they live in memory and reset on restart (`cmd/synus-hub/limiter.go`).
+- **Gap.** Account sign-up (`POST /api/register`) has an origin check but no rate limit.
+- **Built.** The first account becomes the admin.
 
-### 4.7 CSRF and WebSocket origin
+### 4.8 CSRF and WebSocket origin
 
-- **Built.** Cookie-authenticated writes (POST, PUT, DELETE) must send `Content-Type: application/json`. If an `Origin` header is present, it must match the host (`csrfSafe` in `engine-go/internal/httpapi/api.go`). A cross-site HTML form cannot send this without a preflight.
-- **Built.** The sync WebSocket uses the library's default origin check, with no override set. A cross-site page cannot open it with the user's cookie.
+- **Built.** Cookie-authenticated writes must send `Content-Type: application/json`, and a present `Origin` must match the host (`csrfSafe`, `httpapi/api.go`).
+- **Built.** The sync WebSocket uses the library's default same-origin check (`engine-go/internal/sync/serve.go`).
 
-### 4.8 Tenant isolation
+### 4.9 Tenant isolation
 
-- **Built.** The user ID comes from the verified token only, never from the request body.
-- **Built.** Hub queries are scoped to that user ID. Node acknowledgements check that the user owns both the secret and the node (`AckSecret`).
-- **Built.** Each user's chats and events are in their own SQLite file (`vaults/<user_id>.db`). The store checks user IDs against a safe pattern before it builds a file path, and a test covers path traversal (`store.go`, `store_test.go`).
-- **Limit.** All users share one hub process. A bug in the hub affects everyone.
-- **Limit.** This is isolation by code, not by encryption. The operator can read all data on disk.
+- **Built.** The user id comes from the verified token only. Hub queries are scoped to it. Node acknowledgements check that the user owns both the secret and the node.
+- **Built.** With SQLite, each user's chats are in their own file (`vaults/<user_id>.db`), with a path-traversal test. Data folders are created 0700 (`store/store.go`). With Postgres, rows are scoped by user id in every query (`store/pg`).
+- **Limit.** All users share one hub process, and this is isolation by code, not encryption. The operator can read all data.
+- **Built.** Cross-server delegation only targets the same user's servers.
+- **Built at the hub; no panel switch yet.** Each server has an accept-delegations setting (`PATCH /api/nodes/{id}`, `accept_delegations`). When it is off, the hub refuses tasks that the user's other servers hand to it (`delegation_refused`), so one compromised server cannot hand work to another. **Not built:** the switch on the server page.
 
-### 4.9 Agent API on loopback
+### 4.10 Synus cloud (agent on the hub)
 
-- **Built.** The agent API listens only on `127.0.0.1:8650`. The installer refuses to finish if `API_SERVER_HOST` is not 127.0.0.1 (`deploy/node/install.sh`).
-- **Built.** A random 32-byte `API_SERVER_KEY` is created per install and kept in the agent's `.env` (0600).
-- **Built.** The agent dashboard is disabled.
-- **Limit.** Anything running as the same user on the VPS can read `.env`.
+- **Built.** The cloud agent runs a tool loop in the hub process with web search, URL fetch, file read and create, images, slides, audio transcription, skills and connectors (`engine-go/internal/cloudagent`, `engine-go/internal/tools`). It has no shell and no file system access beyond the user's own files.
+- **Built.** Untrusted PDF and XLSX files are parsed in a short-lived child process with memory, CPU, file size, output and time limits, and no hub secrets in its environment. There is no fallback to parsing in the hub process (`tools/sandbox.go`, `sandbox_linux.go`).
+- **Built.** Connector actions that change things follow the user's permission rules and ask first where the rules say so (see [help/connectors.md](help/connectors.md)).
 
-### 4.10 Approvals and rules
+### 4.11 Agent API on the VPS
 
-- **Built.** Approval mode `smart` is the default. A reviewer model approves routine commands and escalates risky ones. `manual` asks for every dangerous command. `off` keeps only the hard blocks (`overlay/config/config.yaml.tmpl`).
-- **Built.** Unattended runs (scheduled jobs, cron, single queries) deny dangerous commands. Nobody is there to answer.
-- **Built.** A short hard-block list (for example, reading vault files from the terminal) applies in every mode. These are glob patterns. They are best effort.
-- **Built.** The user's rules (`auto`, `when_told`, `ask_first`, `hand_off`) are written to `permissions.json` and `synus-rules.md`, and added to every run.
-- **Limit.** Rules are guidance the model reads. They are not enforced by code. The approval prompts and hard blocks are the enforced layer.
-- **Limit.** When a user types text with an approval answer, the text is not forwarded. Only approve or deny is sent (see `link/README.md`).
+- **Built.** The agent API listens on `127.0.0.1:8650` only. The installer refuses to finish if `API_SERVER_HOST` is not `127.0.0.1`. A random 32-byte `API_SERVER_KEY` is created per install and kept in the agent's `.env` (0600). The agent dashboard is not started.
+- **Partly built.** Anything running as `synus` (that is, the agent's own shell) can still read `.env`, including locked model keys and the API key. The terminal deny list now blocks the common ways to read it: `*.synus/.env*`, `*synus_home*/.env*`, `*hermes_home*/.env*`, `*/proc/*/environ*`, `*api_server_key*` and bot-token patterns. It is a list of patterns, not a sandbox (best effort, see 4.12).
 
-### 4.11 Logging and redaction
+### 4.12 Approvals and rules
 
-- **Built.** synus-link logs frame types, IDs and labels only. A test checks that secret values, the node token and the API key never appear in debug logs (`link/README.md`).
-- **Built.** Provisioning output is redacted (see 4.2).
-- **Limit.** Chat text is stored in plain text on the hub. Do not paste secrets into chat. Website logins go through the private env form.
+- **Built.** Approval mode `smart` is the default: a reviewer model approves routine commands and escalates risky ones. `manual` asks for every dangerous command. `off` keeps only the hard blocks (`agent/overlay/config/config.yaml.tmpl`).
+- **Built.** A short hard-block list applies in every mode (for example `rm -rf /`, `mkfs`, reading `.synus/secrets` from the terminal). These are glob patterns, best effort.
+- **Built.** The user's rules (`auto`, `when_told`, `ask_first`, `hand_off`) are written to `permissions.json` and `synus-rules.md` and added to every run. They are guidance the model reads, not enforced by code.
+- **Built.** Approval cards offer the choices the agent sends: **Once**, **This session**, **Always** and **Deny**. A card nobody answers is denied after the configured wait (`approvals.timeout`: 600 seconds by default on new installs; the panel can change it). Scheduled jobs queue their approval cards into the server's **Scheduled** chat by default (`approvals.cron_mode: queue_to_chat`, waiting up to 3600 seconds), or deny them (`deny`). The agent can ask a clarifying question, and the typed answer reaches it.
+- **Not built.** Turning off "always allow" per server: the panel saves `approvals.allow_always`, but the agent does not read it yet, so **Always** is still offered. A typed reason on **Deny** is accepted by the hub but not passed to the agent.
 
-### 4.12 Updates and supply chain
+### 4.13 Model access for VPS runs (hub model proxy)
 
-- **Built.** The bundle sha256 is checked against the value the hub sent in the update frame. The installer checks it against the response header. Unsafe tar paths are refused. Version strings must match `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`.
-- **Built.** A failed update rolls back to the previous version and reports `rolled_back: true`.
-- **Built.** The VPS never needs GitHub credentials. Bundles come from the hub.
-- **Built.** Each deploy builds the agent bundle and synus-link from the same commit in the hub image (Dockerfile). There is no release signing. See section 2.
-- **Gap.** `install.sh` fetches the `uv` installer from astral.sh and the NodeSource setup script without a pinned checksum. Both run with root rights on the VPS. Planned: pin them.
-- **Gap.** No canary rollout. Each push reaches every connected server.
+**Built.** Owner decision, 2026-11-12. The hub serves OpenAI- and Anthropic-compatible endpoints (`/api/node/llm/openai/v1/{models,chat/completions,responses}` and `/api/node/llm/anthropic/v1/messages`, `httpapi/node_llm.go`). A server can run on hub-stored keys when its link announces the `hub_llm` capability. What it does:
 
-### 4.13 Prompt injection
+- A server can use the user's **Use on Synus** keys without the key ever being copied to the server. The link writes a `synus-hub` provider whose base URL is `<hub>/api/node/llm/openai/v1` or `<hub>/api/node/llm/anthropic`. The agent calls it with the node token. The hub checks that the node belongs to the user who owns the key, decrypts the key in memory and forwards the call.
+- A fresh server with only hub-stored keys works with no extra setup.
+- **Locked to my server** keys keep working as before: they go straight from the server to the provider.
+- **Trade-off.** Proxied calls pass through the hub, so prompts and replies of those runs are visible to the hub, as they are for Synus cloud. A user who wants model traffic to bypass the hub uses a locked key.
+- **Limit.** A stolen node token can spend that user's hub-stored keys through the proxy until the server is removed.
 
-- **Built.** Approvals, hard blocks, least privilege on the VPS, and the rules in `SYNUS.md`: never print secrets, and ask before sending messages or publishing.
-- **Limit.** A model can still be fooled into a bad step that the user approves. There is no complete fix. The goal is to limit the damage.
-- **Limit.** Scheduled jobs have no one to approve them, so they are designed to avoid risky commands.
+### 4.14 Logging and redaction
 
-### 4.14 Website logins used by the agent
+- **Built.** synus-link logs frame types, ids and labels only, covered by a test.
+- **Built.** Provisioning output is redacted (4.3).
+- **Built.** The installer writes `/var/log/synus-install.log` (root only) and redacts what it reports to the hub (`deploy/node/install.sh`).
+- **Built.** Diagnostics (service logs, preflight, versions, disk and memory) are redacted on the server and capped at 256 KiB per request before they reach the panel.
+- **Limit.** Chat text is stored in plain text. Do not paste secrets into chat. Use the private forms.
+
+### 4.15 Updates and supply chain
+
+- **Built.** Every download is checked against the sha256 the hub announced. Unsafe tar paths are refused. Version strings must match `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`. A bundle with `pyproject.toml` but no `uv.lock` is refused.
+- **Built.** A failed update rolls back to the previous version and reports `rolled_back`. A node does not retry a version that failed. At most 5 servers update at once (`engine-go/internal/updates/scheduler.go`).
+- **Built.** `uv` is pinned by version and sha256 in `install.sh`. Python comes through uv (checksums checked by uv). The agent installs with `uv sync --locked`.
+- **Built.** The VPS never needs GitHub credentials.
+- **Built.** Agent and synus-link versions come from content hashes of `agent/` and `link/`, so a web-only or hub-only change does not update servers (`Dockerfile`). The hub archives each release it serves and keeps the last 3 (`updates/history.go`). synus-link refuses to swap itself or the agent during a run and answers `busy` (`link/internal/link/handlers.go`), and the hub scheduler can defer updates to a busy node (`updates/scheduler.go`).
+- **Built.** The hub tells the update scheduler which servers are busy (running, waiting or dispatched tasks), and their updates wait; the scheduler rechecks every 30 seconds. Admins can roll back to the previous release, or pin an older one, through the release admin routes (`/api/admin/releases*`, see SYNUS-API.md). There is no panel control for them yet.
+- **Not built.** A per-user switch to turn automatic updates off. Updates are on for every server.
+- **Gap.** No canary rollout. Each release reaches every connected server.
+
+### 4.16 Prompt injection
+
+- **Built.** Approvals, hard blocks, least privilege on the VPS (section 5), and the rules in `SYNUS.md`: never print secrets, and ask before sending messages or publishing.
+- **Limit.** A model can still be fooled into a step the user approves. There is no complete fix.
+
+### 4.17 Website logins used by the agent
 
 - **Built.** The agent uses a login through `synus-secrets run <label> -- <command>`. The values go into that command's environment, so the agent does not need to print them.
-- **Limit.** Any command can print its own environment. A prompt-injected or careless command could leak a login. Only store logins for sites the user is happy to automate.
+- **Limit.** Any command can print its own environment. Only store logins for sites you are happy to automate.
+
+### 4.18 Chat gateways on the server (Telegram, Discord)
+
+- **Gap, for hand-made setups.** A bot token that someone adds to the agent's `.env` by hand is not managed by Synus, so that platform would be a second command channel outside the panel.
+- **Built.** Gateway platforms are off unless switched on from the server page. The user pastes the bot token there; it is sealed to the server like any locked secret (`platform_token` kind, allowed names `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` only). The agent starts a platform only when it is on the gateway allowlist, and the panel shows each platform's status. Telegram and Discord have an on/off switch in the panel.
 
 ## 5. Privileges on the VPS
 
-What is installed today, from `deploy/node/install.sh`:
+From `deploy/node/install.sh` on `main`:
 
-- **Built.** Both services run as the `synus` user. Its password login is locked (`passwd -l`).
-- **Built.** `/etc/sudoers.d/synus` allows `synus` to start, stop, restart and check the two Synus services, and to disable synus-link during uninstall.
-- **Built, with a caveat.** The installer also allows `apt-get update` and `apt-get install` without a password. This is **on by default**. Use `--no-sudo-apt` to remove it. **`apt-get install` runs package scripts as root, so it is effectively root.** It protects against accidents, not a hostile prompt.
-- **Built.** Docker is off by default. `--with-docker` adds `synus` to the docker group, which is root-equivalent.
-- **Built.** The agent unit sets `PrivateTmp=true`. Nothing else in systemd is hardened yet.
-- **Specified, not built.** A separate `synus-link` user, so the link daemon and the agent do not share an account. Today both run as `synus`.
-- **Specified, not built.** Apt installs through a fixed wrapper that is opt-in, instead of a raw sudo rule.
-- **Specified, not built.** More systemd hardening (for example `NoNewPrivileges`, `ProtectSystem`, `ProtectHome` and capability limits).
+- **Built.** Three accounts. `synus` runs the agent and owns `/home/synus`. `synus-link` runs the link daemon and owns `/var/lib/synus-link` (0700: node key, node token, replay state). `synus-spool` is a shared group; `/var/spool/synus` is the only hand-off between them. The agent cannot see the link's state directory (`InaccessiblePaths=`).
+- **Built.** The link restarts or stops the agent through trigger files watched by root-owned systemd `.path` units, each running one fixed `systemctl` command. The link updates itself through `synus-link-swap.path`.
+- **Built.** No sudo for either account by default.
+- **Built.** `--allow-apt` is a deprecated no-op that the installer accepts and ignores. There is no sudo wrapper for apt and no sudoers entry. Package installs go through the approval-gated root helper (`synus-priv`) like every other root action.
+- **Built, opt-in.** `--with-docker` adds `synus` to the docker group. That is root-equivalent and defeats the account split.
+- **Built.** On a server with less than 2 GB of RAM the installer creates a 2 GB swapfile (`/swapfile.synus`, mode 0600, added to `fstab`) unless `--no-swap` is given. A preflight (memory, disk, OS, systemd, glibc, uv) runs before the join token is used, so a server that cannot run the agent fails early and the token stays valid.
+- **Built.** systemd hardening. The link unit: `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, no capabilities, a system-call filter, restricted address families. The agent unit: `PrivateTmp`, `UMask=0077`, kernel and cgroup protections, and `NoNewPrivileges` and `ProtectSystem=full`.
+- **Built.** Lingering is enabled for `synus`, and the `synus-app` helper starts long-lived apps in the user's own systemd manager, so they survive agent restarts and updates (`install.sh`). Programs started any other way still stop with the agent.
+- **Built.** `deploy/node/uninstall.sh` (also `synus uninstall`) removes all Synus units, accounts, helpers and the broker, and disables lingering. Removing a server from the panel stops and disables the agent, wipes the link's state and removes its files (`link/internal/link/handlers.go`). The hub serves the script at `GET /uninstall.sh`, and the image ships it next to `install.sh`.
 
-Until the planned split exists, treat `synus` as one account. A compromise of the agent gives access to the link key, the node token and the agent keys.
+### 5.1 Scoped root broker (approved root actions)
+
+**Built.** Owner decision, 2026-11-12: the agent never gets full sudo. Root work goes through a broker, and every call needs its own approval in chat. The broker, its installer step, the link's request checks (`deploy/node/broker/`, `install_broker` in `install.sh`, `link/internal/link/privileged.go`), the hub's relay of the answer (`httpapi/chat.go`, `linkhub/privileged.go`) and the approval card (**Once** or **Deny** only) are in place.
+
+- `deploy/node/broker/synus-broker` runs as root, started by `synus-broker.path` when a request file appears. Only `synus-link` can write requests. The agent account cannot reach the broker's folders.
+- Allowed verbs, and nothing else: `apt.install`, `apt.remove`, `apt.update`; `systemctl` start, stop, restart, enable and status on an allowlist of units or on `synus-managed-<name>.service` units (non-root `User=` required); an nginx site (tested with `nginx -t`, restored if the test fails); `certbot` for one domain; `ufw` allow or deny a port (deny on 22 is refused); writing or removing files under `/etc/synus-managed`.
+- Each request carries an approval id. The link writes a grant only after the user answers the card in chat. The grant names the exact request by its sha256, expires within an hour and is single-use. A replayed request is refused even if the first try failed.
+- Privileged cards offer only **Once** and **Deny**. "Always" is never offered for root actions.
+- Every call writes an audit line to the journal (`synus-broker`).
+- Browser libraries stay opt-in (`--with-browser`, built). Package installs have no separate path: they go through `synus-priv` and the broker, so each one gets a card. The old `--allow-apt` flag does nothing.
+- **Limit.** An approved `apt.install` still runs package scripts as root. The approval card is the control. Read it.
+- **Limit.** A compromised hub can answer approval cards itself (no device signatures, see section 2).
 
 ## 6. What an operator can and cannot see
 
 | Item | Hub operator can see it? | Notes |
 | --- | --- | --- |
-| Email and display name | Yes | Stored in clear |
+| Email and display name | Yes | |
 | Password | No, only a bcrypt hash | |
-| Chat messages and agent events | Yes | Plain text (see 4.11) |
-| Task status, step titles, approval requests | Yes | |
-| Node host, port, fingerprint, resources | Yes | |
-| Secret labels, providers, site URLs, notes | Yes | Metadata only |
-| Model API key value | No, normally | Deleted from the hub on confirmation. Exists only on the VPS. |
+| Chat messages, agent events, uploaded and created files | Yes | Plain text |
+| Task status, steps, approval cards | Yes | |
+| Server host, port, fingerprint, resources, install log | Yes | Install log is redacted |
+| Secret labels, providers, URLs, notes | Yes | Metadata |
+| Model key, **Use on Synus** | Yes, with the master key | Encrypted at rest, decrypted in memory per call |
+| Connector tokens | Yes, with the master key | Same |
+| Model key, **Locked to my server** | No, normally | Ciphertext deleted on confirmation |
 | Website username and password | No, normally | Same |
-| SSH password or private key | No, normally | In memory for up to 10 minutes, then dropped |
-| Node private key | No | Never leaves the VPS |
-| Agent API key | No | On the VPS only |
-| Install log | Yes, redacted | |
-| Ciphertext while pending | Yes, but cannot decrypt | |
+| SSH password or key | No, normally | In memory up to 10 minutes |
+| Node private key, agent API key | No | Never leave the VPS |
+| Prompts and replies of VPS runs | Run events, yes. Model traffic too when it uses a **Use on Synus** key (hub proxy). | Locked keys talk to the provider directly |
 
-"No, normally" means: as long as the hub runs the code we ship and the web app is genuine. An operator who changes the code or the web JavaScript can see more (section 2). An operator with root on the hub server can read the SQLite files and the memory of the running hub. So "cannot see" describes the design and normal operation, not an absolute guarantee.
+"No, normally" means: while the hub runs the code we ship and the web app is genuine. An operator who changes the code or the web JavaScript can see more (section 2).
 
-## 7. Known gaps and planned fixes
+## 7. Known gaps and open items
 
-| Gap | Risk | Planned fix |
+| Gap | Risk | Status |
 | --- | --- | --- |
-| The browser trusts the node public key the hub reports | A hub can receive secrets meant for a node | Fingerprint pinning and envelope v1 (specified) |
-| No release signing; updates trust the hub's announced sha256 | A compromised hub, Coolify or GitHub account can push code to every server | Two-factor login on GitHub and Coolify. Owner decided against signing keys. |
-| No device signature on `run`, `respond`, `push_secret`, `update` | A hub can drive the agent | Device key paired with the node out of band (planned) |
-| Sealed blobs are not bound to their id or kind; no replay check | A hub can swap or replay secrets | Envelope v1 with id, kind, timestamp (specified) |
-| Web JavaScript is not signed or pinned | A hub can change the UI | Signed static releases, SRI, pinned hash in Settings (planned) |
-| Data folders are created with mode 0755 (`store.go`) | Other local users on the host could read the database files | Create folders 0700 and files 0600 |
-| Session tokens cannot be revoked before expiry | A stolen token works until it expires | Per-user token version, shorter sessions (planned) |
-| Rate limits are in memory and reset on restart | A restart clears the limits | Valkey-backed limits (coming) |
-| Chat text is stored in plain text | The operator can read chats | Encryption at rest (later) |
-| `install.sh` fetches `uv` and NodeSource without pinned checksums | Upstream compromise runs as root on the VPS | Pin versions and checksums (planned) |
-| The installer runs both services as `synus` and grants apt by default | One compromise reaches everything on the VPS | Separate link user, opt-in apt wrapper, systemd hardening (specified) |
-| No canary rollout | A bad version reaches every connected server | None yet. Test before pushing to `main`. Rollback on failure already exists. |
-| Approval replies drop the typed text | User input is lost on approval | Pass text to the agent (planned) |
-| Rules are read by the model, not enforced | A model can ignore a rule | Enforce in the agent (planned) |
+| Web JavaScript is not signed or pinned | A hub can change the UI and catch secrets before sealing | Gap |
+| No release signing; updates trust the hub's sha256 | A compromised hub, Coolify or GitHub account can push code to every server | Accepted. Two-factor login on GitHub and Coolify. |
+| No device signature on `run`, `respond`, `push_secret`, `update` | A hub can drive the agent and answer its approvals | Deferred |
+| Fingerprint pins live in one browser | A new browser trusts the hub's key on first use | Confirm the fingerprint on the server |
+| Hub-stored keys and connector tokens are decryptable by the hub | An operator with the environment can read them | By design. Use locked keys for zero knowledge. |
+| Chat text and files are plain text | The operator can read chats | Gap |
+| Account sign-up is not rate limited | Mass sign-ups | Gap |
+| Rate limits reset on restart without Valkey | A restart clears the counters | Set `VALKEY_URL` for shared limits |
+| The agent can read its own `.env` | A prompt-injected command can leak locked keys | Partly built: deny patterns (best effort) |
+| Rules are read by the model, not enforced | A model can ignore a rule | Gap. Approvals and hard blocks are the enforced layer. |
+| "Always allow" cannot be turned off per server; typed reasons on Deny are not passed to the agent | Always stays offered; reasons are lost | Not built |
+| Automatic updates cannot be turned off per user | A user cannot pause updates | Not built |
+| Telegram or Discord tokens added by hand open an unmanaged channel | Commands outside the panel | Gap for hand-made setups (panel-managed tokens are built) |
+| A server can hand work to the user's other servers | Lateral movement after one compromise | Built at the hub (`accept_delegations`); no panel switch yet |
+| No canary rollout | A bad version reaches every server | Gap. Rollback on failed health check exists. |
 
 ## 8. Rules for changes
 
-- Never log request bodies for auth, secrets, or nodes.
+- Never log request bodies for auth, secrets or nodes.
 - Every route needs auth unless `SYNUS-API.md` lists it as public.
 - Never build a shell command from user values. Pass them as separate arguments.
 - Keep secrets out of events, errors and logs.
-- Any change to sealing, provisioning, auth, the node link or the installer needs a test, and an update to this file.
+- Any change to sealing, provisioning, auth, the node link, the broker or the installer needs a test, and an update to this file.
+- When a control changes, check its claim here against the code and update its status tag.

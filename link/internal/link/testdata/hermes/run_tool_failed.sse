@@ -1,0 +1,25 @@
+: open
+
+id: 0
+data: {"event": "tool.started", "run_id": "run_cffcf67314874a419fc0e4e98873dba2", "timestamp": 1794487275.6628067, "tool": "terminal", "preview": "ls /definitely/not/here-capture", "tool_call_id": "call_stub_1794487275478", "seq": 0}
+
+id: 1
+data: {"event": "tool.completed", "run_id": "run_cffcf67314874a419fc0e4e98873dba2", "timestamp": 1794487277.517871, "tool": "terminal", "duration": 0, "error": true, "tool_call_id": "call_stub_1794487275478", "preview": "", "seq": 1}
+
+id: 2
+data: {"event": "message.delta", "run_id": "run_cffcf67314874a419fc0e4e98873dba2", "timestamp": 1794487277.658966, "delta": "\n\nCapture ", "seq": 2}
+
+id: 3
+data: {"event": "message.delta", "run_id": "run_cffcf67314874a419fc0e4e98873dba2", "timestamp": 1794487277.688619, "delta": "fail ", "seq": 3}
+
+id: 4
+data: {"event": "message.delta", "run_id": "run_cffcf67314874a419fc0e4e98873dba2", "timestamp": 1794487277.7357788, "delta": "done. ", "seq": 4}
+
+id: 5
+data: {"event": "message.delta", "run_id": "run_cffcf67314874a419fc0e4e98873dba2", "timestamp": 1794487277.7553663, "delta": "STUB-FINAL-OK", "seq": 5}
+
+id: 6
+data: {"event": "run.completed", "run_id": "run_cffcf67314874a419fc0e4e98873dba2", "timestamp": 1794487278.1493394, "output": "Capture fail done. STUB-FINAL-OK", "usage": {"input_tokens": 20, "output_tokens": 20, "total_tokens": 40}, "runtime": {"provider": "", "model": "", "route_source": "global"}, "completed": true, "partial": false, "interrupted": false, "seq": 6}
+
+: stream closed
+

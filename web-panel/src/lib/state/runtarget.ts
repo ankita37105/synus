@@ -1,8 +1,12 @@
 // Which models can run where, and which node_id to send. Shared by the composer and "Retry".
 //
-// - A key stored on Synus ("hub") runs in the Synus cloud: node_id "cloud".
+// - A key stored on Synus ("hub") runs in the Synus cloud (node_id "cloud"), or on a server whose caps
+//   include "hub_llm" (the server calls the hub's model proxy; the key never leaves Synus).
 // - A key locked to a server ("node") runs on a server that holds it: node_id "auto" or that server.
 // - A project pinned to a server can only use that server's keys.
+// - "Auto model" (model "auto", no key) lets the hub pick the best of the keys stored on Synus for
+//   each task. It runs in the cloud, so it is offered whenever a Synus key can run, and it is the
+//   default when nothing was chosen yet and a Synus key would be used anyway.
 import type { HubModel, ModelMeta, Secret, SynusNode } from '$lib/api/types';
 
 export interface RunInput {
@@ -11,6 +15,8 @@ export interface RunInput {
 	nodes: SynusNode[];
 	/** the project's server, when it has one */
 	pinnedNodeId?: string | null;
+	/** the server this chat already runs on (an existing server chat stays on it); not "cloud" */
+	threadNodeId?: string | null;
 	/** "auto", "cloud" or a server id */
 	serverPref: string;
 	secretId: string;
@@ -23,7 +29,20 @@ export interface RunTarget {
 	nodeId: string;
 	/** the explicitly chosen server (not a pinned project server) */
 	chosenNode: SynusNode | undefined;
+	/** the server this chat is locked to (its project's or the one it ran on) */
+	pinnedNode: SynusNode | undefined;
+	/** "Auto model" is the current choice (send model "auto" with no key) */
+	auto: boolean;
+	/** "Auto model" can be offered here (a Synus key can run) */
+	autoAvailable: boolean;
+	/** what to send: the key id ("" for Auto) and the model name ("auto" for Auto) */
+	secretId: string;
+	model: string;
 }
+
+export const AUTO_MODEL = 'auto';
+export const isAutoModel = (m: { model: string } | string | undefined | null): boolean =>
+	(typeof m === 'string' ? m : m?.model) === AUTO_MODEL;
 
 /** Older hubs have no /api/models: build the same list from the secrets. */
 export function modelsFromSecrets(secrets: Secret[]): HubModel[] {
@@ -43,9 +62,17 @@ export function modelsFromSecrets(secrets: Secret[]): HubModel[] {
 }
 
 export function resolveRun(i: RunInput): RunTarget {
-	const base = i.models.length ? i.models : modelsFromSecrets(i.secrets);
-	const pinned = i.pinnedNodeId ? i.nodes.find((n) => n.id === i.pinnedNodeId) : undefined;
-	const cloudOnly = i.serverPref === 'cloud' && !i.pinnedNodeId;
+	// the hub may list a virtual "auto" entry; the composer shows its own pinned row for it
+	const real = i.models.filter((m) => !isAutoModel(m));
+	const base = real.length ? real : modelsFromSecrets(i.secrets);
+	const projectPin = i.pinnedNodeId ? i.nodes.find((n) => n.id === i.pinnedNodeId) : undefined;
+	// a chat that ran on a server stays on it (locked chip); the cloud is never remembered on a chat
+	const threadPin =
+		i.threadNodeId && i.threadNodeId !== 'cloud' && i.threadNodeId !== 'auto'
+			? i.nodes.find((n) => n.id === i.threadNodeId)
+			: undefined;
+	const pinned = projectPin ?? threadPin;
+	const cloudOnly = i.serverPref === 'cloud' && !pinned;
 	const chosenNode =
 		!pinned && i.serverPref !== 'auto' && i.serverPref !== 'cloud'
 			? i.nodes.find((n) => n.id === i.serverPref)
@@ -55,7 +82,8 @@ export function resolveRun(i: RunInput): RunTarget {
 
 	const usable = base
 		.filter((m) => {
-			if (m.storage === 'hub') return !forced;
+			// a Synus key runs in the cloud, or on a chosen/pinned server that can use the hub's model proxy
+			if (m.storage === 'hub') return !forced || (forced.status === 'online' && !!forced.caps?.includes('hub_llm'));
 			if (cloudOnly) return false;
 			const sec = i.secrets.find((s) => s.id === m.secret_id);
 			return !!sec && candidates.some((n) => n.status === 'online' && sec.nodes.includes(n.id));
@@ -63,14 +91,71 @@ export function resolveRun(i: RunInput): RunTarget {
 		// server keys first: with "Auto" servers are preferred, the cloud is the fallback
 		.sort((a, b) => Number(a.storage === 'hub') - Number(b.storage === 'hub'));
 
-	const selected =
-		usable.find((m) => m.secret_id === i.secretId && m.model === i.model) ??
-		usable.find((m) => m.secret_id === i.secretId) ??
-		usable[0];
+	const firstHub = usable.find((m) => m.storage === 'hub');
+	const autoAvailable = !!firstHub && !forced; // Auto model runs in the cloud
+	const explicit = i.model ? usable.find((m) => m.secret_id === i.secretId && m.model === i.model) : undefined;
+	const auto =
+		autoAvailable &&
+		!explicit &&
+		(isAutoModel(i.model) || (!i.model && !i.secretId && usable[0]?.storage === 'hub'));
+
+	const selected = auto
+		? firstHub
+		: (explicit ??
+			usable.find((m) => m.secret_id === i.secretId && !isAutoModel(i.model)) ??
+			usable.find((m) => m.secret_id === i.secretId) ??
+			usable[0]);
 
 	let nodeId = 'auto';
-	if (selected?.storage === 'hub') nodeId = 'cloud';
+	if (auto || (selected?.storage === 'hub' && !forced)) nodeId = 'cloud';
 	else if (!selected && cloudOnly) nodeId = 'cloud';
+	else if (threadPin) nodeId = threadPin.id;
 	else if (chosenNode) nodeId = chosenNode.id;
-	return { usable, selected, nodeId, chosenNode };
+	return {
+		usable,
+		selected,
+		nodeId,
+		chosenNode,
+		pinnedNode: pinned,
+		auto,
+		autoAvailable,
+		secretId: auto ? '' : (selected?.secret_id ?? ''),
+		model: auto ? AUTO_MODEL : (selected?.model ?? '')
+	};
 }
+
+export type Readiness = 'ready' | 'offline' | 'installing' | 'updating' | 'agent_down' | 'error' | 'no_key';
+
+/** Can this server take a run right now? (status, agent health from the link, and a model key it can use.) */
+export function nodeReadiness(n: SynusNode, secrets: Secret[] = []): Readiness {
+	if (n.status === 'installing' || n.status === 'pending_host_confirm') return 'installing';
+	if (n.status === 'updating') return 'updating';
+	if (n.status === 'error') return 'error';
+	if (n.status === 'offline') return 'offline';
+	if (n.install_phase && n.install_phase !== 'done') return 'installing';
+	if (n.agent_ok === false) return 'agent_down';
+	// no key on this server (the hub may still run one through its proxy, hence only a badge)
+	const keyed = secrets.some((s) => s.kind === 'model' && s.nodes.includes(n.id)) ||
+		(!!n.caps?.includes('hub_llm') && secrets.some((s) => s.kind === 'model' && (s.meta as ModelMeta).storage === 'hub'));
+	if (secrets.length && !keyed) return 'no_key';
+	return 'ready';
+}
+
+export const READINESS_LABEL: Record<Exclude<Readiness, 'ready'>, string> = {
+	offline: 'Offline',
+	installing: 'Installing',
+	updating: 'Updating',
+	agent_down: 'Agent down',
+	error: 'Error',
+	no_key: 'No model key'
+};
+
+/** "Your server <name> is <reason>" for a 409 no_server_ready */
+export const NOT_READY_REASON: Record<string, string> = {
+	offline: 'offline',
+	installing: 'still installing',
+	updating: 'updating',
+	agent_down: 'running, but its agent is not responding',
+	error: 'not working (its install or update failed)',
+	no_model_key: 'missing a model key'
+};

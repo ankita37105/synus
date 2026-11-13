@@ -48,12 +48,24 @@ func realMain(argv []string) int {
 	if strings.TrimSuffix(filepath.Base(argv[0]), ".exe") == "synus-delegate" {
 		args = append([]string{"delegate"}, args...)
 	}
+	if strings.TrimSuffix(filepath.Base(argv[0]), ".exe") == "synus-priv" {
+		args = append([]string{"priv"}, args...)
+	}
+	if strings.TrimSuffix(filepath.Base(argv[0]), ".exe") == "synus-send-file" {
+		args = append([]string{"send-file"}, args...)
+	}
 	if strings.TrimSuffix(filepath.Base(argv[0]), ".exe") == "synus-secrets" {
 		args = append([]string{"secrets"}, args...)
 	}
 	if len(args) == 0 {
 		usage()
 		return 2
+	}
+	if args[0] == "priv" {
+		return delegate.PrivMain(args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr)
+	}
+	if args[0] == "send-file" {
+		return delegate.SendFileMain(args[1:], os.Getenv, os.Stdout, os.Stderr)
 	}
 	if args[0] == "delegate" {
 		// Needs no node state: only the local socket.
@@ -100,6 +112,8 @@ func usage() {
   synus-link run [--debug]
   synus-link pubkey [--fingerprint]
   synus-link secrets list | run <label> -- <command> [args...]
+  synus-link send-file [--task ID] <path>...   (also synus-send-file; sends files to the task's chat)
+  synus-link priv [--task ID] [--data-file F|-] <verb> [args...]   (also synus-priv; one root operation, needs the user's approval)
   synus-link delegate [--task ID] [--target auto|ID] [--project SLUG] [--wait] <goal...> | wait <child_task_id>   (also synus-delegate)
   synus-link version
 
@@ -265,6 +279,7 @@ func cmdRun(paths config.Paths, args []string) error {
 		Services:  svc,
 		Base:      ctx,
 	}
+	h.SetFiles(link.FileConfig{HubURL: hubURL.String(), NodeToken: st.NodeToken, HTTP: hc, OutboxRoot: outboxRoot(paths.Home)})
 	sampler := &sysinfo.Sampler{}
 	c := &link.Client{
 		URL: config.WSURL(hubURL), Token: st.NodeToken, Log: log, H: h, Sample: sampler.Sample, HTTP: hc,
@@ -403,6 +418,15 @@ func startDelegationSocket(ctx context.Context, log *slog.Logger, paths config.P
 		}
 		delegate.Cleanup(sock)
 	}()
+}
+
+// outboxRoot is where the agent drops files for the chat: $SYNUS_OUTBOX, else <agent home's parent>/synus/outbox
+// (~/synus/outbox for the default ~/.synus).
+func outboxRoot(home string) string {
+	if d := strings.TrimSpace(os.Getenv("SYNUS_OUTBOX")); d != "" {
+		return d
+	}
+	return filepath.Join(filepath.Dir(filepath.Clean(home)), "synus", "outbox")
 }
 
 // agentUser is the account (besides link's own) allowed on the delegation socket.

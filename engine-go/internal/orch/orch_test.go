@@ -349,21 +349,28 @@ func TestResolveServer_NoServerAvailable(t *testing.T) {
 	}
 	check("no servers at all")
 	e.node("off", nodeOpt{offline: true})
-	check("only an offline server")
-	e.node("nokey", nodeOpt{noKey: true})
-	check("only a server without a key")
-	e.node("full", nodeOpt{diskUsed: 99.5})
-	check("only an unhealthy server")
+	checkNotReady := func(what, reason string) {
+		t.Helper()
+		_, err := e.o.ResolveServer(e.ctx, ResolveIn{UserID: e.user, NodeID: "auto"})
+		oe := asErr(t, err)
+		if oe.Status != 409 || oe.Code != "no_server_ready" || oe.NoServer == nil || oe.NoServer.Reason != reason {
+			t.Fatalf("%s: %+v / %+v", what, oe, oe.NoServer)
+		}
+	}
+	checkNotReady("only an offline server", "offline")
+	nk := e.node("nokey", nodeOpt{noKey: true}) // offline is not the closest: the key is
+	e.link.setOnline(nk.ID, true)
+	checkNotReady("only a server without a key", "no_model_key")
 	// Another user's healthy server never counts.
 	other := e.newUser("o@example.com")
 	e.node("theirs", nodeOpt{user: other})
-	check("only someone else's server")
+	checkNotReady("someone else's server is ignored", "no_model_key")
 }
 
 func TestResolveServer_ExplicitAndThreadNode(t *testing.T) {
 	e := newEnv(t)
 	a := e.node("a", nodeOpt{cpu: 90})
-	b := e.node("b", nodeOpt{cpu: 1})
+	e.node("b", nodeOpt{cpu: 1})
 	pend, _ := e.st.CreateNode(e.ctx, contracts.Node{UserID: e.user, Name: "pending", Status: contracts.NodeStatusInstalling})
 	off := e.node("off", nodeOpt{offline: true})
 	nokey := e.node("nokey", nodeOpt{noKey: true})
@@ -377,8 +384,8 @@ func TestResolveServer_ExplicitAndThreadNode(t *testing.T) {
 	if r, err := e.o.ResolveServer(e.ctx, ResolveIn{UserID: e.user, ThreadNodeID: a.ID}); err != nil || r.Node.ID != a.ID {
 		t.Fatalf("thread node = %v %v", r.Node.Name, err)
 	}
-	// ...but an explicit "auto" ignores the thread's server.
-	if r, err := e.o.ResolveServer(e.ctx, ResolveIn{UserID: e.user, NodeID: "auto", ThreadNodeID: a.ID}); err != nil || r.Node.ID != b.ID {
+	// "auto" respects the thread server too (no drifting between servers).
+	if r, err := e.o.ResolveServer(e.ctx, ResolveIn{UserID: e.user, NodeID: "auto", ThreadNodeID: a.ID}); err != nil || r.Node.ID != a.ID {
 		t.Fatalf("auto over thread node = %v %v", r.Node.Name, err)
 	}
 	for _, c := range []struct {

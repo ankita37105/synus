@@ -1,0 +1,256 @@
+{
+  "scenario": "run_session_followup",
+  "session_key": "thread_followup_0002",
+  "session_id": "run_bc69dc794c304931b60ab68f4660d29d",
+  "run_ids": [
+    "run_bc69dc794c304931b60ab68f4660d29d",
+    "run_36e73b6727064df69c2d2542363fb73b"
+  ],
+  "calls": [
+    {
+      "method": "GET",
+      "path": "/api/sessions",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "run_bc69dc794c304931b60ab68f4660d29d",
+            "source": "api_server",
+            "user_id": "api",
+            "model": "stub-model",
+            "title": "Stub reply. STUB-FINAL-OK #2",
+            "started_at": 1794504051.70533,
+            "ended_at": null,
+            "end_reason": null,
+            "message_count": 5,
+            "tool_call_count": 0,
+            "input_tokens": 20,
+            "output_tokens": 20,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "actual_cost_usd": null,
+            "api_call_count": 2,
+            "parent_session_id": null,
+            "last_active": 1794504075.8216157,
+            "preview": "SCN=text First turn.",
+            "pinned": false,
+            "archived": false,
+            "hidden": false,
+            "has_system_prompt": true,
+            "has_model_config": true,
+            "is_internal_child": false
+          },
+          {
+            "id": "run_5c668ac7c1a84b48860a5cf6b9dce093",
+            "source": "api_server",
+            "user_id": "api",
+            "model": "stub-model",
+            "title": "Stub reply. STUB-FINAL-OK",
+            "started_at": 1794503720.996951,
+            "ended_at": null,
+            "end_reason": null,
+            "message_count": 5,
+            "tool_call_count": 1,
+            "input_tokens": 20,
+            "output_tokens": 20,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "actual_cost_usd": null,
+            "api_call_count": 2,
+            "parent_session_id": null,
+            "last_active": 1794504051.2921548,
+            "preview": "SCN=clarify Pick a colour.",
+            "pinned": false,
+            "archived": false,
+            "hidden": false,
+            "has_system_prompt": true,
+            "has_model_config": true,
+            "is_internal_child": false
+          }
+        ],
+        "limit": 50,
+        "offset": 0,
+        "has_more": false
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/run_bc69dc794c304931b60ab68f4660d29d",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.run",
+        "model": "synus",
+        "runtime": {
+          "provider": "",
+          "model": "",
+          "route_source": "global"
+        },
+        "created_at": 1794504051.695798,
+        "pending_controls": [],
+        "run_id": "run_bc69dc794c304931b60ab68f4660d29d",
+        "status": "completed",
+        "session_id": "run_bc69dc794c304931b60ab68f4660d29d",
+        "admission_id": "e870ed2fba3342f580b434c92d020a0b",
+        "execution_generation": 1,
+        "output": "Capture text done. STUB-FINAL-OK",
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 10,
+          "total_tokens": 20
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/run_36e73b6727064df69c2d2542363fb73b",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.run",
+        "model": "synus",
+        "runtime": {
+          "provider": "",
+          "model": "",
+          "route_source": "global"
+        },
+        "created_at": 1794504070.6382296,
+        "pending_controls": [],
+        "run_id": "run_36e73b6727064df69c2d2542363fb73b",
+        "status": "completed",
+        "session_id": "run_bc69dc794c304931b60ab68f4660d29d",
+        "admission_id": "8549f4ba1f4948609437972dd119c444",
+        "execution_generation": 2,
+        "output": "Capture text done. STUB-FINAL-OK",
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 10,
+          "total_tokens": 20
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/run_bc69dc794c304931b60ab68f4660d29d/messages",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "list",
+        "session_id": "run_bc69dc794c304931b60ab68f4660d29d",
+        "data": [
+          {
+            "id": 6,
+            "session_id": "run_bc69dc794c304931b60ab68f4660d29d",
+            "role": "user",
+            "content": "SCN=text First turn.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794504051.810528,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 7,
+            "session_id": "run_bc69dc794c304931b60ab68f4660d29d",
+            "role": "assistant",
+            "content": "Capture text done. STUB-FINAL-OK",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794504069.6878865,
+            "token_count": null,
+            "finish_reason": "stop",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 8,
+            "session_id": "run_bc69dc794c304931b60ab68f4660d29d",
+            "role": "session_meta",
+            "content": null,
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794504070.4160223,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 9,
+            "session_id": "run_bc69dc794c304931b60ab68f4660d29d",
+            "role": "user",
+            "content": "SCN=text Second turn.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794504070.757091,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 10,
+            "session_id": "run_bc69dc794c304931b60ab68f4660d29d",
+            "role": "assistant",
+            "content": "Capture text done. STUB-FINAL-OK",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794504075.8216157,
+            "token_count": null,
+            "finish_reason": "stop",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          }
+        ],
+        "pagination": {
+          "limit": 500,
+          "offset": 0,
+          "order": "latest",
+          "returned": 5
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+: open
+
+id: 0
+data: {"event": "tool.started", "run_id": "run_eb25542a457a45ef87e66c02281b1544", "timestamp": 1794487279.0888207, "tool": "terminal", "preview": "rm -rf ./capture-scratch", "tool_call_id": "call_stub_1794487278940", "seq": 0}
+
+id: 1
+data: {"event": "approval.request", "run_id": "run_eb25542a457a45ef87e66c02281b1544", "timestamp": 1794487279.2499666, "kind": "approval", "prompt_id": "78b8cac7d030472e9cbb85a7ad689376", "execution_generation": 4, "command": "rm -rf ./capture-scratch", "description": "recursive delete", "choices": ["once", "deny", "session", "always"], "seq": 1}
+
+id: 2
+data: {"event": "approval.settled", "run_id": "run_eb25542a457a45ef87e66c02281b1544", "timestamp": 1794487279.606455, "prompt_id": "78b8cac7d030472e9cbb85a7ad689376", "execution_generation": 4, "seq": 2}
+
+id: 3
+data: {"event": "tool.completed", "run_id": "run_eb25542a457a45ef87e66c02281b1544", "timestamp": 1794487281.6771824, "tool": "terminal", "duration": 0, "error": false, "tool_call_id": "call_stub_1794487278940", "preview": "", "seq": 3}
+
+id: 4
+data: {"event": "message.delta", "run_id": "run_eb25542a457a45ef87e66c02281b1544", "timestamp": 1794487281.7857237, "delta": "\n\nCapture ", "seq": 4}
+
+id: 5
+data: {"event": "message.delta", "run_id": "run_eb25542a457a45ef87e66c02281b1544", "timestamp": 1794487281.8173628, "delta": "approve ", "seq": 5}
+
+id: 6
+data: {"event": "message.delta", "run_id": "run_eb25542a457a45ef87e66c02281b1544", "timestamp": 1794487281.8541791, "delta": "done. ", "seq": 6}
+
+id: 7
+data: {"event": "message.delta", "run_id": "run_eb25542a457a45ef87e66c02281b1544", "timestamp": 1794487281.8885927, "delta": "STUB-FINAL-OK", "seq": 7}
+
+id: 8
+data: {"event": "run.completed", "run_id": "run_eb25542a457a45ef87e66c02281b1544", "timestamp": 1794487282.2462273, "output": "Capture approve done. STUB-FINAL-OK", "usage": {"input_tokens": 20, "output_tokens": 20, "total_tokens": 40}, "runtime": {"provider": "", "model": "", "route_source": "global"}, "completed": true, "partial": false, "interrupted": false, "seq": 8}
+
+: stream closed
+

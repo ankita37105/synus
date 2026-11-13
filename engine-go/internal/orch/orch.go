@@ -12,14 +12,17 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/files"
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/wire"
 )
@@ -58,6 +61,11 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// NoServer is set when the chosen (or only) server cannot take the run now:
+	// the HTTP layer answers 409 no_server_ready with these details (and fills
+	// CloudAvailable) instead of Code. Callers that do not know the detail (the
+	// delegation path) keep using Code.
+	NoServer *wire.NoServerReady
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -93,6 +101,9 @@ type Orch struct {
 	wg     sync.WaitGroup
 
 	delegateMu sync.Mutex // serialises child-limit check + create
+
+	// files, when set, resolves message attachments into run.attachments.
+	files files.Store
 
 	// accepted remembers delegations by the node's request_id so a retry gets the
 	// original child back instead of creating a duplicate (guarded by delegateMu).
@@ -265,7 +276,7 @@ func (o *Orch) dispatch(ctx context.Context, t contracts.Task) error {
 
 // recheckUnacked runs after a run ack timed out. If after ackRecheckDelay the
 // node still has not reported any progress for the task (no steps, still
-// "running"), the run is treated as lost: a stop is sent best-effort (so a late
+// "running", or still "queued" for a quick chat that never started), the run is treated as lost: a stop is sent best-effort (so a late
 // start is cancelled) and the task is failed, releasing the project lock.
 func (o *Orch) recheckUnacked(t contracts.Task) {
 	o.wg.Add(1)
@@ -279,7 +290,7 @@ func (o *Orch) recheckUnacked(t contracts.Task) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(o.ctx), 10*time.Second)
 		defer cancel()
 		cur, err := o.st.GetTask(ctx, t.UserID, t.ID)
-		if err != nil || contracts.TaskTerminal(cur.Status) || cur.Status != contracts.TaskRunning || cur.StepsDone > 0 {
+		if err != nil || contracts.TaskTerminal(cur.Status) || (cur.Status != contracts.TaskRunning && cur.Status != contracts.TaskQueued) || cur.StepsDone > 0 {
 			return
 		}
 		_ = o.link.Send(ctx, cur.NodeID, wire.FrameStop, wire.StopData{TaskID: cur.ID})
@@ -300,7 +311,7 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 	}
 	run := wire.RunData{TaskID: t.ID, ThreadID: t.ThreadID, Mode: t.Mode, Model: wire.ModelSel{SecretID: secretID, Model: t.Model}}
 
-	var query string
+	var query, ownContent string
 	exclude := map[string]bool{}
 	if t.ParentTaskID != "" {
 		run.Messages = []wire.ChatMessage{{Role: "user", Content: t.Prompt}}
@@ -340,6 +351,7 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 			}
 		}
 		if own != nil {
+			ownContent = own.Content
 			query = own.Content
 			kept = append(kept, *own)
 		}
@@ -359,6 +371,7 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 	}
 	rc := o.BuildContext(ctx, t.UserID, query, t.ProjectID, exclude)
 	run.Context = &rc
+	run.Attachments = o.attachmentsFor(ctx, t, ownContent)
 	return run, nil
 }
 
@@ -450,3 +463,134 @@ func randomHex(n int) string {
 // Finished runs the consequences of a task that the hub itself moved to a final
 // state (releases the project lock, reports a finished child, ...).
 func (o *Orch) Finished(t contracts.Task) { o.afterTerminal(t, true) }
+
+// ---- attachments ----
+
+const maxRunAttachments = 10
+
+var attachedRe = regexp.MustCompile(`\[Attached file: .*? \(file_id: ([A-Za-z0-9_-]{1,64})\)\]`)
+
+// SetFiles gives the orchestrator the file store so a message's attachments
+// ("[Attached file: name (file_id: id)]" lines the web app appends) reach the
+// node in run.attachments. Without it runs carry no attachments.
+func (o *Orch) SetFiles(f files.Store) { o.files = f }
+
+// attachmentsFor lists the files the task's own message attached, for a node
+// that announced the files capability. Unknown ids are skipped.
+func (o *Orch) attachmentsFor(ctx context.Context, t contracts.Task, content string) []wire.RunAttachment {
+	if o.files == nil || content == "" {
+		return nil
+	}
+	ms := attachedRe.FindAllStringSubmatch(content, -1)
+	if len(ms) == 0 {
+		return nil
+	}
+	node, err := o.st.GetNode(ctx, t.UserID, t.NodeID)
+	if err != nil || !wire.HasCap(node.Caps, wire.CapFiles) {
+		return nil
+	}
+	fl, err := o.files.List(ctx, t.UserID, t.ThreadID)
+	if err != nil {
+		return nil
+	}
+	byID := map[string]files.File{}
+	for _, f := range fl {
+		byID[f.ID] = f
+	}
+	var out []wire.RunAttachment
+	seen := map[string]bool{}
+	for _, m := range ms {
+		id := m[1]
+		f, ok := byID[id]
+		if !ok || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, wire.RunAttachment{FileID: f.ID, Name: f.Name, Mime: f.Mime, Size: f.Size})
+		if len(out) == maxRunAttachments {
+			break
+		}
+	}
+	return out
+}
+
+// ---- steering a running server task ----
+
+const steerAckWait = 10 * time.Second
+
+// ActiveNodeTask returns the thread's live (running or waiting) task on a
+// server, if any. Cloud tasks and delegated children are not included.
+func (o *Orch) ActiveNodeTask(ctx context.Context, userID, threadID string) (contracts.Task, bool) {
+	for _, st := range []string{contracts.TaskRunning, contracts.TaskWaiting} {
+		ts, err := o.st.ListTasks(ctx, userID, st)
+		if err != nil {
+			continue
+		}
+		for _, t := range ts {
+			if t.ThreadID == threadID && t.NodeID != "" && t.NodeID != cloudNodeID && t.ParentTaskID == "" {
+				return t, true
+			}
+		}
+	}
+	return contracts.Task{}, false
+}
+
+// Steer sends a message the user wrote while the thread's server task runs to
+// that task (steer frame). nodeReq is the request's node_id: a different explicit
+// server means a separate task there (false). It returns steered=true after the
+// node acked; the message is then saved on the running task and shown to the
+// user's clients. steered=false with a nil error means "start a normal task":
+// no live task, the server cannot steer (no steer capability, old link), or the
+// task had just finished. A transport failure is returned as an error and
+// nothing is saved, so the client may resend.
+func (o *Orch) Steer(ctx context.Context, userID, threadID, nodeReq, content string) (contracts.Message, contracts.Task, bool, error) {
+	task, ok := o.ActiveNodeTask(ctx, userID, threadID)
+	if !ok {
+		return contracts.Message{}, task, false, nil
+	}
+	if req := strings.TrimSpace(nodeReq); req != "" && req != autoNodeID && req != task.NodeID {
+		return contracts.Message{}, task, false, nil
+	}
+	node, err := o.st.GetNode(ctx, userID, task.NodeID)
+	if err != nil || !wire.HasCap(node.Caps, wire.CapSteer) || !o.link.IsOnline(node.ID) {
+		return contracts.Message{}, task, false, nil
+	}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: threadID, Role: "user", Content: content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	type result struct {
+		ack linkhub.Ack
+		err error
+	}
+	ch := make(chan result, 1)
+	if err := o.link.RequestAsync(task.NodeID, wire.FrameSteer, wire.SteerData{TaskID: task.ID, MessageID: msg.ID, Text: content},
+		steerAckWait, func(a linkhub.Ack, err error) { ch <- result{a, err} }); err != nil {
+		return contracts.Message{}, task, false, err
+	}
+	var res result
+	select {
+	case res = <-ch:
+	case <-ctx.Done():
+		return contracts.Message{}, task, false, ctx.Err()
+	}
+	if res.err != nil {
+		return contracts.Message{}, task, false, res.err
+	}
+	if !res.ack.OK {
+		var body struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(res.ack.Raw, &body)
+		if body.Code == wire.CodeNotRunning || body.Code == wire.CodeNotImplemented || strings.Contains(res.ack.Error, "not running") {
+			return contracts.Message{}, task, false, nil
+		}
+		return contracts.Message{}, task, false, errors.New("the server refused the message: " + clip(res.ack.Error, 200))
+	}
+	if err := o.st.SaveMessage(ctx, userID, msg); err != nil {
+		// The task already has it; only the history misses it. Still report
+		// success: an error would make the client resend and steer twice.
+		log.Printf("orch: save steered message: %v", err)
+	} else {
+		o.IndexMessageAsync(userID, msg)
+	}
+	o.link.Emit(ctx, userID, threadID, wire.KindMessage, wire.MessageOf(msg))
+	return msg, task, true, nil
+}

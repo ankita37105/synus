@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveRun, modelsFromSecrets } from '$lib/state/runtarget';
+import { resolveRun, modelsFromSecrets, nodeReadiness } from '$lib/state/runtarget';
 import type { HubModel, Secret, SynusNode } from '$lib/api/types';
 
 const node = (id: string, status: SynusNode['status'] = 'online'): SynusNode =>
@@ -79,6 +79,25 @@ describe('resolveRun', () => {
 		expect(r.nodeId).toBe('auto');
 	});
 
+	it('a server with hub_llm can use Synus keys: a chosen or pinned server runs them itself', () => {
+		const llm = { ...node('a'), caps: ['hub_llm'] } as SynusNode;
+		const secrets = [secret('h1', 'hub')];
+		const chosen = resolveRun({ ...base, serverPref: 'a', models: [hubModel], secrets, nodes: [llm] });
+		expect(chosen.usable.map((m) => m.secret_id)).toEqual(['h1']);
+		expect(chosen.nodeId).toBe('a');
+		expect(chosen.autoAvailable).toBe(false);
+		const pinned = resolveRun({ ...base, pinnedNodeId: 'a', models: [hubModel], secrets, nodes: [llm] });
+		expect(pinned.selected?.secret_id).toBe('h1');
+		expect(pinned.nodeId).toBe('auto');
+		const thread = resolveRun({ ...base, threadNodeId: 'a', models: [hubModel], secrets, nodes: [llm] });
+		expect(thread.nodeId).toBe('a');
+		// without the capability (or offline) the old rule holds: Synus keys are cloud-only
+		const plain = resolveRun({ ...base, serverPref: 'a', models: [hubModel], secrets, nodes: [node('a')] });
+		expect(plain.usable).toEqual([]);
+		const off = resolveRun({ ...base, serverPref: 'a', models: [hubModel], secrets, nodes: [{ ...llm, status: 'offline' } as SynusNode] });
+		expect(off.usable).toEqual([]);
+	});
+
 	it('an offline server does not offer its keys', () => {
 		const r = resolveRun({ ...base, models: [nodeModel], secrets: [secret('n1', 'node', ['a'])], nodes: [node('a', 'offline')] });
 		expect(r.usable).toEqual([]);
@@ -95,5 +114,117 @@ describe('resolveRun', () => {
 		const b: HubModel = { ...hubModel, model: 'o4-mini' };
 		const r = resolveRun({ ...base, secretId: 'h1', model: 'o4-mini', models: [a, b], secrets: [secret('h1', 'hub')], nodes: [] });
 		expect(r.selected?.model).toBe('o4-mini');
+	});
+});
+
+describe('resolveRun: Auto model', () => {
+	const autoEntry: HubModel = { secret_id: '', provider: 'auto', model: 'auto', label: 'Auto (best for each task)', storage: 'hub' };
+
+	it('is the default for a new user whose run would use a Synus key: sends model "auto" with no key', () => {
+		const r = resolveRun({ ...base, models: [hubModel], secrets: [secret('h1', 'hub')], nodes: [] });
+		expect(r.auto).toBe(true);
+		expect(r.autoAvailable).toBe(true);
+		expect(r.model).toBe('auto');
+		expect(r.secretId).toBe('');
+		expect(r.nodeId).toBe('cloud');
+	});
+
+	it('an explicit "auto" choice passes through and is valid', () => {
+		const r = resolveRun({ ...base, model: 'auto', secretId: '', models: [autoEntry, hubModel], secrets: [secret('h1', 'hub')], nodes: [] });
+		expect(r.auto).toBe(true);
+		expect(r.model).toBe('auto');
+		expect(r.secretId).toBe('');
+		expect(r.nodeId).toBe('cloud');
+	});
+
+	it('never lists the virtual "auto" entry from the hub as a normal model', () => {
+		const r = resolveRun({ ...base, models: [autoEntry, hubModel], secrets: [secret('h1', 'hub')], nodes: [] });
+		expect(r.usable.map((m) => m.model)).toEqual(['gpt-4.1']);
+		// only the virtual entry: fall back to the secrets list
+		const only = resolveRun({ ...base, models: [autoEntry], secrets: [secret('h1', 'hub')], nodes: [] });
+		expect(only.usable.map((m) => m.secret_id)).toEqual(['h1']);
+	});
+
+	it('a concrete pick wins over Auto', () => {
+		const r = resolveRun({ ...base, secretId: 'h1', model: 'gpt-4.1', models: [autoEntry, hubModel], secrets: [secret('h1', 'hub')], nodes: [] });
+		expect(r.auto).toBe(false);
+		expect(r.model).toBe('gpt-4.1');
+		expect(r.secretId).toBe('h1');
+	});
+
+	it('is not the default when server keys are preferred, and not offered without a Synus key', () => {
+		const both = { ...base, models: [hubModel, nodeModel], secrets: [secret('h1', 'hub'), secret('n1', 'node', ['a'])], nodes: [node('a')] };
+		const r = resolveRun(both);
+		expect(r.auto).toBe(false);
+		expect(r.autoAvailable).toBe(true);
+		expect(r.selected?.secret_id).toBe('n1');
+		const pinned = resolveRun({ ...both, pinnedNodeId: 'a', model: 'auto' });
+		expect(pinned.autoAvailable).toBe(false);
+		expect(pinned.auto).toBe(false);
+		expect(pinned.model).toBe('claude');
+		expect(pinned.secretId).toBe('n1');
+	});
+
+	it('with nothing usable Auto is not chosen (the hint explains)', () => {
+		const r = resolveRun({ ...base, model: 'auto', models: [], secrets: [], nodes: [] });
+		expect(r.auto).toBe(false);
+		expect(r.model).toBe('');
+	});
+});
+
+describe('resolveRun: a chat that ran on a server', () => {
+	const input = {
+		...base,
+		models: [hubModel, nodeModel],
+		secrets: [secret('h1', 'hub'), secret('n1', 'node', ['a'])],
+		nodes: [node('a'), node('b')]
+	};
+
+	it('sends the thread server instead of "auto" and only offers that server\'s keys', () => {
+		const r = resolveRun({ ...input, threadNodeId: 'a' });
+		expect(r.nodeId).toBe('a');
+		expect(r.pinnedNode?.id).toBe('a');
+		expect(r.usable.map((m) => m.secret_id)).toEqual(['n1']);
+		expect(r.autoAvailable).toBe(false);
+	});
+
+	it('still sends the server when it is offline, so the hub can explain (no_server_ready)', () => {
+		const r = resolveRun({ ...input, nodes: [node('a', 'offline'), node('b')], threadNodeId: 'a' });
+		expect(r.nodeId).toBe('a');
+		expect(r.usable).toEqual([]);
+	});
+
+	it('ignores the server picker and never treats "cloud" as a pinned server', () => {
+		expect(resolveRun({ ...input, threadNodeId: 'a', serverPref: 'b' }).nodeId).toBe('a');
+		const c = resolveRun({ ...input, threadNodeId: 'cloud' });
+		expect(c.pinnedNode).toBeUndefined();
+		expect(c.nodeId).toBe('auto');
+	});
+
+	it('a server that no longer exists does not lock the chat', () => {
+		const r = resolveRun({ ...input, threadNodeId: 'gone' });
+		expect(r.pinnedNode).toBeUndefined();
+	});
+});
+
+describe('nodeReadiness', () => {
+	const n = (p: Partial<SynusNode>): SynusNode => ({ ...node('a'), ...p }) as SynusNode;
+	const keyed = [secret('n1', 'node', ['a'])];
+
+	it('maps status, install phase and agent health to a badge', () => {
+		expect(nodeReadiness(n({}), keyed)).toBe('ready');
+		expect(nodeReadiness(n({ status: 'offline' }), keyed)).toBe('offline');
+		expect(nodeReadiness(n({ status: 'installing' }), keyed)).toBe('installing');
+		expect(nodeReadiness(n({ install_phase: 'installing_agent' }), keyed)).toBe('installing');
+		expect(nodeReadiness(n({ status: 'updating' }), keyed)).toBe('updating');
+		expect(nodeReadiness(n({ status: 'error' }), keyed)).toBe('error');
+		expect(nodeReadiness(n({ agent_ok: false }), keyed)).toBe('agent_down');
+		expect(nodeReadiness(n({ agent_ok: true, install_phase: 'done' }), keyed)).toBe('ready');
+	});
+
+	it('flags an online server that holds no model key', () => {
+		expect(nodeReadiness(n({}), [secret('n1', 'node', ['b'])])).toBe('no_key');
+		// nothing known about keys yet: no badge
+		expect(nodeReadiness(n({}), [])).toBe('ready');
 	});
 });

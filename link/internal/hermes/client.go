@@ -31,6 +31,13 @@ type RunRequest struct {
 	// Provider is a provider name from config.yaml (providers: map); Model the model id.
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model,omitempty"`
+
+	// SessionKey is sent as X-Hermes-Session-Key (the Synus thread id): the agent keeps one
+	// conversation per key, so only the new input has to be sent once a session exists.
+	SessionKey string `json:"-"`
+	// IdempotencyKey is sent as Idempotency-Key (the hub task id): a retried start returns the
+	// same run instead of a second one.
+	IdempotencyKey string `json:"-"`
 }
 
 // Event is one SSE frame of GET /v1/runs/{id}/events. Fields holds the JSON payload
@@ -118,6 +125,23 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 	if err != nil {
 		return err
 	}
+	return c.do(req, out)
+}
+
+// validHeaderValue accepts 1-128 visible ASCII characters (no spaces, no control characters).
+func validHeaderValue(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 33 || s[i] > 126 {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) do(req *http.Request, out any) error {
 	resp, err := c.hc().Do(req)
 	if err != nil {
 		return err
@@ -158,7 +182,17 @@ func (c *Client) StartRun(ctx context.Context, rr RunRequest) (string, error) {
 	var out struct {
 		RunID string `json:"run_id"`
 	}
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/runs", rr, &out); err != nil {
+	req, err := c.newReq(ctx, http.MethodPost, "/v1/runs", rr)
+	if err != nil {
+		return "", err
+	}
+	if validHeaderValue(rr.SessionKey) {
+		req.Header.Set("X-Hermes-Session-Key", rr.SessionKey)
+	}
+	if validHeaderValue(rr.IdempotencyKey) {
+		req.Header.Set("Idempotency-Key", rr.IdempotencyKey)
+	}
+	if err := c.do(req, &out); err != nil {
 		return "", err
 	}
 	if out.RunID == "" {
@@ -182,11 +216,37 @@ func (c *Client) Stop(ctx context.Context, runID string) error {
 
 // Approve is POST /v1/runs/{id}/approval. choice is once|session|always|deny.
 func (c *Client) Approve(ctx context.Context, runID, choice, requestID string) error {
-	body := map[string]any{"choice": choice}
+	return c.ApproveGen(ctx, runID, choice, requestID, -1)
+}
+
+// ApproveGen is Approve for an agent that tracks execution generations: the approval.request
+// event carries execution_generation and the agent requires it back (a negative generation
+// is left out, for agents that do not send one).
+func (c *Client) ApproveGen(ctx context.Context, runID, choice, requestID string, generation int) error {
+	return c.control(ctx, runID, "approval", "choice", choice, requestID, generation)
+}
+
+// Clarify is POST /v1/runs/{id}/clarify: the user's answer to a clarify.request (requestID is its
+// prompt_id; a negative generation is left out).
+func (c *Client) Clarify(ctx context.Context, runID, requestID string, generation int, answer string) error {
+	return c.control(ctx, runID, "clarify", "answer", answer, requestID, generation)
+}
+
+func (c *Client) control(ctx context.Context, runID, route, field, value, requestID string, generation int) error {
+	body := map[string]any{field: value}
 	if requestID != "" {
 		body["request_id"] = requestID
 	}
-	return c.doJSON(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(runID)+"/approval", body, nil)
+	if generation >= 0 {
+		body["execution_generation"] = generation
+	}
+	return c.doJSON(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(runID)+"/"+route, body, nil)
+}
+
+// Steer is POST /v1/runs/{id}/steer: inject guidance into a running agent. A 409
+// (run_not_accepting_steer) means the run is not running any more.
+func (c *Client) Steer(ctx context.Context, runID, text string) error {
+	return c.doJSON(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(runID)+"/steer", map[string]any{"input": text}, nil)
 }
 
 // Health is GET /health (unauthenticated on the agent side).

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -120,6 +121,7 @@ func (c *openAIChat) Stream(ctx context.Context, req Request, onDelta func(Delta
 		room     budget
 		done     bool // [DONE] seen
 		finished bool // a choice reported finish_reason
+		reason   string
 		// Tool-call deltas without "index": slots are assigned by call id.
 		byID    = map[string]int{}
 		lastIdx = -1
@@ -158,7 +160,12 @@ func (c *openAIChat) Stream(ctx context.Context, req Request, onDelta func(Delta
 			return nil // tolerate keep-alive / vendor noise
 		}
 		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
-			return c.errorf(0, "%s: %s", c.provider, truncate(extractErrMessage([]byte(`{"error":`+string(chunk.Error)+`}`)), 400))
+			var kind struct {
+				Type string `json:"type"`
+				Code any    `json:"code"`
+			}
+			_ = json.Unmarshal(chunk.Error, &kind)
+			return c.eventErr(kind.Type+" "+fmt.Sprint(kind.Code), extractErrMessage([]byte(`{"error":`+string(chunk.Error)+`}`)))
 		}
 		if chunk.Usage != nil {
 			usage = Usage{InputTokens: chunk.Usage.PromptTokens, OutputTokens: chunk.Usage.CompletionTokens}
@@ -166,6 +173,7 @@ func (c *openAIChat) Stream(ctx context.Context, req Request, onDelta func(Delta
 		for _, ch := range chunk.Choices {
 			if ch.FinishReason != nil && *ch.FinishReason != "" {
 				finished = true
+				reason = *ch.FinishReason
 			}
 			if ch.Delta.Content != "" {
 				if err := room.take(len(ch.Delta.Content)); err != nil {
@@ -229,7 +237,7 @@ func (c *openAIChat) Stream(ctx context.Context, req Request, onDelta func(Delta
 	if !done && !finished {
 		return Message{}, usage, c.streamErr(ctx, errStreamEarly)
 	}
-	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls)}
+	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls), StopReason: oaStopReason(reason)}
 	u := usage
 	if err := onDelta(Delta{ToolCalls: msg.ToolCalls, Done: true, Usage: &u}); err != nil {
 		return Message{}, usage, err
@@ -253,4 +261,17 @@ func oaParts(parts []Part) []map[string]any {
 		}
 	}
 	return out
+}
+
+// oaStopReason normalises an OpenAI-style finish_reason.
+func oaStopReason(r string) string {
+	switch r {
+	case "length", "max_tokens":
+		return StopLength
+	case "tool_calls", "function_call":
+		return StopToolCalls
+	case "stop", "end_turn":
+		return StopEnd
+	}
+	return r
 }

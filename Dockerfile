@@ -14,7 +14,14 @@
 #   link     synus-link-linux-{amd64,arm64} from link/
 #   release  /app/releases/manifest.json + install.sh (scripts/release/write_manifest.sh)
 #
-# <version> = <agent/SYNUS_VERSION>+<first 12 chars of SOURCE_COMMIT, or of the bundle sha256>
+# Node versions come from the CONTENT of their sources, not from the commit, so a
+# deploy that only changes the web panel or the hub ships no new agent or link
+# version and no node re-installs or restarts:
+#   agent version = <agent/SYNUS_VERSION>+<first 12 hex of the agent/ content hash>
+#   link version  = <link/internal/config Version>+<first 12 hex of the link/ content hash>
+# A content hash is sha256 over "sha256sum <file>" lines of every source file, sorted
+# by path (LC_ALL=C), so it is the same on every build of the same files.
+# The hub binary itself still carries the commit (HUB_VERSION / SOURCE_COMMIT).
 #
 # Build context must be the repo root:   docker build -t synus-hub:latest .
 # Local dry run of the node artifacts:   scripts/release/build_local.sh --out DIR
@@ -86,15 +93,15 @@ RUN apt-get update \
 
 WORKDIR /src/agent
 COPY agent/ ./
-ARG SOURCE_COMMIT=
+# No SOURCE_COMMIT here on purpose: the version must not change when only other parts change.
+# The content hash covers exactly the files the bundle is built from (git ls-files after add).
 RUN set -eux; \
     git init -q; \
     git add -A; \
     SYNUS_VER="$(tr -d '[:space:]' < SYNUS_VERSION)"; \
+    ID="$(git ls-files -z | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)"; \
     bash scripts/synus/build_bundle.sh --out /out/raw; \
     RAW="/out/raw/synus-agent-${SYNUS_VER}.tar.gz"; \
-    SHA="$(sha256sum "${RAW}" | cut -d' ' -f1)"; \
-    ID="$(printf '%s' "${SOURCE_COMMIT:-${SHA}}" | cut -c1-12)"; \
     VERSION="${SYNUS_VER}+${ID}"; \
     mkdir -p /out/release; \
     mv "${RAW}" "/out/release/synus-agent-${VERSION}.tar.gz"; \
@@ -103,7 +110,8 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------
 # Stage 4 — build synus-link (the node daemon) for linux amd64 and arm64.
-# Static binaries (CGO off). The version is the same string the agent carries.
+# Static binaries (CGO off). The link has its own version (see the top of this
+# file), independent of the agent's. Output: the binaries and /out/LINK_VERSION.
 # ---------------------------------------------------------------------------
 FROM golang:1.26-bookworm AS link
 WORKDIR /src/link
@@ -112,32 +120,44 @@ COPY link/go.mod link/go.sum* ./
 RUN go mod download
 
 COPY link/ ./
-COPY --from=bundle /out/VERSION /src/VERSION
 RUN set -eu; \
-    VERSION="$(tr -d '[:space:]' < /src/VERSION)"; \
+    BASE="$(sed -n 's/^var Version = "\([^"]*\)".*/\1/p' internal/config/config.go | head -n1)"; \
+    BASE="${BASE:-0.0.0}"; \
+    ID="$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)"; \
+    VERSION="${BASE}+${ID}"; \
     mkdir -p /out; \
+    printf '%s\n' "${VERSION}" > /out/LINK_VERSION; \
     for arch in amd64 arm64; do \
       CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false \
         -ldflags "-s -w -X github.com/synus/link/internal/config.Version=${VERSION}" \
         -o "/out/synus-link-linux-${arch}" ./cmd/synus-link; \
     done; \
-    ls -l /out
+    cat /out/LINK_VERSION; ls -l /out
 
 # ---------------------------------------------------------------------------
 # Stage 5 — assemble /app/releases: bundle, link binaries, installer, manifest.
 # The manifest is written by scripts/release/write_manifest.sh, which build_local.sh also uses.
+# That script takes one version; the link's own version is then set with jq.
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim AS release
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends jq \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/releases
 
 COPY --from=bundle /out/release/ ./
-COPY --from=link /out/ ./
-COPY deploy/node/install.sh ./install.sh
+COPY --from=link /out/synus-link-linux-amd64 /out/synus-link-linux-arm64 ./
+COPY deploy/node/install.sh deploy/node/uninstall.sh ./
 COPY --from=bundle /out/VERSION /tmp/VERSION
+COPY --from=link /out/LINK_VERSION /tmp/LINK_VERSION
 COPY scripts/release/write_manifest.sh /tmp/write_manifest.sh
 RUN set -eu; \
     sh /tmp/write_manifest.sh /app/releases "$(tr -d '[:space:]' < /tmp/VERSION)"; \
-    rm -f /tmp/VERSION /tmp/write_manifest.sh; \
+    LINK_VERSION="$(tr -d '[:space:]' < /tmp/LINK_VERSION)"; \
+    jq --arg v "${LINK_VERSION}" '.link.version = $v' manifest.json > /tmp/manifest.json; \
+    mv /tmp/manifest.json manifest.json; \
+    jq -e --arg v "${LINK_VERSION}" '.link.version == $v' manifest.json >/dev/null; \
+    rm -f /tmp/VERSION /tmp/LINK_VERSION /tmp/write_manifest.sh; \
     cat /app/releases/manifest.json; ls -l /app/releases
 
 # ---------------------------------------------------------------------------
@@ -168,7 +188,7 @@ RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin synus \
 
 COPY --from=build /out/synus-hub /usr/local/bin/synus-hub
 # Node bootstrap script served at /install.sh (the hub reads this path by default).
-COPY deploy/node/install.sh /app/deploy/node/install.sh
+COPY deploy/node/install.sh deploy/node/uninstall.sh /app/deploy/node/
 # Node release built in this image (stage "release"): the agent bundle, synus-link
 # binaries, install.sh and manifest.json. The hub serves it whenever /data/bundles has
 # no release of its own, so server connections work right after deploy.

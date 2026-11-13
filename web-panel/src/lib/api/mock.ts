@@ -23,6 +23,9 @@
 import { isValidSecretId, mockNodeKeys, pubkeyFingerprint, sha256Hex } from '$lib/crypto/seal';
 import { validateBaseUrl } from '$lib/util/url';
 import { urlPlaceholders } from '$lib/util/connectors';
+import { registerNodesMock } from './mock/nodes';
+import { registerSettingsMock } from './mock/settings';
+import { registerAgentMock, type AgentMockState } from './mock/agent';
 import type {
 	AdminUser,
 	Agent,
@@ -74,6 +77,8 @@ interface MockState {
 	agents: Record<string, Agent>;
 	/** connector metadata only: tokens and keys are never stored */
 	connectors: Owned<Connector>[];
+	/** per-server agent admin state (skills, jobs, memory, gateway ...), see mock/agent.ts */
+	nodeAgents: AgentMockState;
 }
 interface MockEvent {
 	user_id: string;
@@ -104,6 +109,7 @@ function load(): MockState {
 			for (const n of s.nodes) if (n.status === 'installing') n.status = 'error';
 			s.files ??= [];
 			s.connectors ??= [];
+			s.nodeAgents ??= {};
 			return s;
 		}
 	} catch {
@@ -126,7 +132,8 @@ function load(): MockState {
 		schedules: [],
 		rules: {},
 		agents: {},
-		connectors: []
+		connectors: [],
+		nodeAgents: {}
 	};
 }
 const S: MockState = load();
@@ -206,8 +213,8 @@ const json = (status: number, body?: unknown) =>
 		status,
 		headers: { 'Content-Type': 'application/json' }
 	});
-const fail = (status: number, code: string, message: string) =>
-	json(status, { error: { code, message } });
+const fail = (status: number, code: string, message: string, extra: Record<string, unknown> = {}) =>
+	json(status, { error: { code, message, ...extra } });
 
 const strip = <T extends { user_id: string }>(o: T): Omit<T, 'user_id'> => {
 	const { user_id: _u, ...rest } = o;
@@ -370,12 +377,109 @@ interface Ctx {
 	stopped: boolean;
 	wake: (() => void) | null;
 	decision: 'approve' | 'deny' | null;
+	/** the choice the user took (once, session, always, deny) and a clarify reply */
+	choice?: string;
+	answer?: string;
+	/** a privileged approval only allows once or deny */
+	privileged?: boolean;
+	/** the approval or clarify id the task waits on */
+	pendingId?: string;
 }
 const ctxs = new Map<string, Ctx>();
+/** messages sent while a task runs, by task id: the task answers them before it finishes */
+const inboxes = new Map<string, string[]>();
+
+/** Like the hub's loop draining its inbox: answer every message that arrived during the run. */
+async function answerInbox(uid: string, task: Owned<Task>, ctx: Ctx): Promise<boolean> {
+	const tid = task.thread_id;
+	for (;;) {
+		const box = inboxes.get(task.id) ?? [];
+		const next = box.shift();
+		if (next === undefined) break;
+		const reply = `Got your follow-up: "${next.slice(0, 80)}". I took it into account in this task.`;
+		const mid = rid('msg');
+		const chunks = reply.match(/\S+\s*/g) ?? [reply];
+		for (let i = 0; i < chunks.length; i += 3) {
+			if (!(await wait(ctx, 30))) return false;
+			emit(uid, 'delta', { task_id: task.id, message_id: mid, text: chunks.slice(i, i + 3).join('') }, tid);
+		}
+		const msg: Owned<Message> = { id: mid, user_id: uid, thread_id: tid, role: 'assistant', content: reply, task_id: task.id, created_at: Date.now() };
+		S.messages.push(msg);
+		save();
+		emit(uid, 'message', strip(msg), tid);
+	}
+	inboxes.delete(task.id);
+	return true;
+}
 
 async function wait(ctx: Ctx, n: number) {
 	await sleep(n);
 	return !ctx.stopped;
+}
+
+// Scripted approval runs (keywords in the prompt pick the scenario, so every card is demoable):
+//   "privileged" / "install nginx"  -> a root-helper approval (once or deny only, exact command shown)
+//   "allow always" / "choices"      -> an approval offering once, session, always and deny
+//   "ask me" / "clarify"            -> the agent asks a question and waits for the reply
+async function approvalFlow(uid: string, task: Owned<Task>, prompt: string, ctx: Ctx): Promise<boolean | null> {
+	const kind = /privileged|install nginx|apt install/i.test(prompt)
+		? 'privileged'
+		: /allow always|choices/i.test(prompt)
+			? 'choices'
+			: /ask me|clarify/i.test(prompt)
+				? 'clarify'
+				: null;
+	if (!kind) return null;
+	const tid = task.thread_id;
+	const update = (patch: Partial<Task>) => {
+		Object.assign(task, patch);
+		emit(uid, 'task_update', strip(task), tid);
+	};
+	const halt = () => {
+		update({ status: 'stopped', finished_at: Date.now() });
+		ctxs.delete(task.id);
+		return false;
+	};
+	emit(uid, 'step', { task_id: task.id, step_id: 'a1', title: 'Looking at the server', state: 'running', tool: 'terminal', detail: '$ uname -a', elapsed_ms: 0 }, tid);
+	if (!(await wait(ctx, 600))) return halt();
+	task.steps_done += 1;
+	emit(uid, 'step', { task_id: task.id, step_id: 'a1', title: 'Looking at the server', state: 'done', tool: 'terminal', detail: '$ uname -a', elapsed_ms: 600 }, tid);
+	const id = rid(kind === 'clarify' ? 'clr' : 'apr');
+	ctx.pendingId = id;
+	ctx.privileged = kind === 'privileged';
+	if (kind === 'clarify') {
+		emit(uid, 'clarify_request', { task_id: task.id, clarify_id: id, question: 'Which domain should I point at this server?', choices: ['example.com', 'my-app.dev'] }, tid);
+	} else if (kind === 'privileged') {
+		emit(uid, 'approval_request', {
+			task_id: task.id, approval_id: id, kind: 'privileged', summary: 'Install nginx on your server',
+			command: 'apt-get install -y nginx', choices: ['once', 'session', 'always', 'deny'],
+			privileged: { verb: 'apt install', args: ['nginx'], detail: 'Installs the nginx package system-wide (needs root).' }
+		}, tid);
+	} else {
+		emit(uid, 'approval_request', {
+			task_id: task.id, approval_id: id, summary: 'Restart the web service?',
+			command: 'systemctl --user restart app.service', choices: ['once', 'session', 'always', 'deny']
+		}, tid);
+	}
+	update({ status: 'waiting' });
+	await new Promise<void>((r) => (ctx.wake = r));
+	if (ctx.stopped) return halt();
+	update({ status: 'running' });
+	const reply =
+		kind === 'clarify'
+			? `Thanks. I will use ${ctx.answer}.`
+			: ctx.decision === 'approve'
+				? `Done. You approved this (${ctx.choice}).`
+				: 'Okay, I did not change anything (denied).';
+	const mid = rid('msg');
+	const msg: Owned<Message> = { id: mid, user_id: uid, thread_id: tid, role: 'assistant', content: reply, task_id: task.id, created_at: Date.now() };
+	emit(uid, 'delta', { task_id: task.id, message_id: mid, text: reply }, tid);
+	S.messages.push(msg);
+	emit(uid, 'message', strip(msg), tid);
+	if (!(await answerInbox(uid, task, ctx))) return halt();
+	update({ status: 'done', finished_at: Date.now() });
+	ctxs.delete(task.id);
+	return true;
 }
 
 // A scripted connector run: when the user mentions email and has Google connected, the agent
@@ -455,6 +559,7 @@ async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 	await sleep(500);
 	update({ status: 'running' });
 	if ((await connectorFlow(uid, task, prompt, ctx)) !== null) return;
+	if ((await approvalFlow(uid, task, prompt, ctx)) !== null) return;
 	if (!(await wait(ctx, 1200))) return stop();
 
 	if (!(await step('s1', 'Reading your request and planning the work', 'plan', `Goal: ${prompt.slice(0, 120)}`, 1400)))
@@ -549,12 +654,14 @@ async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 	};
 	S.messages.push(msg);
 	emit(uid, 'message', strip(msg), tid);
+	if (!(await answerInbox(uid, task, ctx))) return stop();
 	update({ status: 'done', finished_at: Date.now() });
 	ctxs.delete(task.id);
 }
 
 // ---- cloud task (runs "on Synus": built-in agent with web_search / fetch_url / create_file) ----
-const FILE_KINDS: { re: RegExp; kind: 'docx' | 'pdf' | 'xlsx' | 'pptx' | 'png'; mime: string; label: string }[] = [
+const FILE_KINDS: { re: RegExp; kind: 'docx' | 'pdf' | 'xlsx' | 'pptx' | 'png' | 'html'; mime: string; label: string }[] = [
+	{ re: /landing page|web ?page|website|\bhtml\b/i, kind: 'html', mime: 'text/html', label: 'web page' },
 	{ re: /slides|pptx|presentation|powerpoint|\bdeck\b/i, kind: 'pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', label: 'presentation' },
 	{ re: /\b(png|image|picture|drawing)\b/i, kind: 'png', mime: 'image/png', label: 'image' },
 	{ re: /excel|xlsx|spreadsheet/i, kind: 'xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', label: 'spreadsheet' },
@@ -603,10 +710,11 @@ async function runCloudTask(uid: string, task: Owned<Task>, prompt: string, secr
 	}
 	const created: Owned<FileInfo>[] = [];
 	if (kind) {
-		const filename = ({ docx: 'report.docx', pdf: 'report.pdf', xlsx: 'data.xlsx', pptx: 'deck.pptx', png: 'picture.png' } as const)[kind.kind];
+		const filename = ({ docx: 'report.docx', pdf: 'report.pdf', xlsx: 'data.xlsx', pptx: 'deck.pptx', png: 'picture.png', html: 'landing.html' } as const)[kind.kind];
 		if (!(await step('c3', 'Creating a file', 'create_file', JSON.stringify({ kind: kind.kind, filename }), 800))) return stop();
 		const text = `Mock ${kind.label} generated by Synus cloud.\n\nRequest: ${prompt}\n${sources.length ? `\nSources:\n${sources.map((x) => `- ${x}`).join('\n')}\n` : ''}`;
-		const blob = kind.kind === 'png' ? await mockPng() : new Blob([text], { type: kind.mime });
+		const blob =
+			kind.kind === 'png' ? await mockPng() : kind.kind === 'html' ? new Blob([mockHtml(prompt)], { type: kind.mime }) : new Blob([text], { type: kind.mime });
 		const file: Owned<FileInfo> = {
 			id: rid('fil'), user_id: uid, name: filename, mime: kind.mime, size: blob.size,
 			created_at: new Date().toISOString(), task_id: task.id, thread_id: tid
@@ -632,8 +740,51 @@ async function runCloudTask(uid: string, task: Owned<Task>, prompt: string, secr
 	const msg: Owned<Message> = { id: mid, user_id: uid, thread_id: tid, role: 'assistant', content: reply, task_id: task.id, created_at: Date.now() };
 	S.messages.push(msg);
 	emit(uid, 'message', strip(msg), tid);
+	if (!(await answerInbox(uid, task, ctx))) return stop();
 	update({ status: 'done', finished_at: Date.now() });
 	ctxs.delete(task.id);
+}
+
+/** A complete, self-contained page like the one a cloud model writes with create_file kind "html". */
+function mockHtml(prompt: string): string {
+	const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+	const topic = esc(prompt.replace(/\[Attached file:[^\]]*\]/g, '').trim().slice(0, 80) || 'Your product');
+	return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${topic}</title>
+<style>
+  :root { --ink: #111; --paper: #fafaf7; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; color: var(--ink); background: var(--paper); }
+  header { padding: 72px 24px 48px; text-align: center; background: linear-gradient(160deg, #fff7ed, #fde68a); }
+  h1 { font-size: clamp(32px, 6vw, 56px); margin: 0 0 12px; letter-spacing: -0.03em; }
+  p.lead { font-size: 18px; max-width: 36rem; margin: 0 auto 24px; color: #444; }
+  button { font: inherit; padding: 12px 22px; border-radius: 999px; border: 0; background: var(--ink); color: #fff; cursor: pointer; }
+  section { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); padding: 40px 24px; max-width: 960px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid #eee; border-radius: 16px; padding: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">${topic}</h1>
+  <p class="lead">A mock landing page made by Synus cloud, shown in a sandboxed preview.</p>
+  <button id="cta" type="button">Get started</button>
+</header>
+<section>
+  <div class="card"><h3>Fast</h3><p>Loads instantly, no external requests.</p></div>
+  <div class="card"><h3>Responsive</h3><p>Looks right on phones and desktops.</p></div>
+  <div class="card"><h3>Self-contained</h3><p>Inline CSS and JS in one file.</p></div>
+</section>
+<script>
+  document.getElementById('cta').addEventListener('click', function () { this.textContent = 'Thanks!'; });
+  document.body.dataset.ready = 'yes';
+</script>
+</body>
+</html>
+`;
 }
 
 // Test hook: simulate a hub whose installer has not been stamped yet.
@@ -822,9 +973,43 @@ route('DELETE', '/api/nodes/([^/]+)', true, ({ uid, m }) => {
 	const n = node(uid, m[1] as string);
 	if (!n) return fail(404, 'not_found', 'Server not found.');
 	S.nodes = S.nodes.filter((x) => x !== n);
+	delete S.nodeAgents[n.id];
 	for (const s of S.secrets) s.nodes = s.nodes.filter((id) => id !== n.id);
 	save();
 	return json(204);
+});
+
+// GET/PATCH /api/me/settings (mock/settings.ts)
+registerSettingsMock({ route: (method, path, h) => route(method, path, true, h), json, fail });
+
+// retry-install / repair / logs / restart / accept_delegations (mock/nodes.ts)
+registerNodesMock({
+	route: (method, path, h) => route(method, path, true, h),
+	getNode: async (uid, id) => {
+		const n = node(uid, id);
+		return n ? (strip(n) as SynusNode) : undefined;
+	},
+	// the hooks pass uid '' (any user's node)
+	patchNode: async (uid, id, fields) => {
+		const n = S.nodes.find((x) => x.id === id && (!uid || x.user_id === uid));
+		if (!n) return;
+		Object.assign(n, fields);
+		save();
+		emit(n.user_id, 'node_status', { node: strip(n) });
+	},
+	progress: (uid, id, phase, line) => {
+		const uids = uid ? [uid] : [S.nodes.find((x) => x.id === id)?.user_id ?? ''];
+		for (const u of uids) emit(u, 'node_status', { node: id, ...(phase ? { phase } : {}), ...(line ? { log_line: line } : {}) });
+	},
+	json,
+	fail
+});
+// agent admin proxy: /api/nodes/{id}/agent/*, /agent-config, /platform-token (mock/agent.ts)
+registerAgentMock({
+	route: (method, path, h) => route(method, path, true, h),
+	getNode: (uid, id) => node(uid, id),
+	state: () => S.nodeAgents,
+	save
 });
 
 /** Test hook only: the last envelope each secret was opened with, value redacted. Never persisted. */
@@ -988,6 +1173,8 @@ route('GET', '/api/models', true, ({ uid }) => {
 		if (meta.default_model && !list.includes(meta.default_model)) list.unshift(meta.default_model);
 		for (const model of list) out.push({ secret_id: s.id, provider: meta.provider, model, label: s.label, storage });
 	}
+	// like the hub: a virtual "auto" entry when a key stored on Synus can run
+	if (out.some((x) => x.storage === 'hub')) out.unshift({ secret_id: '', provider: 'auto', model: 'auto', label: 'Auto (best for each task)', storage: 'hub' });
 	return json(200, { models: out });
 });
 route('PUT', '/api/secrets/([^/]+)', true, async ({ uid, body, m }) => {
@@ -1029,6 +1216,20 @@ const OPEN = ['running', 'waiting'];
 function projectBusy(projectId: string, exceptTaskId?: string) {
 	const tids = new Set(S.threads.filter((x) => x.project_id === projectId).map((x) => x.id));
 	return S.tasks.some((x) => x.id !== exceptTaskId && tids.has(x.thread_id) && OPEN.includes(x.status));
+}
+const noKeyNodes = new Set<string>();
+/** every body POSTed to /api/threads/{id}/messages, for tests to check the node_id the panel sends */
+const sendLog: Record<string, unknown>[] = [];
+/** why a server cannot take a run right now (null = ready): the reasons of the hub's no_server_ready */
+function nodeNotReady(n: SynusNode): 'offline' | 'installing' | 'updating' | 'agent_down' | 'error' | 'no_model_key' | null {
+	if (n.status === 'installing' || n.status === 'pending_host_confirm') return 'installing';
+	if (n.status === 'updating') return 'updating';
+	if (n.status === 'error') return 'error';
+	if (n.status !== 'online') return 'offline';
+	if (n.install_phase && n.install_phase !== 'done') return 'installing';
+	if (n.agent_ok === false) return 'agent_down';
+	if (noKeyNodes.has(n.id)) return 'no_model_key';
+	return null;
 }
 /** the hub's "auto" choice: online, has an acked model key, enough disk/memory, lowest load score */
 function bestNode(uid: string): Owned<SynusNode> | undefined {
@@ -1118,6 +1319,7 @@ route('GET', '/api/threads/([^/]+)/messages', true, ({ uid, m }) => {
 	return json(200, { messages: S.messages.filter((x) => x.thread_id === t.id).map(strip) });
 });
 route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
+	sendLog.push({ thread_id: m[1], ...body });
 	const t = S.threads.find((x) => x.id === m[1] && x.user_id === uid);
 	if (!t) return fail(404, 'not_found', 'Chat not found.');
 	const content = String(body.content ?? '').trim();
@@ -1129,14 +1331,30 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 	const hubKey = (body.model_secret_id ? S.secrets.filter((x) => x.id === body.model_secret_id) : mine(S.secrets, uid)).find(
 		(x) => x.user_id === uid && x.kind === 'model' && isHub(x)
 	);
-	if (choice === 'cloud') {
+	// like the hub: a message sent while this chat's task runs joins that task (steer), whatever its server is doing now
+	const busy = S.tasks.find((x) => x.thread_id === t.id && ['running', 'waiting', 'queued'].includes(x.status));
+	// a chat that already ran on a server stays on it (the cloud is never remembered on a chat)
+	const threadNode = t.node_id && t.node_id !== 'cloud' ? node(uid, t.node_id) : undefined;
+	// 409 no_server_ready: the chosen server cannot take it now; the user decides (cloud this time / wait)
+	const notReady = (s: Owned<SynusNode>) => {
+		const reason = nodeNotReady(s);
+		return reason
+			? fail(409, 'no_server_ready', `Your server ${s.name} is not ready.`, { node_id: s.id, node_name: s.name, reason, cloud_available: mine(S.secrets, uid).some((x) => x.kind === 'model' && isHub(x)) })
+			: null;
+	};
+	if (busy) {
+		// handled below
+	} else if (choice === 'cloud') {
 		if (!hubKey) return fail(409, 'no_server_available', 'Add a model key stored on Synus to use Synus cloud.');
 		cloud = true;
 	} else if (choice === 'auto') {
-		// like the hub: the project's pinned server first, else the best available one
-		if (proj?.node_id) {
-			n = node(uid, proj.node_id);
-			if (!n || n.status !== 'online') return fail(409, 'node_offline', 'This project\'s server is offline. Wait for it to reconnect or move the project.');
+		// like the hub: the project's pinned server first, then the chat's own server, else the best available one
+		const pinned = proj?.node_id ? node(uid, proj.node_id) : threadNode;
+		if (proj?.node_id || threadNode) {
+			n = pinned;
+			if (!n) return fail(409, 'no_server_available', 'This chat\'s server was removed. Connect a server or use Synus cloud.');
+			const bad = notReady(n);
+			if (bad) return bad;
 		} else {
 			n = bestNode(uid);
 			if (!n) {
@@ -1146,15 +1364,24 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 		}
 	} else {
 		n = node(uid, choice);
-		if (!n || n.status !== 'online') return fail(409, 'node_offline', 'That server is offline. Pick another or wait for it to reconnect.');
+		if (!n) return fail(400, 'unknown_node', 'That server does not exist.');
+		const bad = notReady(n);
+		if (bad) return bad;
 	}
 	if (proj && !proj.node_id && n) {
 		proj.node_id = n.id; // "Auto" projects are pinned when their first task starts
 		proj.updated_at = new Date().toISOString();
 	}
-	t.node_id = cloud ? 'cloud' : (n?.id ?? null);
-	if (S.tasks.some((x) => x.thread_id === t.id && ['running', 'waiting', 'queued'].includes(x.status)))
-		return fail(409, 'task_running', 'Synus is still working on the previous message. Stop it or wait for it to finish.');
+	if (busy) {
+		t.updated_at = Date.now();
+		const msg: Owned<Message> = { id: rid('msg'), user_id: uid, thread_id: t.id, role: 'user', content, task_id: busy.id, created_at: Date.now() };
+		S.messages.push(msg);
+		inboxes.set(busy.id, [...(inboxes.get(busy.id) ?? []), content]);
+		save();
+		emit(uid, 'message', strip(msg), t.id);
+		return json(202, { message: strip(msg), task: strip(busy) });
+	}
+	if (!cloud) t.node_id = n?.id ?? null;
 	if (t.title === 'New chat') t.title = content.slice(0, 48);
 	t.updated_at = Date.now();
 	const msg: Owned<Message> = { id: rid('msg'), user_id: uid, thread_id: t.id, role: 'user', content, created_at: Date.now() };
@@ -1163,6 +1390,12 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 		status: 'queued', mode: body.mode ?? 'fast', model: body.model || 'mock-model',
 		started_at: Date.now(), finished_at: null, steps_done: 0
 	};
+	if (body.model === 'auto') {
+		// "Auto model": the hub picks one of the keys stored on Synus; the task shows which
+		const meta = (hubKey?.meta ?? {}) as { default_model?: string };
+		task.model = meta.default_model || (hubKey ? hubModelLists.get(hubKey.id)?.[0] : undefined) || 'mock-model';
+		task.auto = true;
+	}
 	msg.task_id = task.id;
 	S.messages.push(msg);
 	S.tasks.push(task);
@@ -1252,13 +1485,28 @@ route('POST', '/api/tasks/([^/]+)/stop', true, ({ m }) => {
 	}
 	return json(202);
 });
+/** every body POSTed to /api/tasks/{id}/respond, for tests to check the wire shape */
+const respondLog: Record<string, unknown>[] = [];
 route('POST', '/api/tasks/([^/]+)/respond', true, ({ body, m }) => {
 	const c = ctxs.get(m[1] as string);
 	if (!c) return fail(409, 'not_waiting', 'This task is no longer waiting for you.');
-	c.decision = body.decision === 'approve' ? 'approve' : 'deny';
+	respondLog.push({ task_id: m[1], ...body });
+	if (c.pendingId && body.approval_id !== c.pendingId) return fail(409, 'not_waiting', 'That approval is no longer waiting for you.');
+	if (body.decision === 'answer') {
+		if (!String(body.text ?? '').trim()) return fail(400, 'invalid_request', 'Write an answer first.');
+		c.answer = String(body.text);
+		c.decision = 'approve';
+	} else {
+		if (body.decision !== 'approve' && body.decision !== 'deny') return fail(400, 'invalid_request', 'decision must be approve, deny or answer.');
+		const choice = String(body.choice ?? (body.decision === 'deny' ? 'deny' : 'once'));
+		if (c.privileged && (choice === 'session' || choice === 'always')) return fail(400, 'invalid_choice', 'A system change can only be approved once.');
+		c.choice = choice;
+		c.decision = body.decision === 'approve' ? 'approve' : 'deny';
+	}
 	c.wake?.();
 	return json(202);
 });
+
 
 // ---- connectors (v3.2): fake OAuth (instant success), remote MCP servers, catalog ----
 // Like the hub, tokens and keys are never kept: only metadata. Google is "configured" in the mock,
@@ -1549,6 +1797,36 @@ route('DELETE', '/api/admin/announcements/([^/]+)', true, ({ uid, m }) => {
 	return json(204);
 });
 
+// ---- admin: hub releases (rollback / pin). In-memory; resets on reload. ----
+{
+	const day = 86400;
+	const now = Math.floor(Date.now() / 1000);
+	const mk = (a: string, l: string, ago: number) => ({ id: a + '__' + l, agent_version: a, link_version: l, added_at: now - ago * day });
+	const rel = [mk('0.1.2', '0.1.2', 1), mk('0.1.1', '0.1.1', 8), mk('0.1.0', '0.1.0', 20)];
+	let activeId = rel[0]!.id;
+	const view = () => rel.map((r, i) => ({ ...r, ...(i === 0 ? { latest: true } : {}), ...(r.id === activeId ? { active: true } : {}) }));
+	route('GET', '/api/admin/releases', true, ({ uid }) => (isAdmin(uid) ? json(200, { releases: view() }) : forbidden()));
+	route('POST', '/api/admin/releases/rollback', true, ({ uid }) => {
+		if (!isAdmin(uid)) return forbidden();
+		const prev = rel[rel.findIndex((r) => r.id === activeId) + 1];
+		if (!prev) return fail(409, 'no_previous', 'there is no earlier release to roll back to');
+		activeId = prev.id;
+		return json(200, { release: view().find((r) => r.id === activeId) });
+	});
+	route('POST', '/api/admin/releases/pin', true, ({ uid, body }) => {
+		if (!isAdmin(uid)) return forbidden();
+		const id = (body as { id?: string } | undefined)?.id;
+		if (!rel.some((r) => r.id === id)) return fail(404, 'release_not_found', 'no such archived release');
+		activeId = id as string;
+		return json(200, { release: view().find((r) => r.id === activeId) });
+	});
+	route('DELETE', '/api/admin/releases/pin', true, ({ uid }) => {
+		if (!isAdmin(uid)) return forbidden();
+		activeId = rel[0]!.id;
+		return json(200, { ok: true });
+	});
+}
+
 export async function mockFetch(input: string, init: RequestInit = {}): Promise<Response> {
 	await sleep(60 + Math.random() * 120);
 	const url = new URL(input, location.origin);
@@ -1676,6 +1954,19 @@ if (typeof window !== 'undefined') {
 			save();
 			return id;
 		},
+		/** make a server not ready for runs (the hub then answers 409 no_server_ready): agent down, still installing, no model key */
+		setNodeReadiness(nodeId: string, patch: { agent_ok?: boolean; install_phase?: string; no_model_key?: boolean }) {
+			const n = S.nodes.find((x) => x.id === nodeId);
+			if (!n) throw new Error('no such node');
+			if (patch.agent_ok !== undefined) n.agent_ok = patch.agent_ok;
+			if (patch.install_phase !== undefined) n.install_phase = patch.install_phase;
+			if (patch.no_model_key !== undefined) patch.no_model_key ? noKeyNodes.add(nodeId) : noKeyNodes.delete(nodeId);
+			save();
+			emit(n.user_id, 'node_status', { node: strip(n) });
+		},
+		/** the bodies the panel POSTed to /api/tasks/{id}/respond */
+		responds: () => respondLog.slice(),
+		sends: () => sendLog.slice(),
 		setNodeStatus(nodeId: string, status: SynusNode['status']) {
 			const n = S.nodes.find((x) => x.id === nodeId);
 			if (!n) throw new Error('no such node');

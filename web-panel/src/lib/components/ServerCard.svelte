@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { api } from '$lib/api';
+	import { api, installErrorText } from '$lib/api';
 	import type { Secret, SynusNode } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
 	import { toast } from '$lib/state/toast.svelte';
@@ -14,22 +14,32 @@
 		node: SynusNode;
 		onremove: () => void;
 		onaddsecret: (secret: Secret) => void;
+		/** re-run the install: retry a failed one, or repair a broken server */
+		onretry?: (kind: 'retry' | 'repair') => void;
 	}
-	let { node, onremove, onaddsecret }: Props = $props();
+	let { node, onremove, onaddsecret, onretry }: Props = $props();
+
+	const nx = $derived(node);
+	const failed = $derived(node.status === 'error' || (node.status === 'online' && nx.agent_ok === false) ? installErrorText(nx.install_error) : null);
+	// online, but the agent itself is down (or was never installed)
+	const agentDown = $derived(node.status === 'online' && nx.agent_ok === false);
+	const updateFailed = $derived(Object.entries(nx.update_failed ?? {}));
 
 	const online = $derived(node.status === 'online');
 	const dot = $derived(
-		online ? 'done' : node.status === 'error' ? 'error' : node.status === 'offline' ? 'idle' : 'waiting'
+		online ? (agentDown ? 'waiting' : 'done') : node.status === 'error' ? 'error' : node.status === 'offline' ? 'idle' : 'waiting'
 	);
 	const label = $derived(
-		{
-			online: 'Online',
-			offline: 'Offline',
-			error: 'Error',
-			installing: 'Installing',
-			updating: 'Updating',
-			pending_host_confirm: 'Waiting for host key'
-		}[node.status]
+		agentDown
+			? 'Agent down'
+			: {
+					online: 'Online',
+					offline: 'Offline',
+					error: 'Install failed',
+					installing: 'Installing',
+					updating: 'Updating',
+					pending_host_confirm: 'Waiting for host key'
+				}[node.status]
 	);
 	const r = $derived(node.resources);
 	const bars = $derived(
@@ -69,18 +79,40 @@
 	}
 </script>
 
-<article class="rise rounded-xl border border-border p-5">
+<article class="rise rounded-xl border border-border p-5" aria-label={node.name}>
 	<div class="flex items-start gap-3">
 		<span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border text-muted"><Icon name="server" size={18} /></span>
 		<div class="min-w-0 flex-1">
-			<h3 class="truncate text-base font-medium leading-tight">{node.name}</h3>
+			<h3 class="truncate text-base font-medium leading-tight"><a href="/servers/{node.id}" class="hover:underline">{node.name}</a></h3>
 			<p class="truncate font-mono text-xs text-subtle" style="letter-spacing:0">{node.host || 'joined via install command'}{node.host ? `:${node.port}` : ''}</p>
 		</div>
-		<span class="inline-flex items-center gap-2 text-sm {online ? 'text-fg' : 'text-muted'}">
+		<span class="inline-flex items-center gap-2 text-sm {online && !agentDown ? 'text-fg' : 'text-muted'}" data-testid="server-status">
 			<Dot state={dot} pulse={node.status === 'installing' || node.status === 'updating'} />
 			{label}
 		</span>
 	</div>
+
+	{#if node.status === 'error' || failed}
+		<div class="mt-4 rounded-lg border border-border-strong p-3.5" data-testid="card-install-error">
+			<p class="text-sm">{failed?.text ?? 'The install didn’t finish.'}</p>
+			{#if nx.install_log_tail}
+				<details class="mt-2">
+					<summary class="cursor-pointer text-xs text-muted">Install log</summary>
+					<pre class="mt-2 max-h-40 overflow-auto rounded-md border border-border bg-surface px-3 py-2 font-mono text-[11.5px] leading-relaxed text-muted" style="letter-spacing:0">{nx.install_log_tail.split('\n').slice(-30).join('\n')}</pre>
+				</details>
+			{/if}
+			{#if onretry}
+				<div class="mt-2.5 flex gap-2">
+					{#if node.status === 'error'}
+						<Button variant="primary" size="sm" onclick={() => onretry('retry')}>Retry install</Button>
+					{/if}
+					{#if node.host && (online || node.status === 'offline' || agentDown)}
+						<Button variant="secondary" size="sm" onclick={() => onretry('repair')}>Repair</Button>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	{/if}
 
 	{#if bars.length}
 		<div class="mt-5 grid gap-3.5">
@@ -96,8 +128,18 @@
 				</div>
 			{/each}
 		</div>
-	{:else}
+	{:else if node.status !== 'error'}
 		<p class="mt-5 text-sm text-subtle">{online ? 'Waiting for the first health report…' : 'No resource data yet.'}</p>
+	{/if}
+
+	{#if updateFailed.length}
+		<p class="mt-4 flex items-start gap-2 text-sm text-muted" data-testid="update-failed">
+			<Icon name="alert" size={14} class="mt-[3px] text-subtle" />
+			<span>
+				{#each updateFailed as [comp, ver], i (comp)}{i ? ' ' : ''}Updating the {comp} to v{ver} failed, so it went back to the previous version.{/each}
+				Synus tries again with the next version.
+			</span>
+		</p>
 	{/if}
 
 	<div class="mt-5 flex items-center justify-between gap-3 border-t border-border pt-4 text-xs text-subtle">
@@ -106,6 +148,7 @@
 				· <span class="inline-flex items-center gap-1 text-muted" data-testid="verified"><Icon name="shield" size={11} /> Verified</span>{/if}
 		</span>
 		<span class="flex items-center gap-1">
+			<Button variant="ghost" size="sm" label="Details for {node.name}" href="/servers/{node.id}">Details</Button>
 			{#if online}<Button variant="ghost" size="sm" label="Update {node.name}" loading={updating} onclick={update}>Update</Button>{/if}
 			<Button variant="ghost" size="sm" label="Remove {node.name}" onclick={onremove}>Remove</Button>
 		</span>

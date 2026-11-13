@@ -1,0 +1,116 @@
+{
+  "scenario": "run_stop",
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/v1/runs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json",
+        "X-Hermes-Session-Key": "thread_capture_0001"
+      },
+      "request_body": {
+        "input": "SCN=stop Wait a long time."
+      },
+      "status": 202,
+      "response_headers": {
+        "X-Hermes-Session-Key": "thread_capture_0001",
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2",
+        "status": "started",
+        "replayed": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs/run_16d3833641c14ed0a72a1dec9b56e2a2/stop",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {},
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2",
+        "status": "stopping",
+        "admission_id": "a2dd0c70386d4969a6dddde024a70f72"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/run_16d3833641c14ed0a72a1dec9b56e2a2",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.run",
+        "model": "synus",
+        "created_at": 1794487295.9786415,
+        "pending_controls": [],
+        "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2",
+        "status": "cancelled",
+        "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+        "admission_id": "a2dd0c70386d4969a6dddde024a70f72",
+        "execution_generation": 8,
+        "output": "",
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 10,
+          "total_tokens": 20
+        }
+      }
+    }
+  ],
+  "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2",
+  "sse_response_headers": {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "Transfer-Encoding": "chunked",
+    "Date": "Thu, 12 Nov 2026 12:41:36 GMT",
+    "Server": "Python/3.14 aiohttp/3.14.5",
+    "Connection": "close"
+  },
+  "events": [
+    {
+      "event": "tool.started",
+      "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2",
+      "timestamp": 1794487296.751882,
+      "tool": "terminal",
+      "preview": "sleep 60",
+      "tool_call_id": "call_stub_1794487296593",
+      "seq": 0
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2",
+      "timestamp": 1794487299.2449155,
+      "tool": "terminal",
+      "duration": 0,
+      "error": true,
+      "tool_call_id": "call_stub_1794487296593",
+      "preview": "",
+      "seq": 1
+    },
+    {
+      "event": "run.cancelled",
+      "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2",
+      "timestamp": 1794487299.4406307,
+      "completed": false,
+      "partial": false,
+      "interrupted": true,
+      "turn_exit_reason": "interrupted_by_user",
+      "seq": 2
+    }
+  ]
+}

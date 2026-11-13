@@ -3,27 +3,58 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/synus/hub/internal/contracts"
 )
 
 const nodeCols = `id, user_id, name, host, port, status, host_fingerprint, pubkey, agent_version,
-	cpu_pct, mem_used_mb, mem_total_mb, disk_used_gb, disk_total_gb, last_seen, created_at`
+	cpu_pct, mem_used_mb, mem_total_mb, disk_used_gb, disk_total_gb, last_seen, created_at,
+	install_phase, install_error, install_log_tail, install_at, install_opts, link_version,
+	update_failed, agent_ok, os, arch, caps`
+
+// migrateNodes adds the v3.3 install/health columns to an older control.db.
+func migrateNodes(db *sql.DB) error {
+	for _, c := range [][2]string{
+		{"install_phase", "TEXT NOT NULL DEFAULT ''"},
+		{"install_error", "TEXT NOT NULL DEFAULT ''"},
+		{"install_log_tail", "TEXT NOT NULL DEFAULT ''"},
+		{"install_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"install_opts", "TEXT NOT NULL DEFAULT '{}'"},
+		{"link_version", "TEXT NOT NULL DEFAULT ''"},
+		{"update_failed", "TEXT NOT NULL DEFAULT '{}'"},
+		{"agent_ok", "INTEGER"}, // NULL = not reported
+		{"os", "TEXT NOT NULL DEFAULT ''"},
+		{"arch", "TEXT NOT NULL DEFAULT ''"},
+		{"caps", "TEXT NOT NULL DEFAULT '[]'"},
+	} {
+		if err := ensureColumn(db, "nodes", c[0], c[1]); err != nil {
+			return err
+		}
+	}
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status)`)
+	return err
+}
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanNode(r rowScanner) (contracts.Node, error) {
 	var (
-		n        contracts.Node
-		seen, cr int64
+		n                  contracts.Node
+		seen, cr, inst     int64
+		opts, failed, caps string
+		agentOK            sql.NullBool
 	)
 	err := r.Scan(&n.ID, &n.UserID, &n.Name, &n.Host, &n.Port, &n.Status, &n.HostFingerprint,
 		&n.PubKey, &n.AgentVersion, &n.Resources.CPUPct, &n.Resources.MemUsedMB,
-		&n.Resources.MemTotalMB, &n.Resources.DiskUsedGB, &n.Resources.DiskTotalGB, &seen, &cr)
+		&n.Resources.MemTotalMB, &n.Resources.DiskUsedGB, &n.Resources.DiskTotalGB, &seen, &cr,
+		&n.InstallPhase, &n.InstallError, &n.InstallLogTail, &inst, &opts, &n.LinkVersion,
+		&failed, &agentOK, &n.OS, &n.Arch, &caps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return contracts.Node{}, ErrNotFound
 	}
@@ -34,7 +65,50 @@ func scanNode(r rowScanner) (contracts.Node, error) {
 		n.LastSeen = time.Unix(seen, 0).UTC()
 	}
 	n.CreatedAt = time.Unix(cr, 0).UTC()
+	if inst > 0 {
+		n.InstallAt = time.Unix(inst, 0).UTC()
+	}
+	decodeNodeJSON(&n, opts, failed, caps)
+	if agentOK.Valid {
+		v := agentOK.Bool
+		n.AgentOK = &v
+	}
 	return n, nil
+}
+
+// decodeNodeJSON fills the JSON-encoded node columns; bad JSON reads as empty.
+func decodeNodeJSON(n *contracts.Node, opts, failed, caps string) {
+	_ = json.Unmarshal([]byte(opts), &n.InstallOpts)
+	var f map[string]string
+	if json.Unmarshal([]byte(failed), &f) == nil && len(f) > 0 {
+		n.UpdateFailed = f
+	}
+	var c []string
+	if json.Unmarshal([]byte(caps), &c) == nil && len(c) > 0 {
+		n.Caps = c
+	}
+}
+
+func jsonText(v any, empty string) string {
+	b, err := json.Marshal(v)
+	if err != nil || string(b) == "null" {
+		return empty
+	}
+	return string(b)
+}
+
+// tailBytes keeps the last max bytes of s (cut at a UTF-8 boundary).
+func tailBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	s = s[len(s)-max:]
+	for i := 0; i < len(s) && i < 4; i++ {
+		if utf8.RuneStart(s[i]) {
+			return s[i:]
+		}
+	}
+	return s
 }
 
 // CreateNode inserts a node.
@@ -56,11 +130,22 @@ func (s *Store) CreateNode(ctx context.Context, n contracts.Node) (contracts.Nod
 	if !n.LastSeen.IsZero() {
 		seen = n.LastSeen.Unix()
 	}
+	var inst int64
+	if !n.InstallAt.IsZero() {
+		inst = n.InstallAt.Unix()
+	}
+	var agentOK any
+	if n.AgentOK != nil {
+		agentOK = *n.AgentOK
+	}
+	n.InstallLogTail = tailBytes(n.InstallLogTail, contracts.MaxInstallLogTail)
 	_, err := s.control.ExecContext(ctx,
-		`INSERT INTO nodes(`+nodeCols+`, token_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'')`,
+		`INSERT INTO nodes(`+nodeCols+`, token_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'')`,
 		n.ID, n.UserID, n.Name, n.Host, n.Port, n.Status, n.HostFingerprint, n.PubKey, n.AgentVersion,
 		n.Resources.CPUPct, n.Resources.MemUsedMB, n.Resources.MemTotalMB,
-		n.Resources.DiskUsedGB, n.Resources.DiskTotalGB, seen, n.CreatedAt.Unix())
+		n.Resources.DiskUsedGB, n.Resources.DiskTotalGB, seen, n.CreatedAt.Unix(),
+		n.InstallPhase, n.InstallError, n.InstallLogTail, inst, jsonText(n.InstallOpts, "{}"), n.LinkVersion,
+		jsonText(n.UpdateFailed, "{}"), agentOK, n.OS, n.Arch, jsonText(n.Caps, "[]"))
 	if err != nil {
 		return contracts.Node{}, fmt.Errorf("store: insert node: %w", err)
 	}
@@ -127,6 +212,43 @@ func (s *Store) UpdateNode(ctx context.Context, userID, nodeID string, p contrac
 	}
 	if p.LastSeen != nil {
 		add("last_seen", p.LastSeen.Unix())
+	}
+	if p.InstallPhase != nil {
+		add("install_phase", *p.InstallPhase)
+	}
+	if p.InstallError != nil {
+		add("install_error", *p.InstallError)
+	}
+	if p.InstallLogTail != nil {
+		add("install_log_tail", tailBytes(*p.InstallLogTail, contracts.MaxInstallLogTail))
+	}
+	if p.InstallAt != nil {
+		var v int64
+		if !p.InstallAt.IsZero() {
+			v = p.InstallAt.Unix()
+		}
+		add("install_at", v)
+	}
+	if p.InstallOpts != nil {
+		add("install_opts", jsonText(*p.InstallOpts, "{}"))
+	}
+	if p.LinkVersion != nil {
+		add("link_version", *p.LinkVersion)
+	}
+	if p.UpdateFailed != nil {
+		add("update_failed", jsonText(*p.UpdateFailed, "{}"))
+	}
+	if p.AgentOK != nil {
+		add("agent_ok", *p.AgentOK)
+	}
+	if p.OS != nil {
+		add("os", *p.OS)
+	}
+	if p.Arch != nil {
+		add("arch", *p.Arch)
+	}
+	if p.Caps != nil {
+		add("caps", jsonText(*p.Caps, "[]"))
 	}
 	if len(sets) > 0 {
 		args = append(args, nodeID, userID)
@@ -306,4 +428,60 @@ func (s *Store) PurgeExpiredJoinTokens(ctx context.Context, before time.Time) (i
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// MarkStaleInstalls fails installs that stopped reporting (see contracts.NodeStore).
+func (s *Store) MarkStaleInstalls(ctx context.Context, before time.Time, code string) ([]contracts.Node, error) {
+	rows, err := s.control.QueryContext(ctx,
+		`UPDATE nodes SET status = 'error',
+		   install_error = CASE WHEN install_error = '' THEN ? ELSE install_error END
+		 WHERE status IN ('installing','pending_host_confirm')
+		   AND MAX(created_at, install_at) < ?
+		 RETURNING `+nodeCols, code, before.Unix())
+	if err != nil {
+		return nil, fmt.Errorf("store: mark stale installs: %w", err)
+	}
+	defer rows.Close()
+	var out []contracts.Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// SetInstallReport records an installer report (see contracts.NodeStore).
+func (s *Store) SetInstallReport(ctx context.Context, userID, nodeID string, r contracts.InstallReport) (contracts.Node, error) {
+	sets := []string{"install_at = ?"}
+	args := []any{time.Now().UTC().Unix()}
+	add := func(col, v string) {
+		if v != "" {
+			sets = append(sets, col+" = ?")
+			args = append(args, v)
+		}
+	}
+	add("install_phase", r.Phase)
+	add("install_error", r.Error)
+	add("install_log_tail", tailBytes(r.LogTail, contracts.MaxInstallLogTail))
+	add("os", r.OS)
+	add("arch", r.Arch)
+	if r.Failed {
+		if r.Error == "" {
+			sets = append(sets, "install_error = CASE WHEN install_error = '' THEN 'install_failed' ELSE install_error END")
+		}
+		sets = append(sets, "status = CASE WHEN status IN ('installing','pending_host_confirm') THEN 'error' ELSE status END")
+	}
+	args = append(args, nodeID, userID)
+	res, err := s.control.ExecContext(ctx,
+		`UPDATE nodes SET `+strings.Join(sets, ", ")+` WHERE id = ? AND user_id = ?`, args...)
+	if err != nil {
+		return contracts.Node{}, fmt.Errorf("store: install report: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return contracts.Node{}, ErrNotFound
+	}
+	return s.GetNode(ctx, userID, nodeID)
 }

@@ -2,7 +2,9 @@ package pg
 
 import (
 	"context"
+	"encoding/json"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,23 +12,60 @@ import (
 )
 
 const nodeCols = `id, user_id, name, host, port, status, host_fingerprint, pubkey, agent_version,
-	cpu_pct, mem_used_mb, mem_total_mb, disk_used_gb, disk_total_gb, last_seen, created_at`
+	cpu_pct, mem_used_mb, mem_total_mb, disk_used_gb, disk_total_gb, last_seen, created_at,
+	install_phase, install_error, install_log_tail, install_at, install_opts, link_version,
+	update_failed, agent_ok, os, arch, caps`
 
 func scanNode(r pgx.Row) (contracts.Node, error) {
 	var (
-		n    contracts.Node
-		seen *time.Time
-		cr   time.Time
+		n                  contracts.Node
+		seen, inst         *time.Time
+		cr                 time.Time
+		opts, failed, caps string
 	)
 	err := r.Scan(&n.ID, &n.UserID, &n.Name, &n.Host, &n.Port, &n.Status, &n.HostFingerprint,
 		&n.PubKey, &n.AgentVersion, &n.Resources.CPUPct, &n.Resources.MemUsedMB,
-		&n.Resources.MemTotalMB, &n.Resources.DiskUsedGB, &n.Resources.DiskTotalGB, &seen, &cr)
+		&n.Resources.MemTotalMB, &n.Resources.DiskUsedGB, &n.Resources.DiskTotalGB, &seen, &cr,
+		&n.InstallPhase, &n.InstallError, &n.InstallLogTail, &inst, &opts, &n.LinkVersion,
+		&failed, &n.AgentOK, &n.OS, &n.Arch, &caps)
 	if err != nil {
 		return contracts.Node{}, mapErr("scan node", err)
 	}
 	n.LastSeen = utcOrZero(seen)
 	n.CreatedAt = cr.UTC()
+	n.InstallAt = utcOrZero(inst)
+	_ = json.Unmarshal([]byte(opts), &n.InstallOpts)
+	var f map[string]string
+	if json.Unmarshal([]byte(failed), &f) == nil && len(f) > 0 {
+		n.UpdateFailed = f
+	}
+	var c []string
+	if json.Unmarshal([]byte(caps), &c) == nil && len(c) > 0 {
+		n.Caps = c
+	}
 	return n, nil
+}
+
+func jsonText(v any, empty string) string {
+	b, err := json.Marshal(v)
+	if err != nil || string(b) == "null" {
+		return empty
+	}
+	return string(b)
+}
+
+// tailBytes keeps the last max bytes of s (cut at a UTF-8 boundary).
+func tailBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	s = s[len(s)-max:]
+	for i := 0; i < len(s) && i < 4; i++ {
+		if utf8.RuneStart(s[i]) {
+			return s[i:]
+		}
+	}
+	return s
 }
 
 // CreateNode inserts a node (ID generated when empty, port defaults to 22).
@@ -44,11 +83,15 @@ func (s *Store) CreateNode(ctx context.Context, n contracts.Node) (contracts.Nod
 		n.CreatedAt = time.Now()
 	}
 	n.CreatedAt = n.CreatedAt.UTC().Truncate(time.Second)
+	n.InstallLogTail = tailBytes(n.InstallLogTail, contracts.MaxInstallLogTail)
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO nodes(`+nodeCols+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+		`INSERT INTO nodes(`+nodeCols+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
+		   $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
 		n.ID, n.UserID, n.Name, n.Host, n.Port, n.Status, n.HostFingerprint, n.PubKey, n.AgentVersion,
 		n.Resources.CPUPct, n.Resources.MemUsedMB, n.Resources.MemTotalMB,
-		n.Resources.DiskUsedGB, n.Resources.DiskTotalGB, nullTime(n.LastSeen), n.CreatedAt)
+		n.Resources.DiskUsedGB, n.Resources.DiskTotalGB, nullTime(n.LastSeen), n.CreatedAt,
+		n.InstallPhase, n.InstallError, n.InstallLogTail, nullTime(n.InstallAt), jsonText(n.InstallOpts, "{}"),
+		n.LinkVersion, jsonText(n.UpdateFailed, "{}"), n.AgentOK, n.OS, n.Arch, jsonText(n.Caps, "[]"))
 	if err != nil {
 		return contracts.Node{}, mapErr("insert node", err)
 	}
@@ -110,6 +153,39 @@ func (s *Store) UpdateNode(ctx context.Context, userID, nodeID string, p contrac
 	}
 	if p.LastSeen != nil {
 		sl.add("last_seen", nullTime(*p.LastSeen))
+	}
+	if p.InstallPhase != nil {
+		sl.add("install_phase", *p.InstallPhase)
+	}
+	if p.InstallError != nil {
+		sl.add("install_error", *p.InstallError)
+	}
+	if p.InstallLogTail != nil {
+		sl.add("install_log_tail", tailBytes(*p.InstallLogTail, contracts.MaxInstallLogTail))
+	}
+	if p.InstallAt != nil {
+		sl.add("install_at", nullTime(*p.InstallAt))
+	}
+	if p.InstallOpts != nil {
+		sl.add("install_opts", jsonText(*p.InstallOpts, "{}"))
+	}
+	if p.LinkVersion != nil {
+		sl.add("link_version", *p.LinkVersion)
+	}
+	if p.UpdateFailed != nil {
+		sl.add("update_failed", jsonText(*p.UpdateFailed, "{}"))
+	}
+	if p.AgentOK != nil {
+		sl.add("agent_ok", *p.AgentOK)
+	}
+	if p.OS != nil {
+		sl.add("os", *p.OS)
+	}
+	if p.Arch != nil {
+		sl.add("arch", *p.Arch)
+	}
+	if p.Caps != nil {
+		sl.add("caps", jsonText(*p.Caps, "[]"))
 	}
 	if sl.empty() {
 		return s.GetNode(ctx, userID, nodeID)
@@ -271,4 +347,52 @@ func (s *Store) MarkStaleNodesOffline(ctx context.Context, before time.Time) (in
 func (s *Store) PurgeExpiredJoinTokens(ctx context.Context, before time.Time) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `DELETE FROM join_tokens WHERE expires_at < $1`, before)
 	return tag.RowsAffected(), mapErr("purge join tokens", err)
+}
+
+// MarkStaleInstalls fails installs that stopped reporting (see contracts.NodeStore).
+// Platform-wide housekeeping for the sweeper.
+func (s *Store) MarkStaleInstalls(ctx context.Context, before time.Time, code string) ([]contracts.Node, error) {
+	rows, err := s.pool.Query(ctx,
+		`UPDATE nodes SET status = 'error',
+		   install_error = CASE WHEN install_error = '' THEN $1 ELSE install_error END
+		 WHERE status IN ('installing','pending_host_confirm')
+		   AND GREATEST(created_at, COALESCE(install_at, created_at)) < $2
+		 RETURNING `+nodeCols, code, before.UTC())
+	if err != nil {
+		return nil, mapErr("mark stale installs", err)
+	}
+	defer rows.Close()
+	var out []contracts.Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, mapErr("mark stale installs", rows.Err())
+}
+
+// SetInstallReport records an installer report (see contracts.NodeStore).
+func (s *Store) SetInstallReport(ctx context.Context, userID, nodeID string, r contracts.InstallReport) (contracts.Node, error) {
+	var sl setList
+	sl.add("install_at", time.Now().UTC())
+	add := func(col, v string) {
+		if v != "" {
+			sl.add(col, v)
+		}
+	}
+	add("install_phase", r.Phase)
+	add("install_error", r.Error)
+	add("install_log_tail", tailBytes(r.LogTail, contracts.MaxInstallLogTail))
+	add("os", r.OS)
+	add("arch", r.Arch)
+	if r.Failed {
+		if r.Error == "" {
+			sl.sets = append(sl.sets, "install_error = CASE WHEN install_error = '' THEN 'install_failed' ELSE install_error END")
+		}
+		sl.sets = append(sl.sets, "status = CASE WHEN status IN ('installing','pending_host_confirm') THEN 'error' ELSE status END")
+	}
+	q, args := sl.update("nodes", []string{"id", "user_id"}, []any{nodeID, userID}, nodeCols)
+	return scanNode(s.pool.QueryRow(ctx, q, args...))
 }

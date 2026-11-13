@@ -127,6 +127,7 @@ func Load(dir string) (*Index, error) {
 	}
 	ix.root = root
 	var found []*Skill
+	var tagFiles []string
 
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
@@ -136,6 +137,10 @@ func Load(dir string) (*Index, error) {
 			if p != root && skipDir(d.Name()) {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if d.Name() == tagsFile && d.Type().IsRegular() {
+			tagFiles = append(tagFiles, p)
 			return nil
 		}
 		if d.Name() != "SKILL.md" || !d.Type().IsRegular() {
@@ -150,6 +155,7 @@ func Load(dir string) (*Index, error) {
 		found = append(found, sk)
 		return nil
 	})
+	mergeExtraTags(found, tagFiles)
 	// Shallow skills claim a plain name first; deeper duplicates are addressed
 	// by folder path.
 	sort.SliceStable(found, func(i, j int) bool {
@@ -330,4 +336,48 @@ func splitFrontmatter(b []byte) (fm, body []byte, err error) {
 		pos += nl + 1
 	}
 	return nil, nil, errNoFrontmatter
+}
+
+// tagsFile lists extra search tags by skill name for skills whose SKILL.md is
+// kept unmodified (third-party community skills).
+const tagsFile = "TAGS.yaml"
+
+// mergeExtraTags adds the tags from every TAGS.yaml (map of skill name to a
+// list of tags) to the skills with that name. Bad files are logged and skipped.
+func mergeExtraTags(found []*Skill, files []string) {
+	if len(files) == 0 {
+		return
+	}
+	extra := map[string][]string{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil || len(b) > 256<<10 {
+			continue
+		}
+		var m map[string][]string
+		if err := yaml.Unmarshal(b, &m); err != nil {
+			log.Printf("skills: skip %s: %v", f, err)
+			continue
+		}
+		for name, tags := range m {
+			extra[name] = append(extra[name], tags...)
+		}
+	}
+	for _, sk := range found {
+		add := extra[sk.Name]
+		if len(add) == 0 {
+			continue
+		}
+		have := map[string]bool{}
+		for _, t := range sk.Tags {
+			have[strings.ToLower(t)] = true
+		}
+		for _, t := range add {
+			t = strings.TrimSpace(t)
+			if t != "" && !have[strings.ToLower(t)] && len(sk.Tags) < 60 {
+				have[strings.ToLower(t)] = true
+				sk.Tags = append(sk.Tags, t)
+			}
+		}
+	}
 }

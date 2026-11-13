@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"runtime"
 )
 
@@ -40,6 +41,15 @@ const (
 	// TypeDelegateAck / TypeDelegateResult answer a node's delegate frame (v2.1).
 	TypeDelegateAck    = "delegate_ack"
 	TypeDelegateResult = "delegate_result"
+
+	// v3.3 VPS runtime (docs/SYNUS-API.md "VPS runtime frames"); each is acked.
+	TypeSteer        = "steer"         // SteerData -> steer.go
+	TypeAgentAPI     = "agent_api"     // AgentAPIData, reply in the ack -> admin.go
+	TypeAgentConfig  = "agent_config"  // AgentConfigData -> admin.go
+	TypeDiagnostics  = "diagnostics"   // DiagnosticsData -> diag.go
+	TypeRestartAgent = "restart_agent" // RestartAgentData -> diag.go
+	// TypeScheduleRunAck answers our schedule_run frame -> schedules.go.
+	TypeScheduleRunAck = "schedule_run_ack"
 )
 
 // Frame types, node to hub.
@@ -52,6 +62,8 @@ const (
 	TypePong      = "pong"
 	// TypeDelegate hands a sub-task to another server through the hub (v2.1).
 	TypeDelegate = "delegate"
+	// TypeScheduleRun announces a cron job run so the hub gives it a task (v3.3).
+	TypeScheduleRun = "schedule_run"
 )
 
 // Event kinds (same as the browser sync stream).
@@ -64,6 +76,10 @@ const (
 	KindMessage       = "message"
 	// KindTaskSummary carries the <= 2 KB summary the hub stores as memory.
 	KindTaskSummary = "task_summary"
+	// KindClarify is the agent asking the user a question: ClarifyRequest (v3.3).
+	KindClarify = "clarify_request"
+	// KindFile names a file uploaded to POST /api/node/files: FileEvent (v3.3).
+	KindFile = "file"
 )
 
 // ChatMessage is one entry of run.messages.
@@ -89,6 +105,17 @@ type RunData struct {
 	Mode     string        `json:"mode"`
 	// Context is the unified memory, project and server list the hub attaches (v2.1).
 	Context *RunContext `json:"context,omitempty"`
+	// Attachments are files attached to the user's message (v3.3, CapFiles):
+	// download each from GET /api/node/files/{id} into the project dir.
+	Attachments []RunAttachment `json:"attachments,omitempty"`
+}
+
+// RunAttachment is one entry of run.attachments.
+type RunAttachment struct {
+	FileID string `json:"file_id"`
+	Name   string `json:"name"`
+	Mime   string `json:"mime"`
+	Size   int64  `json:"size"`
 }
 
 // RunContext is run.context.
@@ -123,11 +150,14 @@ type StopData struct {
 	TaskID string `json:"task_id"`
 }
 
-// RespondData is the payload of a respond frame.
+// RespondData is the payload of a respond frame. ApprovalID is the approval_id
+// or the clarify_id. Decision: approve | deny | answer (clarify). Choice (v3.3):
+// once | session | always | deny refines an approval; Text is the clarify answer.
 type RespondData struct {
 	TaskID     string `json:"task_id"`
 	ApprovalID string `json:"approval_id"`
 	Decision   string `json:"decision"`
+	Choice     string `json:"choice,omitempty"`
 	Text       string `json:"text,omitempty"`
 }
 
@@ -184,4 +214,158 @@ var platformKey = runtime.GOOS + "-" + runtime.GOARCH
 type MCPConfig struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
+}
+
+// ---- v3.3 VPS runtime (mirrors engine-go/internal/wire/vps.go) ----
+
+// ProtocolVersion is sent in hello.protocol (absent = 1).
+const ProtocolVersion = 2
+
+// Capabilities announced in hello.caps. Only list a capability once its
+// feature is built: the hub sends v3.3 frames and fields only to nodes that
+// announce them. Each later unit adds its own to linkCaps.
+const (
+	CapSteer           = "steer"
+	CapFiles           = "files"
+	CapClarify         = "clarify"
+	CapApprovalChoices = "approval_choices"
+	CapAgentAPI        = "agent_api"
+	CapAgentConfig     = "agent_config"
+	CapDiagnostics     = "diagnostics"
+	CapScheduleRuns    = "schedule_runs"
+	CapSessions        = "sessions"
+	CapHubLLM          = "hub_llm"
+	CapPrivileged      = "privileged"
+	CapReattach        = "reattach"
+)
+
+// Ack codes (ack.code).
+const (
+	CodeNotImplemented = "not_implemented"
+	CodeBusy           = "busy"
+	CodeNotRunning     = "not_running"
+	CodeNotAllowed     = "not_allowed"
+)
+
+// Respond decisions and approval choices.
+const (
+	DecisionApprove = "approve"
+	DecisionDeny    = "deny"
+	DecisionAnswer  = "answer"
+
+	ChoiceOnce    = "once"
+	ChoiceSession = "session"
+	ChoiceAlways  = "always"
+	ChoiceDeny    = "deny"
+)
+
+// Approval kinds (approval_request.kind).
+const (
+	ApprovalKindCommand    = "command"
+	ApprovalKindPrivileged = "privileged" // root broker call: once/deny only
+)
+
+// ApprovalRequest is the approval_request event payload.
+type ApprovalRequest struct {
+	ApprovalID string            `json:"approval_id"`
+	Summary    string            `json:"summary"`
+	Command    string            `json:"command,omitempty"`
+	Kind       string            `json:"kind,omitempty"`
+	Choices    []string          `json:"choices,omitempty"`
+	Privileged *PrivilegedAction `json:"privileged,omitempty"`
+	Source     string            `json:"source,omitempty"` // "chat" | "schedule"
+	ExpiresAt  int64             `json:"expires_at,omitempty"`
+}
+
+// PrivilegedAction is one root broker call shown on an approval card.
+type PrivilegedAction struct {
+	Verb   string   `json:"verb"`
+	Args   []string `json:"args,omitempty"`
+	Path   string   `json:"path,omitempty"`
+	Detail string   `json:"detail,omitempty"`
+	Size   int      `json:"size,omitempty"`   // byte length of the content (file.write, nginx.site)
+	SHA256 string   `json:"sha256,omitempty"` // sha256 (hex) of the full content
+}
+
+// ClarifyRequest is the clarify_request event payload.
+type ClarifyRequest struct {
+	ClarifyID string   `json:"clarify_id"`
+	Question  string   `json:"question"`
+	Choices   []string `json:"choices,omitempty"`
+	ExpiresAt int64    `json:"expires_at,omitempty"`
+}
+
+// FileEvent is the payload of a file event (the file was uploaded first).
+type FileEvent struct {
+	FileID string `json:"file_id"`
+}
+
+// SteerData is the payload of a steer frame.
+type SteerData struct {
+	TaskID    string `json:"task_id"`
+	MessageID string `json:"message_id,omitempty"`
+	Text      string `json:"text"`
+}
+
+// AgentAPIData is the payload of an agent_api frame; the reply rides in the ack
+// as {status, body}.
+type AgentAPIData struct {
+	Method string          `json:"method"`
+	Path   string          `json:"path"`
+	Query  string          `json:"query,omitempty"`
+	Body   json.RawMessage `json:"body,omitempty"`
+}
+
+// AgentConfigData is the payload of an agent_config frame (op get|set); the ack
+// carries {values?, applied?, restart_pending?}.
+type AgentConfigData struct {
+	Op     string                     `json:"op"`
+	Values map[string]json.RawMessage `json:"values,omitempty"`
+}
+
+// DiagnosticsData is the payload of a diagnostics frame; the ack carries
+// {sections:{name:text}, truncated?, collected_at}.
+type DiagnosticsData struct {
+	Sections []string `json:"sections,omitempty"`
+	Lines    int      `json:"lines,omitempty"`
+}
+
+// RestartAgentData is the payload of a restart_agent frame; the ack carries
+// {restarted?, deferred?}.
+type RestartAgentData struct {
+	Force bool `json:"force,omitempty"`
+}
+
+// ScheduleRunData is the schedule_run frame (node -> hub).
+type ScheduleRunData struct {
+	RequestID  string `json:"request_id"`
+	ScheduleID string `json:"schedule_id"`
+	Name       string `json:"name,omitempty"`
+	StartedAt  int64  `json:"started_at,omitempty"`
+}
+
+// ScheduleRunAckData is the schedule_run_ack frame (hub -> node).
+type ScheduleRunAckData struct {
+	RefID    string `json:"ref_id"`
+	OK       bool   `json:"ok"`
+	TaskID   string `json:"task_id,omitempty"`
+	ThreadID string `json:"thread_id,omitempty"`
+	Code     string `json:"code,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// AgentHealth is the agent part of hello.resources and the resources frame.
+type AgentHealth struct {
+	OK    *bool  `json:"agent_ok,omitempty"` // nil = unknown
+	PID   int    `json:"agent_pid,omitempty"`
+	Error string `json:"agent_error,omitempty"`
+}
+
+// errNotImplemented is the public ack error of a v3.3 frame whose feature is
+// not built yet; the ack also carries code not_implemented.
+var errNotImplemented = errors.New("not implemented on this node yet")
+
+// ackNotImplemented answers f with ok:false, code not_implemented.
+func (h *Handler) ackNotImplemented(f Frame) {
+	h.ack(f, errNotImplemented, map[string]any{"code": CodeNotImplemented})
 }

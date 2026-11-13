@@ -75,7 +75,14 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 	// ---- chat: the composer offers the model and "Synus cloud" ----
 	await page.goto('/chat');
 	await expect(page.getByText('Add a model key to start')).toHaveCount(0);
-	await expect(page.getByRole('button', { name: /gpt-4\.1-mini/ })).toBeVisible();
+	// "Auto model" is the default; the key's model is offered in the picker
+	const modelPicker = page.getByRole('button', { name: /^Model:/ });
+	await expect(modelPicker).toHaveAccessibleName('Model: Auto model');
+	await modelPicker.click();
+	await expect(page.getByRole('menuitemradio', { name: /gpt-4\.1-mini/ })).toBeVisible();
+	await expect(page.getByTestId('model-search')).toBeFocused();
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('menu')).toHaveCount(0);
 	await page.getByTestId('server-picker').click();
 	await expect(page.getByRole('menuitemradio', { name: /Synus cloud/ })).toBeVisible();
 	await expect(page.getByRole('menuitemradio', { name: /Auto \(best available\)/ })).toHaveAttribute('aria-checked', 'true');
@@ -189,7 +196,7 @@ test('with an unverified server: Synus keys still work and both kinds of key are
 	await expect(page.locator('li', { hasText: 'Anthropic' }).getByTestId('storage-badge')).toHaveText('Synus');
 	// the composer offers both kinds of key
 	await page.goto('/chat');
-	await page.getByRole('button', { name: /gpt-4\.1/ }).first().click();
+	await page.getByRole('button', { name: /^Model:/ }).click();
 	await expect(page.getByRole('menuitemradio', { name: /Your server/ })).toBeVisible();
 	await expect(page.getByRole('menuitemradio', { name: /Synus cloud/ })).toBeVisible();
 	await ctx.close();

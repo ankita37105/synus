@@ -1,0 +1,188 @@
+{
+  "scenario": "run_approval_approve",
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/v1/runs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json",
+        "X-Hermes-Session-Key": "thread_capture_0001"
+      },
+      "request_body": {
+        "input": "SCN=approve Clean the scratch dir."
+      },
+      "status": 202,
+      "response_headers": {
+        "X-Hermes-Session-Key": "thread_capture_0001",
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+        "status": "started",
+        "replayed": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs/run_eb25542a457a45ef87e66c02281b1544/approval",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {
+        "request_id": "78b8cac7d030472e9cbb85a7ad689376",
+        "execution_generation": 4,
+        "choice": "once"
+      },
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+        "status": "resolved",
+        "prompt_id": "78b8cac7d030472e9cbb85a7ad689376"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/run_eb25542a457a45ef87e66c02281b1544",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.run",
+        "model": "synus",
+        "runtime": {
+          "provider": "",
+          "model": "",
+          "route_source": "global"
+        },
+        "created_at": 1794487278.2711735,
+        "pending_controls": [],
+        "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+        "status": "completed",
+        "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+        "admission_id": "2b375c57e66449c6ae67148da8d96186",
+        "execution_generation": 4,
+        "output": "Capture approve done. STUB-FINAL-OK",
+        "usage": {
+          "input_tokens": 20,
+          "output_tokens": 20,
+          "total_tokens": 40
+        }
+      }
+    }
+  ],
+  "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+  "sse_response_headers": {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "Transfer-Encoding": "chunked",
+    "Date": "Thu, 12 Nov 2026 12:41:18 GMT",
+    "Server": "Python/3.14 aiohttp/3.14.5",
+    "Connection": "close"
+  },
+  "events": [
+    {
+      "event": "tool.started",
+      "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+      "timestamp": 1794487279.0888207,
+      "tool": "terminal",
+      "preview": "rm -rf ./capture-scratch",
+      "tool_call_id": "call_stub_1794487278940",
+      "seq": 0
+    },
+    {
+      "event": "approval.request",
+      "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+      "timestamp": 1794487279.2499666,
+      "kind": "approval",
+      "prompt_id": "78b8cac7d030472e9cbb85a7ad689376",
+      "execution_generation": 4,
+      "command": "rm -rf ./capture-scratch",
+      "description": "recursive delete",
+      "choices": [
+        "once",
+        "deny",
+        "session",
+        "always"
+      ],
+      "seq": 1
+    },
+    {
+      "event": "approval.settled",
+      "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+      "timestamp": 1794487279.606455,
+      "prompt_id": "78b8cac7d030472e9cbb85a7ad689376",
+      "execution_generation": 4,
+      "seq": 2
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+      "timestamp": 1794487281.6771824,
+      "tool": "terminal",
+      "duration": 0,
+      "error": false,
+      "tool_call_id": "call_stub_1794487278940",
+      "preview": "",
+      "seq": 3
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+      "timestamp": 1794487281.7857237,
+      "delta": "\n\nCapture ",
+      "seq": 4
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+      "timestamp": 1794487281.8173628,
+      "delta": "approve ",
+      "seq": 5
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+      "timestamp": 1794487281.8541791,
+      "delta": "done. ",
+      "seq": 6
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+      "timestamp": 1794487281.8885927,
+      "delta": "STUB-FINAL-OK",
+      "seq": 7
+    },
+    {
+      "event": "run.completed",
+      "run_id": "run_eb25542a457a45ef87e66c02281b1544",
+      "timestamp": 1794487282.2462273,
+      "output": "Capture approve done. STUB-FINAL-OK",
+      "usage": {
+        "input_tokens": 20,
+        "output_tokens": 20,
+        "total_tokens": 40
+      },
+      "runtime": {
+        "provider": "",
+        "model": "",
+        "route_source": "global"
+      },
+      "completed": true,
+      "partial": false,
+      "interrupted": false,
+      "seq": 8
+    }
+  ]
+}

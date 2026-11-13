@@ -83,9 +83,18 @@ func SafeName(name string) bool {
 
 // Source loads the release from a volume directory (whose manifest.json wins)
 // or from the release built into the image. It memoises file hashes.
+//
+// When volume is set, every release it serves is also archived under
+// <volume>/history (see history.go) and a rollback pin is honoured.
 type Source struct {
+	// Keep is how many releases the history keeps (0: DefaultKeep).
+	Keep int
+
 	mu   sync.Mutex
 	sums map[string]string
+
+	hmu    sync.Mutex // history directory
+	logged map[string]string
 }
 
 func hasManifest(dir string) bool {
@@ -110,11 +119,18 @@ func Dir(volume, builtin string) string {
 
 // Load reads and validates the manifest. Missing sha256 values are computed
 // from the files. ErrNoRelease when no manifest exists.
+// With a volume, the latest release is archived in the history and a rollback
+// pin (Source.Rollback / Pin) makes Load return the pinned release instead.
 func (s *Source) Load(volume, builtin string) (Release, error) {
-	dir := Dir(volume, builtin)
-	if dir == "" {
-		return Release{}, ErrNoRelease
+	latest, err := s.latest(volume, builtin)
+	if err != nil {
+		return Release{}, err
 	}
+	return s.resolve(volume, latest), nil
+}
+
+// loadDir reads and validates dir/manifest.json.
+func (s *Source) loadDir(dir string) (Release, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return Release{}, ErrNoRelease

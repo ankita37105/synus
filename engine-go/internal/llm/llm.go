@@ -19,7 +19,21 @@ type Message struct {
 	// Parts, when set on a user message, are its content (text and images) and
 	// replace Content on the wire. Text-only messages leave it nil.
 	Parts []Part
+	// StopReason is why the model stopped, normalised across providers
+	// (StopEnd, StopLength, StopToolCalls, or the provider's own reason).
+	// Set on replies from Stream; ignored on the wire.
+	StopReason string
 }
+
+// Normalised stop reasons.
+const (
+	StopEnd       = "stop"       // the model finished
+	StopLength    = "length"     // cut off by the output token limit
+	StopToolCalls = "tool_calls" // the model wants tools run
+)
+
+// Truncated reports whether the reply was cut off by the output token limit.
+func (m Message) Truncated() bool { return m.StopReason == StopLength }
 
 // ToolCall is a model request to call a tool. Arguments is always a JSON
 // object. When the model sent arguments that were not a valid JSON object

@@ -1,0 +1,604 @@
+#!/bin/bash
+# synus-broker: the only root-side executor for system changes the agent asks for on a Synus node.
+#
+# Run by synus-broker.service (oneshot), started by synus-broker.path when
+# /var/spool/synus-broker/requests is not empty. Every request is written by synus-link, and only
+# after the user approved that exact request in chat. There is no other way in and no "full sudo" mode.
+#
+# Trust and layout (created by install.sh):
+#   /var/spool/synus-broker            root:synus-link 0750
+#     new/        synus-link 0700      the link's staging dir (files are renamed from here)
+#     requests/   root:synus-link 0730 <id>.req, one file per request (link can add, not list)
+#     approvals/  root:synus-link 0730 <approval_id>, one grant per approved request
+#     responses/  root:synus-link 0750 <id>.result and <id>.out, written only by this script
+#   /var/lib/synus-broker              root 0700: work copies, used approval ids, lock
+#   /etc/synus-managed                 root 0755: files written by the file.write verb
+# The agent account (synus) is not in the synus-link group and cannot reach any of these.
+#
+# Request file (<id>.req), every line ends with \n, exactly in this order:
+#   synus-broker-request v1
+#   id=<id>                  [a-z0-9][a-z0-9-]{7,63}, equal to the file name without .req
+#   verb=<verb>              see the allowlist below
+#   arg=<value>              0..32 lines, no control characters
+#   data=<base64>            optional, at most 1 MiB decoded (file and nginx site content)
+#   approval=<approval_id>   [A-Za-z0-9_-]{22,128}, always the last line
+# The request digest is the sha256 of every line before the approval line.
+#
+# Grant file (approvals/<approval_id>), written by the link when the user approves in chat:
+#   synus-broker-approval v1
+#   request_id=<id>
+#   request_sha256=<digest>
+#   expires=<unix seconds>   at most 1 hour ahead
+#   ref=<chat approval id>   the approval card the user answered (for the audit log)
+# A grant is single-use: it is deleted and its id recorded in /var/lib/synus-broker/used before the
+# verb runs, so a replayed or re-sent request is refused even if the verb failed.
+#
+# Verbs (anything else is refused):
+#   apt.install PKG...   apt.remove PKG...   apt.update
+#   systemctl.start|stop|restart|enable|status UNIT
+#        UNIT is on the allowlist below, or synus-managed-<name>.service whose unit file was written to
+#        /etc/synus-managed/systemd/ (it must run as User=synus and use only allowlisted directives).
+#   nginx.site NAME (data = server config)   nginx.site_remove NAME
+#        writes /etc/nginx/sites-available/synus-NAME.conf, enables it, nginx -t (restores the previous
+#        file if the test fails), then reloads nginx.
+#   certbot.cert DOMAIN [EMAIL]              certbot --nginx for one domain
+#   ufw.allow PORT [tcp|udp]   ufw.deny PORT [tcp|udp]   (deny on 22 is refused)
+#   file.write PATH [0644|0640|0600] (data = content)   file.remove PATH   (PATH relative to /etc/synus-managed)
+#
+# Result file (responses/<id>.result) and the output tail (responses/<id>.out, at most 64 KiB):
+#   synus-broker-result v1
+#   id=<id>
+#   status=ok|refused|failed
+#   code=<reason>            ok, or e.g. verb_not_allowed, approval_missing, command_failed
+#   exit=<command exit code, -1 if nothing ran>
+#   message=<one line>
+#
+# Every request produces one audit line in the journal (SyslogIdentifier=synus-broker).
+# shellcheck disable=SC2015  # "A && B || refuse" is used on purpose: refuse always returns 1.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+
+# The SYNUS_BROKER_* overrides exist for the test suite; the systemd unit sets none of them.
+SPOOL="${SYNUS_BROKER_SPOOL:-/var/spool/synus-broker}"
+STATE="${SYNUS_BROKER_STATE:-/var/lib/synus-broker}"
+CLIENT="${SYNUS_BROKER_CLIENT:-synus-link}"
+APP_USER="${SYNUS_BROKER_APP_USER:-synus}"
+MANAGED="${SYNUS_BROKER_MANAGED:-/etc/synus-managed}"
+NGINX_DIR="${SYNUS_BROKER_NGINX_DIR:-/etc/nginx}"
+SYSTEMD_DIR="${SYNUS_BROKER_SYSTEMD_DIR:-/etc/systemd/system}"
+APT_GET="${SYNUS_BROKER_APT_GET:-apt-get}"
+SYSTEMCTL="${SYNUS_BROKER_SYSTEMCTL:-systemctl}"
+NGINX="${SYNUS_BROKER_NGINX:-nginx}"
+CERTBOT="${SYNUS_BROKER_CERTBOT:-certbot}"
+UFW="${SYNUS_BROKER_UFW:-ufw}"
+
+REQ_DIR="$SPOOL/requests"
+APR_DIR="$SPOOL/approvals"
+RES_DIR="$SPOOL/responses"
+WORK="$STATE/work"
+USED="$STATE/used"
+
+MAX_REQ_BYTES=$((2 * 1024 * 1024))
+MAX_DATA_BYTES=$((1024 * 1024))
+MAX_ARGS=32
+MAX_GRANT_TTL=3600
+OUT_TAIL_BYTES=65536
+
+# Units the agent may start/stop/restart/enable/status (exact names or the patterns in unit_allowed).
+ALLOWED_UNITS="nginx.service apache2.service caddy.service postgresql.service redis-server.service
+redis.service valkey-server.service mariadb.service mysql.service memcached.service mongod.service
+fail2ban.service certbot.timer"
+# Packages apt.remove refuses (removing them can break the node or lock the user out).
+PROTECTED_PKGS="apt dpkg bash dash coreutils systemd systemd-sysv init libc6 login passwd sudo
+openssh-server openssh-client ufw util-linux base-files ca-certificates curl tar gzip"
+
+log() { printf 'synus-broker: %s\n' "$*"; }
+
+# Printable form of untrusted text for the audit log.
+clean() { printf '%s' "$1" | head -c 200 | tr -c 'A-Za-z0-9._:@/+= -' '?'; }
+
+# ---- results ----
+
+R_STATUS=""; R_CODE=""; R_MSG=""; R_EXIT=-1
+refuse() { R_STATUS=refused; R_CODE="$1"; R_MSG="$2"; return 1; }
+failed() { R_STATUS=failed; R_CODE="$1"; R_MSG="$2"; return 1; }
+
+# respond <id> <out file or empty>: publish the result atomically (rename never follows a symlink).
+respond() {
+  local id="$1" out="$2" msg
+  msg="$(printf '%s' "$R_MSG" | tr -d '\000-\037' | head -c 500)"
+  {
+    printf 'synus-broker-result v1\n'
+    printf 'id=%s\nstatus=%s\ncode=%s\nexit=%s\nmessage=%s\n' "$id" "$R_STATUS" "$R_CODE" "$R_EXIT" "$msg"
+  } > "$WORK/$id.result.tmp"
+  if [ -n "$out" ] && [ -f "$out" ]; then
+    tail -c "$OUT_TAIL_BYTES" "$out" > "$WORK/$id.out.tmp"
+  else
+    : > "$WORK/$id.out.tmp"
+  fi
+  chgrp "$CLIENT_GID" "$WORK/$id.result.tmp" "$WORK/$id.out.tmp"
+  chmod 0640 "$WORK/$id.result.tmp" "$WORK/$id.out.tmp"
+  mv -f "$WORK/$id.out.tmp" "$RES_DIR/$id.out"
+  mv -f "$WORK/$id.result.tmp" "$RES_DIR/$id.result"
+}
+
+# ---- validation helpers ----
+
+# A trailing "-" would make apt REMOVE that package instead (apt-get install foo-), which would bypass
+# the protected list, so it is refused here for install and remove alike.
+valid_pkg() { [[ "$1" =~ ^[a-z0-9][a-z0-9+.-]{0,99}$ ]] && [[ "$1" != *- ]]; }
+is_protected_pkg() {
+  local p
+  case "$1" in linux-image-*|linux-generic*|linux-headers-*|systemd-*|libsystemd*) return 0 ;; esac
+  for p in $PROTECTED_PKGS; do [ "$1" = "$p" ] && return 0; done
+  return 1
+}
+valid_domain() {
+  [ "${#1}" -le 253 ] && [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]
+}
+valid_email() {
+  local local_part="${1%@*}" dom="${1##*@}"
+  # The local part may not start with "-" (it is passed to certbot as a value, never as an option).
+  [[ "$1" == *@* ]] && [[ "$local_part" =~ ^[A-Za-z0-9_%+][A-Za-z0-9._%+-]{0,63}$ ]] && valid_domain "$dom"
+}
+valid_port() { [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 65535 ]; }
+valid_site() { [[ "$1" =~ ^[a-z0-9][a-z0-9.-]{0,62}$ ]] && [[ "$1" != *..* ]]; }
+# Relative path under $MANAGED: 1..8 components, none starting with a dot (so no "..").
+valid_managed_path() {
+  local p="$1" c n=0
+  [ "${#p}" -le 255 ] || return 1
+  [[ "$p" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){0,7}$ ]] || return 1
+  IFS=/ read -r -a parts <<< "$p"
+  for c in "${parts[@]}"; do n=$((n + 1)); [[ "$c" != .* ]] || return 1; done
+  [ "$n" -ge 1 ]
+}
+unit_allowed() {
+  local u="$1" a
+  for a in $ALLOWED_UNITS; do [ "$u" = "$a" ] && return 0; done
+  [[ "$u" =~ ^php[0-9]+\.[0-9]+-fpm\.service$ ]] && return 0
+  [[ "$u" =~ ^postgresql@[0-9]+-main\.service$ ]] && return 0
+  return 1
+}
+is_managed_unit() { [[ "$1" =~ ^synus-managed-[a-z0-9][a-z0-9-]{0,62}\.service$ ]]; }
+
+# no_symlink_path <base> <relative>: no existing component below base is a symlink.
+no_symlink_path() {
+  local cur="$1" c
+  IFS=/ read -r -a parts <<< "$2"
+  for c in "${parts[@]}"; do
+    cur="$cur/$c"
+    [ ! -L "$cur" ] || return 1
+  done
+}
+
+# Directives a managed unit may use (anything else is refused, so systemd options that act as root on
+# the service's behalf, such as BindPaths, LoadCredential, StandardOutput=file:, EnvironmentFile or
+# capabilities, cannot be smuggled in). The service always runs as $APP_USER with its own group.
+MANAGED_UNIT_KEYS="Description Documentation After Before Wants Requires PartOf StartLimitIntervalSec
+StartLimitBurst Type User Group WorkingDirectory Environment ExecStart ExecStartPre ExecStartPost ExecStop
+ExecStopPost ExecReload Restart RestartSec RemainAfterExit TimeoutStartSec TimeoutStopSec KillSignal
+LimitNOFILE UMask Nice MemoryMax CPUQuota SyslogIdentifier NoNewPrivileges PrivateTmp ProtectSystem
+ProtectHome WantedBy"
+
+# check_managed_unit <file>: only allowlisted sections and directives, runs as $APP_USER, no "+"/"!"
+# Exec prefixes, no line continuations.
+check_managed_unit() {
+  local f="$1" line key val n=0 user="" svc=0 k ok
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    if [[ "$line" =~ [[:cntrl:]] ]]; then refuse unit_invalid "control character on line $n"; return 1; fi
+    [[ "$line" =~ ^[[:space:]]*$ || "$line" =~ ^[[:space:]]*[#\;] ]] && continue
+    if [ "${line: -1}" = "\\" ]; then refuse unit_invalid "line continuations are not allowed (line $n)"; return 1; fi
+    case "$line" in
+      "[Unit]"|"[Install]") continue ;;
+      "[Service]") svc=1; continue ;;
+      \[*) refuse unit_invalid "section not allowed: $(clean "$line")"; return 1 ;;
+    esac
+    [[ "$line" =~ ^([A-Za-z]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || { refuse unit_invalid "cannot parse line $n"; return 1; }
+    key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+    ok=0
+    for k in $MANAGED_UNIT_KEYS; do [ "$key" = "$k" ] && { ok=1; break; }; done
+    [ "$ok" -eq 1 ] || { refuse unit_directive_not_allowed "directive not allowed in managed units: $(clean "$key")"; return 1; }
+    case "$key" in
+      User) user="$val" ;;
+      Group) [ "$val" = "$APP_USER" ] || { refuse unit_runs_as_root "Group= must be $APP_USER"; return 1; } ;;
+      Exec*) if [[ "$val" =~ ^[-@:]*[+!] ]]; then refuse unit_privileged_exec "managed units may not use + or ! Exec prefixes"; return 1; fi ;;
+      NoNewPrivileges) case "$val" in yes|true|1|on) ;; *) refuse unit_invalid "NoNewPrivileges cannot be turned off"; return 1 ;; esac ;;
+    esac
+  done < "$f"
+  [ "$svc" -eq 1 ] || { refuse unit_invalid "managed unit has no [Service] section"; return 1; }
+  [ "$user" = "$APP_USER" ] || { refuse unit_runs_as_root "managed units must set User=$APP_USER"; return 1; }
+}
+
+# run_cmd <out> <timeout seconds> cmd...: run and record the exit code.
+run_cmd() {
+  local out="$1" secs="$2"; shift 2
+  set +e
+  timeout --kill-after=30 "$secs" "$@" >> "$out" 2>&1 < /dev/null
+  R_EXIT=$?
+  set -e
+  if [ "$R_EXIT" -ne 0 ]; then
+    failed command_failed "the command exited with $R_EXIT"
+    return 1
+  fi
+}
+
+decode_data() { # decode_data <dest>: $DATA (validated base64) -> file
+  printf '%s' "$DATA" | base64 -d > "$1" 2>/dev/null || { refuse bad_data "data is not valid base64"; return 1; }
+  [ "$(stat -c %s "$1")" -le "$MAX_DATA_BYTES" ] || { refuse data_too_large "data is larger than 1 MiB"; return 1; }
+}
+
+# ---- verbs ----
+
+verb_apt() { # verb_apt <install|remove|update> <out>
+  local action="$1" out="$2" p
+  if [ "$action" = update ]; then
+    [ "${#ARGS[@]}" -eq 0 ] || { refuse bad_args "apt.update takes no arguments"; return 1; }
+  else
+    [ "${#ARGS[@]}" -ge 1 ] || { refuse bad_args "apt.$action needs at least one package"; return 1; }
+    for p in "${ARGS[@]}"; do
+      valid_pkg "$p" || { refuse bad_package "invalid package name: $(clean "$p")"; return 1; }
+      if [ "$action" = remove ] && is_protected_pkg "$p"; then
+        refuse protected_package "refusing to remove $p"; return 1
+      fi
+    done
+  fi
+  [ -z "${HAVE_DATA:-}" ] || { refuse bad_args "apt verbs take no data"; return 1; }
+  local -a opts=(-y -q -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+  case "$action" in
+    update)  run_cmd "$out" 900 env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a "$APT_GET" "${opts[@]}" update ;;
+    install) run_cmd "$out" 2400 env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a "$APT_GET" "${opts[@]}" install --no-install-recommends "${ARGS[@]}" ;;
+    remove)
+      # Dependants are removed too, so a harmless-looking package can take a protected one with it.
+      # Simulate first and refuse when any protected package appears among the "Remv" lines.
+      local sim="$WORK/apt-simulate.out" line pkg
+      : > "$sim"
+      run_cmd "$sim" 300 env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a LC_ALL=C "$APT_GET" -s -q remove "${ARGS[@]}" || {
+        cat "$sim" >> "$out" 2>/dev/null || true; return 1; }
+      while IFS= read -r line; do
+        case "$line" in Remv\ *) ;; *) continue ;; esac
+        pkg="${line#Remv }"; pkg="${pkg%% *}"; pkg="${pkg%%:*}"
+        if is_protected_pkg "$pkg"; then
+          refuse protected_package "removing ${ARGS[*]} would also remove protected package $(clean "$pkg")"; return 1
+        fi
+      done < "$sim"
+      rm -f "$sim"
+      run_cmd "$out" 1200 env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a "$APT_GET" "${opts[@]}" remove "${ARGS[@]}" ;;
+  esac
+}
+
+verb_systemctl() { # verb_systemctl <action> <out>
+  local action="$1" out="$2" unit
+  [ "${#ARGS[@]}" -eq 1 ] || { refuse bad_args "systemctl.$action needs exactly one unit"; return 1; }
+  [ -z "${HAVE_DATA:-}" ] || { refuse bad_args "systemctl verbs take no data"; return 1; }
+  unit="${ARGS[0]}"
+  if is_managed_unit "$unit"; then
+    if [ "$action" != stop ] && [ "$action" != status ]; then
+      local src="$MANAGED/systemd/$unit"
+      [ -f "$src" ] && [ ! -L "$src" ] && [ ! -L "$MANAGED/systemd" ] || { refuse unit_missing "write $MANAGED/systemd/$unit first"; return 1; }
+      cp --no-dereference -- "$src" "$WORK/unit.check" || { failed io_error "could not copy the unit file"; return 1; }
+      check_managed_unit "$WORK/unit.check" || return 1
+      [ ! -L "$SYSTEMD_DIR/$unit" ] || rm -f -- "$SYSTEMD_DIR/$unit"
+      install -m 0644 "$WORK/unit.check" "$SYSTEMD_DIR/$unit" || { failed io_error "could not install the unit file"; return 1; }
+      run_cmd "$out" 120 "$SYSTEMCTL" daemon-reload || return 1
+    fi
+  elif ! unit_allowed "$unit"; then
+    refuse unit_not_allowed "unit is not on the allowlist: $(clean "$unit")"; return 1
+  fi
+  case "$action" in
+    status)
+      run_cmd "$out" 60 "$SYSTEMCTL" status --no-pager --lines=50 -- "$unit" || true
+      # systemctl status exits 3 for an inactive unit; that is still a successful query.
+      if [ "$R_EXIT" -le 4 ]; then R_STATUS=ok; R_CODE=ok; R_MSG="status of $unit"; return 0; fi
+      return 1 ;;
+    *) run_cmd "$out" 300 "$SYSTEMCTL" "$action" -- "$unit" ;;
+  esac
+}
+
+# check_nginx_site <file>: nginx reads site files as root, so refuse directives that load code, change
+# the worker user, or include files outside /etc/nginx (nginx -t would echo their contents back).
+# The master process also opens log files and creates temp/cache dirs as root, so those paths are
+# restricted too. Checks run on a copy without quotes and backslashes (nginx accepts quoted directive
+# names) and match anywhere on a line, so they err on the side of refusing.
+check_nginx_site() {
+  local f="$1" norm="$WORK/site.norm" tok val
+  tr -d "\"'\\\\" < "$f" > "$norm"
+  if grep -Eq '(^|[;{}[:space:]])(load_module|user|env|pid|lock_file|working_directory|ssl_engine|lua_[a-z_]*|[a-z_]*_by_lua[a-z_]*|perl[a-z_]*|js_[a-z_]*|[a-z_]*_temp_path|[a-z_]*_cache_path)([;[:space:]]|$)' "$norm"; then
+    refuse nginx_directive_not_allowed "site configs may not use load_module, user, env, lua, perl, njs, pid or *_temp_path/*_cache_path directives"; return 1
+  fi
+  while IFS= read -r tok; do
+    val="${tok#*include}"; val="${val#"${val%%[![:space:]]*}"}"; val="${val%;}"; val="${val%"${val##*[![:space:]]}"}"
+    if [[ "$val" == *..* ]] || ! [[ "$val" =~ ^(/etc/nginx/)?[A-Za-z0-9_][A-Za-z0-9_./*-]*$ ]]; then
+      refuse nginx_include_not_allowed "site configs may only include files under /etc/nginx"; return 1
+    fi
+  done < <(grep -oE '(^|[;{}[:space:]])include([[:space:]]+[^;]*)?(;|$)' "$norm" || true)
+  while IFS= read -r tok; do
+    val="${tok#*_log}"; val="${val#"${val%%[![:space:]]*}"}"; val="${val%%[[:space:];]*}"
+    case "$val" in
+      off|syslog:*|stderr) ;;
+      /var/log/nginx/*) [[ "$val" != *..* ]] || { refuse nginx_log_path_not_allowed "log files must be under /var/log/nginx"; return 1; } ;;
+      *) refuse nginx_log_path_not_allowed "log files must be under /var/log/nginx"; return 1 ;;
+    esac
+  done < <(grep -oE '(^|[;{}[:space:]])(access_log|error_log)([[:space:]]+[^;]*)?(;|$)' "$norm" || true)
+  rm -f -- "$norm"
+}
+
+verb_nginx_site() { # verb_nginx_site <write|remove> <out>
+  local mode="$1" out="$2" name avail enabled conf link backup=""
+  [ "${#ARGS[@]}" -eq 1 ] || { refuse bad_args "nginx verbs need exactly one site name"; return 1; }
+  name="${ARGS[0]}"
+  valid_site "$name" || { refuse bad_site "invalid site name: $(clean "$name")"; return 1; }
+  avail="$NGINX_DIR/sites-available"; enabled="$NGINX_DIR/sites-enabled"
+  [ -d "$avail" ] && [ -d "$enabled" ] && [ ! -L "$avail" ] && [ ! -L "$enabled" ] || { failed nginx_missing "nginx is not installed (no $avail)"; return 1; }
+  conf="$avail/synus-$name.conf"; link="$enabled/synus-$name.conf"
+  [ ! -L "$conf" ] || rm -f -- "$conf"
+  if [ -f "$conf" ]; then backup="$WORK/site.backup"; cp -- "$conf" "$backup"; fi
+  if [ "$mode" = write ]; then
+    [ -n "${HAVE_DATA:-}" ] || { refuse bad_args "nginx.site needs the config as data"; return 1; }
+    decode_data "$WORK/site.new" || return 1
+    check_nginx_site "$WORK/site.new" || return 1
+    install -m 0644 "$WORK/site.new" "$conf" && ln -sfn -- "$conf" "$link" || { failed io_error "could not write the site config"; return 1; }
+  else
+    [ -z "${HAVE_DATA:-}" ] || { refuse bad_args "nginx.site_remove takes no data"; return 1; }
+    rm -f -- "$link" "$conf"
+  fi
+  if ! run_cmd "$out" 60 "$NGINX" -t; then
+    # Put things back the way they were.
+    if [ -n "$backup" ]; then install -m 0644 "$backup" "$conf"; ln -sfn -- "$conf" "$link"
+    else rm -f -- "$conf" "$link"; fi
+    failed nginx_test_failed "nginx -t failed; the previous config was restored"
+    return 1
+  fi
+  run_cmd "$out" 120 "$SYSTEMCTL" reload-or-restart nginx.service
+}
+
+verb_certbot() {
+  local out="$1" domain email=""
+  [ "${#ARGS[@]}" -ge 1 ] && [ "${#ARGS[@]}" -le 2 ] || { refuse bad_args "certbot.cert needs a domain and an optional email"; return 1; }
+  [ -z "${HAVE_DATA:-}" ] || { refuse bad_args "certbot.cert takes no data"; return 1; }
+  domain="${ARGS[0]}"
+  valid_domain "$domain" || { refuse bad_domain "invalid domain: $(clean "$domain")"; return 1; }
+  local -a who=(--register-unsafely-without-email)
+  if [ "${#ARGS[@]}" -eq 2 ]; then
+    email="${ARGS[1]}"
+    valid_email "$email" || { refuse bad_email "invalid email: $(clean "$email")"; return 1; }
+    who=(-m "$email")
+  fi
+  run_cmd "$out" 600 "$CERTBOT" --nginx --non-interactive --agree-tos "${who[@]}" -d "$domain"
+}
+
+# ssh_port <port>: sshd is configured to listen on that port.
+ssh_port() {
+  grep -rhsiE "^[[:space:]]*Port[[:space:]]+$1[[:space:]]*(#.*)?$" /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null | grep -q .
+}
+
+verb_ufw() { # verb_ufw <allow|deny> <out>
+  local action="$1" out="$2" port proto=""
+  [ "${#ARGS[@]}" -ge 1 ] && [ "${#ARGS[@]}" -le 2 ] || { refuse bad_args "ufw.$action needs a port and an optional tcp|udp"; return 1; }
+  [ -z "${HAVE_DATA:-}" ] || { refuse bad_args "ufw verbs take no data"; return 1; }
+  port="${ARGS[0]}"
+  valid_port "$port" || { refuse bad_port "invalid port: $(clean "$port")"; return 1; }
+  port="$((10#$port))"
+  if [ "${#ARGS[@]}" -eq 2 ]; then
+    proto="${ARGS[1]}"
+    [ "$proto" = tcp ] || [ "$proto" = udp ] || { refuse bad_args "protocol must be tcp or udp"; return 1; }
+  fi
+  if [ "$action" = deny ] && { [ "$port" -eq 22 ] || ssh_port "$port"; }; then
+    refuse protected_port "refusing to block SSH (port $port)"; return 1
+  fi
+  run_cmd "$out" 60 "$UFW" "$action" "${port}${proto:+/$proto}"
+}
+
+verb_file() { # verb_file <write|remove> <out>
+  local mode_op="$1" rel dest dir perm=0644
+  [ "${#ARGS[@]}" -ge 1 ] || { refuse bad_args "file verbs need a path"; return 1; }
+  rel="${ARGS[0]}"
+  valid_managed_path "$rel" || { refuse bad_path "path must be relative to $MANAGED (letters, digits, . _ -; no ..)"; return 1; }
+  [ -d "$MANAGED" ] && [ ! -L "$MANAGED" ] || { failed managed_dir_missing "$MANAGED is missing"; return 1; }
+  no_symlink_path "$MANAGED" "$rel" || { refuse symlink_in_path "a component of the path is a symlink"; return 1; }
+  dest="$MANAGED/$rel"; dir="$(dirname -- "$dest")"
+  if [ "$mode_op" = remove ]; then
+    [ "${#ARGS[@]}" -eq 1 ] && [ -z "${HAVE_DATA:-}" ] || { refuse bad_args "file.remove takes only a path"; return 1; }
+    if [ -e "$dest" ] && [ ! -f "$dest" ]; then refuse not_a_file "$rel is not a regular file"; return 1; fi
+    rm -f -- "$dest" || { failed io_error "could not remove the file"; return 1; }
+    R_EXIT=0; return 0
+  fi
+  [ "${#ARGS[@]}" -le 2 ] || { refuse bad_args "file.write takes a path and an optional mode"; return 1; }
+  if [ "${#ARGS[@]}" -eq 2 ]; then
+    perm="${ARGS[1]}"
+    case "$perm" in 0644|0640|0600) ;; *) refuse bad_mode "mode must be 0644, 0640 or 0600"; return 1 ;; esac
+  fi
+  [ -n "${HAVE_DATA:-}" ] || { refuse bad_args "file.write needs the content as data"; return 1; }
+  [ ! -e "$dest" ] || [ -f "$dest" ] || { refuse not_a_file "$rel exists and is not a regular file"; return 1; }
+  decode_data "$WORK/file.new" || return 1
+  (umask 022; mkdir -p -- "$dir") || { failed io_error "could not create the directory"; return 1; }
+  no_symlink_path "$MANAGED" "$rel" || { refuse symlink_in_path "a component of the path is a symlink"; return 1; }
+  install -m "$perm" "$WORK/file.new" "$dir/.synus-broker.tmp" && mv -f -- "$dir/.synus-broker.tmp" "$dest" ||
+    { rm -f -- "$dir/.synus-broker.tmp"; failed io_error "could not write the file"; return 1; }
+  R_EXIT=0
+}
+
+dispatch() { # dispatch <out>
+  local out="$1"
+  case "$VERB" in
+    apt.install) verb_apt install "$out" ;;
+    apt.remove)  verb_apt remove "$out" ;;
+    apt.update)  verb_apt update "$out" ;;
+    systemctl.start|systemctl.stop|systemctl.restart|systemctl.enable|systemctl.status)
+                 verb_systemctl "${VERB#systemctl.}" "$out" ;;
+    nginx.site)  verb_nginx_site write "$out" ;;
+    nginx.site_remove) verb_nginx_site remove "$out" ;;
+    certbot.cert) verb_certbot "$out" ;;
+    ufw.allow)   verb_ufw allow "$out" ;;
+    ufw.deny)    verb_ufw deny "$out" ;;
+    file.write)  verb_file write "$out" ;;
+    file.remove) verb_file remove "$out" ;;
+    *) refuse verb_not_allowed "verb is not allowed: $(clean "$VERB")" ;;
+  esac
+}
+
+verb_known() {
+  case "$1" in
+    apt.install|apt.remove|apt.update|systemctl.start|systemctl.stop|systemctl.restart|systemctl.enable|systemctl.status|\
+    nginx.site|nginx.site_remove|certbot.cert|ufw.allow|ufw.deny|file.write|file.remove) return 0 ;;
+  esac
+  return 1
+}
+
+# ---- request parsing and approval ----
+
+# copy_from_client <src> <dest> <max bytes>: copy a file the client wrote, after checking it is a regular
+# file owned by the client. The copy is root-owned, so the client can no longer change what is checked.
+copy_from_client() {
+  local src="$1" dest="$2" max="$3"
+  [ -f "$src" ] && [ ! -L "$src" ] || return 1
+  [ "$(stat -c %u -- "$src")" = "$CLIENT_UID" ] || return 2
+  [ "$(stat -c %s -- "$src")" -le "$max" ] || return 3
+  head -c "$((max + 1))" -- "$src" > "$dest"
+  [ "$(stat -c %s -- "$dest")" -le "$max" ] || return 3
+}
+
+parse_request() { # parse_request <file> <id>: sets VERB ARGS DATA HAVE_DATA APPROVAL
+  local f="$1" id="$2" line n=0 total last
+  VERB=""; ARGS=(); DATA=""; HAVE_DATA=""; APPROVAL=""
+  [ -s "$f" ] && [ -z "$(tail -c 1 -- "$f")" ] || { refuse bad_request "request must end with a newline"; return 1; }
+  total="$(wc -l < "$f")"
+  while IFS= read -r line; do
+    n=$((n + 1))
+    if [[ "$line" =~ [[:cntrl:]] ]]; then refuse bad_request "control character on line $n"; return 1; fi
+    case "$n" in
+      1) [ "$line" = "synus-broker-request v1" ] || { refuse bad_request "unknown request format"; return 1; }; continue ;;
+      2) [ "$line" = "id=$id" ] || { refuse bad_request "id line does not match the file name"; return 1; }; continue ;;
+      3) [[ "$line" == verb=* ]] || { refuse bad_request "line 3 must be verb="; return 1; }; VERB="${line#verb=}"; continue ;;
+    esac
+    if [ "$n" -eq "$total" ]; then
+      [[ "$line" == approval=* ]] || { refuse approval_missing "request carries no approval id"; return 1; }
+      APPROVAL="${line#approval=}"
+      continue
+    fi
+    case "$line" in
+      arg=*)
+        [ -z "$HAVE_DATA" ] || { refuse bad_request "arg after data"; return 1; }
+        ARGS+=("${line#arg=}")
+        [ "${#ARGS[@]}" -le "$MAX_ARGS" ] || { refuse bad_args "more than $MAX_ARGS arguments"; return 1; } ;;
+      data=*)
+        [ -z "$HAVE_DATA" ] || { refuse bad_request "data appears twice"; return 1; }
+        HAVE_DATA=1; DATA="${line#data=}"
+        [[ "$DATA" =~ ^[A-Za-z0-9+/]*={0,2}$ ]] || { refuse bad_data "data is not base64"; return 1; } ;;
+      approval=*) refuse bad_request "approval must be the last line"; return 1 ;;
+      *) refuse bad_request "unknown line $n"; return 1 ;;
+    esac
+  done < "$f"
+  [ "$n" -ge 4 ] || { refuse approval_missing "request carries no approval id"; return 1; }
+  last="$(tail -n 1 -- "$f")"
+  [[ "$last" == approval=* ]] || { refuse approval_missing "request carries no approval id"; return 1; }
+}
+
+# check_approval <request copy> <id>: the grant exists, matches this exact request, is fresh and unused.
+check_approval() {
+  local req="$1" id="$2" digest now rc=0
+  local grant="$APR_DIR/$APPROVAL" copy="$WORK/$id.grant"
+  local g_id="" g_sum="" g_exp="" g_ref="" line n=0
+  [[ "$APPROVAL" =~ ^[A-Za-z0-9_-]{22,128}$ ]] || { refuse approval_invalid "malformed approval id"; return 1; }
+  if [ -e "$USED/$APPROVAL" ]; then refuse approval_reused "approval was already used"; return 1; fi
+  copy_from_client "$grant" "$copy" 4096 || rc=$?
+  rm -f -- "$grant"
+  case "$rc" in
+    0) ;;
+    2) refuse approval_invalid "approval grant is not owned by $CLIENT"; return 1 ;;
+    *) refuse approval_missing "no approval grant for this request (the user must approve it in chat)"; return 1 ;;
+  esac
+  while IFS= read -r line; do
+    n=$((n + 1))
+    case "$n:$line" in
+      "1:synus-broker-approval v1") ;;
+      2:request_id=*) g_id="${line#request_id=}" ;;
+      3:request_sha256=*) g_sum="${line#request_sha256=}" ;;
+      4:expires=*) g_exp="${line#expires=}" ;;
+      5:ref=*) g_ref="${line#ref=}" ;;
+      *) refuse approval_invalid "malformed approval grant"; return 1 ;;
+    esac
+  done < "$copy"
+  [ "$n" -eq 5 ] || { refuse approval_invalid "malformed approval grant"; return 1; }
+  [[ "$g_ref" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || { refuse approval_invalid "grant has no chat approval reference"; return 1; }
+  GRANT_REF="$g_ref"
+  [ "$g_id" = "$id" ] || { refuse approval_mismatch "approval is for a different request"; return 1; }
+  digest="$(sed '$d' -- "$req" | sha256sum | cut -c1-64)"
+  [ "$g_sum" = "$digest" ] || { refuse approval_mismatch "request changed after it was approved"; return 1; }
+  [[ "$g_exp" =~ ^[0-9]{1,12}$ ]] || { refuse approval_invalid "bad expiry"; return 1; }
+  now="${SYNUS_BROKER_NOW:-$(date +%s)}"
+  [ "$g_exp" -gt "$now" ] || { refuse approval_expired "approval expired"; return 1; }
+  [ "$g_exp" -le "$((now + MAX_GRANT_TTL))" ] || { refuse approval_invalid "approval expiry is too far ahead"; return 1; }
+  # Single use from here on, even if the verb fails.
+  : > "$USED/$APPROVAL"
+}
+
+handle() { # handle <path in requests/>
+  local path="$1" name id copy out rc=0
+  name="$(basename -- "$path")"
+  R_STATUS=""; R_CODE=""; R_MSG=""; R_EXIT=-1; GRANT_REF=""; VERB=""; APPROVAL=""; ARGS=()
+  if ! [[ "$name" =~ ^[a-z0-9][a-z0-9-]{7,63}\.req$ ]]; then
+    rm -rf -- "$path"
+    log "id=- status=refused code=bad_name file=$(clean "$name")"
+    return 0
+  fi
+  id="${name%.req}"
+  copy="$WORK/$id.req"; out="$WORK/$id.log"
+  rm -f -- "$copy" "$out"
+  copy_from_client "$path" "$copy" "$MAX_REQ_BYTES" || rc=$?
+  rm -rf -- "$path"
+  : > "$out"
+  case "$rc" in
+    0)
+      if parse_request "$copy" "$id"; then
+        if ! verb_known "$VERB"; then
+          refuse verb_not_allowed "verb is not allowed: $(clean "$VERB")" || true
+        elif check_approval "$copy" "$id"; then
+          if dispatch "$out"; then R_STATUS=ok; R_CODE=ok; [ -n "$R_MSG" ] || R_MSG="done"; fi
+        fi
+      fi ;;
+    1) refuse not_regular "request is not a regular file" || true ;;
+    2) refuse not_owner "request is not owned by $CLIENT" || true ;;
+    *) refuse too_large "request is larger than $MAX_REQ_BYTES bytes" || true ;;
+  esac
+  [ -n "$R_STATUS" ] || failed internal "no result"  || true
+  local args_txt=""
+  if [ "${#ARGS[@]}" -gt 0 ]; then args_txt="$(clean "${ARGS[*]}")"; fi
+  log "id=$id approval=$(clean "${APPROVAL:--}") ref=$(clean "${GRANT_REF:--}") verb=$(clean "${VERB:--}") args=[$args_txt] status=$R_STATUS code=$R_CODE exit=$R_EXIT"
+  respond "$id" "$out"
+  rm -f -- "$copy" "$out" "$WORK/$id.grant" "$WORK/site.new" "$WORK/site.norm" "$WORK/site.backup" "$WORK/file.new" "$WORK/unit.check"
+}
+
+main() {
+  CLIENT_UID="$(id -u -- "$CLIENT")" || { log "client account $CLIENT does not exist"; exit 1; }
+  CLIENT_GID="$(id -g -- "$CLIENT")"
+  for d in "$SPOOL" "$REQ_DIR" "$APR_DIR" "$RES_DIR"; do
+    [ -d "$d" ] && [ ! -L "$d" ] || { log "$d is missing or a symlink; refusing to run"; exit 1; }
+  done
+  [ ! -L "$STATE" ] || { log "$STATE is a symlink; refusing to run"; exit 1; }
+  mkdir -p -- "$WORK" "$USED"
+  chmod 0700 -- "$STATE" "$WORK" "$USED"
+  exec 9> "$STATE/lock"
+  flock -w 600 9 || { log "another broker run holds the lock"; exit 1; }
+
+  local f processed=0
+  # Keep going until the queue is empty, so requests that arrive mid-run are not left waiting.
+  while :; do
+    local found=0
+    while IFS= read -r -d '' f; do
+      found=1; processed=$((processed + 1))
+      handle "$f"
+    done < <(find "$REQ_DIR" -mindepth 1 -maxdepth 1 -print0 | sort -z)
+    [ "$found" -eq 1 ] || break
+    [ "$processed" -lt 1000 ] || { log "more than 1000 requests in one run; stopping"; break; }
+  done
+
+  # Housekeeping: stale grants, old results and old used ids.
+  find "$APR_DIR" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
+  find "$RES_DIR" -mindepth 1 -maxdepth 1 -type f -mtime +1 -delete 2>/dev/null || true
+  find "$USED" -mindepth 1 -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
+}
+
+main "$@"

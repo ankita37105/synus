@@ -47,6 +47,47 @@ type Node struct {
 	Resources       NodeResources
 	LastSeen        time.Time // zero = never connected
 	CreatedAt       time.Time
+
+	// Install and health state (v3.3, see docs/SYNUS-API.md "VPS runtime").
+	InstallPhase   string            // last reported installer phase ("" = none)
+	InstallError   string            // machine code + short reason of the last failed install ("" = none)
+	InstallLogTail string            // redacted tail of the installer output (<= MaxInstallLogTail bytes)
+	InstallAt      time.Time         // last install activity (start, retry or report); zero = never
+	InstallOpts    InstallOpts       // options the install was started with
+	LinkVersion    string            // synus-link version from hello
+	UpdateFailed   map[string]string // component ("agent"|"link") -> version that failed on this node
+	AgentOK        *bool             // agent health from hello/resources; nil = not reported (older link)
+	OS             string            // e.g. "ubuntu 24.04" (installer report)
+	Arch           string            // "amd64" | "arm64"
+	Caps           []string          // link capabilities from hello (see wire.Cap*)
+}
+
+// MaxInstallLogTail bounds Node.InstallLogTail (the stores keep the last bytes).
+const MaxInstallLogTail = 16 << 10
+
+// InstallOpts are the whitelisted installer options a user can pick in the panel.
+// Apt and root-level work goes through the approval-gated broker; there is no
+// full-sudo option.
+type InstallOpts struct {
+	AllowApt    bool `json:"allow_apt,omitempty"`    // the broker may install apt packages (each needs an approval)
+	WithDocker  bool `json:"with_docker,omitempty"`  // install Docker
+	WithBrowser bool `json:"with_browser,omitempty"` // install the Chromium system libraries for the browser tool
+	NoSwap      bool `json:"no_swap,omitempty"`      // skip the automatic 2 GB swapfile on hosts with < 2 GB RAM
+	// NoDelegations makes this server refuse tasks that another of the user's servers hands it
+	// (G43: lateral movement). The zero value accepts them, so existing nodes keep working; it is
+	// stored with the other options (the install_opts JSON), so it needs no schema change.
+	NoDelegations bool `json:"no_delegations,omitempty"`
+}
+
+// InstallReport is one installer progress/failure report (POST /api/node/install-report).
+// Empty fields leave the stored value unchanged.
+type InstallReport struct {
+	Phase   string
+	Failed  bool   // the install stopped; Error says why
+	Error   string // "<code>: <message>" (redacted by the caller)
+	LogTail string // redacted, capped tail
+	OS      string
+	Arch    string
 }
 
 // NodePatch updates the non-nil fields of a node.
@@ -59,6 +100,18 @@ type NodePatch struct {
 	AgentVersion    *string
 	Resources       *NodeResources
 	LastSeen        *time.Time
+
+	InstallPhase   *string
+	InstallError   *string
+	InstallLogTail *string
+	InstallAt      *time.Time
+	InstallOpts    *InstallOpts
+	LinkVersion    *string
+	UpdateFailed   *map[string]string
+	AgentOK        *bool
+	OS             *string
+	Arch           *string
+	Caps           *[]string
 }
 
 // NodeRegistration is what a node presents when it redeems a join token.
@@ -96,6 +149,14 @@ type NodeStore interface {
 	// MarkAllNodesOffline resets nodes left "online"/"updating" by a previous
 	// process (called once at startup).
 	MarkAllNodesOffline(ctx context.Context) error
+	// MarkStaleInstalls sets status "error" (and install_error = code when empty)
+	// on nodes still "installing" or "pending_host_confirm" whose last install
+	// activity (InstallAt, else CreatedAt) is before `before`. Platform-wide
+	// housekeeping; returns the changed nodes.
+	MarkStaleInstalls(ctx context.Context, before time.Time, code string) ([]Node, error)
+	// SetInstallReport records an installer report and bumps InstallAt. A report
+	// with Failed set moves an "installing"/"pending_host_confirm" node to "error".
+	SetInstallReport(ctx context.Context, userID, nodeID string, r InstallReport) (Node, error)
 }
 
 // ---- Secrets ----

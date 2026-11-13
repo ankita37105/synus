@@ -74,6 +74,8 @@ test('file cards: Slides label, agent-created image thumbnail with Open, PDF wit
 	await expect(pptx.getByTestId('file-open')).toHaveCount(0); // only PDFs and images open in a tab
 	await expect(pptx.getByTestId('file-download')).toBeVisible();
 
+	// a message sent during a run joins that run: wait for it to finish to start a new task
+	await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0, { timeout: 30_000 });
 	await page.getByLabel('Message').fill('Now draw a picture of a gradient');
 	await page.getByRole('button', { name: 'Send' }).click();
 	const pic = page.getByTestId('file-card').filter({ hasText: 'picture.png' });
@@ -89,6 +91,8 @@ test('file cards: Slides label, agent-created image thumbnail with Open, PDF wit
 	expect(tab.url().startsWith('blob:')).toBe(true);
 	await tab.close();
 
+	// a message sent during a run joins that run: wait for it to finish to start a new task
+	await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0, { timeout: 30_000 });
 	await page.getByLabel('Message').fill('Write a pdf summary');
 	await page.getByRole('button', { name: 'Send' }).click();
 	const pdf = page.getByTestId('file-card').filter({ hasText: 'report.pdf' });

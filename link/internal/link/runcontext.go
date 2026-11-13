@@ -2,6 +2,7 @@ package link
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -129,7 +130,7 @@ func addTaskLine(sb *strings.Builder, taskID string) {
 	if sb.Len() > 0 {
 		sb.WriteString("\n")
 	}
-	fmt.Fprintf(sb, "Your task id is %s (use `synus-delegate --task %s ...` to hand independent sub-tasks to other servers).", taskID, taskID)
+	fmt.Fprintf(sb, "Your task id is %s (use `synus-delegate --task %s ...` to hand independent sub-tasks to other servers). To send the user a file, save it in %s/%s/ (or run `SYNUS_TASK_ID=%s synus-send-file <path>`). You have no sudo: for a system change run `synus-priv <verb> ...` (e.g. `synus-priv apt.install <pkg>`); the user approves each call in chat.", taskID, taskID, outboxHint(), taskID, taskID)
 }
 
 var secretLike = []*regexp.Regexp{
@@ -165,4 +166,13 @@ func makeSummary(output string) string {
 		cut = cut[:i]
 	}
 	return strings.TrimSpace(cut) + marker
+}
+
+// outboxHint is the outbox root shown to the agent: $SYNUS_OUTBOX (the shared /var/lib/synus-outbox on a
+// real install), else ~/synus/outbox.
+func outboxHint() string {
+	if d := strings.TrimRight(strings.TrimSpace(os.Getenv("SYNUS_OUTBOX")), "/"); d != "" {
+		return d
+	}
+	return "~/synus/outbox"
 }

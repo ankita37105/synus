@@ -371,6 +371,18 @@ func NewProvisioner(st contracts.Store, link *linkhub.Hub, cfg provision.Config,
 		NodeOnline: func(_ context.Context, _, nodeID string) bool {
 			return link.IsOnline(nodeID)
 		},
+		Report: func(ctx context.Context, userID, nodeID string, r contracts.InstallReport) {
+			n, err := st.SetInstallReport(ctx, userID, nodeID, r)
+			if err != nil {
+				log.Printf("httpapi: record install report: %v", err)
+				return
+			}
+			phase := n.InstallPhase
+			if r.Failed {
+				phase = "error"
+			}
+			link.EmitNodeStatus(ctx, userID, nodeID, phase, r.Error)
+		},
 	}
 	return provision.New(cfg, hooks, q)
 }

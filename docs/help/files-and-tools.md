@@ -31,7 +31,9 @@ Ask for a document and the agent makes a file you can download:
 - Plain text (`.txt`) and HTML
 - JSON, YAML, XML and SVG
 
-Example: "Make a one-page PDF summary of this", "Build a five-slide deck on our Q3 results" or "Put these numbers in an Excel sheet." Files download as attachments.
+Example: "Make a one-page PDF summary of this", "Build a five-slide deck on our Q3 results" or "Put these numbers in an Excel sheet."
+
+Click **Preview** on a file to look at it in the chat first, then **Download** it when you are happy. See [Chats](chats.md#previewing-files).
 
 ## Reading files
 
@@ -59,7 +61,7 @@ For a long recording, split it into parts or export it at a lower bitrate. For a
 
 ## Skills
 
-The agent has a library of about 330 skills. A skill is a set of written instructions for a kind of job, such as writing a report or building a spreadsheet model. You do not need to pick one. Before it starts a task, the agent searches the library for a matching skill and follows it.
+The agent has a library of about 330 skills. A skill is a set of written instructions for a kind of job, such as writing a report or building a spreadsheet model. You do not need to pick one. Before it starts a task, the agent searches the library for a matching skill and follows it. You can see which skill it loaded in the task's steps.
 
 Some skills need a server, for example to install software or run commands. Synus cannot do those on its own. The agent says so and suggests that you connect a server. See [Servers](servers.md).
 
@@ -78,9 +80,9 @@ Delete old files to free up space. An upload that would take you over the total 
 
 These limits apply to tasks that run on Synus itself, not on your own server:
 
-- Up to **12 steps** per task.
-- Up to **10 minutes** per task. Time spent waiting for your approval does not count.
-- Up to **2 tasks at a time** per account. A third task is refused until one of the two finishes.
+- Up to **30 steps** per task.
+- Up to **20 minutes** per task. Time spent waiting for your approval does not count.
+- Up to **2 tasks at a time** per account. A third task is refused until one of the two finishes. A message you send in a chat that is already working does not count as a new task. The running task picks it up. See [Chats](chats.md#sending-a-message-while-synus-is-working).
 
 For bigger jobs, connect a [server](servers.md).
 

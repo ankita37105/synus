@@ -1,0 +1,21 @@
+[Unit]
+Description=Run approved Synus privileged requests (apt, allowlisted systemctl, nginx, certbot, ufw, /etc/synus-managed)
+Documentation=file:/usr/local/sbin/synus-broker
+
+[Service]
+Type=oneshot
+# Runs as root on purpose: this is the one narrow root path. The script refuses every verb outside its
+# allowlist and every request without a single-use approval grant from synus-link.
+ExecStart=/usr/local/sbin/synus-broker
+TimeoutStartSec=50min
+SyslogIdentifier=synus-broker
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+# The agent's home and the link's state are never touched by any verb.
+InaccessiblePaths=-/home/synus -/var/lib/synus-link

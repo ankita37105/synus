@@ -181,3 +181,10 @@ CREATE TABLE IF NOT EXISTS connector_audit(
   at           INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_connector_audit_user ON connector_audit(user_id, at);
+
+-- Per-user preferences (one row per user; absent row = defaults).
+CREATE TABLE IF NOT EXISTS user_settings(
+  user_id             TEXT PRIMARY KEY REFERENCES users(id),
+  auto_update_servers INTEGER NOT NULL DEFAULT 1,
+  updated_at          INTEGER NOT NULL
+);

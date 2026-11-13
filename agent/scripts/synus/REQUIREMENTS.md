@@ -81,10 +81,10 @@ Debian/Ubuntu one-liner for the essentials:
 
 ## Resources
 
-- RAM: 1 GiB minimum including swap (dependency install peaks well above idle use); 2 GiB or more recommended.
+- RAM: 900 MiB minimum including swap (a "1 GB" VPS reports 900-990 MiB); dependency install peaks well above idle use); 2 GiB or more recommended.
 - Disk: 3 GiB free under the install dir (CPython ~100 MB, venv ~1 GB with `messaging`, bundle, a second version kept for rollback).
 - Network during install: `github.com` (uv and CPython releases), `pypi.org` and `files.pythonhosted.org` (wheels). At run time: the LLM provider only (updates, model catalog and telemetry are off by default).
-- Ports: the API server binds `127.0.0.1:$API_SERVER_PORT` (default 8642) and refuses to start without `API_SERVER_KEY`.
+- Ports: the API server binds `127.0.0.1:$API_SERVER_PORT` (default 8650) and refuses to start without `API_SERVER_KEY`.
 
 ## What `preflight.sh` checks
 

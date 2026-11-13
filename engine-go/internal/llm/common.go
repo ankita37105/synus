@@ -20,6 +20,10 @@ import (
 type Error struct {
 	Status  int // HTTP status, 0 for transport/stream errors
 	Message string
+	// Retryable marks a transient transport or stream failure (connection
+	// dropped, stream cut short, provider overloaded mid-stream). HTTP 429 and
+	// 5xx are retryable regardless; see IsRetryable.
+	Retryable bool
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -55,6 +59,10 @@ type base_ struct {
 
 var keyLike = regexp.MustCompile(`(sk-[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{20,}|(?i:bearer)\s+[A-Za-z0-9._\-]{8,}|gsk_[A-Za-z0-9]{8,}|xai-[A-Za-z0-9]{8,})`)
 
+// ScrubKeys replaces key-shaped strings (sk-..., AIza..., bearer ..., gsk_..., xai-...)
+// in s with "[redacted]". Use it on provider text that is relayed to a caller.
+func ScrubKeys(s string) string { return keyLike.ReplaceAllString(s, "[redacted]") }
+
 // redact removes the API key (and key-shaped strings) from s.
 func (b *base_) redact(s string) string {
 	if len(b.key) >= 4 {
@@ -77,13 +85,13 @@ func (b *base_) transportErr(err error) error {
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return b.errorf(0, "%s: request timed out", b.provider)
+		return b.retryable(b.errorf(0, "%s: request timed out", b.provider))
 	}
 	// url.Error includes the URL; keep only the cause.
 	if u := errors.Unwrap(err); u != nil {
 		err = u
 	}
-	return b.errorf(0, "%s: could not reach the model API: %v", b.provider, err)
+	return b.retryable(b.errorf(0, "%s: could not reach the model API: %v", b.provider, err))
 }
 
 func (b *base_) setHeaders(r *http.Request) {
@@ -465,8 +473,117 @@ func (b *base_) streamErr(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return b.transportErr(ctx.Err())
 	}
-	if errors.Is(err, errStreamTooLarge) || errors.Is(err, errStreamEarly) {
+	if errors.Is(err, errStreamTooLarge) {
 		return b.errorf(0, "%s: %v", b.provider, err)
 	}
-	return b.errorf(0, "%s: stream failed: %v", b.provider, err)
+	if errors.Is(err, errStreamEarly) {
+		return b.retryable(b.errorf(0, "%s: %v", b.provider, err))
+	}
+	// A read error mid-stream: connection reset, unexpected EOF, and so on.
+	return b.retryable(b.errorf(0, "%s: stream failed: %v", b.provider, err))
+}
+
+func (b *base_) retryable(e *Error) *Error {
+	e.Retryable = true
+	return e
+}
+
+// eventErr builds the error for an error event inside a stream. Such events
+// are transient (overloaded, upstream interrupted) unless they look like a
+// problem with the request itself. kind is the provider's error type, if any.
+func (b *base_) eventErr(kind, msg string) *Error {
+	e := b.errorf(0, "%s: %s", b.provider, truncate(msg, 400))
+	if !permanentMessage(kind + " " + msg) {
+		e.Retryable = true
+	}
+	return e
+}
+
+// permanentHints mark a failure that retrying the same request cannot fix.
+var permanentHints = []string{
+	"invalid_request", "invalid request", "authentication", "permission", "unauthorized", "forbidden",
+	"api key", "api_key", "context length", "context_length", "maximum context", "too many tokens",
+	"prompt is too long", "content policy", "content_policy", "content_filter", "safety",
+	"not_found_error", "model not found", "billing", "insufficient_quota",
+}
+
+// transientHints mark a failure worth retrying.
+var transientHints = []string{
+	"overloaded", "interrupted", "connection reset", "connection refused", "broken pipe", "unexpected eof",
+	"stream ended early", "stream failed", "could not reach the model api", "temporarily unavailable",
+	"server_error", "internal server error", "api_error", "timed out", "try again",
+}
+
+func permanentMessage(s string) bool {
+	l := strings.ToLower(s)
+	for _, h := range permanentHints {
+		if strings.Contains(l, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsRetryable reports whether err is a transient model failure worth
+// retrying the same request for: a dropped connection or stream, a stream cut
+// short, a provider overload, HTTP 408, 429 or 5xx. Cancellation, deadlines
+// of the caller's context, bad keys, bad requests and other 4xx are not.
+func IsRetryable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		switch {
+		case e.Status == 429 || e.Status == 408 || e.Status >= 500:
+			return true
+		case e.Status != 0:
+			return false
+		case e.Retryable:
+			return true
+		}
+	}
+	if errors.Is(err, errStreamEarly) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	if permanentMessage(err.Error()) {
+		return false
+	}
+	l := strings.ToLower(err.Error())
+	for _, h := range transientHints {
+		if strings.Contains(l, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// outputCaps are known output-token ceilings for model families whose limit
+// is below what the hub asks for. First match wins (lowercased model name).
+var outputCaps = []struct {
+	match string
+	cap   int
+}{
+	{"claude-3-5", 8192}, {"claude-3.5", 8192},
+	{"claude-3-haiku", 4096}, {"claude-3-opus", 4096}, {"claude-3-sonnet", 4096},
+	{"gpt-4o", 16384}, {"gpt-4-turbo", 4096}, {"gpt-4-0", 4096}, {"gpt-4-1106", 4096}, {"gpt-3.5", 4096},
+	{"deepseek-chat", 8192}, {"deepseek-v3", 8192}, {"deepseek-coder", 8192},
+	{"llama3-", 8192}, {"llama-3.1-8b-instant", 8192}, {"mixtral-8x7b", 8192}, {"gemma2", 8192},
+}
+
+// ClampMaxTokens lowers want to the model's known output limit, if any.
+func ClampMaxTokens(model string, want int) int {
+	m := strings.ToLower(model)
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	if m == "gpt-4" {
+		return min(want, 4096)
+	}
+	for _, c := range outputCaps {
+		if strings.Contains(m, c.match) {
+			return min(want, c.cap)
+		}
+	}
+	return want
 }

@@ -27,11 +27,16 @@ import (
 const (
 	OpDelegate = "delegate"
 	OpWait     = "wait"
+	// OpOutbox asks for the task's outbox directory; OpSendFile uploads what is in it.
+	OpOutbox   = "outbox"
+	OpSendFile = "send_file"
+	// OpPrivileged runs one allowlisted root operation through the broker after the user approves it in chat.
+	OpPrivileged = "privileged"
 )
 
 // Limits.
 const (
-	MaxRequestBytes = 64 << 10
+	MaxRequestBytes = 2 << 20 // room for a 1 MiB privileged file.write payload (base64)
 	MaxGoalBytes    = 16 << 10
 	// MaxWait caps one wait call; the CLI can simply be called again.
 	MaxWait = 6 * time.Hour
@@ -65,6 +70,12 @@ type Request struct {
 	ProjectSlug string `json:"project_slug,omitempty"`
 	ChildID     string `json:"child_task_id,omitempty"`
 	TimeoutSec  int    `json:"timeout_sec,omitempty"`
+	// Verb, Args and Data are OpPrivileged: the broker verb, its arguments, and the content for
+	// verbs that carry some (HasData distinguishes empty content from none).
+	Verb    string   `json:"verb,omitempty"`
+	Args    []string `json:"args,omitempty"`
+	Data    []byte   `json:"data,omitempty"`
+	HasData bool     `json:"has_data,omitempty"`
 }
 
 // Response is what link answers.
@@ -75,12 +86,43 @@ type Response struct {
 	NodeID      string `json:"node_id,omitempty"`
 	Status      string `json:"status,omitempty"`
 	Summary     string `json:"summary,omitempty"`
+	// Dir is the task outbox directory (OpOutbox, OpSendFile).
+	Dir string `json:"dir,omitempty"`
+	// Files are the names uploaded by OpSendFile.
+	Files []string `json:"files,omitempty"`
+	// Exit and Output are the root operation's result (OpPrivileged); Code is the broker's
+	// error code ("denied", "expired", ...) when it did not run or failed.
+	Exit   int    `json:"exit,omitempty"`
+	Output string `json:"output,omitempty"`
+	Code   string `json:"code,omitempty"`
+}
+
+// PrivReply is the outcome of one privileged request.
+type PrivReply struct {
+	Status string // ok | error | denied
+	Code   string
+	Msg    string
+	Exit   int
+	Output string
+}
+
+// PrivBroker is optionally implemented by the Broker: root operations behind a chat approval.
+// It blocks until the user answered and the broker ran the operation (or ctx ends).
+type PrivBroker interface {
+	Privileged(ctx context.Context, taskID, verb string, args []string, data []byte) (PrivReply, error)
 }
 
 // Broker is implemented by the link handler.
 type Broker interface {
 	Delegate(ctx context.Context, taskID, goal, target, slug string) (childID, nodeID string, err error)
 	Wait(ctx context.Context, childID string) (status, summary string, err error)
+}
+
+// FileBroker is optionally implemented by the Broker: file transfer to the chat.
+// The link only ever reads inside the task outbox, never a path the agent names.
+type FileBroker interface {
+	OutboxDir(taskID string) (string, error)
+	SendOutbox(ctx context.Context, taskID string) ([]string, error)
 }
 
 // Normalize validates a request and fills defaults (target "auto").
@@ -102,6 +144,20 @@ func (r *Request) Normalize() error {
 		}
 		if r.ProjectSlug != "" && !ValidSlug(r.ProjectSlug) {
 			return errors.New("invalid project slug")
+		}
+		if r.TaskID != "" && !ValidID(r.TaskID) {
+			return errors.New("invalid task id")
+		}
+	case OpOutbox, OpSendFile:
+		if r.TaskID != "" && !ValidID(r.TaskID) {
+			return errors.New("invalid task id")
+		}
+	case OpPrivileged:
+		if r.Verb == "" || len(r.Verb) > 64 {
+			return errors.New("a verb is required")
+		}
+		if len(r.Args) > 32 {
+			return errors.New("too many arguments")
 		}
 		if r.TaskID != "" && !ValidID(r.TaskID) {
 			return errors.New("invalid task id")
@@ -208,6 +264,52 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 			return
 		}
 		s.write(c, Response{OK: true, ChildTaskID: child, NodeID: node})
+	case OpOutbox, OpSendFile:
+		fb, ok := s.Broker.(FileBroker)
+		if !ok {
+			s.write(c, Response{Error: "this synus-link cannot send files"})
+			return
+		}
+		if req.Op == OpOutbox {
+			dir, err := fb.OutboxDir(req.TaskID)
+			if err != nil {
+				s.write(c, Response{Error: err.Error()})
+				return
+			}
+			s.write(c, Response{OK: true, Dir: dir})
+			return
+		}
+		fctx, fc := context.WithTimeout(rctx, 10*time.Minute)
+		defer fc()
+		sent, err := fb.SendOutbox(fctx, req.TaskID)
+		dir, _ := fb.OutboxDir(req.TaskID)
+		if err != nil {
+			s.write(c, Response{Error: err.Error(), Dir: dir, Files: sent})
+			return
+		}
+		s.write(c, Response{OK: true, Dir: dir, Files: sent})
+	case OpPrivileged:
+		pb, ok := s.Broker.(PrivBroker)
+		if !ok {
+			s.write(c, Response{Error: "this server has no privileged broker"})
+			return
+		}
+		var data []byte
+		if req.HasData {
+			data = req.Data
+			if data == nil {
+				data = []byte{}
+			}
+		}
+		pctx, pc := context.WithTimeout(rctx, 30*time.Minute)
+		defer pc()
+		rep, err := pb.Privileged(pctx, req.TaskID, req.Verb, req.Args, data)
+		if err != nil {
+			s.write(c, Response{Error: err.Error(), Code: rep.Code, Status: rep.Status})
+			return
+		}
+		s.write(c, Response{OK: rep.Status == "ok", Status: rep.Status, Code: rep.Code, Exit: rep.Exit,
+			Output: rep.Output, Summary: rep.Msg, Error: errIf(rep.Status != "ok", rep.Msg)})
 	case OpWait:
 		d := time.Duration(req.TimeoutSec) * time.Second
 		if d <= 0 || d > MaxWait {
@@ -320,4 +422,14 @@ type Listening struct {
 	Auth     func(net.Conn) error
 	// Warning is non-empty when the setup is weaker than intended.
 	Warning string
+}
+
+func errIf(cond bool, msg string) string {
+	if !cond {
+		return ""
+	}
+	if msg == "" {
+		return "the privileged operation did not succeed"
+	}
+	return msg
 }

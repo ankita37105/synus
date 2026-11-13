@@ -24,6 +24,8 @@ import (
 const (
 	TriggerRestartAgent = "restart-agent"
 	TriggerStopAgent    = "stop-agent"
+	// TriggerUninstallHost runs the uninstaller (synus-uninstall --yes) as root: the remote uninstall.
+	TriggerUninstallHost = "uninstall-host"
 )
 
 // Services restarts/stops the agent through trigger files and confirms the effect
@@ -117,6 +119,10 @@ func (s *Services) StopAgent(ctx context.Context) error {
 		}
 	}
 }
+
+// DisableAgent asks the root trigger unit to run the uninstaller, which disables and removes every Synus unit
+// (the agent stays down after a reboot, no unit stays enabled). It is called after the data wipe was acked.
+func (s *Services) DisableAgent(context.Context) error { return s.trigger(TriggerUninstallHost) }
 
 // DisableLink ends this daemon. The unit has ConditionPathExists on state.json (removed
 // by uninstall) and Restart=on-failure, so a clean exit keeps it down, also after reboot.

@@ -22,7 +22,9 @@ import (
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/provision"
+	"github.com/synus/hub/internal/skills"
 	"github.com/synus/hub/internal/updates"
+	"github.com/synus/hub/internal/wire"
 )
 
 // WSServer is the sync websocket seam. It is declared locally (rather than
@@ -105,8 +107,9 @@ type Deps struct {
 
 // server carries resolved dependencies for the handlers.
 type server struct {
-	deps   Deps
-	signer *tokenSigner
+	settings *userSettings // per-user settings (settings.go)
+	deps     Deps
+	signer   *tokenSigner
 
 	// loginLimiter throttles POST /api/login per client IP and per account to
 	// slow credential brute force.
@@ -138,6 +141,8 @@ type server struct {
 
 	// cloud is the hub's built-in agent (nil unless Deps.HubKeys and Deps.Link are set).
 	cloud *cloudagent.Agent
+	// skills is the skill library index the cloud agent uses (nil: none).
+	skills *skills.Index
 
 	// mcp is the hub MCP endpoint state (see mcp.go).
 	mcp *mcpState
@@ -163,6 +168,7 @@ func New(deps Deps) http.Handler {
 		return newRateLimiter(limit, window, loginMaxKeys)
 	}
 	s := &server{
+		settings:     newUserSettings(deps.Store),
 		deps:         deps,
 		signer:       newTokenSigner(deps.TokenSecret),
 		loginLimiter: mk("login", loginMaxAttempts, loginWindow),
@@ -191,7 +197,10 @@ func New(deps Deps) http.Handler {
 		s.updates = updates.New(updates.Config{
 			Link: deps.Link, Store: deps.Store, Release: s.loadRelease,
 		})
-		deps.Link.SetHelloHook(s.updates.Hello)
+		busy := newNodeBusy(s)
+		s.updates.SetBusy(busy)
+		s.updates.SetAutoUpdate(s.settings)
+		deps.Link.SetHelloHook(busy.hello(s.updates.Hello))
 		go func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			go func() { <-deps.Link.Done(); cancel() }()
@@ -225,6 +234,10 @@ func New(deps Deps) http.Handler {
 	mux.Handle("GET /api/admin/users", s.admin(s.handleAdminUsers))
 	mux.Handle("POST /api/admin/users/{id}/suspend", s.admin(s.handleAdminSuspend(true)))
 	mux.Handle("POST /api/admin/users/{id}/unsuspend", s.admin(s.handleAdminSuspend(false)))
+	mux.Handle("GET /api/admin/releases", s.admin(s.handleAdminReleases))
+	mux.Handle("POST /api/admin/releases/rollback", s.admin(s.handleAdminRollback))
+	mux.Handle("POST /api/admin/releases/pin", s.admin(s.handleAdminPin))
+	mux.Handle("DELETE /api/admin/releases/pin", s.admin(s.handleAdminUnpin))
 	mux.Handle("GET /api/admin/announcements", s.admin(s.handleAdminListAnnouncements))
 	mux.Handle("POST /api/admin/announcements", s.admin(s.handleAdminCreateAnnouncement))
 	mux.Handle("PUT /api/admin/announcements/{id}", s.admin(s.handleAdminUpdateAnnouncement))
@@ -232,6 +245,8 @@ func New(deps Deps) http.Handler {
 
 	// Account.
 	mux.Handle("GET /api/me", s.auth(http.HandlerFunc(s.handleMe)))
+	mux.Handle("GET /api/me/settings", s.auth(http.HandlerFunc(s.handleGetSettings)))
+	mux.Handle("PATCH /api/me/settings", s.auth(http.HandlerFunc(s.handlePatchSettings)))
 	mux.Handle("GET /api/agent", s.auth(http.HandlerFunc(s.handleGetAgent)))
 	mux.Handle("PUT /api/agent", s.auth(http.HandlerFunc(s.handlePutAgent)))
 
@@ -255,6 +270,7 @@ func New(deps Deps) http.Handler {
 	mux.Handle("POST /api/nodes/join-token", s.auth(http.HandlerFunc(s.handleJoinToken)))
 	mux.Handle("POST /api/nodes/{id}/confirm-host", s.auth(http.HandlerFunc(s.handleConfirmHost)))
 	mux.Handle("POST /api/nodes/{id}/update", s.auth(http.HandlerFunc(s.handleUpdateNode)))
+	mux.Handle("PATCH /api/nodes/{id}", s.auth(http.HandlerFunc(s.handlePatchNode)))
 	mux.Handle("DELETE /api/nodes/{id}", s.auth(http.HandlerFunc(s.handleDeleteNode)))
 
 	// Secrets (sealed; the hub never sees plaintext).
@@ -288,6 +304,14 @@ func New(deps Deps) http.Handler {
 	mux.HandleFunc("GET /api/node/link-binary", s.handleLinkBinary)
 	mux.HandleFunc("GET /api/node/release", s.handleNodeRelease)
 	mux.HandleFunc("GET /install.sh", s.handleInstallScript)
+
+	// v3.3 VPS runtime (docs/SYNUS-API.md "VPS runtime"). Each group lives in
+	// its own file so the units building them do not share one route table.
+	s.registerNodeInstall(mux)  // nodes_install.go: install report, retry, repair, uninstall.sh
+	s.registerNodeFiles(mux)    // node_files.go: attachments to and files from nodes
+	s.registerNodeAdmin(mux)    // node_admin.go: agent API proxy, config, logs, restart
+	s.registerNodeLLM(mux)      // node_llm.go: hub LLM proxy for nodes
+	s.registerSchedulesExt(mux) // schedules_ext.go: schedule CRUD, run now, runs
 
 	// Hub MCP server for servers' agents (connector tools); see mcp.go.
 	s.registerMCP(mux)
@@ -488,6 +512,32 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 // writeErrCode writes the contract error shape {"error":{"code","message"}}.
 func writeErrCode(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": msg}})
+}
+
+// writeErrDetail writes the contract error shape with extra fields next to
+// code and message, e.g. wire.NoServerReady for 409 no_server_ready:
+// {"error":{"code","message","reason","cloud_available",...}}. detail must
+// marshal to a JSON object; its "code"/"message" keys are ignored.
+func writeErrDetail(w http.ResponseWriter, status int, code, msg string, detail any) {
+	e := map[string]any{}
+	if detail != nil {
+		if b, err := json.Marshal(detail); err == nil {
+			_ = json.Unmarshal(b, &e)
+		}
+	}
+	e["code"], e["message"] = code, msg
+	writeJSON(w, status, map[string]any{"error": e})
+}
+
+// writeNoServerReady answers 409 no_server_ready (decision 3: never fall back
+// to the cloud silently; the panel asks the user).
+func writeNoServerReady(w http.ResponseWriter, msg string, d wire.NoServerReady) {
+	writeErrDetail(w, http.StatusConflict, wire.CodeNoServerReady, msg, d)
+}
+
+// notImplemented answers 501 not_implemented (route registered, feature not built yet).
+func notImplemented(w http.ResponseWriter, _ *http.Request) {
+	writeErrCode(w, http.StatusNotImplemented, wire.CodeNotImplemented, "not implemented yet")
 }
 
 // defaultErrCode maps an HTTP status to a snake_case error code.

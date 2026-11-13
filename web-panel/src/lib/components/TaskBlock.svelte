@@ -33,6 +33,8 @@
 	const subs = $derived(live.subagents[taskId] ?? []);
 	const approvals = $derived(live.approvals[taskId] ?? []);
 	const active = $derived(task?.status === 'running' || task?.status === 'queued');
+	// "Auto · claude-opus-5-5" when the hub chose the model (older hubs send no flag: nothing shows)
+	const autoModel = $derived(task?.auto && task.model && task.model !== 'auto' ? task.model : '');
 	const waiting = $derived(task?.status === 'waiting');
 
 	let userOpen = $state<boolean | null>(null);
@@ -93,6 +95,9 @@
 				{#if active}<span class="text-xs text-subtle tabular-nums">{duration(elapsed)}</span>{/if}
 				{#if serverName}
 					<span class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-px text-xs font-normal text-subtle" data-testid="task-server" title="Server that ran this task"><Icon name="server" size={11} /> {serverName}</span>
+				{/if}
+				{#if autoModel}
+					<span class="inline-flex min-w-0 shrink items-center gap-1 rounded-full border border-border px-2 py-px text-xs font-normal text-subtle" data-testid="task-model" title="Auto model picked {autoModel} for this task"><Icon name="bolt" size={11} /> <span class="truncate">Auto · {autoModel}</span></span>
 				{/if}
 				{#if hasBody}
 					<Icon

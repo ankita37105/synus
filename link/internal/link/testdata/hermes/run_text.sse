@@ -1,0 +1,45 @@
+: open
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+id: 0
+data: {"event": "message.delta", "run_id": "run_13977c7dcf7f41198a257bf06172217b", "timestamp": 1794487258.879472, "delta": "Capture ", "seq": 0}
+
+id: 1
+data: {"event": "message.delta", "run_id": "run_13977c7dcf7f41198a257bf06172217b", "timestamp": 1794487258.9081898, "delta": "text ", "seq": 1}
+
+id: 2
+data: {"event": "message.delta", "run_id": "run_13977c7dcf7f41198a257bf06172217b", "timestamp": 1794487258.9387996, "delta": "done. ", "seq": 2}
+
+id: 3
+data: {"event": "message.delta", "run_id": "run_13977c7dcf7f41198a257bf06172217b", "timestamp": 1794487258.9429586, "delta": "STUB-FINAL-OK", "seq": 3}
+
+id: 4
+data: {"event": "run.completed", "run_id": "run_13977c7dcf7f41198a257bf06172217b", "timestamp": 1794487263.3941681, "output": "Capture text done. STUB-FINAL-OK", "usage": {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20}, "runtime": {"provider": "", "model": "", "route_source": "global"}, "completed": true, "partial": false, "interrupted": false, "seq": 4}
+
+: stream closed
+

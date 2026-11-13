@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/provision"
 )
 
@@ -22,15 +23,35 @@ type Janitor interface {
 	PurgeExpiredJoinTokens(ctx context.Context, before time.Time) (int64, error)
 }
 
+// InstallJanitor is the optional part of the store that fails stuck installs
+// (contracts.NodeStore.MarkStaleInstalls). A Janitor that also implements it gets
+// the stale-install sweep with every stale-node sweep.
+type InstallJanitor interface {
+	MarkStaleInstalls(ctx context.Context, before time.Time, code string) ([]contracts.Node, error)
+}
+
+// StaleInstallCode is the install_error code of a node whose install stopped reporting.
+const StaleInstallCode = "install_timeout"
+
+// InstallMargin is added to the install timeout before an installing node with no
+// report is declared stuck, so a job still inside its allowed time is never failed.
+const InstallMargin = 10 * time.Minute
+
 // Options tunes the runtime. Zero values pick the defaults noted per field.
 type Options struct {
 	MaxConcurrent int           // concurrent install jobs (default 4)
 	JobTimeout    time.Duration // per install job (default 20m)
 	StaleAfter    time.Duration // node considered stale after this silence (default 5m; agents report every 30s)
 	StaleEvery    time.Duration // stale-node sweep period (default 1m)
-	PurgeEvery    time.Duration // join-token purge period (default 1h)
-	TokenGrace    time.Duration // keep expired join tokens this long (default 1h)
-	Now           func() time.Time
+	// InstallTimeout is the SSH installer session limit (provision.Config.InstallTimeout; default 45m).
+	// Unless StaleInstallAfter is set, a node counts as stuck only InstallMargin past it.
+	InstallTimeout    time.Duration
+	StaleInstallAfter time.Duration // an installing/pending_host_confirm node with no activity this long becomes "error" (default InstallTimeout+10m = 55m)
+	// OnStaleInstalls is called with the nodes the sweep flipped to error (e.g. to publish a node_status event).
+	OnStaleInstalls func(ctx context.Context, nodes []contracts.Node)
+	PurgeEvery      time.Duration // join-token purge period (default 1h)
+	TokenGrace      time.Duration // keep expired join tokens this long (default 1h)
+	Now             func() time.Time
 }
 
 func (o Options) withDefaults() Options {
@@ -45,6 +66,12 @@ func (o Options) withDefaults() Options {
 	}
 	if o.StaleEvery <= 0 {
 		o.StaleEvery = time.Minute
+	}
+	if o.StaleInstallAfter <= 0 {
+		if o.InstallTimeout <= 0 {
+			o.InstallTimeout = provision.DefaultInstallTimeout
+		}
+		o.StaleInstallAfter = o.InstallTimeout + InstallMargin
 	}
 	if o.PurgeEvery <= 0 {
 		o.PurgeEvery = time.Hour
@@ -88,6 +115,19 @@ func (s sweeper) staleNodes(ctx context.Context) (int64, error) {
 	n, err := s.j.MarkStaleNodesOffline(ctx, s.opt.Now().Add(-s.opt.StaleAfter))
 	if n > 0 {
 		log.Printf("jobs: marked %d stale node(s) offline", n)
+	}
+	if ij, ok := s.j.(InstallJanitor); ok {
+		stuck, ierr := ij.MarkStaleInstalls(ctx, s.opt.Now().Add(-s.opt.StaleInstallAfter), StaleInstallCode)
+		if len(stuck) > 0 {
+			log.Printf("jobs: marked %d stuck install(s) as error", len(stuck))
+			if s.opt.OnStaleInstalls != nil {
+				s.opt.OnStaleInstalls(ctx, stuck)
+			}
+		}
+		n += int64(len(stuck))
+		if err == nil {
+			err = ierr
+		}
 	}
 	return n, err
 }

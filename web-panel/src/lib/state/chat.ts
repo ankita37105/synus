@@ -1,6 +1,7 @@
 // Shared "send a message" logic for /chat and /chat/[id].
+import { goto } from '$app/navigation';
 import { api, ApiError } from '$lib/api';
-import type { FileInfo, Message, SendPayload, Task } from '$lib/api/types';
+import type { FileInfo, Message, NoServerReady, SendPayload, Task } from '$lib/api/types';
 import { app } from './app.svelte';
 import { live } from './live.svelte';
 import { notices } from './notices.svelte';
@@ -13,15 +14,41 @@ function track(r: { message: Message; task: Task }) {
 	live.tasks[r.task.id] = live.tasks[r.task.id] ?? r.task;
 }
 
-/** 409 no_server_available becomes a friendly inline notice instead of a toast. */
-function report(e: unknown) {
-	if (e instanceof ApiError && e.code === 'no_server_available') notices.noServer = true;
-	else toast.err(e);
+const REASONS = ['offline', 'installing', 'updating', 'agent_down', 'error', 'no_model_key'] as const;
+
+/** Reads a 409 no_server_ready body (null for any other error). */
+export function notReadyOf(e: unknown): NoServerReady | null {
+	if (!(e instanceof ApiError) || e.code !== 'no_server_ready') return null;
+	const d = e.data ?? {};
+	const reason = REASONS.find((r) => r === d.reason) ?? 'offline';
+	return {
+		reason,
+		cloud_available: d.cloud_available === true,
+		...(typeof d.node_id === 'string' ? { node_id: d.node_id } : {}),
+		...(typeof d.node_name === 'string' ? { node_name: d.node_name } : {})
+	};
+}
+
+/**
+ * 409 no_server_available / no_server_ready become friendly inline notices instead of a toast.
+ * `again` re-sends the same message in Synus cloud (only offered when the hub says it can).
+ */
+function report(e: unknown, again?: () => Promise<boolean>) {
+	if (e instanceof ApiError && e.code === 'no_server_available') {
+		notices.noServer = true;
+		return;
+	}
+	const nr = notReadyOf(e);
+	if (nr) {
+		notices.notReady = { ...nr, runInCloud: again ?? (async () => false) };
+		return;
+	}
+	toast.err(e);
 }
 
 /** Upload attachments into the chat and tell the agent their ids (it reads them with read_file). */
-async function attach(threadId: string, p: SendPayload): Promise<SendPayload> {
-	if (!p.files?.length) return p;
+async function attach(threadId: string, p: SendPayload): Promise<{ payload: SendPayload; uploaded: FileInfo[] }> {
+	if (!p.files?.length) return { payload: p, uploaded: [] };
 	const done: FileInfo[] = [];
 	try {
 		for (const f of p.files) done.push(await api.uploadFile(f, threadId));
@@ -30,13 +57,19 @@ async function attach(threadId: string, p: SendPayload): Promise<SendPayload> {
 		throw e;
 	}
 	const refs = done.map((f) => `[Attached file: ${f.name} (file_id: ${f.id})]`).join(String.fromCharCode(10));
-	return { ...p, content: `${p.content}${p.content ? String.fromCharCode(10, 10) : ''}${refs}`.trim() };
+	return { payload: { ...p, content: `${p.content}${p.content ? String.fromCharCode(10, 10) : ''}${refs}`.trim() }, uploaded: done };
+}
+
+/** The same message for Synus cloud: only a key stored on Synus can run there, otherwise let the hub pick ("Auto model"). */
+function forCloud(p: SendPayload): SendPayload {
+	const hubKey = app.models.some((m) => m.secret_id === p.secretId && m.storage === 'hub');
+	return { ...p, nodeId: 'cloud', ...(hubKey ? {} : { secretId: '', model: 'auto' }) };
 }
 
 /** Create a thread, send the first message, return the new thread id (or null on failure). */
 export async function startThread(p: SendPayload): Promise<string | null> {
 	let threadId: string | null = null;
-	notices.noServer = false;
+	notices.clear();
 	try {
 		const thread = await api.createThread({
 			title: (p.content || p.files?.[0]?.name || 'New chat').slice(0, 48),
@@ -46,13 +79,25 @@ export async function startThread(p: SendPayload): Promise<string | null> {
 		});
 		threadId = thread.id;
 		app.threads = [thread, ...app.threads.filter((t) => t.id !== thread.id)];
-		const r = await api.sendMessage(thread.id, body(await attach(thread.id, p)));
+		const { payload, uploaded } = await attach(thread.id, p);
+		let r;
+		try {
+			r = await api.sendMessage(thread.id, body(payload));
+		} catch (e) {
+			for (const f of uploaded) await api.deleteFile(f.id).catch(() => {});
+			throw e;
+		}
 		track(r);
 		// an "Auto" project gets pinned to a server when its first task starts
 		if (p.projectId) void app.refreshProjects().catch(() => {});
 		return thread.id;
 	} catch (e) {
-		report(e);
+		report(e, async () => {
+			// the empty chat was removed: start a fresh one, in Synus cloud this time
+			const id = await startThread(forCloud(p));
+			if (id) await goto(`/chat/${id}`);
+			return !!id;
+		});
 		if (threadId) {
 			await api.deleteThread(threadId).catch(() => {});
 			app.threads = app.threads.filter((t) => t.id !== threadId);
@@ -62,14 +107,20 @@ export async function startThread(p: SendPayload): Promise<string | null> {
 }
 
 export async function sendInThread(threadId: string, p: SendPayload): Promise<boolean> {
-	notices.noServer = false;
+	notices.clear();
 	try {
-		const r = await api.sendMessage(threadId, body(await attach(threadId, p)));
-		track(r);
+		const { payload, uploaded } = await attach(threadId, p);
+		try {
+			track(await api.sendMessage(threadId, body(payload)));
+		} catch (e) {
+			// not accepted: the draft stays in the composer, so drop the copies we uploaded for it
+			for (const f of uploaded) await api.deleteFile(f.id).catch(() => {});
+			throw e;
+		}
 		void app.refreshProjects().catch(() => {});
 		return true;
 	} catch (e) {
-		report(e);
+		report(e, () => sendInThread(threadId, forCloud(p)));
 		return false;
 	}
 }

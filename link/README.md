@@ -62,10 +62,14 @@ by writing `ctl/restart-agent` / `ctl/stop-agent`; root-owned `synus-agent-{rest
 That is why link can run with `NoNewPrivileges=true` and an empty capability set. Polkit JS rules were not used:
 Ubuntu 22.04 ships polkit 0.105, which has no `rules.d` and cannot scope a grant by unit or verb.
 
-`--allow-apt` (opt-in) lets `synus` run `sudo /usr/local/sbin/synus-apt-install <pkg>...`, a root-owned wrapper
-that only accepts names matching `^[a-z0-9][a-z0-9+.-]+$` and runs
-`apt-get install -y --no-install-recommends -- "$@"`. Package maintainer scripts still run as root, so this is
-close to root on that machine; it also requires `NoNewPrivileges=false` and no `ProtectSystem` for the agent.
+`--allow-apt` is a deprecated no-op (the installer warns and ignores it). The `synus-apt-install` sudo wrapper is gone,
+and so are the sudoers drop-in and `NoNewPrivileges=false`: the agent unit always has `NoNewPrivileges=true`. Packages
+and other root actions go through `synus-priv` and the broker, which asks for an approval card in chat first.
+
+Answers to cron approval cards are files, not API calls: the link writes `<id>.json` into
+`/var/lib/synus-cron-decisions` (owned by `synus-link`, mode 0755, files 0644; `SYNUS_CRON_DECISIONS_DIR` overrides it
+for development) and the agent only reads them. The agent user cannot write there, so the model cannot approve its own
+scheduled command; the directory sits next to, not inside, the 0700 link state so the agent can read it.
 `--with-docker` puts `synus` in the docker group, which is root-equivalent and bypasses the link isolation.
 
 ## Frames handled (hub to node)

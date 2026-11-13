@@ -2,6 +2,7 @@ package updates
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"sync"
@@ -25,7 +26,12 @@ const (
 	DefaultTimeout = 20 * time.Minute
 	// DefaultRecheck is how often the scheduler re-reads the manifest.
 	DefaultRecheck = 10 * time.Minute
+	// DefaultBusyRetry is how often updates deferred by a busy node are retried.
+	DefaultBusyRetry = 30 * time.Second
 )
+
+// CodePreviouslyFailed is the link's ack code for a version that already failed on the node.
+const CodePreviouslyFailed = "version_failed_before"
 
 // Link is the part of the link hub the scheduler needs.
 type Link interface {
@@ -34,9 +40,46 @@ type Link interface {
 	EmitNodeStatus(ctx context.Context, userID, nodeID, phase, logLine string)
 }
 
-// NodeStore is the part of the store the scheduler needs.
+// NodeStore is the part of the store the scheduler needs. A store that also
+// implements NodeGetter lets Hello seed the failure memory from the node row
+// (node.update_failed, which the link hub stores from hello's update_failed).
 type NodeStore interface {
 	UpdateNode(ctx context.Context, userID, nodeID string, p contracts.NodePatch) (contracts.Node, error)
+}
+
+// NodeGetter is the optional read side of NodeStore.
+type NodeGetter interface {
+	GetNode(ctx context.Context, userID, nodeID string) (contracts.Node, error)
+}
+
+// Busy reports whether a node is running work that an update would interrupt
+// (an active chat run or task). Updates for a busy node stay queued and are
+// retried every BusyRetry. It is called with the scheduler's lock held, so it
+// must be fast and must not call back into the Scheduler.
+type Busy interface {
+	Busy(nodeID string) bool
+}
+
+// BusyFunc adapts a function to Busy.
+type BusyFunc func(nodeID string) bool
+
+// Busy implements Busy.
+func (f BusyFunc) Busy(nodeID string) bool { return f(nodeID) }
+
+// AutoUpdate reports a user's "update my servers automatically" setting.
+// Off means the scheduler announces nothing on its own for that user's nodes;
+// the manual POST /api/nodes/{id}/update still works. An error counts as on
+// (the default).
+type AutoUpdate interface {
+	AutoUpdate(ctx context.Context, userID string) (bool, error)
+}
+
+// AutoUpdateFunc adapts a function to AutoUpdate.
+type AutoUpdateFunc func(ctx context.Context, userID string) (bool, error)
+
+// AutoUpdate implements AutoUpdate.
+func (f AutoUpdateFunc) AutoUpdate(ctx context.Context, userID string) (bool, error) {
+	return f(ctx, userID)
 }
 
 // Config wires a Scheduler.
@@ -45,10 +88,15 @@ type Config struct {
 	Store NodeStore
 	// Release returns the current release (nil or ErrNoRelease: nothing to roll out).
 	Release func() (Release, error)
+	// Busy defers updates while a node runs work (nil: never busy). See SetBusy.
+	Busy Busy
+	// AutoUpdate is the per-user setting (nil: on for everyone). See SetAutoUpdate.
+	AutoUpdate AutoUpdate
 	// Max and Timeout override MaxConcurrent and DefaultTimeout (tests).
-	Max     int
-	Timeout time.Duration
-	Recheck time.Duration
+	Max       int
+	Timeout   time.Duration
+	Recheck   time.Duration
+	BusyRetry time.Duration
 }
 
 type nodeInfo struct {
@@ -61,21 +109,52 @@ type job struct {
 	component      string
 	version, sha   string
 	byPlatform     map[string]string
+	manual         bool
+	toldBusy       bool // the "waits for the run" line was sent
 }
 
 type failKey struct{ nodeID, component, version string }
 
+// Result is the outcome of the last update of one component on a node, as the
+// node reported it in its ack.
+type Result struct {
+	Component  string `json:"component"`
+	Version    string `json:"version"` // version that was requested
+	OK         bool   `json:"ok"`
+	Code       string `json:"code,omitempty"`       // the link's public error code
+	RolledBack bool   `json:"rolled_back"`          // the node switched back to Previous
+	Running    string `json:"running,omitempty"`    // version active on the node after the attempt
+	Restarting bool   `json:"restarting,omitempty"` // link self-update: confirmed by the next hello
+	TimedOut   bool   `json:"timed_out,omitempty"`
+	Lost       bool   `json:"lost,omitempty"` // the connection ended before an ack
+	Message    string `json:"message"`        // the line shown in the panel
+	At         int64  `json:"at"`
+}
+
+// ackDetail is the extra fields of a link update ack.
+type ackDetail struct {
+	Code       string `json:"code"`
+	RolledBack bool   `json:"rolled_back"`
+	Version    string `json:"version"`
+	Previous   string `json:"previous"`
+	Restarting bool   `json:"restarting"`
+}
+
 // Scheduler decides which nodes get an update frame and when: it compares
 // reported versions with the manifest, lets at most Max nodes update at once
-// (the rest wait in a FIFO queue) and remembers versions a node failed.
+// (the rest wait in a FIFO queue), holds back nodes that are busy and
+// remembers versions a node failed.
 type Scheduler struct {
 	cfg Config
 
-	mu     sync.Mutex
-	known  map[string]nodeInfo // last hello of each node
-	active map[string]*job     // nodeID -> running update (one slot per node)
-	queue  []*job
-	failed map[failKey]bool
+	mu      sync.Mutex
+	busy    Busy
+	auto    AutoUpdate
+	known   map[string]nodeInfo // last hello of each node
+	active  map[string]*job     // nodeID -> running update (one slot per node)
+	queue   []*job
+	failed  map[failKey]bool
+	results map[string]map[string]Result // nodeID -> component -> last result
 }
 
 // New builds a scheduler.
@@ -89,33 +168,89 @@ func New(cfg Config) *Scheduler {
 	if cfg.Recheck <= 0 {
 		cfg.Recheck = DefaultRecheck
 	}
+	if cfg.BusyRetry <= 0 {
+		cfg.BusyRetry = DefaultBusyRetry
+	}
 	return &Scheduler{
-		cfg: cfg, known: map[string]nodeInfo{}, active: map[string]*job{}, failed: map[failKey]bool{},
+		cfg: cfg, busy: cfg.Busy, auto: cfg.AutoUpdate,
+		known: map[string]nodeInfo{}, active: map[string]*job{}, failed: map[failKey]bool{},
+		results: map[string]map[string]Result{},
 	}
 }
 
-// Run checks every connected node once at start and then every Recheck, until
-// ctx ends. Hellos are handled by Hello, not here.
+// SetBusy installs (or with nil removes) the busy hook after construction.
+func (s *Scheduler) SetBusy(b Busy) {
+	s.mu.Lock()
+	s.busy = b
+	s.mu.Unlock()
+}
+
+// SetAutoUpdate installs (or with nil removes) the per-user setting.
+func (s *Scheduler) SetAutoUpdate(a AutoUpdate) {
+	s.mu.Lock()
+	s.auto = a
+	s.mu.Unlock()
+}
+
+// Run checks every connected node once at start and then every Recheck, and
+// retries busy-deferred updates every BusyRetry, until ctx ends. Hellos are
+// handled by Hello, not here.
 func (s *Scheduler) Run(ctx context.Context) {
 	s.CheckAll()
 	t := time.NewTicker(s.cfg.Recheck)
 	defer t.Stop()
+	b := time.NewTicker(s.cfg.BusyRetry)
+	defer b.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			s.CheckAll()
+		case <-b.C:
+			s.Kick()
 		}
 	}
 }
 
-// Hello records a node's versions and queues the updates it needs.
+// Kick starts queued updates whose node has become free (for example when a
+// run ended). Safe to call at any time.
+func (s *Scheduler) Kick() {
+	s.mu.Lock()
+	started, waiting := s.pumpLocked()
+	s.mu.Unlock()
+	s.tellWaiting(waiting)
+	s.startAll(started)
+}
+
+// Hello records a node's versions, seeds the failure memory from the node's
+// stored update_failed, and queues the updates it needs.
 func (s *Scheduler) Hello(userID, nodeID string, info linkhub.HelloInfo) {
+	if g, ok := s.cfg.Store.(NodeGetter); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		n, err := g.GetNode(ctx, userID, nodeID)
+		cancel()
+		if err == nil {
+			s.SeedFailed(nodeID, n.UpdateFailed)
+		}
+	}
 	s.mu.Lock()
 	s.known[nodeID] = nodeInfo{userID: userID, HelloInfo: info}
 	s.mu.Unlock()
 	s.check(nodeID)
+}
+
+// SeedFailed records versions a node reported as failed (hello's
+// update_failed: component -> version). They are not announced again until
+// the manifest moves on or a manual update is requested.
+func (s *Scheduler) SeedFailed(nodeID string, failed map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for comp, ver := range failed {
+		if (comp == ComponentAgent || comp == ComponentLink) && ver != "" {
+			s.failed[failKey{nodeID, comp, ver}] = true
+		}
+	}
 }
 
 // CheckAll re-evaluates every known node that is still connected.
@@ -208,6 +343,19 @@ func (s *Scheduler) pruneFailed(r Release) {
 	}
 }
 
+func (s *Scheduler) autoOn(userID string) bool {
+	s.mu.Lock()
+	a := s.auto
+	s.mu.Unlock()
+	if a == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	on, err := a.AutoUpdate(ctx, userID)
+	return err != nil || on
+}
+
 // check queues the updates a known node needs.
 func (s *Scheduler) check(nodeID string) {
 	r, ok := s.release()
@@ -216,11 +364,19 @@ func (s *Scheduler) check(nodeID string) {
 		s.pruneFailed(r)
 	}
 	info, known := s.known[nodeID]
+	s.mu.Unlock()
 	if !ok || !known {
-		s.mu.Unlock()
 		return
 	}
+	auto := s.autoOn(info.userID)
+	s.mu.Lock()
+	if !auto {
+		s.dropAutomaticLocked(nodeID)
+	}
 	for _, comp := range []string{ComponentAgent, ComponentLink} {
+		if !auto {
+			break
+		}
 		cur := current(info.HelloInfo, comp)
 		if cur == "" {
 			continue // the node does not report it (old build): it cannot update that part
@@ -232,9 +388,22 @@ func (s *Scheduler) check(nodeID string) {
 		j.userID, j.nodeID = info.userID, nodeID
 		s.enqueueLocked(&j)
 	}
-	started := s.pumpLocked()
+	started, waiting := s.pumpLocked()
 	s.mu.Unlock()
+	s.tellWaiting(waiting)
 	s.startAll(started)
+}
+
+// dropAutomaticLocked removes queued (not running) automatic jobs of a node.
+func (s *Scheduler) dropAutomaticLocked(nodeID string) {
+	rest := s.queue[:0:0]
+	for _, q := range s.queue {
+		if q.nodeID == nodeID && !q.manual {
+			continue
+		}
+		rest = append(rest, q)
+	}
+	s.queue = rest
 }
 
 // enqueueLocked adds j unless the node already runs or waits for that component.
@@ -244,6 +413,8 @@ func (s *Scheduler) enqueueLocked(j *job) {
 	}
 	for i, q := range s.queue {
 		if q.nodeID == j.nodeID && q.component == j.component {
+			j.manual = j.manual || q.manual
+			j.toldBusy = q.toldBusy && q.version == j.version
 			s.queue[i] = j // newer manifest wins, keeps its place
 			return
 		}
@@ -251,12 +422,24 @@ func (s *Scheduler) enqueueLocked(j *job) {
 	s.queue = append(s.queue, j)
 }
 
-// pumpLocked moves queued jobs into free slots and returns the ones to start.
-func (s *Scheduler) pumpLocked() []*job {
-	var started []*job
+// pumpLocked moves queued jobs into free slots and returns the ones to start,
+// plus the ones that wait for a busy node and have not been announced yet.
+// A node that went offline is dropped from the queue (its next hello re-queues).
+func (s *Scheduler) pumpLocked() (started, waiting []*job) {
 	rest := s.queue[:0:0]
 	for _, q := range s.queue {
 		if len(s.active) >= s.cfg.Max || s.active[q.nodeID] != nil {
+			rest = append(rest, q)
+			continue
+		}
+		if !s.cfg.Link.IsOnline(q.nodeID) {
+			continue
+		}
+		if s.busy != nil && s.busy.Busy(q.nodeID) {
+			if !q.toldBusy {
+				q.toldBusy = true
+				waiting = append(waiting, q)
+			}
 			rest = append(rest, q)
 			continue
 		}
@@ -264,7 +447,14 @@ func (s *Scheduler) pumpLocked() []*job {
 		started = append(started, q)
 	}
 	s.queue = rest
-	return started
+	return started, waiting
+}
+
+func (s *Scheduler) tellWaiting(js []*job) {
+	for _, j := range js {
+		s.cfg.Link.EmitNodeStatus(context.Background(), j.userID, j.nodeID, "",
+			"An update of the "+label(j.component)+" to "+j.version+" is ready; it starts when the current run ends")
+	}
 }
 
 func (s *Scheduler) startAll(js []*job) {
@@ -274,9 +464,10 @@ func (s *Scheduler) startAll(js []*job) {
 }
 
 // Request starts (or queues) an update for one node regardless of its reported
-// version and of earlier failures (the manual POST /api/nodes/{id}/update).
-// version "" or "latest" means the manifest's. queued is true when no slot was
-// free. Errors: ErrNoRelease, ErrUnknownVersion, linkhub.ErrOffline.
+// version, of earlier failures and of the auto-update setting (the manual POST
+// /api/nodes/{id}/update). It still waits while the node is busy. version ""
+// or "latest" means the manifest's. queued is true when the update did not
+// start yet. Errors: ErrNoRelease, ErrUnknownVersion, linkhub.ErrOffline.
 func (s *Scheduler) Request(userID, nodeID, component, version string) (queued bool, err error) {
 	if component == "" {
 		component = ComponentAgent
@@ -301,15 +492,16 @@ func (s *Scheduler) Request(userID, nodeID, component, version string) (queued b
 		return false, linkhub.ErrOffline
 	}
 	delete(s.failed, failKey{nodeID, component, j.version})
-	j.userID, j.nodeID = userID, nodeID
+	j.userID, j.nodeID, j.manual = userID, nodeID, true
 	s.enqueueLocked(&j)
-	started := s.pumpLocked()
+	started, waiting := s.pumpLocked()
 	for _, q := range s.queue {
 		if q == &j {
 			queued = true
 		}
 	}
 	s.mu.Unlock()
+	s.tellWaiting(waiting)
 	s.startAll(started)
 	return queued, nil
 }
@@ -322,6 +514,13 @@ const (
 	outcomeLost           // connection ended (expected for a link restart) or never started
 )
 
+func label(component string) string {
+	if component == ComponentLink {
+		return "Synus link"
+	}
+	return "Synus agent"
+}
+
 func (s *Scheduler) start(j *job) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	updating := contracts.NodeStatusUpdating
@@ -332,36 +531,110 @@ func (s *Scheduler) start(j *job) {
 	}
 	data := wire.UpdateData{Component: j.component, Version: j.version, SHA256: j.sha, SHA256ByPlatform: j.byPlatform}
 	err := s.cfg.Link.RequestAsync(j.nodeID, wire.FrameUpdate, data, s.cfg.Timeout, func(ack linkhub.Ack, err error) {
+		res := Result{Component: j.component, Version: j.version, At: time.Now().Unix()}
+		var d ackDetail
+		if len(ack.Raw) > 0 {
+			_ = json.Unmarshal(ack.Raw, &d)
+		}
+		res.Code, res.RolledBack, res.Running, res.Restarting = d.Code, d.RolledBack, d.Version, d.Restarting
+		o := outcomeFailed
 		switch {
 		case err == nil && ack.OK:
-			s.finish(j, outcomeOK)
-		case err == nil, errors.Is(err, linkhub.ErrTimeout):
-			s.finish(j, outcomeFailed) // node-supplied detail is deliberately not forwarded
+			res.OK = true
+			o = outcomeOK
+		case err == nil:
+			// nack: the node-supplied text is not forwarded, only its code (a fixed vocabulary).
+		case errors.Is(err, linkhub.ErrTimeout):
+			res.TimedOut = true
 		case errors.Is(err, linkhub.ErrOffline):
-			s.finish(j, outcomeLost)
-		default:
-			s.finish(j, outcomeFailed)
+			res.Lost = true
+			o = outcomeLost
 		}
+		if !validCode(res.Code) {
+			res.Code = ""
+		}
+		if !VersionPattern.MatchString(res.Running) {
+			res.Running = ""
+		}
+		s.finish(j, o, res)
 	})
 	if err != nil {
-		s.finish(j, outcomeLost)
+		s.finish(j, outcomeLost, Result{Component: j.component, Version: j.version, Lost: true, At: time.Now().Unix()})
 		return
 	}
-	s.cfg.Link.EmitNodeStatus(context.Background(), j.userID, j.nodeID, "", "Updating "+j.component+" to "+j.version)
+	s.cfg.Link.EmitNodeStatus(context.Background(), j.userID, j.nodeID, "", "Updating the "+label(j.component)+" to "+j.version)
+}
+
+// validCode keeps only short machine codes (letters, digits, '_', '-').
+func validCode(c string) bool {
+	if c == "" || len(c) > 64 {
+		return false
+	}
+	for _, r := range c {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// message is the panel line for a finished update.
+func message(r Result, timeout time.Duration) string {
+	what := "The update of the " + label(r.Component) + " to " + r.Version
+	switch {
+	case r.OK && r.Restarting:
+		return what + " is installed; the link is restarting to finish it"
+	case r.OK:
+		return what + " finished"
+	case r.Lost:
+		return what + " was interrupted because the server disconnected; it is retried when the server is back"
+	case r.TimedOut:
+		return what + " did not finish within " + timeout.String() + "; it will not be retried automatically"
+	case r.Code == CodePreviouslyFailed:
+		return what + " was skipped: this version already failed on this server"
+	}
+	why := ""
+	if r.Code != "" {
+		why = " (" + r.Code + ")"
+	}
+	if r.RolledBack {
+		back := "the previous version"
+		if r.Running != "" {
+			back = r.Running
+		}
+		return what + " failed" + why + " and was rolled back; the server runs " + back
+	}
+	keeps := "its current version"
+	if r.Running != "" {
+		keeps = r.Running
+	}
+	return what + " failed" + why + "; nothing was changed and the server keeps " + keeps
 }
 
 // finish frees the node's slot, records failures and starts the next job.
-func (s *Scheduler) finish(j *job, o outcome) {
+func (s *Scheduler) finish(j *job, o outcome, res Result) {
+	res.Message = message(res, s.cfg.Timeout)
 	s.mu.Lock()
 	if s.active[j.nodeID] != j {
 		s.mu.Unlock()
 		return
 	}
 	delete(s.active, j.nodeID)
+	if s.results[j.nodeID] == nil {
+		s.results[j.nodeID] = map[string]Result{}
+	}
+	s.results[j.nodeID][j.component] = res
+	var failedMap map[string]string
 	if o == outcomeFailed {
 		s.failed[failKey{j.nodeID, j.component, j.version}] = true
+		failedMap = map[string]string{}
+		for k := range s.failed {
+			if k.nodeID == j.nodeID {
+				failedMap[k.component] = k.version
+			}
+		}
 	}
-	started := s.pumpLocked()
+	started, waiting := s.pumpLocked()
 	s.mu.Unlock()
 
 	// Either way the node is serving again (or gone); a hello may follow.
@@ -370,23 +643,29 @@ func (s *Scheduler) finish(j *job, o outcome) {
 	if !s.cfg.Link.IsOnline(j.nodeID) {
 		st = contracts.NodeStatusOffline
 	}
-	_, _ = s.cfg.Store.UpdateNode(ctx, j.userID, j.nodeID, contracts.NodePatch{Status: &st})
-	line := "Update of " + j.component + " to " + j.version + " finished"
-	switch o {
-	case outcomeFailed:
-		line = "Update of " + j.component + " failed and was rolled back"
-	case outcomeLost:
-		line = "Update of " + j.component + " ended (the server disconnected)"
+	p := contracts.NodePatch{Status: &st}
+	if failedMap != nil {
+		p.UpdateFailed = &failedMap
 	}
-	s.cfg.Link.EmitNodeStatus(ctx, j.userID, j.nodeID, "", line)
+	_, _ = s.cfg.Store.UpdateNode(ctx, j.userID, j.nodeID, p)
+	s.cfg.Link.EmitNodeStatus(ctx, j.userID, j.nodeID, "", res.Message)
 	cancel()
+	s.tellWaiting(waiting)
 	s.startAll(started)
+}
+
+// LastResult is the outcome of the last update of component on a node.
+func (s *Scheduler) LastResult(nodeID, component string) (Result, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.results[nodeID][component]
+	return r, ok
 }
 
 // Active and Queued report current load (tests, diagnostics).
 func (s *Scheduler) Active() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.active) }
 
-// Queued is the number of updates waiting for a slot.
+// Queued is the number of updates waiting for a slot or for a busy node.
 func (s *Scheduler) Queued() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.queue) }
 
 // Failed reports whether (node, component, version) is remembered as failed.

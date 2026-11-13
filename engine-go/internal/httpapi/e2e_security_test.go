@@ -185,7 +185,7 @@ func TestE2E_NoSignatureHeadersAndJoinCommand(t *testing.T) {
 	cmd := m["command"].(string)
 	jt := m["join_token"].(string)
 	want := "curl -fsSL --proto '=https' " + testPublicURL + "/install.sh | SYNUS_JOIN_TOKEN=" + jt +
-		" sudo --preserve-env=SYNUS_JOIN_TOKEN bash -s -- --hub " + testPublicURL
+		` $( [ "$(id -u)" = 0 ] || echo "sudo --preserve-env=SYNUS_JOIN_TOKEN" ) bash -s -- --hub ` + testPublicURL
 	if cmd != want {
 		t.Fatalf("command = %q\nwant %q", cmd, want)
 	}

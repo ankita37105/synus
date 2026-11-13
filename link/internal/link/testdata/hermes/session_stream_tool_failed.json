@@ -1,0 +1,269 @@
+{
+  "scenario": "session_stream_tool_failed",
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/api/sessions",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {
+        "id": "capture_session_session_stream_tool_failed"
+      },
+      "status": 201,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.session",
+        "session": {
+          "id": "capture_session_session_stream_tool_failed",
+          "source": "api_server",
+          "user_id": null,
+          "model": null,
+          "title": null,
+          "started_at": 1794504076.580396,
+          "ended_at": null,
+          "end_reason": null,
+          "message_count": 0,
+          "tool_call_count": 0,
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "estimated_cost_usd": null,
+          "actual_cost_usd": null,
+          "api_call_count": 0,
+          "parent_session_id": null,
+          "pinned": false,
+          "archived": false,
+          "hidden": false,
+          "has_system_prompt": false,
+          "has_model_config": false,
+          "is_internal_child": false
+        }
+      }
+    }
+  ],
+  "sse_request": {
+    "path": "/api/sessions/capture_session_session_stream_tool_failed/chat/stream",
+    "body": {
+      "message": "SCN=fail List a missing dir."
+    }
+  },
+  "sse_response_headers": {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "X-Hermes-Session-Id": "capture_session_session_stream_tool_failed",
+    "Transfer-Encoding": "chunked",
+    "Date": "Thu, 12 Nov 2026 17:21:16 GMT",
+    "Server": "Python/3.14 aiohttp/3.14.5",
+    "Connection": "close"
+  },
+  "events": [
+    {
+      "_sse_event": "run.started",
+      "data": {
+        "user_message": {
+          "role": "user",
+          "content": "SCN=fail List a missing dir."
+        },
+        "runtime": {
+          "provider": "",
+          "model": "",
+          "route_source": "global",
+          "requested": {
+            "provider": "",
+            "model": ""
+          }
+        },
+        "session_id": "capture_session_session_stream_tool_failed",
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 1,
+        "ts": 1794504076.6145005
+      }
+    },
+    {
+      "_sse_event": "message.started",
+      "data": {
+        "message": {
+          "id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d",
+          "role": "assistant"
+        },
+        "session_id": "capture_session_session_stream_tool_failed",
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 2,
+        "ts": 1794504076.6145473
+      }
+    },
+    {
+      "_sse_event": "tool.started",
+      "data": {
+        "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d",
+        "tool_name": "terminal",
+        "preview": "ls /definitely/not/here-capture",
+        "args": {
+          "command": "ls /definitely/not/here-capture"
+        },
+        "session_id": "capture_session_session_stream_tool_failed",
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 3,
+        "ts": 1794504084.2896416
+      }
+    },
+    {
+      "_sse_event": "tool.failed",
+      "data": {
+        "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d",
+        "tool_name": "terminal",
+        "preview": null,
+        "args": null,
+        "session_id": "capture_session_session_stream_tool_failed",
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 4,
+        "ts": 1794504182.6626675
+      }
+    },
+    {
+      "_sse_event": "assistant.delta",
+      "data": {
+        "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d",
+        "delta": "\n\nCapture ",
+        "session_id": "capture_session_session_stream_tool_failed",
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 5,
+        "ts": 1794504184.2005954
+      }
+    },
+    {
+      "_sse_event": "assistant.delta",
+      "data": {
+        "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d",
+        "delta": "fail ",
+        "session_id": "capture_session_session_stream_tool_failed",
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 6,
+        "ts": 1794504184.4348667
+      }
+    },
+    {
+      "_sse_event": "assistant.delta",
+      "data": {
+        "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d",
+        "delta": "done. ",
+        "session_id": "capture_session_session_stream_tool_failed",
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 7,
+        "ts": 1794504184.6422825
+      }
+    },
+    {
+      "_sse_event": "assistant.delta",
+      "data": {
+        "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d",
+        "delta": "STUB-FINAL-OK",
+        "session_id": "capture_session_session_stream_tool_failed",
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 8,
+        "ts": 1794504184.672539
+      }
+    },
+    {
+      "_sse_event": "assistant.completed",
+      "data": {
+        "session_id": "capture_session_session_stream_tool_failed",
+        "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d",
+        "content": "Capture fail done. STUB-FINAL-OK",
+        "completed": true,
+        "partial": false,
+        "interrupted": false,
+        "runtime": {
+          "provider": "",
+          "model": "",
+          "route_source": "global",
+          "requested": {
+            "provider": "",
+            "model": ""
+          }
+        },
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 9,
+        "ts": 1794504186.1765027
+      }
+    },
+    {
+      "_sse_event": "run.completed",
+      "data": {
+        "session_id": "capture_session_session_stream_tool_failed",
+        "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d",
+        "completed": true,
+        "partial": false,
+        "interrupted": false,
+        "messages": [
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "call_id": "call_stub_1794504082899",
+                "function": {
+                  "arguments": "{\"command\": \"ls /definitely/not/here-capture\"}",
+                  "name": "terminal"
+                },
+                "id": "call_stub_1794504082899",
+                "response_item_id": "fc_stub_1794504082899",
+                "type": "function"
+              }
+            ],
+            "timestamp": 1794504083.2215638,
+            "finish_reason": "tool_calls",
+            "reasoning": null
+          },
+          {
+            "role": "tool",
+            "content": "{\"output\": \"ls: cannot access '/definitely/not/here-capture': No such file or directory\", \"exit_code\": 2, \"error\": null}",
+            "tool_call_id": "call_stub_1794504082899",
+            "tool_name": "terminal",
+            "timestamp": 1794504182.2122087
+          },
+          {
+            "role": "assistant",
+            "content": "Capture fail done. STUB-FINAL-OK",
+            "timestamp": 1794504185.066181,
+            "finish_reason": "stop",
+            "reasoning": null
+          }
+        ],
+        "usage": {
+          "input_tokens": 20,
+          "output_tokens": 20,
+          "total_tokens": 40
+        },
+        "runtime": {
+          "provider": "",
+          "model": "",
+          "route_source": "global",
+          "requested": {
+            "provider": "",
+            "model": ""
+          }
+        },
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 10,
+        "ts": 1794504186.176544
+      }
+    },
+    {
+      "_sse_event": "done",
+      "data": {
+        "session_id": "capture_session_session_stream_tool_failed",
+        "run_id": "run_c330f8c7495445d6b45e5dff480852b6",
+        "seq": 11,
+        "ts": 1794504186.176625
+      }
+    }
+  ]
+}

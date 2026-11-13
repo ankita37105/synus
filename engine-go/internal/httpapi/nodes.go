@@ -171,7 +171,11 @@ type createNodeRequest struct {
 		Password   secretBytes `json:"password"`
 		PrivateKey secretBytes `json:"private_key"`
 		Passphrase secretBytes `json:"passphrase"`
+		// SudoPassword is for a non-root user who logs in with a key (or whose
+		// sudo password differs from the login password).
+		SudoPassword secretBytes `json:"sudo_password"`
 	} `json:"auth"`
+	InstallOpts *contracts.InstallOpts `json:"install_opts"`
 }
 
 func (s *server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +200,7 @@ func (s *server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		in.Auth.Password.wipe()
 		in.Auth.PrivateKey.wipe()
 		in.Auth.Passphrase.wipe()
+		in.Auth.SudoPassword.wipe()
 	}()
 	if !decodeJSON(w, r, &in) {
 		return
@@ -225,17 +230,26 @@ func (s *server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_auth", "auth.type must be password or key")
 		return
 	}
+	if len(in.Auth.SudoPassword) > 1024 {
+		writeErrCode(w, http.StatusBadRequest, "invalid_auth", "sudo_password is too long (max 1024 bytes)")
+		return
+	}
+	var opts contracts.InstallOpts
+	if in.InstallOpts != nil {
+		opts = *in.InstallOpts
+	}
 
 	// Probe owns the credential slices from here and wipes them on failure.
 	nodeID := randomHex(16)
 	creds := provision.Credentials{
-		Password:   append([]byte(nil), in.Auth.Password...),
-		PrivateKey: append([]byte(nil), in.Auth.PrivateKey...),
-		Passphrase: append([]byte(nil), in.Auth.Passphrase...),
+		Password:     append([]byte(nil), in.Auth.Password...),
+		PrivateKey:   append([]byte(nil), in.Auth.PrivateKey...),
+		Passphrase:   append([]byte(nil), in.Auth.Passphrase...),
+		SudoPassword: append([]byte(nil), in.Auth.SudoPassword...),
 	}
 	pctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	fp, err := s.deps.Prov.Probe(pctx, userID, nodeID,
+	hk, err := s.deps.Prov.ProbeHost(pctx, userID, nodeID,
 		provision.Target{Host: strings.TrimSpace(in.Host), Port: in.Port, Username: in.Username}, creds)
 	if err != nil {
 		switch {
@@ -251,9 +265,11 @@ func (s *server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	fp := hk.Fingerprint
 	n, err := s.deps.Store.CreateNode(r.Context(), contracts.Node{
 		ID: nodeID, UserID: userID, Name: name, Host: strings.TrimSpace(in.Host), Port: in.Port,
 		Status: contracts.NodeStatusPendingHostConfirm, HostFingerprint: fp,
+		InstallOpts: opts, InstallAt: time.Now(),
 	})
 	if err != nil {
 		s.deps.Prov.Discard(nodeID)
@@ -262,7 +278,9 @@ func (s *server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.deps.Link.EmitNodeStatus(r.Context(), userID, n.ID, "connecting",
 		"Server reached. Confirm the host key fingerprint "+fp+" to continue.")
-	writeJSON(w, http.StatusAccepted, map[string]any{"node": s.nodeView(n)})
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"node": s.nodeView(n), "host_key_type": hk.Type, "keygen_command": hk.KeygenCommand,
+	})
 }
 
 // ---- POST /api/nodes/{id}/confirm-host ----
@@ -276,7 +294,8 @@ func (s *server) handleConfirmHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Fingerprint string `json:"fingerprint"`
+		Fingerprint string                 `json:"fingerprint"`
+		InstallOpts *contracts.InstallOpts `json:"install_opts"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
@@ -289,7 +308,16 @@ func (s *server) handleConfirmHost(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusConflict, "invalid_state", "this server is not waiting for host confirmation")
 		return
 	}
-	err := s.deps.Prov.Confirm(r.Context(), n.UserID, n.ID, in.Fingerprint)
+	opts := n.InstallOpts // chosen when the server was added; confirm may override
+	if in.InstallOpts != nil {
+		if cur, err := s.updateNodeOpts(r.Context(), n, installerOpts(*in.InstallOpts), contracts.NodePatch{}); err == nil {
+			opts = cur.InstallOpts
+		} else {
+			opts = *in.InstallOpts
+			opts.NoDelegations = n.InstallOpts.NoDelegations
+		}
+	}
+	err := s.deps.Prov.ConfirmWithOptions(r.Context(), n.UserID, n.ID, in.Fingerprint, opts)
 	switch {
 	case err == nil:
 	case errors.Is(err, provision.ErrAlreadyConfirmed):
@@ -334,7 +362,8 @@ func (s *server) handleJoinToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name string `json:"name"`
+		Name        string                 `json:"name"`
+		InstallOpts *contracts.InstallOpts `json:"install_opts"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
@@ -344,8 +373,13 @@ func (s *server) handleJoinToken(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_name", "name must be 1-60 characters")
 		return
 	}
+	var opts contracts.InstallOpts
+	if in.InstallOpts != nil {
+		opts = *in.InstallOpts
+	}
 	n, err := s.deps.Store.CreateNode(r.Context(), contracts.Node{
 		UserID: userID, Name: name, Port: 22, Status: contracts.NodeStatusInstalling,
+		InstallOpts: opts, InstallAt: time.Now(),
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not create server")
@@ -357,10 +391,7 @@ func (s *server) handleJoinToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not create join token")
 		return
 	}
-	// The token is set in the environment of sudo (--preserve-env keeps it there),
-	// never in an argument, so it does not show up in `ps` or sudo's argv.
-	cmd := "curl -fsSL --proto '=https' " + s.deps.PublicURL + "/install.sh | SYNUS_JOIN_TOKEN=" + tok +
-		" sudo --preserve-env=SYNUS_JOIN_TOKEN bash -s -- --hub " + s.deps.PublicURL
+	cmd := joinCommand(s.deps.PublicURL, tok, opts, false)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"node": s.nodeView(n), "join_token": tok, "command": cmd,
 		"expires_at": time.Now().Add(joinTokenTTL).Unix(),
@@ -373,7 +404,7 @@ func (s *server) issueJoinToken(ctx context.Context, userID, nodeID string) (str
 }
 
 func issueJoinToken(ctx context.Context, st contracts.NodeStore, userID, nodeID string) (string, error) {
-	tok := newToken("snj_")
+	tok := newJoinToken(userID, nodeID)
 	if err := st.CreateJoinToken(ctx, userID, nodeID, hashToken(tok), time.Now().Add(joinTokenTTL)); err != nil {
 		return "", err
 	}

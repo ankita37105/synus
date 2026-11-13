@@ -47,6 +47,9 @@ const (
 	OpActivate      = "activate"
 	OpRemoveVersion = "remove_version"
 	OpEnsureProject = "ensure_project"
+	// Agent admin (U12): config.yaml keys and platform bot tokens.
+	OpAgentConfig   = "agent_config"   // Args {op:get|set, values}; Result.Data = reply
+	OpPlatformToken = "platform_token" // Args {secret_id, env, value, remove?}
 )
 
 // Job is one unit of work for the apply side.
@@ -64,13 +67,16 @@ type Job struct {
 	Blob     string           `json:"blob,omitempty"`
 	SHA256   string           `json:"sha256,omitempty"`
 	Slug     string           `json:"slug,omitempty"`
+	// Args carries the payload of the agent admin ops (see above).
+	Args json.RawMessage `json:"args,omitempty"`
 }
 
 // Result is the apply side's answer.
 type Result struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ID    string          `json:"id"`
+	OK    bool            `json:"ok"`
+	Error string          `json:"error,omitempty"`
+	Data  json.RawMessage `json:"data,omitempty"` // reply of read ops (<= maxResultBytes)
 }
 
 const (
@@ -83,7 +89,7 @@ var (
 	idRe      = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	jobNameRe = regexp.MustCompile(`^([0-9]{20})-([0-9a-f]{32})\.json$`)
 	// BlobNameRe restricts blob file names.
-	BlobNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	BlobNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`) // "+" because release versions look like v0.23.1-synus.2+<commit>
 )
 
 // Dirs.
@@ -207,14 +213,20 @@ func Init(dir string) error {
 // keeps waiting for the real result for ClaimGrace instead of reporting a failure for
 // a job that may still take effect.
 func (c *Client) Do(ctx context.Context, j Job, timeout time.Duration) error {
+	_, err := c.DoResult(ctx, j, timeout)
+	return err
+}
+
+// DoResult is Do for read ops: it also returns the result data of the apply side.
+func (c *Client) DoResult(ctx context.Context, j Job, timeout time.Duration) (json.RawMessage, error) {
 	j.ID = newID()
 	data, err := json.Marshal(j)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	name := fmt.Sprintf("%020d-%s.json", time.Now().UnixNano(), j.ID)
 	if err := writeShared(c.Dir, jobsDir(c.Dir), name, data); err != nil {
-		return fmt.Errorf("spool job: %w", err)
+		return nil, fmt.Errorf("spool job: %w", err)
 	}
 	for i := range data {
 		data[i] = 0
@@ -233,24 +245,24 @@ func (c *Client) Do(ctx context.Context, j Job, timeout time.Duration) error {
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	for {
-		if done, err := collect(resPath, j.ID); done {
-			return err
+		if done, res, err := collect(resPath, j.ID); done {
+			return res, err
 		}
 		select {
 		case <-ctx.Done():
 			if c.withdraw(name) {
-				return ErrTimeout
+				return nil, ErrTimeout
 			}
 			// apply already claimed the job: wait a bit for its outcome.
 			deadline := time.NewTimer(grace)
 			defer deadline.Stop()
 			for {
-				if done, err := collect(resPath, j.ID); done {
-					return err
+				if done, res, err := collect(resPath, j.ID); done {
+					return res, err
 				}
 				select {
 				case <-deadline.C:
-					return ErrTimeout
+					return nil, ErrTimeout
 				case <-t.C:
 				}
 			}
@@ -272,23 +284,23 @@ func (c *Client) withdraw(name string) bool {
 }
 
 // collect reads and removes the result for id, if present.
-func collect(resPath, id string) (bool, error) {
+func collect(resPath, id string) (bool, json.RawMessage, error) {
 	b, err := readRegular(resPath, maxResultBytes)
 	if err != nil {
-		return false, nil
+		return false, nil, nil
 	}
 	_ = os.Remove(resPath)
 	var r Result
 	if err := json.Unmarshal(b, &r); err != nil || r.ID != id {
-		return true, errors.New("apply returned an invalid result")
+		return true, nil, errors.New("apply returned an invalid result")
 	}
 	if !r.OK {
 		if r.Error == "" {
 			r.Error = "apply job failed"
 		}
-		return true, errors.New(r.Error)
+		return true, nil, errors.New(r.Error)
 	}
-	return true, nil
+	return true, r.Data, nil
 }
 
 // Process drains the job queue (apply side), calling handle for each job in FIFO

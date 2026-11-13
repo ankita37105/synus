@@ -1,19 +1,18 @@
 # Deploying Synus with Coolify
 
-Status: current as of 2026-11-11.
+Status: checked against the code on 2026-11-13. Items marked **Not built yet** are not in the code; everything else here is.
 
-Target: one Coolify server runs the hub container, with a volume for data and a volume for agent bundles. You also need one cheap test VPS to install an agent on.
-
-**Database:** set `DATABASE_URL` to your Coolify Postgres (17 or 18; image `pgvector/pgvector:pg18` adds semantic search). Without it the hub uses SQLite on the `/data` volume. Valkey is optional (only needed for several hub replicas).
+Target: one Coolify server runs the hub container, with a volume for data, plus a Postgres database. You also need one cheap test VPS to install an agent on.
 
 ## What you need
 
 - A server with Coolify installed. Ubuntu 24.04, 4 vCPU, 8 GB RAM, 80 GB or more. Coolify uses about 1 GB itself. The hub is light.
-- A domain, for example `synus.example.com`, with an A record pointing at the server.
+- A domain, for example `synus.example.com`, with an A record pointing at the server. An `sslip.io` name works for testing.
 - The repo `ankita37105/synus` (branch `main`), connected to Coolify.
-- A test VPS: Ubuntu 22.04 or 24.04, amd64 or arm64, 2 GB RAM or more, systemd, and root or sudo access. Outbound HTTPS only.
-- Optional: an Uptime Kuma service.
-- Optional now, needed for backups: a Cloudflare R2 or Backblaze B2 bucket.
+- A Postgres 17 or 18 database in Coolify (recommended). The `pgvector/pgvector:pg18` image adds semantic chat search; the plain image gives full-text search only.
+- A test VPS (step 8).
+- Optional: Valkey, only for several hub replicas or rate limits that survive restarts.
+- Optional: an Uptime Kuma service, and an S3-compatible bucket (Cloudflare R2 or Backblaze B2) for backups.
 - Two-factor login on your GitHub and Coolify accounts. A push to `main` reaches every connected server (step 6).
 
 ## Step 1: Make two secrets (on your PC)
@@ -25,9 +24,9 @@ openssl rand -base64 32
 Run it twice. Keep both in a password manager. Git Bash on Windows includes `openssl`.
 
 - `SYNUS_TOKEN_SECRET` signs login sessions. Changing it logs everyone out.
-- `SYNUS_MASTER_KEY` seals hub-side data. Set it separately, so the two can change independently. If you lose it, data sealed with it cannot be opened.
+- `SYNUS_MASTER_KEY` encrypts keys stored on the hub (**Use on Synus** model keys and connector tokens). **Never change or lose it.** If it changes, every stored model key and connector login becomes unreadable and users must add them again. If you leave it unset, it is derived from `SYNUS_TOKEN_SECRET`, and then changing the token secret has the same effect. Set it.
 
-Never commit either one. Never paste them into chat.
+Both must decode to at least 32 bytes, or the hub refuses to start. Never commit either one. Never paste them into chat.
 
 ## Step 2: Create the app
 
@@ -39,37 +38,42 @@ Never commit either one. Never paste them into chat.
 
 Screen names can differ slightly between Coolify versions.
 
-## Step 3: Two volumes
+## Step 3: Database and volume
 
-Add two persistent storage volumes to the app:
+1. In the same Coolify project, add **New resource → Database → PostgreSQL**. Use the `pgvector/pgvector:pg18` image if you want semantic search. Copy its **internal** URL. Do not open a public port for it.
+2. Add one persistent storage volume to the app:
 
 | Name | Mount path | Holds |
 | --- | --- | --- |
-| `synus-data` | `/data` | SQLite databases. Must persist. |
-| `synus-bundles` | `/data/bundles` (inside the `/data` volume) | Optional override. A `manifest.json` or `install.sh` here replaces the image's build. Normally empty. |
+| `synus-data` | `/data` | Without Postgres: the SQLite databases and user files. With Postgres: optional overrides in `/data/bundles` and the release history. Keep it either way. |
 
-Without `/data`, every redeploy wipes all users. Keep one replica. SQLite allows one writer.
+`/data/bundles` (inside the volume) is an override folder. A `manifest.json` or `install.sh` placed there replaces the image's own build. Normally it is empty (step 6).
 
-Every deploy builds the agent bundle and the synus-link binaries into the image (`/app/releases`), so servers can update right after a deploy. Files in the bundles volume override that build. See step 6.
+With Postgres, users, chats, files and background jobs all live in Postgres. Without `DATABASE_URL`, the hub uses SQLite in `/data`: then the volume must persist, or every redeploy wipes all users, and you must keep one replica.
 
 ## Step 4: Environment variables
 
-Only one variable is required in Coolify. The image sets the paths and the proxy trust, and Coolify provides the public URL.
-
-**Set in Coolify (mark it as secret):**
+**Set in Coolify (mark them as secret):**
 
 | Variable | Value | Notes |
 | --- | --- | --- |
-| `SYNUS_TOKEN_SECRET` | from step 1 | Required. At least 32 bytes after base64 decoding. |
+| `SYNUS_TOKEN_SECRET` | from step 1 | Required. |
+| `SYNUS_MASTER_KEY` | from step 1 | Strongly recommended. Never change it (step 1). |
+| `DATABASE_URL` | the Postgres internal URL | Recommended. `SYNUS_DATABASE_URL` also works and wins if both are set. Unset = SQLite in `/data` (fine for testing). |
 
 **Optional:**
 
-| Variable | Value | Notes |
-| --- | --- | --- |
-| `SYNUS_MASTER_KEY` | from step 1 | Recommended. If unset, it is derived from the token secret. |
-| `DATABASE_URL` | Postgres URL (recommended) | Set it to your Coolify Postgres internal URL. The hub then stores everything in Postgres (pgvector optional) and runs background jobs there. Unset = SQLite in `/data` (fine for testing). |
-| `SYNUS_MODEL_PATH` | *(empty)* | Path to an ONNX MiniLM model for better chat search. Empty uses a simple built-in embedder. |
-| `SYNUS_INSTALL_SCRIPT` | *(unset)* | Serve a custom installer. Otherwise the hub serves `install.sh` from the bundles volume if present, else from the image's build. It replaces only the hub URL placeholder. |
+| Variable | Notes |
+| --- | --- |
+| `SYNUS_GOOGLE_CLIENT_ID`, `SYNUS_GOOGLE_CLIENT_SECRET` | Gmail, Calendar and Drive connectors. See [GOOGLE-OAUTH.md](GOOGLE-OAUTH.md). |
+| `SYNUS_GITHUB_CLIENT_ID`, `SYNUS_GITHUB_CLIENT_SECRET` | GitHub connector. Same guide. |
+| `VALKEY_URL` (or `SYNUS_VALKEY_URL`) | Shared sync fan-out and rate limits across replicas. Without it, rate limits reset when the hub restarts. |
+| `SYNUS_MODEL_PATH` | Path to an ONNX MiniLM model for better chat search. Empty uses a simple built-in embedder. |
+| `SYNUS_INSTALL_SCRIPT` | Serve a custom installer. Otherwise the hub serves `install.sh` from `/data/bundles` if present, else from the image. Only the hub URL placeholder is replaced. |
+| `SYNUS_NODE_STALE_AFTER` | A Go duration, for example `2m`. How long a silent server counts as connected before it is marked offline. Default `5m`. |
+| `SYNUS_CATALOG_PATH` | A custom connector catalog. Normally unset. |
+| `SYNUS_INSTALL_TIMEOUT` | A Go duration, for example `60m`. How long one SSH install may run before it fails with `install_timeout`. Default `45m`. |
+| `SYNUS_NODE_LLM_DAILY_BUDGET` | Optional. How many model requests per day one user's servers may send through the hub model proxy. Default `5000`; over it the proxy answers `429`. |
 
 **Set by the image (leave unset in Coolify):**
 
@@ -77,15 +81,18 @@ Only one variable is required in Coolify. The image sets the paths and the proxy
 | --- | --- | --- |
 | `SYNUS_ADDR` | `:8642` | Matches the exposed port. |
 | `SYNUS_DATA_DIR` | `/data` | The data volume. |
-| `SYNUS_BUNDLE_DIR` | `/data/bundles` | The bundles volume. Files here override the build. |
-| `SYNUS_BUILTIN_BUNDLE_DIR` | `/app/releases` | The files the image builds on each deploy: agent bundle, synus-link binaries, `install.sh`, `manifest.json`. |
+| `SYNUS_BUNDLE_DIR` | `/data/bundles` | Override folder. |
+| `SYNUS_BUILTIN_BUNDLE_DIR` | `/app/releases` | What the image builds on each deploy: agent bundle, synus-link binaries, `install.sh`, `manifest.json`. |
+| `SYNUS_SKILLS_DIR` | `/app/skills` | The skill library used by Synus cloud. |
 | `SYNUS_TRUST_PROXY` | `1` | Coolify's proxy is the only way in. Set it empty only if the port is exposed directly. |
 
-**Public URL.** You do not set `SYNUS_PUBLIC_URL` on Coolify. The hub reads Coolify's `COOLIFY_URL`, then `COOLIFY_FQDN`. Set `SYNUS_PUBLIC_URL` (https, no trailing slash) only if you run the hub somewhere else.
+**Public URL.** You do not set `SYNUS_PUBLIC_URL` on Coolify. The hub reads `COOLIFY_URL`, then `COOLIFY_FQDN`. Set `SYNUS_PUBLIC_URL` (https, no trailing slash) only if you run the hub somewhere else.
 
 Never set `SYNUS_ALLOW_PRIVATE_HOSTS` in production. It turns off the address checks.
 
 Older `NX_*` names still work, with a warning in the log. Use `SYNUS_*`.
+
+The hub model proxy (for keys set to **Use on Synus**) needs no variable.
 
 ## Step 5: Deploy and check
 
@@ -97,19 +104,23 @@ Older `NX_*` names still work, with a warning in the log. Use `SYNUS_*`.
    ```
 
    Expected: `{"ok":true,"version":"..."}`.
-3. Open `https://synus.example.com` in a browser and sign up. The first account becomes the admin.
-4. Check the installer is served: `curl -I https://synus.example.com/install.sh`. It should answer 200.
+3. Check the log line `synus-hub: store=postgres ...` in Coolify, so you know the database is in use.
+4. Open `https://synus.example.com` in a browser and sign up. The first account becomes the admin.
+5. Check the installer is served: `curl -I https://synus.example.com/install.sh`. It should answer 200.
 
 ## Step 6: Updates (no release step)
 
-There is no signing and no publish step. **Pushing to `main` is the release.** For the trust model, see [SECURITY.md](SECURITY.md) section 2.
+There is no signing and no publish step. **Pushing to `main` is the release.** For the trust model, see [SECURITY.md](SECURITY.md) sections 1 and 4.15.
 
 1. Push to `main`. Coolify rebuilds the hub image. The image builds:
    - the agent bundle `synus-agent-<version>.tar.gz`, from `agent/` (`agent/scripts/synus/build_bundle.sh`);
    - the synus-link binaries for linux amd64 and arm64, from `link/`;
    - `/app/releases/manifest.json` and `install.sh` (`scripts/release/write_manifest.sh`).
-2. The version is `<agent/SYNUS_VERSION>+<first 12 characters of the commit>`. Every push gets a new version. Bump `agent/SYNUS_VERSION` (format `vX.Y.Z-synus.N`) when you want a new version name. synus-link uses the same version string.
-3. The hub serves the new files. When a server connects, the hub compares its agent and synus-link versions with the manifest. If the server is behind, the hub sends an update. The server downloads the file, checks the sha256 the hub announced, installs it side by side, runs a health check, and rolls back if the check fails. At most 5 servers update at once.
+2. The agent version is `<agent/SYNUS_VERSION>+<first 12 hex of the agent/ content hash>`, and the synus-link version is `<link version>+<first 12 hex of the link/ content hash>` (the image build, `Dockerfile`). A push that changes only the web app or the hub gives no new version, so no server updates or restarts. Bump `agent/SYNUS_VERSION` (format `vX.Y.Z-synus.N`) when you want a new version name.
+3. When a server connects, the hub compares its versions with the manifest and sends an update if it is behind. The server downloads the file, checks the sha256 the hub announced, installs it side by side, runs a health check, and rolls back if the check fails. At most 5 servers update at once. A server does not retry a version that failed. synus-link refuses to swap itself or the agent while a task runs on that server and reports `busy`; that is not a failed update.
+   The hub tells its update scheduler which servers are busy (a running, waiting or just-dispatched task counts), and retries the deferred updates every 30 seconds. **Not built yet:** a per-account switch to turn automatic updates off. They are on for every server.
+
+**Rollback.** The hub archives each release it serves in `/data/bundles/history/<id>/` (under `SYNUS_BUNDLE_DIR`) and keeps the last 3 (`engine-go/internal/updates/history.go`). An admin can roll back with `POST /api/admin/releases/rollback`, or pin an older archived release with `POST /api/admin/releases/pin` (body `{"id": "<release id>"}`). `DELETE /api/admin/releases/pin` returns to the latest release. A pin ends by itself when a newer release is published. These are API calls (see SYNUS-API.md, Release admin); the panel has no button for them yet. The override folder (`/data/bundles`, below) also still works.
 
 **Local dry run (optional).** To see what the image will build, without Docker:
 
@@ -117,9 +128,9 @@ There is no signing and no publish step. **Pushing to `main` is the release.** F
 scripts/release/build_local.sh --out dist/release
 ```
 
-The output is the same set of files the image puts in `/app/releases`. Check the script header for options. Do not upload this output anywhere. Nothing reads it except your own inspection.
+The output is the same set of files the image puts in `/app/releases`. Do not upload it anywhere.
 
-**Override (optional).** To publish a file without a redeploy, copy it into the bundles volume (`synus-bundles`). Files there take precedence over the build. **Warning:** a file left in the bundles volume keeps overriding the build, so later pushes will not reach servers. Delete the override when you are done. If you copy a `manifest.json` there, it must describe the files next to it.
+**Override (optional).** To publish a file without a redeploy, copy it into `/data/bundles`. Files there take precedence over the build. **Warning:** a file left there keeps overriding the build, so later pushes will not reach servers. Delete the override when you are done. A `manifest.json` there must describe the files next to it.
 
 **Checks after a deploy:**
 
@@ -132,27 +143,24 @@ The second command should show `X-Synus-Version` and `X-Synus-SHA256`.
 
 **How servers update**
 
-- **Agent:** automatic. The hub sends an update when a server connects and sees a newer version. You can also press **Update** on an online server in the web app to start one now. The server checks the sha256, installs, restarts the agent, and rolls back if the health check fails. A server does not retry a version that failed, until the next version.
-- **synus-link:** automatic. The hub sends the update, and synus-link swaps its own binary and restarts. No re-run of the installer is needed. As a fallback, you can re-run the installer on the node. It keeps the registration, and no token is needed:
+- **Agent:** automatic. You can also press **Update** on an online server in the web app to start one now.
+- **synus-link:** automatic. The hub sends the update, and synus-link swaps its own binary through a root-owned systemd unit and restarts. As a fallback, re-run the installer on the node. It keeps the registration:
 
   ```sh
   curl -fsSL --proto '=https' https://synus.example.com/install.sh | sudo bash -s -- --hub https://synus.example.com
   ```
 
-- A failed update rolls back and reports a failure code to the hub. Check the link journal on the node: `journalctl -u synus-link -n 100`.
+- A failed update rolls back and reports a failure code. On the node: `journalctl -u synus-link -n 100`.
 
-**No canary.** Every push reaches every connected server. Test before you push: run the tests in `agent/` (`tests/synus`) and `link/`, and run the local dry run if you changed the build. Watch the first servers after each deploy.
+**No canary.** Every release reaches every connected server. Before you push: run the tests in `agent/` (`tests/synus`), `link/` and `engine-go/`, and the local dry run if you changed the build. Watch the first servers after each deploy.
 
-## Step 7: Backups (SQLite now)
+## Step 7: Backups
 
-The hub writes SQLite files in `/data`. Never copy live `.db` files with `cp`, because the WAL files can be inconsistent. Use SQLite's online backup. `scripts/backup.sh` does this.
+**With Postgres (recommended).** In Coolify, open the Postgres resource, then **Backups**. Add your S3 bucket (R2 or B2) under **S3 storages** and schedule a daily backup with retention. Chats, files and users are all in Postgres. Run a test restore into a scratch database at least once.
 
-1. On the server, install `sqlite3` and get a copy of the repo (for the script):
+**With SQLite.** The hub writes SQLite files and user files in `/data`. Never copy live `.db` files with `cp`, because the WAL files can be inconsistent. Use `scripts/backup.sh`, which uses SQLite's online backup:
 
-   ```sh
-   sudo apt-get install -y sqlite3
-   ```
-
+1. On the server, install `sqlite3` and get a copy of the repo (for the script): `sudo apt-get install -y sqlite3`.
 2. Run a backup. Replace `<id>` with your volume's ID:
 
    ```sh
@@ -161,52 +169,39 @@ The hub writes SQLite files in `/data`. Never copy live `.db` files with `cp`, b
      sh scripts/backup.sh
    ```
 
-3. Schedule it nightly with `crontab -e` on the server. Add the same command with a time, for example `17 3 * * *`, and send output to a log file.
-4. Copy the backups off the server. Use `rclone` to send `/root/synus-backups` to your R2 or B2 bucket, on a schedule. Keep at least one copy off the server.
-5. Back up the two secrets from step 1 separately, in your password manager. A backup without them cannot be fully restored.
-6. Test a restore on a scratch machine at least once.
+3. Schedule it nightly with `crontab -e`, for example `17 3 * * *`, with output to a log file. Also copy `/data/files`.
+4. Copy the backups off the server with `rclone` to your bucket.
 
-**Restore:**
+Restore (SQLite): stop the app in Coolify; extract the archive; copy `<stamp>/control.db` and `<stamp>/vaults/` into the volume's `_data` folder after deleting old `*-wal` and `*-shm` files; `chown -R 10001:10001 <data folder>`; start the app and check `/api/health`.
 
-1. In Coolify, stop the app.
-2. Extract the archive: `tar -xzf synus-<stamp>.tar.gz`.
-3. Copy `<stamp>/control.db` and `<stamp>/vaults/` into the `synus-data` `_data` folder. Replace the old files. Delete any old `*-wal` and `*-shm` files first.
-4. Make the owner match the container user, which is UID 10001: `chown -R 10001:10001 <data folder>`.
-5. Start the app. Check `/api/health`.
-
-**Coming:** Postgres backups through Coolify's S3 storage. Not available until Postgres is in the code.
+**Either way:** back up `SYNUS_TOKEN_SECRET` and `SYNUS_MASTER_KEY` separately, in your password manager. A backup without the master key cannot decrypt hub-stored keys or connector logins.
 
 ## Step 8: Test VPS
 
-The installer supports Ubuntu and Debian only, with systemd. The test VPS needs:
+The installer supports Debian 12+ and Ubuntu 22.04+ only, with systemd, on amd64 or arm64. The test VPS needs:
 
-- Ubuntu 22.04 or 24.04, amd64 or arm64.
-- 2 GB RAM or more.
-- Outbound HTTPS to your hub domain.
-- Either the root password or SSH key (for the SSH path), or nothing extra (for the one-line path).
+- 2 GB RAM, or 1 GB plus swap. When the server has less than 2 GB RAM, the installer creates a 2 GB swapfile (`/swapfile.synus`) by itself. `--no-swap` skips it. The memory check runs before the join token is used, so a server that is too small fails early and the token stays valid.
+- Outbound HTTPS to your hub domain. No inbound ports.
+- Either an SSH login with root or sudo (SSH path), or a terminal on the server (one-line path).
 
-Two ways to connect it, both described in ARCHITECTURE.md:
+Two ways to connect it:
 
-- **SSH path:** in the web app, add a server with its address and login. Compare the fingerprint, then confirm.
-- **One-line path:** in the web app, create a join token. On the VPS, run the command the app shows. It has this form (the token travels in the environment, not in the command's arguments):
+- **SSH path:** in the web app, add a server with its address and login. Compare the host key fingerprint, then confirm.
+- **One-line path:** in the web app, choose **Run one command**. On the VPS, run the command the app shows. It has this form (the token travels in the environment, not in the arguments):
 
   ```sh
-  curl -fsSL --proto '=https' https://synus.example.com/install.sh | SYNUS_JOIN_TOKEN=<token> sudo --preserve-env=SYNUS_JOIN_TOKEN bash -s -- --hub https://synus.example.com
+  curl -fsSL --proto '=https' https://synus.example.com/install.sh | SYNUS_JOIN_TOKEN=<token> $( [ "$(id -u)" = 0 ] || echo "sudo --preserve-env=SYNUS_JOIN_TOKEN" ) bash -s -- --hub https://synus.example.com
   ```
 
-  The token is valid for 30 minutes and works once. `--preserve-env` must be allowed by the user's sudo rule. The stock Ubuntu `%sudo ALL=(ALL:ALL) ALL` should allow it, but this is not tested here: check it on your test VPS. If sudo refuses, connect as root instead.
+  `sudo` is added only when you are not root, so the command also works on root-only images. The token is valid for 30 minutes and works once.
 
-The agent gets no apt packages and no sudo by default. Add `--allow-apt` to the command if you want it to install packages. The one-line path gives Synus no SSH access, so it is the safer choice.
+**Install options.** On both paths, the panel's **Install options** become installer flags: `--with-docker`, `--with-browser` (system libraries for the agent's web browser) and `--no-swap`. The one-command path adds the ticked options to the command for you. `--with-docker` (root-equivalent) is off by default. The old `--allow-apt` flag is a deprecated no-op: package installs go through the approval-gated root helper (`synus-priv`). `--insecure-dev` is for local testing only. `--reregister` replaces a stale registration and needs a new join token; the one-command path adds it when the server is already registered.
 
-## Step 9: Coming: Postgres and Valkey
+**When an install fails.** The installer writes every step to `/var/log/synus-install.log` (root only; `synus logs install`) and ends with a short error code and message, for example `preflight_failed`, `download_failed`, `link_not_connected` or `join_token_invalid`. It also sends each phase and, on failure, the code, message and a redacted log tail to the hub (`POST /api/node/install-report`). The server card shows the reason and the log tail, with **Retry install** and **Repair** (re-runs the install over SSH with the host key you already confirmed). A server still "installing" 25 minutes after its last report is marked failed with the reason `install_timeout`, so it does not stay stuck after a hub restart.
 
-Not in the code yet. Do not create these resources until the code lands. The plan:
+**Operator commands on the server** (run with sudo): `synus status`, `synus logs [agent|link|apply|install] [-f] [-n N]`, `synus restart [agent|link]`, `synus fingerprint`, `synus doctor`, `synus uninstall`.
 
-- A PostgreSQL 18 standalone resource with the `pgvector/pgvector:pg18` image (pgvector is optional; without it search is full-text only).
-- A Valkey standalone resource.
-- New environment variables for their internal URLs, and S3 backups for Postgres.
-
-Status: SQL migrations are in `engine-go/internal/store/pg/migrations/`. The Go Postgres store is still a stub. Nothing connects to either service yet.
+**Diagnostics from the panel.** A server detail page shows the agent and link versions (and whether they lag behind the hub), agent health, the last install error and the result of the last update. **Load logs** fetches redacted service logs, preflight results, release files, disk and memory in one go. **Restart agent** waits for running work to finish. The panel does not offer an immediate restart yet; the API accepts `force`.
 
 ## What to give the developer
 
@@ -214,10 +209,10 @@ Send these through a password manager or an env file on your PC. Do not paste th
 
 - [ ] Coolify URL and an API token (Keys & Tokens in Coolify settings).
 - [ ] The domain name, and confirmation that its A record points at the server.
-- [ ] SSH access to the Coolify server (host, port, user). Used for volume copies and backups.
+- [ ] SSH access to the Coolify server (host, port, user).
+- [ ] The Postgres internal URL, or confirmation that you set `DATABASE_URL` yourself.
 - [ ] The test VPS: IP address, SSH user, and either a dedicated password or key. Or say you will use the one-line command.
-- [ ] Backup bucket details for R2 or B2: bucket name, endpoint, and a write-only key for backups.
+- [ ] Backup bucket details: bucket name, endpoint, and a write-only key.
 - [ ] Uptime Kuma URL, if you set it up.
-- [ ] Later, when Postgres and Valkey land: their internal URLs.
 - [ ] Confirmation that GitHub and Coolify both have two-factor login on.
 - [ ] The two secrets from step 1. Set them in Coolify yourself rather than sending them.

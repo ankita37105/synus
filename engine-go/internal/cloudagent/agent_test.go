@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -322,7 +323,7 @@ func TestStepLimit(t *testing.T) {
 	}
 	failed := h.waitStatus(tk.ID, contracts.TaskFailed)
 	h.agent.Wait()
-	if !strings.Contains(failed.Error, "12 steps") {
+	if !strings.Contains(failed.Error, fmt.Sprintf("%d steps", MaxSteps)) {
 		t.Errorf("error = %q", failed.Error)
 	}
 	reqs := fake.requests()

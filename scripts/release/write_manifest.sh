@@ -2,7 +2,7 @@
 # write_manifest.sh - write manifest.json for a release directory built by the hub Dockerfile
 # (and by scripts/release/build_local.sh). Used by both, so the two cannot drift.
 #
-# Usage: sh scripts/release/write_manifest.sh DIR VERSION
+# Usage: sh scripts/release/write_manifest.sh DIR VERSION [LINK_VERSION]
 #
 # DIR must already contain:
 #   synus-agent-VERSION.tar.gz
@@ -14,7 +14,9 @@
 #   {"agent": {"version", "file", "sha256"},
 #    "link":  {"version", "linux-amd64": {"file", "sha256"}, "linux-arm64": {"file", "sha256"}}}
 #
-# VERSION is <SYNUS_VERSION>+<12 hex chars>. It is validated against the same pattern the hub uses.
+# VERSION is the agent version, <SYNUS_VERSION>+<12 hex chars>. LINK_VERSION (default VERSION) is
+# the synus-link version, so a change to only one of agent/ and link/ updates only that component
+# on the nodes (see content_version.sh). Both are validated against the pattern the hub uses.
 set -eu
 
 die() {
@@ -22,15 +24,20 @@ die() {
   exit 1
 }
 
-[ "$#" -eq 2 ] || die "usage: write_manifest.sh DIR VERSION"
+{ [ "$#" -eq 2 ] || [ "$#" -eq 3 ]; } || die "usage: write_manifest.sh DIR VERSION [LINK_VERSION]"
 DIR=$1
 VERSION=$2
+LINK_VERSION=${3:-$2}
 
 # Same shape as updates.VersionPattern in engine-go: ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$
-case "$VERSION" in
-  "" | *[!A-Za-z0-9._+-]*) die "invalid version '$VERSION'" ;;
-esac
-[ "$(printf '%s' "$VERSION" | wc -c)" -le 64 ] || die "version too long"
+check_version() {
+  case "$1" in
+    "" | *[!A-Za-z0-9._+-]* | [!A-Za-z0-9]*) die "invalid version '$1'" ;;
+  esac
+  [ "$(printf '%s' "$1" | wc -c)" -le 64 ] || die "version too long: $1"
+}
+check_version "$VERSION"
+check_version "$LINK_VERSION"
 
 AGENT_FILE="synus-agent-${VERSION}.tar.gz"
 LINK_AMD64="synus-link-linux-amd64"
@@ -56,7 +63,7 @@ cat > "$DIR/manifest.json" <<EOF
     "sha256": "$AGENT_SUM"
   },
   "link": {
-    "version": "$VERSION",
+    "version": "$LINK_VERSION",
     "linux-amd64": {
       "file": "$LINK_AMD64",
       "sha256": "$AMD64_SUM"
@@ -69,4 +76,4 @@ cat > "$DIR/manifest.json" <<EOF
 }
 EOF
 
-echo "wrote $DIR/manifest.json (version $VERSION)"
+echo "wrote $DIR/manifest.json (agent $VERSION, link $LINK_VERSION)"

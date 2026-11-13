@@ -554,20 +554,45 @@ type modelEntry struct {
 	Model    string `json:"model"`
 	Label    string `json:"label"`
 	Storage  string `json:"storage"`
+	// Auto marks the virtual "auto" entry: the hub picks a model per message.
+	Auto bool `json:"auto,omitempty"`
 }
+
+// autoModelEntry is the virtual GET /api/models entry for the Auto model.
+var autoModelEntry = modelEntry{Provider: "auto", Model: llm.AutoModel, Label: "Auto (best for each task)", Storage: "hub", Auto: true}
 
 func (s *server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	userID := userIDFrom(r.Context())
-	secs, err := s.deps.Store.ListSecrets(r.Context(), userID)
+	list, err := s.listModels(r.Context(), userID, false)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not load secrets")
 		return
+	}
+	out := []modelEntry{}
+	if s.cloud != nil {
+		for _, e := range list {
+			if e.Storage == "hub" {
+				out = append(out, autoModelEntry) // Auto routes among hub-stored keys
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": append(out, list...)})
+}
+
+// listModels lists the user's selectable models (hubOnly: hub-stored keys
+// only), in key order. Hub-stored keys give their live/cached model list (or
+// the default model when listing fails); node-stored keys their default model.
+func (s *server) listModels(ctx context.Context, userID string, hubOnly bool) ([]modelEntry, error) {
+	secs, err := s.deps.Store.ListSecrets(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 	results := make([][]modelEntry, len(secs))
 	var wg sync.WaitGroup
 	// One deadline for the whole listing, and at most listModelsParallel
 	// provider calls at a time (failures are cached briefly by HubKeys).
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	sem := make(chan struct{}, listModelsParallel)
 	for i, sec := range secs {
@@ -575,6 +600,9 @@ func (s *server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		m := hubkeys.ParseMeta(sec.Meta)
+		if hubOnly && m.Storage != "hub" {
+			continue
+		}
 		entry := func(model string) modelEntry {
 			return modelEntry{SecretID: sec.ID, Provider: m.Provider, Model: model, Label: sec.Label, Storage: m.Storage}
 		}
@@ -614,5 +642,5 @@ func (s *server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	for _, rs := range results {
 		out = append(out, rs...)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": out})
+	return out, nil
 }

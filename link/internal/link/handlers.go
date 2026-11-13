@@ -2,14 +2,13 @@ package link
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
-	"regexp"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/synus/link/internal/envelope"
@@ -37,6 +36,14 @@ type Services interface {
 	DisableLink(ctx context.Context) error
 }
 
+// AgentDisabler is optionally implemented by Services: remove Synus from the host so nothing stays
+// enabled and the agent stays down after a reboot (remote uninstall). update.Services implements it
+// with an "uninstall-host" trigger file that a root .path unit from install.sh turns into
+// `synus-uninstall --yes`.
+type AgentDisabler interface {
+	DisableAgent(ctx context.Context) error
+}
+
 // Handler implements every hub-to-node frame. Secret values are never logged, and
 // acks carry only short generic errors; details go to the journal.
 type Handler struct {
@@ -52,6 +59,9 @@ type Handler struct {
 	Agent         *hermes.Client
 	// Home is the agent home (only used for development defaults).
 	Home string
+	// ResourcesFn builds the resources frame payload (set by Client); used to report the agent's
+	// health right after a restart instead of waiting for the next heartbeat.
+	ResourcesFn func() any
 	// RulesFile caches the last pushed rules for the per-run note (link state dir).
 	RulesFile string
 	// LinkFiles are removed on uninstall (state, key, replay, release, ...).
@@ -61,11 +71,13 @@ type Handler struct {
 	// Base bounds background work (runs, updates); it outlives any one connection.
 	Base context.Context
 
-	mu             sync.Mutex
-	sess           Sender
-	pending        []pendingFrame
-	restartPending bool
-	restarting     bool
+	healthWatching  atomic.Bool
+	healthWatchKick atomic.Bool
+	mu              sync.Mutex
+	sess            Sender
+	pending         []pendingFrame
+	restartPending  bool
+	restarting      bool
 	// mcpLast is the connector config last applied by this process (zero when none).
 	mcpLast    MCPConfig
 	mcpApplied bool
@@ -209,6 +221,19 @@ func (h *Handler) Dispatch(f Frame) {
 		h.handleRefAck(f)
 	case TypeScheduleSet:
 		go h.handleScheduleSet(f)
+	// v3.3 VPS runtime; each handler lives in the file named.
+	case TypeSteer:
+		go h.handleSteer(f) // steer.go
+	case TypeAgentAPI:
+		go h.handleAgentAPI(f) // admin.go
+	case TypeAgentConfig:
+		h.enqueueStore(func() { h.handleAgentConfig(f) }) // admin.go (config writes stay ordered)
+	case TypeDiagnostics:
+		go h.handleDiagnostics(f) // diag.go
+	case TypeRestartAgent:
+		go h.handleRestartAgent(f) // diag.go
+	case TypeScheduleRunAck:
+		h.handleScheduleRunAck(f) // schedules.go; never acked back
 	default:
 		h.Log.Warn("unknown frame type", "type", f.Type)
 		h.ack(f, errors.New("unknown frame type"), nil)
@@ -270,6 +295,8 @@ func (h *Handler) handlePushSecret(f Frame) {
 	case envelope.KindEnv:
 		creds := vault.EnvCreds{Username: env.Creds.Username, Password: env.Creds.Password, Extra: env.Creds.Extra}
 		err = h.Store.PutEnv(ctx, env.ID, label, vault.EnvMeta{SiteURL: env.SiteURL}, creds)
+	case envelope.KindPlatformToken:
+		err = h.putPlatformToken(ctx, env.ID, env.Env, env.Token) // admin.go
 	}
 	if err != nil {
 		h.Log.Warn("storing secret failed", "secret_id", env.ID, "kind", env.Kind, "error", err)
@@ -287,7 +314,7 @@ func (h *Handler) handlePushSecret(f Frame) {
 	}
 	h.Log.Info("secret stored", "secret_id", env.ID, "kind", env.Kind, "label", label)
 	h.ack(f, nil, extra)
-	if env.Kind == envelope.KindModel {
+	if env.Kind == envelope.KindModel || env.Kind == envelope.KindPlatformToken {
 		h.agentEnvChanged()
 	}
 }
@@ -321,6 +348,7 @@ func (h *Handler) maybeRestartAgent() {
 			h.Log.Warn("restarting the agent after a key change failed", "error", err)
 		} else {
 			h.Log.Info("agent restarted to load new model keys")
+			h.watchAgentHealth()
 		}
 		h.maybeRestartAgent()
 	}()
@@ -354,11 +382,27 @@ func (h *Handler) handleDeleteSecret(f Frame) {
 	}
 }
 
+// Caps returns the capabilities this link announces in hello.caps: each feature
+// file reports the ones it has built (an empty list until then).
+func (h *Handler) Caps() []string {
+	var caps []string
+	for _, c := range [][]string{runCaps(), steerCaps(), fileCaps(), adminCaps(), diagCaps(), scheduleCaps(), h.privCaps(), extraCaps()} {
+		caps = append(caps, c...)
+	}
+	return caps
+}
+
+// extraCaps lists capabilities whose code lives outside this package's feature
+// files (hub LLM proxy, privileged broker). They are added here once built.
+func extraCaps() []string { return hubLLMCaps() }
+
 // HelloData is the payload of the hello frame: node id, both component versions and,
 // when an update failed on this node, the failed versions (the hub must not re-announce
 // them): {"node_id","agent_version","link_version","arch","update_failed":{"agent":"..","link":".."}}.
+// v3.3 adds "protocol", "caps" and "active_tasks" (hub task ids still running here).
 func (h *Handler) HelloData() map[string]any {
-	d := map[string]any{"node_id": h.NodeID, "agent_version": h.AgentVersion(), "link_version": h.LinkVersion, "arch": runtime.GOARCH}
+	d := map[string]any{"node_id": h.NodeID, "agent_version": h.AgentVersion(), "link_version": h.LinkVersion, "arch": runtime.GOARCH,
+		"protocol": ProtocolVersion, "caps": nonNil(h.Caps()), "active_tasks": h.activeTasks()}
 	if h.FailedVersion != nil {
 		failed := map[string]string{}
 		for _, c := range []string{update.ComponentAgent, update.ComponentLink} {
@@ -371,6 +415,39 @@ func (h *Handler) HelloData() map[string]any {
 		}
 	}
 	return d
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// updateIdleWait is how long an update waits for running tasks to finish
+// before it is refused with code busy (tests shorten it).
+var updateIdleWait = 60 * time.Second
+
+// waitIdle waits until no task is running, up to max; it reports whether the
+// node is idle.
+func (h *Handler) waitIdle(max time.Duration) bool {
+	deadline := time.Now().Add(max)
+	for {
+		h.mu.Lock()
+		n := len(h.tasks)
+		h.mu.Unlock()
+		if n == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-h.base().Done():
+			return false
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 func (h *Handler) handleUpdate(f Frame) {
@@ -396,6 +473,14 @@ func (h *Handler) handleUpdate(f Frame) {
 		comp = update.ComponentAgent
 	}
 	h.Log.Info("update requested", "component", comp, "version", d.Version)
+	// Never update during a run (G24): an agent update restarts the agent and a
+	// link swap restarts this process. Refuse with code busy; the hub retries.
+	if !h.waitIdle(updateIdleWait) {
+		h.Log.Info("update refused: a task is running", "component", comp, "version", d.Version)
+		h.ack(f, errors.New("a task is running on this server; try again when it finishes"),
+			map[string]any{"component": comp, "code": CodeBusy})
+		return
+	}
 	res, err := h.Updater.Apply(h.base(), comp, d.Version, d.SHA256)
 	extra := map[string]any{"component": comp, "version": res.Version, "rolled_back": res.RolledBack, "previous": res.Previous}
 	if err != nil {
@@ -418,6 +503,9 @@ func (h *Handler) handleUpdate(f Frame) {
 			h.Log.Error("could not start the synus-link swap", "version", d.Version, "error", err)
 		}
 		return
+	}
+	if comp == update.ComponentAgent {
+		h.watchAgentHealth()
 	}
 	h.ack(f, nil, extra)
 	h.send(TypeHello, h.HelloData())
@@ -450,135 +538,16 @@ func (h *Handler) handleUninstall(f Frame) {
 	}
 	if h.Services != nil {
 		// Give the ack a moment to flush, then take this daemon down for good.
-		time.AfterFunc(time.Second, func() { _ = h.Services.DisableLink(h.base()) })
-	}
-}
-
-// ---- schedules (agent cron jobs) ----
-
-// agentJobID is the agent's job id syntax (gateway/platforms/api_server.py _JOB_ID_RE).
-var agentJobID = regexp.MustCompile(`^[a-f0-9]{12}$`)
-
-const maxSchedules = 200
-
-func (h *Handler) handleScheduleSet(f Frame) {
-	var d ScheduleSetData
-	if err := json.Unmarshal(f.Data, &d); err != nil || !agentJobID.MatchString(d.ScheduleID) {
-		h.ack(f, errors.New("invalid schedule_set payload"), nil)
-		return
-	}
-	if h.Agent == nil {
-		h.ack(f, errors.New("no agent on this node"), nil)
-		return
-	}
-	ctx, cancel := context.WithTimeout(h.base(), 20*time.Second)
-	err := h.Agent.SetJobEnabled(ctx, d.ScheduleID, d.Enabled)
-	cancel()
-	extra := map[string]any{"schedule_id": d.ScheduleID, "enabled": d.Enabled}
-	if err != nil {
-		h.Log.Warn("schedule_set failed", "schedule_id", d.ScheduleID, "enabled", d.Enabled, "error", err)
-		var ae *hermes.APIError
-		if errors.As(err, &ae) && ae.Status == 404 {
-			h.ack(f, errors.New("no such schedule on this node"), extra)
-		} else {
-			h.ack(f, errors.New("could not update the schedule on the agent"), extra)
-		}
-		return
-	}
-	h.Log.Info("schedule updated", "schedule_id", d.ScheduleID, "enabled", d.Enabled)
-	h.ack(f, nil, extra)
-	h.ReportSchedules(true)
-}
-
-// ReportSchedules sends `schedules` when the list changed since the last send on this
-// connection (or always with force). Errors (agent down, cron unavailable) are silent.
-func (h *Handler) ReportSchedules(force bool) {
-	if h.Agent == nil || h.session() == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(h.base(), 15*time.Second)
-	jobs, err := h.Agent.ListJobs(ctx)
-	cancel()
-	if err != nil {
-		h.Log.Debug("listing agent schedules failed", "error", err)
-		return
-	}
-	list := SchedulesFromJobs(jobs)
-	b, _ := json.Marshal(list)
-	sum := sha256.Sum256(b)
-	h.mu.Lock()
-	same := h.schedSent && sum == h.schedHash
-	h.mu.Unlock()
-	if same && !force {
-		return
-	}
-	if h.send(TypeSchedules, map[string]any{"schedules": list}) {
-		h.mu.Lock()
-		h.schedHash, h.schedSent = sum, true
-		h.mu.Unlock()
-	}
-}
-
-// Schedule is one entry of the `schedules` frame.
-type Schedule struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Cron       string `json:"cron"`
-	Enabled    bool   `json:"enabled"`
-	NextRun    *int64 `json:"next_run"`
-	LastStatus string `json:"last_status"`
-}
-
-// SchedulesFromJobs maps agent cron jobs to contract schedules.
-func SchedulesFromJobs(jobs []hermes.Job) []Schedule {
-	out := make([]Schedule, 0, len(jobs))
-	for _, j := range jobs {
-		if !agentJobID.MatchString(j.ID) {
-			continue
-		}
-		s := Schedule{ID: j.ID, Name: cleanText(j.Name, 200), Enabled: j.Enabled == nil || *j.Enabled}
-		if j.State == "paused" {
-			s.Enabled = false
-		}
-		if e, ok := j.Schedule["expr"].(string); ok && e != "" {
-			s.Cron = e
-		} else if j.ScheduleDisplay != "" {
-			s.Cron = j.ScheduleDisplay
-		} else if d, ok := j.Schedule["display"].(string); ok {
-			s.Cron = d
-		}
-		s.Cron = cleanText(s.Cron, 100)
-		if j.LastStatus != nil {
-			s.LastStatus = cleanText(*j.LastStatus, 200)
-		}
-		s.NextRun = parseNextRun(j.NextRunAt)
-		out = append(out, s)
-		if len(out) == maxSchedules {
-			break
-		}
-	}
-	return out
-}
-
-func parseNextRun(v any) *int64 {
-	var t time.Time
-	switch x := v.(type) {
-	case float64:
-		if x <= 0 {
-			return nil
-		}
-		n := int64(x)
-		return &n
-	case string:
-		var err error
-		if t, err = time.Parse(time.RFC3339Nano, x); err != nil {
-			if t, err = time.Parse("2006-01-02T15:04:05.999999999", x); err != nil {
-				return nil
+		time.AfterFunc(time.Second, func() {
+			// G8: also remove the units, so nothing Synus stays enabled (and the agent stays down after a reboot):
+			// a root trigger unit from install.sh runs the uninstaller. Where the Services cannot do that, the link
+			// just stops (its unit has ConditionPathExists on the state file the wipe removed).
+			if d, ok := h.Services.(AgentDisabler); ok {
+				if err := d.DisableAgent(h.base()); err != nil {
+					h.Log.Warn("could not request the host uninstall", "error", err)
+				}
 			}
-		}
-	default:
-		return nil
+			_ = h.Services.DisableLink(h.base())
+		})
 	}
-	n := t.Unix()
-	return &n
 }

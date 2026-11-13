@@ -12,6 +12,15 @@ Scripts (decided per request from the transcript, so the stub is stateless and s
     * tools offered, no tool result after the last user message -> ONE `terminal` tool call (--tool-command)
     * transcript already holds a tool result -> final answer containing FINAL_MARK
     * no tools offered (aux calls such as title generation) -> short plain reply
+    * a `NODE=<kind>` token in the LAST user text selects a scenario (the driver puts it there):
+        chmod2   two terminal calls that each need an approval in manual mode (`chmod 777` of <TAG>-a / <TAG>-b), then final
+        sleep    `sleep 90` (for stop), then final
+        steer    `sleep 8` (a steer message arrives meanwhile; the stub logs every STEER-xxxxxx token it sees), then final
+        outbox   writes ~/synus/outbox/<task id>/e2e-report.txt (task id from the run instructions), then final
+        attach   `cat` of the first path in the "Attached files (saved on this server)" block, then final
+        clarify  `clarify` tool (question + choices), then final
+        priv     `<--link-bin> priv --task <id> apt.install nginx` (a privileged request), then final
+        cron     no tool: final answer carrying CRONMARK=<x> as CRONOUT-<x>
   --script connectors (cloud agent + fake MCP connector "notes"): notes__search_notes -> notes__create_note
     (title = the NOTE=<tag> in the user text) -> final answer containing FINAL_MARK
   --script cloud (the hub's built-in agent: web_search, fetch_url, create_file, read_file)
@@ -32,6 +41,7 @@ tool names offered, tool call chosen, tool results fed back) so the driver can a
 """
 import argparse
 import json
+import re
 import sys
 import threading
 import time
@@ -68,6 +78,55 @@ def text_of(content):
                     out.append(text_of(p.get("content")))
         return "".join(out)
     return ""
+
+
+NODE_DIR = "~/synus/projects/demo"
+
+
+def node_scenario(messages, tools, style, raw):
+    """(mode, tool) for a NODE=<kind> run, or None when the last user text carries no marker."""
+    text = last_user_text(messages, style)
+    m = re.search(r"NODE=([a-z0-9]+)", text)
+    if not m:
+        return None
+    kind = m.group(1)
+    names = [tool_name_of(t) for t in tools]
+    if not tools:
+        return "plain", None
+    n = len(tool_results(messages, style))
+    tag = (re.search(r"TAG=([A-Za-z0-9_-]+)", text) or [None, "t"])[1]
+    tid = re.search(r"outbox/([A-Za-z0-9_-]+)/", raw)
+    term = "terminal" if "terminal" in names else (names[0] if names else "terminal")
+
+    def run(cmd):
+        return "tool", (term, json.dumps({"command": cmd}))
+    if kind == "chmod2":
+        if n == 0:
+            return run("mkdir -p %s && echo a > %s/%s-a.txt && chmod 777 %s/%s-a.txt" % (NODE_DIR, NODE_DIR, tag, NODE_DIR, tag))
+        if n == 1:
+            return run("echo b > %s/%s-b.txt && chmod 777 %s/%s-b.txt" % (NODE_DIR, tag, NODE_DIR, tag))
+    elif kind == "sleep":
+        if n == 0:
+            return run("sleep 90")
+    elif kind == "steer":
+        if n == 0:
+            return run("sleep 8")
+    elif kind == "outbox":
+        if n == 0 and tid:
+            d = "~/synus/outbox/" + tid.group(1)
+            return run("mkdir -p %s && echo OUTBOX-BODY-%s > %s/e2e-report.txt" % (d, tag, d))
+    elif kind == "attach":
+        mm = re.search(r"Attached files \(saved on this server\):\n- ([^\n]+)", text)
+        if n == 0 and mm:
+            return run('cat "%s"' % mm.group(1).strip().replace("\\", "/"))
+    elif kind == "clarify":
+        if n == 0 and "clarify" in names:
+            return "tool", ("clarify", json.dumps({"questions": [{"question": "Which colour should I use? " + tag,
+                                                                 "choices": ["red", "blue"]}]}))
+    elif kind == "priv":
+        if n == 0 and tid and args.link_bin:
+            return run('"%s" priv --task %s apt.install nginx' % (args.link_bin.replace("\\", "/"), tid.group(1)))
+    return "final", None
 
 
 def decide(messages, tools):
@@ -286,7 +345,11 @@ class H(BaseHTTPRequestHandler):
         elif args.script == "media":
             mode, tool = decide_media(messages, tools, style)
         else:
-            mode = decide(messages, tools)
+            ns = node_scenario(messages, tools, style, raw.decode("utf-8", "replace")) if args.script == "node" else None
+            if ns:
+                mode, tool = ns
+            else:
+                mode = decide(messages, tools)
         if style == "anthropic":
             sp = body.get("system")
             system = sp if isinstance(sp, str) else text_of(sp)
@@ -295,7 +358,7 @@ class H(BaseHTTPRequestHandler):
             system = "\n".join(text_of(m.get("content")) for m in messages if m.get("role") in ("system", "developer"))
             users = [text_of(m.get("content")) for m in messages if m.get("role") == "user"]
         tool_names = [tool_name_of(t) for t in tools][:80]
-        if args.script == "node" and mode == "tool":
+        if args.script == "node" and mode == "tool" and not tool:
             tname = "terminal" if "terminal" in tool_names else (tool_names[0] if tool_names else "terminal")
             tool = (tname, json.dumps({"command": args.tool_command}))
         rec = {
@@ -308,13 +371,17 @@ class H(BaseHTTPRequestHandler):
             "tool_results": [(x or "")[:2000] for x in tool_results(messages, style)][-3:],
             "tool_result_lens": [len(x or "") for x in tool_results(messages, style)],
             "images": image_parts(messages, style),
+            "steer_tokens": sorted(set(re.findall(r"STEER-[a-f0-9]{6}", raw.decode("utf-8", "replace")))),
             "create_file_kinds": next(((((t.get("function") or t).get("parameters") or t.get("input_schema") or {})
                                         .get("properties") or {}).get("kind", {}).get("enum") for t in tools
                                        if tool_name_of(t) == "create_file"), None),
         }
         self._log(rec)
 
-        if mode == "final":
+        cm = re.search(r"CRONMARK=([A-Za-z0-9_-]+)", users[-1] if users else "")
+        if mode in ("final", "plain") and cm and args.script == "node":
+            text, mode = "Cron ran. CRONOUT-%s %s" % (cm.group(1), FINAL_MARK), "final"
+        elif mode == "final":
             text = {"cloud": CLOUD_FINAL, "connectors": CONN_FINAL, "media": MEDIA_FINAL}.get(args.script, FINAL_TEXT)
         else:
             text = PLAIN_TEXT
@@ -434,6 +501,7 @@ def main():
     ap.add_argument("--script", choices=("node", "cloud", "connectors", "media"), default="node",
                     help="node: one terminal call then final (synus-agent); cloud: web_search, create_file docx, final")
     ap.add_argument("--tool-command", default="echo stub", help="terminal command for --script node")
+    ap.add_argument("--link-bin", default="", help="synus-link binary the `priv` node scenario runs")
     ap.add_argument("--tls-cert", help="PEM cert to serve https (synus-link only accepts https base_urls)")
     ap.add_argument("--tls-key")
     args = ap.parse_args()

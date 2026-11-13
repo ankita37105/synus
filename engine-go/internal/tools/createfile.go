@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -45,7 +46,7 @@ var fileKinds = map[string]struct{ ext, mime string }{
 const kindList = "docx, pptx, pdf, xlsx, md, csv, txt, html, json, yaml, xml or svg"
 
 // RenderFile builds a file of the given kind. content is Markdown for
-// docx/pdf/html/md, rows (JSON array of arrays/objects, CSV, or a Markdown
+// docx/pdf/html/md (or a complete HTML document for html), rows (JSON array of arrays/objects, CSV, or a Markdown
 // table) for xlsx/csv, and plain text for txt.
 func RenderFile(kind, filename, content string) (Rendered, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
@@ -60,6 +61,9 @@ func RenderFile(kind, filename, content string) (Rendered, error) {
 	title := strings.TrimSuffix(name, spec.ext)
 	var data []byte
 	var err error
+	if fenced[kind] {
+		content = stripFence(content, kind)
+	}
 	switch kind {
 	case "docx":
 		data, err = BuildDOCX(content, title)
@@ -86,7 +90,11 @@ func RenderFile(kind, filename, content string) (Rendered, error) {
 	case "yaml":
 		data = []byte(strings.TrimSpace(strings.ToValidUTF8(strings.TrimPrefix(content, "\ufeff"), "\ufffd")) + "\n")
 	case "html":
-		data = []byte(BuildHTML(content, title))
+		if looksLikeHTML(content) {
+			data = []byte(strings.TrimSpace(strings.ToValidUTF8(strings.TrimPrefix(strings.TrimSpace(content), "\ufeff"), "\ufffd")) + "\n")
+		} else {
+			data = []byte(BuildHTML(content, title))
+		}
 	case "md", "txt":
 		data = []byte(strings.ToValidUTF8(content, "\ufffd"))
 	}
@@ -467,4 +475,54 @@ func BuildHTML(markdown, title string) string {
 	closeList()
 	sb.WriteString("</body></html>\n")
 	return sb.String()
+}
+
+// fenced lists the kinds whose content may arrive wrapped in a Markdown code
+// fence (```html ... ```); the fence is removed before rendering.
+var fenced = map[string]bool{"html": true, "svg": true, "json": true, "yaml": true, "xml": true}
+
+var fenceLangs = map[string][]string{
+	"html": {"html", "htm"},
+	"svg":  {"svg", "xml", "html"},
+	"json": {"json", "jsonc"},
+	"yaml": {"yaml", "yml"},
+	"xml":  {"xml"},
+}
+
+// stripFence removes one code fence wrapping the whole content, when its
+// language tag is empty or matches kind. Anything else is returned unchanged.
+func stripFence(content, kind string) string {
+	c := strings.TrimSpace(strings.TrimPrefix(content, "\ufeff"))
+	if !strings.HasPrefix(c, "```") || !strings.HasSuffix(c, "```") || len(c) < 7 {
+		return content
+	}
+	nl := strings.IndexByte(c, '\n')
+	if nl < 0 {
+		return content
+	}
+	lang := strings.ToLower(strings.TrimSpace(c[3:nl]))
+	ok := lang == ""
+	for _, l := range fenceLangs[kind] {
+		if lang == l {
+			ok = true
+		}
+	}
+	body := c[nl+1 : len(c)-3]
+	if !ok || strings.Contains(body, "\n```") || strings.HasPrefix(body, "```") {
+		return content // another fence inside: not a single wrapped block
+	}
+	return strings.TrimSpace(body)
+}
+
+var (
+	reHTMLTag = regexp.MustCompile(`(?i)<(head|body|style)[\s>/]`)
+	reMDCode  = regexp.MustCompile("(?s)```.*?(?:```|$)|`[^`\n]*`")
+)
+
+// looksLikeHTML reports whether content is already an HTML document (rather
+// than Markdown to be converted). Tags inside Markdown code spans or fences
+// do not count.
+func looksLikeHTML(content string) bool {
+	c := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "\ufeff")))
+	return strings.HasPrefix(c, "<!doctype") || strings.HasPrefix(c, "<html") || reHTMLTag.MatchString(reMDCode.ReplaceAllString(c, ""))
 }

@@ -57,6 +57,8 @@ func (h *Hub) dispatch(c *conn, f wire.Frame) {
 		h.handleResources(ctx, c, f.Data)
 	case wire.FrameSchedules:
 		h.handleSchedules(ctx, c, f.Data)
+	case wire.FrameScheduleRun:
+		h.handleScheduleRun(ctx, c, f) // schedules.go
 	case wire.FramePong:
 		// Any inbound frame already reset the idle timer.
 	default:
@@ -70,6 +72,11 @@ type helloIn struct {
 	LinkVersion  string          `json:"link_version"`
 	Arch         string          `json:"arch"`
 	RawResources json.RawMessage `json:"resources"`
+	// v3.3 (wire.HelloData); stored and reconciled by U08.
+	UpdateFailed map[string]string `json:"update_failed"`
+	Protocol     int               `json:"protocol"`
+	Caps         []string          `json:"caps"`
+	ActiveTasks  []string          `json:"active_tasks"`
 }
 
 type resIn struct {
@@ -78,9 +85,20 @@ type resIn struct {
 	MemTotalMB  int64   `json:"mem_total_mb"`
 	DiskUsedGB  float64 `json:"disk_used_gb"`
 	DiskTotalGB float64 `json:"disk_total_gb"`
+	// v3.3: agent health; nil AgentOK = not reported (older link).
+	AgentOK *bool `json:"agent_ok"`
 }
 
-func (r resIn) res() contracts.NodeResources { return contracts.NodeResources(r) }
+func (r resIn) res() contracts.NodeResources {
+	return contracts.NodeResources{
+		CPUPct: r.CPUPct, MemUsedMB: r.MemUsedMB, MemTotalMB: r.MemTotalMB,
+		DiskUsedGB: r.DiskUsedGB, DiskTotalGB: r.DiskTotalGB,
+	}
+}
+
+// reconcileGrace protects tasks that were only just handed to a node: a hello
+// that races the run frame must not fail them.
+var reconcileGrace = 30 * time.Second
 
 func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
 	c.mu.Lock()
@@ -107,13 +125,42 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
 		if json.Unmarshal(in.RawResources, &r) == nil {
 			rr := r.res()
 			p.Resources = &rr
+			p.AgentOK = r.AgentOK
 		}
+	}
+	if v := clip(in.LinkVersion, 64); v != "" {
+		p.LinkVersion = &v
+	}
+	if v := clip(in.Arch, 16); v != "" {
+		p.Arch = &v
+	}
+	// A link that speaks protocol >= 2 always reports its failed versions and
+	// capabilities (empty clears); an older link leaves the stored values alone.
+	if in.UpdateFailed != nil || in.Protocol >= 2 {
+		uf := make(map[string]string, len(in.UpdateFailed))
+		for k, v := range in.UpdateFailed {
+			if k = clip(k, 32); k != "" {
+				uf[k] = clip(v, 64)
+			}
+		}
+		p.UpdateFailed = &uf
+	}
+	if in.Caps != nil || in.Protocol >= 2 {
+		caps := make([]string, 0, len(in.Caps))
+		for _, cp := range in.Caps {
+			if cp = clip(cp, 32); cp != "" && len(caps) < 64 {
+				caps = append(caps, cp)
+			}
+		}
+		p.Caps = &caps
 	}
 	n, err := h.st.GetNode(ctx, c.userID, c.nodeID)
 	if err != nil {
 		return
 	}
-	if n.Status == contracts.NodeStatusUpdating || n.Status == contracts.NodeStatusOffline {
+	// An `updating` node stays so until the update scheduler finishes the job
+	// (it writes online or offline); only an offline node comes back here.
+	if n.Status == contracts.NodeStatusOffline {
 		on := contracts.NodeStatusOnline
 		p.Status = &on
 	}
@@ -123,9 +170,19 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
 	if p.Status != nil {
 		h.EmitNodeStatus(ctx, c.userID, c.nodeID, "", "")
 	}
+	if wire.HasCap(in.Caps, wire.CapReattach) {
+		h.bg.Add(1)
+		go func() {
+			defer h.bg.Done()
+			h.reconcileActive(c.userID, c.nodeID, in.ActiveTasks)
+		}()
+	}
 	if hook := h.helloHook.Load(); hook != nil {
+		// The node row (update_failed included) is stored above, so a hook
+		// such as the updates scheduler's Hello reads the fresh values.
 		info := HelloInfo{
 			AgentVersion: clip(in.AgentVersion, 64), LinkVersion: clip(in.LinkVersion, 64), Arch: clip(in.Arch, 16),
+			Protocol: in.Protocol, Caps: in.Caps, UpdateFailed: in.UpdateFailed,
 		}
 		uid, nid := c.userID, c.nodeID
 		h.bg.Add(1)
@@ -150,7 +207,7 @@ func (h *Hub) handleResources(ctx context.Context, c *conn, data json.RawMessage
 	}
 	rr := r.res()
 	now := time.Now().UTC()
-	_, _ = h.st.UpdateNode(ctx, c.userID, c.nodeID, contracts.NodePatch{Resources: &rr, LastSeen: &now})
+	_, _ = h.st.UpdateNode(ctx, c.userID, c.nodeID, contracts.NodePatch{Resources: &rr, LastSeen: &now, AgentOK: r.AgentOK})
 }
 
 type schedIn struct {
@@ -232,21 +289,33 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 	if err := json.Unmarshal(data, &in); err != nil || in.TaskID == "" {
 		return
 	}
-	if len(in.Payload) > maxEventPayload {
-		log.Printf("linkhub: node %s sent oversized %s event; dropped", c.nodeID, in.Kind)
-		return
-	}
 	task, err := h.st.GetTask(ctx, c.userID, in.TaskID)
 	if err != nil || task.NodeID != c.nodeID {
 		// Unknown task, or a node reporting on a task it was never given.
 		log.Printf("linkhub: node %s sent event for foreign/unknown task; dropped", c.nodeID)
 		return
 	}
+	if len(in.Payload) > maxEventPayload {
+		log.Printf("linkhub: node %s sent oversized %s event (%d bytes); dropped", c.nodeID, in.Kind, len(in.Payload))
+		h.flushDeltas(ctx, c)
+		h.Emit(ctx, c.userID, task.ThreadID, wire.KindDelta, map[string]any{
+			"task_id": task.ID, "message_id": "notice-" + task.ID,
+			"text": "\n\n[Synus: the server sent a " + clip(in.Kind, 32) + " that was too large to show, so it was skipped.]\n\n",
+		})
+		return
+	}
+	if in.Kind == wire.KindDelta {
+		h.queueDelta(ctx, c, task, in.Payload)
+		return
+	}
+	h.flushDeltas(ctx, c) // keep the stored order: pending text goes before this event
 	switch in.Kind {
-	case wire.KindDelta, wire.KindSubagentDelta, wire.KindApproval:
-		h.relay(ctx, c, task, in.Kind, in.Payload)
+	case wire.KindSubagentDelta, wire.KindApproval, wire.KindClarify:
+		h.relayEvent(ctx, c, task, in.Kind, in.Payload)
+	case wire.KindFile:
+		h.handleFileEvent(ctx, c, task, in.Payload) // files.go
 	case wire.KindStep:
-		h.relay(ctx, c, task, in.Kind, in.Payload)
+		h.relayEvent(ctx, c, task, in.Kind, in.Payload)
 		var s struct {
 			State string `json:"state"`
 		}
@@ -265,15 +334,18 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 	}
 }
 
-// relay persists a streaming event unchanged except that task_id is forced to
+// relayEvent persists a streaming event unchanged except that task_id is forced to
 // the hub's own task id.
-func (h *Hub) relay(ctx context.Context, c *conn, task contracts.Task, kind string, payload json.RawMessage) {
+func (h *Hub) relayEvent(ctx context.Context, c *conn, task contracts.Task, kind string, payload json.RawMessage) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &m); err != nil || m == nil {
 		return
 	}
 	id, _ := json.Marshal(task.ID)
 	m["task_id"] = id
+	if kind == wire.KindApproval {
+		h.notePrivileged(task.ID, m)
+	}
 	h.Emit(ctx, c.userID, task.ThreadID, kind, m)
 }
 
@@ -395,3 +467,93 @@ func (h *Hub) storeSummary(ctx context.Context, c *conn, task contracts.Task, pa
 
 // helloEvery bounds how often one connection's hello frames are processed.
 var helloEvery = 10 * time.Second
+
+// ---- delta coalescing ----
+
+const (
+	maxPendingDelta = 16 << 10 // flush a message's pending text once it reaches this size
+	maxPendingKeys  = 64       // pending (task, message) buffers per connection
+)
+
+// deltaFlushEvery is how long streamed text may wait before it is persisted.
+// One sync-log row then carries many tokens instead of one row per delta.
+var deltaFlushEvery = 250 * time.Millisecond
+
+type pendingDelta struct {
+	task  contracts.Task
+	m     map[string]json.RawMessage
+	text  strings.Builder
+	reset bool
+}
+
+// queueDelta merges a streamed-text event into the connection's pending buffer
+// for the same task and message; it is persisted by flushDeltas.
+func (h *Hub) queueDelta(ctx context.Context, c *conn, task contracts.Task, payload json.RawMessage) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &m); err != nil || m == nil {
+		return
+	}
+	var d struct {
+		MessageID string `json:"message_id"`
+		Text      string `json:"text"`
+		Reset     bool   `json:"reset"`
+	}
+	if err := json.Unmarshal(payload, &d); err != nil {
+		return
+	}
+	key := task.ID + "\x00" + d.MessageID
+	c.dmu.Lock()
+	if c.pend == nil {
+		c.pend = map[string]*pendingDelta{}
+	}
+	p := c.pend[key]
+	if p == nil || d.Reset {
+		p = &pendingDelta{task: task, m: m, reset: d.Reset}
+		c.pend[key] = p
+	}
+	p.text.WriteString(d.Text)
+	full := p.text.Len() >= maxPendingDelta || len(c.pend) >= maxPendingKeys
+	arm := !full && c.dtimer == nil
+	if arm {
+		c.dtimer = time.AfterFunc(deltaFlushEvery, func() { h.flushDeltas(h.bgCtx, c) })
+	}
+	c.dmu.Unlock()
+	if full {
+		h.flushDeltas(ctx, c)
+	}
+}
+
+// flushDeltas persists every pending delta of the connection, one event each.
+func (h *Hub) flushDeltas(ctx context.Context, c *conn) {
+	c.dmu.Lock()
+	pend := c.pend
+	c.pend = nil
+	if c.dtimer != nil {
+		c.dtimer.Stop()
+		c.dtimer = nil
+	}
+	c.dmu.Unlock()
+	for _, p := range pend {
+		text, _ := json.Marshal(p.text.String())
+		p.m["text"] = text
+		if p.reset {
+			p.m["reset"] = json.RawMessage("true")
+		}
+		id, _ := json.Marshal(p.task.ID)
+		p.m["task_id"] = id
+		h.Emit(ctx, c.userID, p.task.ThreadID, wire.KindDelta, p.m)
+	}
+}
+
+// reconcileActive fails the node's tasks the hub still counts as in flight but
+// the node no longer runs (hello.active_tasks is authoritative with CapReattach).
+// Tasks handed over moments ago are left alone.
+func (h *Hub) reconcileActive(userID, nodeID string, active []string) {
+	has := make(map[string]bool, len(active))
+	for _, id := range active {
+		has[id] = true
+	}
+	h.failNodeTasksWhere(userID, nodeID, "the server restarted and lost this run", func(t contracts.Task) bool {
+		return !has[t.ID] && time.Since(t.StartedAt) > reconcileGrace
+	})
+}

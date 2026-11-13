@@ -9,9 +9,11 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/synus/hub/internal/connectors"
 	"github.com/synus/hub/internal/connectortools"
+	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/embed"
 	"github.com/synus/hub/internal/envcfg"
 	"github.com/synus/hub/internal/httpapi"
@@ -116,7 +118,17 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 		}
 	}
 
-	runtime, err := startJobs(ctx, opened, jobOptions())
+	// The sweeper starts inside startJobs, before the link hub exists: bind it late.
+	var linkRef atomic.Pointer[linkhub.Hub]
+	jopt := jobOptions()
+	jopt.OnStaleInstalls = func(ctx context.Context, nodes []contracts.Node) {
+		if l := linkRef.Load(); l != nil {
+			for _, n := range nodes {
+				l.EmitNodeStatus(ctx, n.UserID, n.ID, "", n.InstallError)
+			}
+		}
+	}
+	runtime, err := startJobs(ctx, opened, jopt)
 	if err != nil {
 		cleanup()
 		return nil, nil, fmt.Errorf("wire: jobs: %w", err)
@@ -134,11 +146,12 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 		linkOpts.MCPURL = strings.TrimRight(cfg.PublicURL, "/") + "/api/mcp"
 	}
 	link := linkhub.New(st, linkOpts)
+	linkRef.Store(link)
 	closers = append(closers, link.Close)
 	var prov *provision.Provisioner
 	if cfg.PublicURL != "" {
 		prov = httpapi.NewProvisioner(st, link,
-			provision.Config{AllowPrivate: cfg.AllowPrivateHosts, PublicURL: cfg.PublicURL},
+			provision.Config{AllowPrivate: cfg.AllowPrivateHosts, PublicURL: cfg.PublicURL, InstallTimeout: installTimeout()},
 			cfg.InstallScript, cfg.BundleDir, runtime.Queue)
 		closers = append(closers, prov.Close)
 	} else {

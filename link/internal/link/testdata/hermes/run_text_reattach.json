@@ -1,0 +1,83 @@
+{
+  "scenario": "run_text_replay",
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/v1/runs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json",
+        "X-Hermes-Session-Key": "thread_capture_0001",
+        "Idempotency-Key": "capture-text-1"
+      },
+      "request_body": {
+        "input": "SCN=text Say hello."
+      },
+      "status": 202,
+      "response_headers": {
+        "X-Hermes-Session-Key": "thread_capture_0001",
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "run_id": "run_13977c7dcf7f41198a257bf06172217b",
+        "status": "completed",
+        "replayed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json",
+        "X-Hermes-Session-Key": "thread_capture_0001",
+        "Idempotency-Key": "capture-text-1"
+      },
+      "request_body": {
+        "input": "SCN=text a different body"
+      },
+      "status": 409,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "error": {
+          "message": "Idempotency-Key was already used with a different request payload",
+          "type": "invalid_request_error",
+          "param": null,
+          "code": "idempotency_key_conflict"
+        }
+      }
+    }
+  ],
+  "reattach_last_event_id": 2,
+  "events": [
+    {
+      "event": "message.delta",
+      "run_id": "run_13977c7dcf7f41198a257bf06172217b",
+      "timestamp": 1794487258.9429586,
+      "delta": "STUB-FINAL-OK",
+      "seq": 3
+    },
+    {
+      "event": "run.completed",
+      "run_id": "run_13977c7dcf7f41198a257bf06172217b",
+      "timestamp": 1794487263.3941681,
+      "output": "Capture text done. STUB-FINAL-OK",
+      "usage": {
+        "input_tokens": 10,
+        "output_tokens": 10,
+        "total_tokens": 20
+      },
+      "runtime": {
+        "provider": "",
+        "model": "",
+        "route_source": "global"
+      },
+      "completed": true,
+      "partial": false,
+      "interrupted": false,
+      "seq": 4
+    }
+  ]
+}

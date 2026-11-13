@@ -1,11 +1,12 @@
 <script lang="ts">
 	// The message composer: big rounded field with + attach, server picker, model
-	// picker, Fast/Deep/Team chips and a round send (Stop while a task runs).
+	// picker, Fast/Deep/Team chips and a round send. While a task runs Stop sits next to Send: a new
+	// message is handed to the running task, which picks it up at its next turn.
 	// Attachments are uploaded to /api/files by the page right before the message is sent.
 	import { untrack } from 'svelte';
 	import type { HubModel, Mode, SendPayload } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
-	import { resolveRun } from '$lib/state/runtarget';
+	import { AUTO_MODEL, nodeReadiness, READINESS_LABEL, resolveRun } from '$lib/state/runtarget';
 	import { uploadProblem } from '$lib/util/files';
 	import { prefs } from '$lib/state/prefs.svelte';
 	import { toast } from '$lib/state/toast.svelte';
@@ -16,6 +17,7 @@
 	import Dot from './Dot.svelte';
 	import UploadChip from './UploadChip.svelte';
 	import NoServerNotice from './NoServerNotice.svelte';
+	import NotReadyNotice from './NotReadyNotice.svelte';
 
 	interface Props {
 		/** return false to keep the text (send failed) */
@@ -26,11 +28,13 @@
 		projectLocked?: boolean;
 		/** the project to start with (new chats) or the chat's project (when locked) */
 		projectId?: string | null;
+	/** the server this chat already runs on: an existing server chat stays on it (locked chip) */
+		threadNodeId?: string | null;
 		placeholder?: string;
 		large?: boolean;
 		initial?: string;
 	}
-	let { onsend, onstop, running = false, projectLocked = false, projectId = null, placeholder, large = false, initial = '' }: Props = $props();
+	let { onsend, onstop, running = false, projectLocked = false, projectId = null, threadNodeId = null, placeholder, large = false, initial = '' }: Props = $props();
 
 	let text = $state(untrack(() => initial));
 	let el = $state<HTMLTextAreaElement | null>(null);
@@ -58,6 +62,11 @@
 		prefs.save();
 		recent = pushRecent(m);
 	}
+	function pickAuto() {
+		prefs.secretId = '';
+		prefs.model = AUTO_MODEL;
+		prefs.save();
+	}
 
 	export function focus() {
 		el?.focus();
@@ -74,25 +83,29 @@
 	const project = $derived(
 		app.projects.find((p) => p.id === (projectLocked ? projectId : projectSel))
 	);
-	// a pinned project always runs on its server; the picker only matters for "Auto" projects and quick chats
-	const pinnedNode = $derived(project?.node_id ? app.nodes.find((n) => n.id === project.node_id) : undefined);
+	// a pinned project, or a chat that already ran on a server, stays on that server; the picker only matters for "Auto" projects and new quick chats
+	const projectNode = $derived(project?.node_id ? app.nodes.find((n) => n.id === project.node_id) : undefined);
 	// which models can run where, and which node_id goes with the chosen one
 	const target = $derived(
 		resolveRun({
 			models: app.models,
 			secrets: app.secrets,
 			nodes: app.nodes,
-			pinnedNodeId: pinnedNode?.id ?? null,
+			pinnedNodeId: projectNode?.id ?? null,
+			threadNodeId,
 			serverPref: prefs.serverId,
 			secretId: prefs.secretId,
 			model: prefs.model
 		})
 	);
+	const pinnedNode = $derived(target.pinnedNode);
 	const chosenNode = $derived(target.chosenNode);
+	const pinnedState = $derived(pinnedNode ? nodeReadiness(pinnedNode) : 'ready');
 	const cloudPicked = $derived(prefs.serverId === 'cloud' && !pinnedNode);
 	const models = $derived(target.usable);
 	const model = $derived(target.selected);
-	const modelName = $derived(model?.model ?? '');
+	const auto = $derived(target.auto);
+	const modelName = $derived(auto ? 'Auto model' : (model?.model ?? ''));
 	// "Recently used" on top (only without a search), then one group per key with its models
 	const modelSections = $derived.by(() => {
 		const hits = filterModels(models, modelQuery);
@@ -105,10 +118,11 @@
 		return out;
 	});
 
-	// Sending is never blocked client-side: the hub decides (409 no_server_available shows a notice).
-	// A key stored on Synus is enough to start, so a missing server is only a hint when nothing can run.
+	// Sending is only held back while the text is empty or the previous send is still in flight. The hub
+	// decides the rest (409 no_server_available shows a notice) and hands a message sent during a run
+	// to that run. A key stored on Synus is enough to start, so a missing server is only a hint when nothing can run.
 	const hint = $derived(
-		!app.dataLoaded || model
+		!app.dataLoaded || model || pinnedState !== 'ready'
 			? { text: '', href: '', cta: '' }
 			: cloudPicked
 				? { text: 'No model key is stored on Synus yet.', href: '/settings/models', cta: 'Add a model key' }
@@ -116,12 +130,19 @@
 					? { text: 'Add a model key to start. No server needed.', href: '/settings/models', cta: 'Add a model key' }
 					: { text: 'No model key is ready for this choice.', href: '/settings/models', cta: 'Add a model key' }
 	);
-	const canSend = $derived((text.trim().length > 0 || attachments.length > 0) && !running && !sending);
+	const canSend = $derived((text.trim().length > 0 || attachments.length > 0) && !sending);
 
 	function resize() {
 		if (!el) return;
 		el.style.height = 'auto';
 		el.style.height = `${Math.min(el.scrollHeight, large ? 260 : 200)}px`;
+	}
+
+	// the message went out another way (Synus cloud this time): the draft is done
+	function clearDraft() {
+		text = '';
+		attachments = [];
+		queueMicrotask(resize);
 	}
 
 	async function submit() {
@@ -135,8 +156,8 @@
 				// a key stored on Synus always runs on "cloud"
 				nodeId: target.nodeId,
 				projectId: (projectLocked ? projectId : projectSel) || null,
-				secretId: model?.secret_id ?? '',
-				model: modelName,
+				secretId: target.secretId,
+				model: target.model,
 				mode: prefs.mode,
 				...(attachments.length ? { files: [...attachments] } : {})
 			});
@@ -179,6 +200,7 @@
 
 <div class="w-full">
 	<NoServerNotice />
+	<NotReadyNotice oncloud={clearDraft} />
 	{#if hint.text}
 		<p class="mb-2 px-2 text-sm text-muted">
 			{hint.text}
@@ -260,9 +282,10 @@
 
 			<!-- server picker -->
 			{#if pinnedNode}
-				<span class="inline-flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title="This project is pinned to this server" data-testid="server-picker">
-					<Dot state={pinnedNode.status === 'online' ? 'done' : 'idle'} size={7} label={pinnedNode.status === 'online' ? 'Online:' : 'Offline:'} />
+				<span class="inline-flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title={projectNode ? "This project is pinned to this server" : "This chat runs on this server"} data-testid="server-picker" data-locked="true">
+					<Dot state={pinnedState === 'ready' ? 'done' : 'idle'} size={7} label={pinnedState === 'ready' ? 'Online:' : 'Not ready:'} />
 					{pinnedNode.name}
+					{#if pinnedState !== 'ready'}<span class="rounded-full border border-border px-1.5 text-xs text-subtle" data-testid="server-badge">{READINESS_LABEL[pinnedState]}</span>{/if}
 				</span>
 			{:else}
 				<Menu bind:open={nodeMenu} direction="up" width="w-64">
@@ -289,10 +312,12 @@
 							{#if cloudPicked}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
 						{#each app.nodes as n (n.id)}
-							<button type="button" role="menuitemradio" aria-checked={chosenNode?.id === n.id} disabled={n.status !== 'online'} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover disabled:opacity-40" onclick={() => { prefs.serverId = n.id; prefs.save(); close(); }}>
+							{@const rd = nodeReadiness(n, app.secrets)}
+							<button type="button" role="menuitemradio" aria-checked={chosenNode?.id === n.id} data-testid="server-option" data-node={n.name} data-ready={rd} disabled={n.status !== 'online'} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover disabled:opacity-40" onclick={() => { prefs.serverId = n.id; prefs.save(); close(); }}>
 								<Dot state={n.status === 'online' ? 'done' : 'idle'} size={7} label={n.status === 'online' ? 'Online:' : ''} />
 								<span class="flex-1 truncate">{n.name}</span>
-								{#if chosenNode?.id === n.id}<Icon name="check" size={14} class="text-accent" />{:else if n.status !== 'online'}<span class="text-xs text-subtle">{n.status === 'offline' ? 'Offline' : n.status.replace('_', ' ')}</span>{/if}
+								{#if rd !== 'ready'}<span class="rounded-full border border-border px-1.5 text-xs text-subtle" data-testid="server-badge">{READINESS_LABEL[rd]}</span>{/if}
+								{#if chosenNode?.id === n.id}<Icon name="check" size={14} class="text-accent" />{/if}
 							</button>
 						{:else}
 							<p class="px-2.5 py-2 text-sm text-muted">No servers yet. That is fine: Synus cloud runs without one.</p>
@@ -321,7 +346,7 @@
 				{/snippet}
 				{#snippet children({ close })}
 					{#snippet row(m: HubModel)}
-						{@const picked = model?.secret_id === m.secret_id && model?.model === m.model}
+						{@const picked = !auto && model?.secret_id === m.secret_id && model?.model === m.model}
 						<button type="button" role="menuitemradio" aria-checked={picked} data-testid="model-option" data-model={m.model} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-hover" onclick={() => { pickModel(m); close(); }}>
 							<span class="min-w-0 flex-1">
 								<span class="block truncate">{m.model || m.label}</span>
@@ -330,6 +355,15 @@
 							{#if picked}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
 					{/snippet}
+					{#if target.autoAvailable && !modelQuery.trim()}
+						<button type="button" role="menuitemradio" aria-checked={auto} data-testid="model-option-auto" data-model="auto" class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-hover" onclick={() => { pickAuto(); close(); }}>
+							<span class="min-w-0 flex-1">
+								<span class="flex items-center gap-1.5 truncate"><Icon name="bolt" size={13} class="shrink-0 text-subtle" /> Auto model</span>
+								<span class="block truncate text-xs text-subtle">Picks the best of your models for each task</span>
+							</span>
+							{#if auto}<Icon name="check" size={14} class="text-accent" />{/if}
+						</button>
+					{/if}
 					{#each modelSections as sec (sec.id)}
 						<div role="group" aria-labelledby="mg-{sec.id}">
 							<p id="mg-{sec.id}" class="eyebrow sticky top-0 z-10 -mx-1.5 bg-raised px-4 py-1.5">{sec.title}</p>
@@ -366,16 +400,15 @@
 				{/each}
 			</div>
 
-			<div class="ml-auto">
+			<div class="ml-auto flex items-center gap-1.5">
 				{#if running}
-					<button type="button" class="pressable flex h-9 w-9 items-center justify-center rounded-full bg-inverse text-on-inverse hover:opacity-85" aria-label="Stop" title="Stop" onclick={() => onstop?.()}>
-						<Icon name="stop" size={16} />
-					</button>
-				{:else}
-					<button type="button" class="pressable flex h-9 w-9 items-center justify-center rounded-full bg-inverse text-on-inverse hover:opacity-85 disabled:opacity-25" aria-label="Send" title="Send (Enter)" disabled={!canSend} onclick={submit}>
-						<Icon name="arrow-up" size={17} />
+					<button type="button" class="pressable flex h-9 w-9 items-center justify-center rounded-full border border-border-strong text-fg hover:bg-hover" aria-label="Stop" title="Stop" onclick={() => onstop?.()}>
+						<Icon name="stop" size={15} />
 					</button>
 				{/if}
+				<button type="button" class="pressable flex h-9 w-9 items-center justify-center rounded-full bg-inverse text-on-inverse hover:opacity-85 disabled:opacity-25" aria-label="Send" title={running ? 'Send (Enter): the running task picks it up' : 'Send (Enter)'} disabled={!canSend} onclick={submit}>
+					<Icon name="arrow-up" size={17} />
+				</button>
 			</div>
 		</div>
 	</div>

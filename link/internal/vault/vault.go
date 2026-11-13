@@ -78,6 +78,10 @@ func (v *Vault) PutModel(id, label string, meta ModelMeta, apiKey string) error 
 	if err != nil {
 		return err
 	}
+	if meta.Provider == HubProviderKind {
+		// Hub-stored key served through the hub LLM proxy (hubproxy.go): apiKey is the LLM-only hub token (snl_...), never the node token.
+		return v.putHubProxy(id, base, apiKey, meta.DefaultModel)
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	keyEnv := EnvVarName(id)
@@ -124,6 +128,9 @@ func (v *Vault) Delete(id string) error {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if err := v.deletePlatformToken(id); err != nil {
+		return err
+	}
 	keyEnv := EnvVarName(id)
 	if _, err := os.Stat(v.EnvFile()); err == nil {
 		if err := envfile.UpdateManaged(v.EnvFile(), func(vars map[string]string) error {
@@ -167,6 +174,8 @@ func (v *Vault) WipeAll() error {
 			}
 			return nil
 		}))
+		// A bot platform whose token is gone must not stay switched on.
+		errs = append(errs, setGatewayEnv(v.EnvFile(), nil))
 	}
 	if _, err := os.Stat(v.ConfigFile()); err == nil {
 		errs = append(errs, editYAML(v.ConfigFile(), func(root *yaml.Node) error {

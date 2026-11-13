@@ -6,13 +6,13 @@
 #   --json         one JSON object on stdout: {"ok":bool,"failures":n,"warnings":n,"checks":[{name,status,detail}]}
 #   --online       also probe the hosts the install downloads from (github.com, pypi.org, files.pythonhosted.org)
 #   --install-dir  directory that must have free space (default: $SYNUS_INSTALL_DIR or /opt/synus-agent)
-#   --port         API server port that should be free (default: $SYNUS_API_SERVER_PORT or 8642)
+#   --port         API server port that should be free (default: $SYNUS_API_SERVER_PORT or 8650)
 #   --quiet        print only WARN and FAIL lines
 # Exit: 0 = no blocking problem (warnings allowed), 1 = at least one FAIL, 2 = bad usage.
 # Statuses: OK, INFO, WARN (works, degraded), FAIL (the install would not work).
 set -u
 
-MIN_MEM_MB=1024
+MIN_MEM_MB=900   # a "1 GB" VPS reports ~900-990 MiB MemTotal
 MIN_DISK_MB=3072
 MIN_GLIBC="2.28"
 WANT_PY_MINOR="3.14"   # pyproject: every core dependency is gated python_version >= '3.14', and < 3.15
@@ -20,7 +20,7 @@ MIN_UV="0.11"
 
 JSON=0; ONLINE=0; QUIET=0
 INSTALL_DIR="${SYNUS_INSTALL_DIR:-/opt/synus-agent}"
-PORT="${SYNUS_API_SERVER_PORT:-8642}"
+PORT="${SYNUS_API_SERVER_PORT:-8650}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --json) JSON=1; shift ;;

@@ -1,25 +1,53 @@
 // Typed endpoint helpers (see docs/SYNUS-API.md).
-import { request } from './client';
+import { ApiError, friendlyMessage, request, type RequestOpts } from './client';
 import type {
+	AdminRelease,
+	UserSettings,
 	AdminStats,
 	AdminUser,
 	Agent,
+	AgentConfig,
+	AgentConfigPatch,
+	AgentJob,
+	AgentJobInput,
+	AgentJobRun,
+	AgentMemoryFile,
+	AgentPlatformConfig,
+	AgentSession,
+	AgentSessionMessage,
+	AgentSkill,
+	AgentToolset,
 	Announcement,
 	AnnouncementInput,
+	ApprovalChoice,
+	ApprovalMode,
 	Avatar,
 	CatalogEntry,
 	Connector,
 	ConnectorList,
 	ConnectorTestResult,
 	CreateNodeBody,
+	DoctorCheck,
+	DoctorReport,
+	DoctorStatus,
 	FileInfo,
+	GatewayPlatform,
 	HubModel,
+	InstallOpts,
 	KeyTestResult,
 	McpConnectorBody,
 	Message,
 	Mode,
+	ModelOptions,
+	NodeLogs,
 	Onboarding,
+	PendingPairing,
+	PlatformStatus,
+	PlatformTokenEnvelope,
 	Project,
+	RestartResult,
+	RetryInstallBody,
+	RetryInstallResult,
 	Rule,
 	Schedule,
 	Secret,
@@ -41,6 +69,51 @@ function normAgent(raw: unknown): Agent {
 		name: a.name ?? '',
 		avatar: a.avatar ?? { shape: 'orb', color: '#2f7bff' }
 	};
+}
+
+/** "<code>: <message>" -> parts. A bare string is a message without a code. */
+export function parseInstallError(s: string | undefined): { code: string; message: string } | null {
+	if (!s) return null;
+	const m = /^([a-z0-9_]+):\s*(.*)$/s.exec(s.trim());
+	return m ? { code: m[1]!, message: m[2]! } : { code: '', message: s.trim() };
+}
+
+/** Plain-language reason for an installer / provisioner error code (falls back to the hub's message). */
+const HINTS: Record<string, string> = {
+	sudo_password_rejected: 'sudo rejected the password. Enter the sudo password for this user and try again.',
+	sudo_password_required: 'sudo asked for a password. Enter the sudo password for this user and try again.',
+	ssh_auth_failed: 'The server rejected the SSH login. Check the username, password or key.',
+	apt_failed: 'Installing system packages failed. Another update may have been running; try again in a few minutes.',
+	preflight_failed: 'The server didn’t pass the checks (Debian or Ubuntu, about 1 GB of memory, 5 GB of free disk).',
+	unsupported_os: 'Synus supports Debian and Ubuntu servers.',
+	swap_failed: 'Creating the swapfile failed. Free some disk space, or turn off the swapfile in the install options.',
+	docker_failed: 'Installing Docker failed. Retry, or turn off Docker in the install options.',
+	browser_deps_failed: 'Installing the browser libraries failed. Retry, or turn them off in the install options.',
+	download_failed: 'The server couldn’t download Synus. Check that it can reach the internet.',
+	sha_mismatch: 'A download was corrupted. Retry the install.',
+	link_not_connected: 'Synus was installed, but the server couldn’t connect back to Synus. Check that it can reach this site.',
+	hub_mismatch: 'This server is registered with a different Synus site. Retry to register it here.',
+	join_token_invalid: 'The install command expired or was already used. Get a new one.',
+	agent_missing: 'The server is connected, but the agent isn’t installed. Use Repair to install it again.',
+	agent_install_failed: 'The server is connected, but installing the agent failed. Use Repair to try again.',
+	agent_unhealthy: 'The server is connected, but the agent doesn’t start. Use Repair, or check the logs.',
+	install_timeout: 'The install took too long and was stopped. Retry it.',
+	node_timeout: 'The server never checked in after the install. Retry it.',
+	install_stale: 'The install stopped responding (Synus restarted while it ran). Retry it.'
+};
+export function installErrorText(s: string | undefined): { code: string; text: string } | null {
+	const e = parseInstallError(s);
+	if (!e) return null;
+	return { code: e.code, text: HINTS[e.code] ?? (e.message || 'The install didn’t finish.') };
+}
+
+function normLogs(raw: unknown): NodeLogs {
+	const r = (raw ?? {}) as Record<string, unknown>;
+	const src = (r.diagnostics ?? r) as Record<string, unknown>;
+	const logs: Record<string, string> = {};
+	const l = src.logs;
+	if (l && typeof l === 'object') for (const [k, v] of Object.entries(l)) if (typeof v === 'string') logs[k] = v;
+	return { ...(src as Partial<NodeLogs>), logs };
 }
 
 export const api = {
@@ -73,11 +146,22 @@ export const api = {
 				body: { fingerprint }
 			})
 		).node,
-	joinToken: (name: string) =>
+	joinToken: (name: string, install_opts?: InstallOpts) =>
 		request<{ node: SynusNode; join_token: string; command: string }>('/api/nodes/join-token', {
 			method: 'POST',
-			body: { name }
+			body: { name, ...(install_opts ? { install_opts } : {}) }
 		}),
+	retryInstall: (id: string, b: RetryInstallBody) =>
+		request<RetryInstallResult>(`/api/nodes/${encodeURIComponent(id)}/retry-install`, { method: 'POST', body: b }),
+	repair: (id: string, b: RetryInstallBody) =>
+		request<RetryInstallResult>(`/api/nodes/${encodeURIComponent(id)}/repair`, { method: 'POST', body: b }),
+	/** PATCH /api/nodes/{id}: off = this server refuses tasks handed over by the user's other servers */
+	setAcceptDelegations: async (id: string, accept: boolean) =>
+		(await request<{ node: SynusNode }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'PATCH', body: { accept_delegations: accept } })).node,
+	/** GET /api/nodes/{id}/logs (diagnostics, redacted and size-capped by the link) */
+	nodeLogs: async (id: string) => normLogs(await request(`/api/nodes/${encodeURIComponent(id)}/logs`)),
+	restartNode: async (id: string) =>
+		(await request<RestartResult | undefined>(`/api/nodes/${encodeURIComponent(id)}/restart`, { method: 'POST', body: {} })) ?? { ok: true },
 	deleteNode: (id: string) => request<void>(`/api/nodes/${id}`, { method: 'DELETE' }),
 	updateNode: (id: string) =>
 		request<void>(`/api/nodes/${id}/update`, { method: 'POST', body: {} }),
@@ -173,7 +257,7 @@ export const api = {
 	tasks: async (status?: string) =>
 		(await request<{ tasks: Task[] }>(`/api/tasks${status ? `?status=${status}` : ''}`)).tasks ?? [],
 	stopTask: (id: string) => request<void>(`/api/tasks/${id}/stop`, { method: 'POST', body: {} }),
-	respond: (id: string, b: { approval_id: string; decision: 'approve' | 'deny'; text?: string }) =>
+	respond: (id: string, b: { approval_id: string; decision: 'approve' | 'deny' | 'answer'; choice?: ApprovalChoice; text?: string }) =>
 		request<void>(`/api/tasks/${id}/respond`, { method: 'POST', body: b }),
 
 	schedules: async () =>
@@ -187,6 +271,285 @@ export const api = {
 	putRules: async (rules: Rule[]) =>
 		(await request<{ rules: Rule[] }>('/api/rules', { method: 'PUT', body: { rules } })).rules ??
 		rules
+};
+
+/** Managing the agent on a user's server (skills, toolsets, sessions, memory, jobs, doctor, config, gateway). */
+const enc = encodeURIComponent;
+const base = (nodeId: string) => `/api/nodes/${enc(nodeId)}`;
+
+/**
+ * The hub answers GET|POST|PUT|PATCH|DELETE /api/nodes/{id}/agent/<path> with the agent's own reply
+ * as `{status, body}` (HTTP 200 as long as the node answered). Unwrap it and turn an agent error
+ * into an ApiError so callers see one failure type.
+ */
+function unwrap<T>(r: unknown): T {
+	const o = r as { status?: number; body?: unknown } | null | undefined;
+	if (!o || typeof o.status !== 'number') return r as T;
+	if (o.status >= 400) {
+		const b = o.body as { error?: string | { code?: string; message?: string }; message?: string } | undefined;
+		const e = typeof b?.error === 'string' ? { code: b.error, message: b.message } : b?.error;
+		const code = e?.code ?? `http_${o.status}`;
+		throw new ApiError(o.status, code, friendlyMessage(code, e?.message ?? b?.message ?? `The agent answered ${o.status}`));
+	}
+	return o.body as T;
+}
+
+/** One agent_api call: path is the allowlisted agent path, e.g. "/v1/skills" or "/api/jobs/{id}/run". */
+async function viaAgent<T>(nodeId: string, path: string, opts: RequestOpts = {}): Promise<T> {
+	return unwrap<T>(await request<unknown>(`${base(nodeId)}/agent${path}`, opts));
+}
+
+/** The proxy may pass the agent's own `{object:"list", data:[...]}` through or re-key it. */
+function list<T>(r: unknown, key: string): T[] {
+	if (Array.isArray(r)) return r as T[];
+	const o = (r ?? {}) as Record<string, unknown>;
+	const v = o[key] ?? o.data;
+	return Array.isArray(v) ? (v as T[]) : [];
+}
+
+function normModelOptions(r: unknown): ModelOptions {
+	const o = (r ?? {}) as Record<string, unknown>;
+	const providers = list<Record<string, unknown>>(o.providers ?? [], 'providers').map((p) => ({
+		slug: String(p.slug ?? p.id ?? p.name ?? ''),
+		name: (p.name as string) ?? (p.label as string) ?? undefined,
+		models: (Array.isArray(p.models) ? p.models : []).map((m) =>
+			typeof m === 'string' ? m : String((m as Record<string, unknown>).id ?? (m as Record<string, unknown>).name ?? '')
+		),
+		configured: (p.configured ?? p.authenticated) as boolean | undefined
+	}));
+	return {
+		providers: providers.filter((p) => p.slug),
+		current_provider: (o.current_provider ?? o.provider) as string | undefined,
+		current_model: (o.current_model ?? o.model) as string | undefined
+	};
+}
+
+/** Human form of a job's schedule. */
+export function scheduleText(j: Pick<AgentJob, 'schedule' | 'schedule_display'>): string {
+	if (j.schedule_display) return j.schedule_display;
+	if (typeof j.schedule === 'string') return j.schedule;
+	return j.schedule?.display ?? j.schedule?.expr ?? '';
+}
+/** What to put back in the edit form. */
+export function scheduleInput(j: Pick<AgentJob, 'schedule' | 'schedule_display'>): string {
+	if (typeof j.schedule === 'string') return j.schedule;
+	return j.schedule?.expr ?? j.schedule?.display ?? j.schedule_display ?? '';
+}
+
+// ---------- agent config <-> the allowlisted flat keys (wire.AgentConfigKeys) ----------
+
+const get = (o: Record<string, unknown>, dotted: string): unknown => {
+	if (dotted in o) return o[dotted];
+	let cur: unknown = o;
+	for (const k of dotted.split('.')) {
+		if (cur && typeof cur === 'object' && k in (cur as Record<string, unknown>)) cur = (cur as Record<string, unknown>)[k];
+		else return undefined;
+	}
+	return cur;
+};
+
+export function configFromValues(values: Record<string, unknown> | undefined): AgentConfig {
+	const v = values ?? {};
+	const mode = get(v, 'approvals.mode');
+	const platforms: Partial<Record<GatewayPlatform, AgentPlatformConfig>> = {};
+	for (const p of ['telegram', 'discord'] as const) platforms[p] = { enabled: get(v, `platforms.${p}.enabled`) === true };
+	return {
+		approvals: {
+			mode: (mode === 'manual' || mode === 'off' ? mode : 'smart') as ApprovalMode,
+			timeout: Number(get(v, 'approvals.timeout') ?? 300),
+			allow_always: get(v, 'approvals.allow_always') !== false,
+			cron: get(v, 'approvals.cron_mode') === 'deny' ? 'deny' : 'queue_to_chat'
+		},
+		disabled_toolsets: ((get(v, 'disabled_toolsets') as unknown[]) ?? []).map(String),
+		platforms
+	};
+}
+
+export function patchToValues(patch: AgentConfigPatch): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	const a = patch.approvals;
+	if (a) {
+		if (a.mode !== undefined) out['approvals.mode'] = a.mode;
+		if (a.timeout !== undefined) out['approvals.timeout'] = a.timeout;
+		if (a.allow_always !== undefined) out['approvals.allow_always'] = a.allow_always;
+		if (a.cron !== undefined) out['approvals.cron_mode'] = a.cron;
+	}
+	if (patch.disabled_toolsets) out.disabled_toolsets = patch.disabled_toolsets;
+	for (const [p, v] of Object.entries(patch.platforms ?? {})) {
+		if (v?.enabled !== undefined) out[`platforms.${p}.enabled`] = v.enabled;
+	}
+	return out;
+}
+
+function normPlatform(r: Record<string, unknown>): PlatformStatus {
+	const platform = String(r.name ?? r.platform) as GatewayPlatform;
+	const token_set = (r.configured ?? r.token_set) === true;
+	const enabled = r.enabled === true;
+	const known = ['not_configured', 'disabled', 'starting', 'connected', 'error'];
+	let state = String(r.state ?? '');
+	if (!known.includes(state)) state = token_set ? (enabled ? 'starting' : 'disabled') : 'not_configured';
+	return {
+		platform,
+		token_set,
+		enabled,
+		state: state as PlatformStatus['state'],
+		error: (r.error as string) ?? null,
+		bot_name: (r.bot_name as string) ?? null,
+		pending_pairings: (r.pending_pairings as PendingPairing[]) ?? [],
+		approved_users: r.approved_users as number | undefined
+	};
+}
+
+function normDoctor(r: unknown): DoctorReport {
+	const o = (r ?? {}) as { ok?: boolean; checks?: Record<string, unknown>[]; ran_at?: string | number };
+	const checks = (o.checks ?? []).map((c) => ({
+		name: String(c.name ?? ''),
+		status: (c.status as DoctorStatus) ?? (c.ok === false ? 'fail' : 'ok'),
+		detail: c.detail as string | undefined
+	}));
+	return { ok: o.ok ?? checks.every((c) => c.status === 'ok'), checks, ran_at: o.ran_at };
+}
+
+// ---------- calls ----------
+// Agent paths are the hub's agent_api allowlist (engine-go/internal/wire/vps.go AgentAPIRoutes).
+
+export const agentApi = {
+	skills: async (nodeId: string) => list<AgentSkill>(await viaAgent(nodeId, '/synus/skills'), 'skills'),
+	/** Installs a skill by hub name or URL with the agent's own installer and security scan. */
+	installSkill: (nodeId: string, name: string) =>
+		viaAgent<{ ok?: boolean; status?: string; name?: string; skill?: AgentSkill; queued?: boolean }>(nodeId, '/synus/skills/install', {
+			method: 'POST',
+			body: { name }
+		}),
+	removeSkill: (nodeId: string, name: string) => viaAgent<void>(nodeId, `/synus/skills/${enc(name)}`, { method: 'DELETE' }),
+
+	toolsets: async (nodeId: string) => list<AgentToolset>(await viaAgent(nodeId, '/v1/toolsets'), 'toolsets'),
+	/** Read-only: which provider and model the agent uses, and what is available. */
+	modelOptions: async (nodeId: string) => normModelOptions(await viaAgent(nodeId, '/api/model/options')),
+
+	/** The allowlist has no query string: the agent returns its newest sessions and we cut the list. */
+	sessions: async (nodeId: string, limit = 50) =>
+		list<AgentSession>(await viaAgent(nodeId, '/api/sessions'), 'sessions')
+			.filter((x) => !x.id.startsWith('cron_')) // cron runs are shown under Scheduled
+			.slice(0, limit),
+	sessionMessages: async (nodeId: string, sessionId: string) =>
+		list<AgentSessionMessage>(await viaAgent(nodeId, `/api/sessions/${enc(sessionId)}/messages`), 'messages'),
+	deleteSession: (nodeId: string, sessionId: string) =>
+		viaAgent<void>(nodeId, `/api/sessions/${enc(sessionId)}`, { method: 'DELETE' }),
+
+	memory: async (nodeId: string): Promise<AgentMemoryFile[]> => {
+		// GET /synus/memory (agent): {files:{memory:{name}, user:{name}}, memory:{content}, user:{content}, limits:{memory, user}}
+		const r = (await viaAgent<Record<string, any>>(nodeId, '/synus/memory')) ?? {};
+		return (['memory', 'user'] as const).map((t) => ({
+			name: String(r.files?.[t]?.name ?? (t === 'memory' ? 'MEMORY.md' : 'USER.md')),
+			content: String(r[t]?.content ?? ''),
+			limit: r.limits?.[t] as number | undefined,
+			updated_at: undefined
+		}));
+	},
+	/** name is the file name from memory() (MEMORY.md or USER.md). */
+	putMemory: (nodeId: string, name: string, content: string) =>
+		viaAgent<void>(nodeId, '/synus/memory', {
+			method: 'PUT',
+			body: { target: /^user(\.md)?$/i.test(name) ? 'user' : 'memory', content }
+		}),
+
+	jobs: async (nodeId: string) => list<AgentJob>(await viaAgent(nodeId, '/api/jobs'), 'jobs'),
+	createJob: async (nodeId: string, b: AgentJobInput) =>
+		(await viaAgent<{ job: AgentJob }>(nodeId, '/api/jobs', { method: 'POST', body: b })).job,
+	updateJob: async (nodeId: string, jobId: string, b: Partial<AgentJobInput>) =>
+		(await viaAgent<{ job: AgentJob }>(nodeId, `/api/jobs/${enc(jobId)}`, { method: 'PATCH', body: b })).job,
+	deleteJob: (nodeId: string, jobId: string) => viaAgent<void>(nodeId, `/api/jobs/${enc(jobId)}`, { method: 'DELETE' }),
+	runJob: async (nodeId: string, jobId: string) =>
+		(await viaAgent<{ job: AgentJob }>(nodeId, `/api/jobs/${enc(jobId)}/run`, { method: 'POST', body: {} })).job,
+	pauseJob: async (nodeId: string, jobId: string) =>
+		(await viaAgent<{ job: AgentJob }>(nodeId, `/api/jobs/${enc(jobId)}/pause`, { method: 'POST', body: {} })).job,
+	resumeJob: async (nodeId: string, jobId: string) =>
+		(await viaAgent<{ job: AgentJob }>(nodeId, `/api/jobs/${enc(jobId)}/resume`, { method: 'POST', body: {} })).job,
+	/**
+	 * Past runs of one job, newest first. The agent keeps every cron run as a session
+	 * (id "cron_<jobId>_<time>"), so the history is those sessions. Output also lands in the
+	 * server's "Scheduled" chat thread.
+	 */
+	jobRuns: async (nodeId: string, jobId: string): Promise<AgentJobRun[]> => {
+		type Ses = AgentSession & { ended_at?: string | number | null; end_reason?: string | null; preview?: string };
+		const all = list<Ses>(await viaAgent(nodeId, '/api/sessions'), 'sessions');
+		return all
+			.filter((s) => s.id.startsWith(`cron_${jobId}`) || (s.source === 'cron' && (s.title ?? '').includes(jobId)))
+			.map((s) => {
+				const bad = !!s.end_reason && /error|fail/i.test(s.end_reason);
+				return {
+					id: s.id,
+					started_at: (s.started_at ?? 0) as string | number,
+					finished_at: s.ended_at ?? null,
+					status: !s.ended_at ? 'running' : bad ? 'error' : 'ok',
+					error: bad ? s.end_reason : null,
+					preview: s.preview
+				};
+			});
+	},
+
+	doctor: async (nodeId: string) => normDoctor(await viaAgent(nodeId, '/synus/doctor')),
+
+	platforms: async (nodeId: string) =>
+		list<Record<string, unknown>>(await viaAgent(nodeId, '/synus/platforms'), 'platforms').map(normPlatform),
+	/**
+	 * `sealed`: base64 crypto_box_seal of a platform_token envelope, to this node's pinned key.
+	 * Pasting a new token replaces the old one.
+	 */
+	pushPlatformToken: (nodeId: string, platform: GatewayPlatform, sealed: string, id: string) =>
+		request<void>(`${base(nodeId)}/platform-token`, { method: 'POST', body: { platform, sealed, id } }),
+
+	config: async (nodeId: string) => {
+		const r = await request<{ values?: Record<string, unknown> }>(`${base(nodeId)}/agent-config`);
+		return configFromValues(r?.values);
+	},
+	/** `restartPending`: the agent restarts once its running tasks finish. */
+	putConfig: async (nodeId: string, patch: AgentConfigPatch) => {
+		const r = await request<{ applied?: string[]; restart_pending?: boolean } | undefined>(`${base(nodeId)}/agent-config`, {
+			method: 'PUT',
+			body: { values: patchToValues(patch) }
+		});
+		return { applied: r?.applied ?? [], restartPending: r?.restart_pending === true };
+	}
+};
+
+
+/** Env names the link accepts for a platform_token envelope (U12 allowlist). */
+export const PLATFORM_ENV: Record<GatewayPlatform, string> = {
+	telegram: 'TELEGRAM_BOT_TOKEN',
+	discord: 'DISCORD_BOT_TOKEN'
+};
+
+export function platformTokenEnvelope(id: string, platform: GatewayPlatform, value: string): PlatformTokenEnvelope {
+	return {
+		v: 1,
+		id,
+		kind: 'platform_token',
+		label: platform === 'telegram' ? 'Telegram bot token' : 'Discord bot token',
+		platform,
+		env: PLATFORM_ENV[platform],
+		value,
+		ts: Math.floor(Date.now() / 1000)
+	};
+}
+
+/** Release admin (hub updates): list archived releases, roll back, pin, unpin. */
+export const releasesApi = {
+	list: async () => (await request<{ releases: AdminRelease[] }>('/api/admin/releases')).releases ?? [],
+	rollback: async () => (await request<{ release: AdminRelease }>('/api/admin/releases/rollback', { method: 'POST' })).release,
+	pin: async (id: string) =>
+		(await request<{ release: AdminRelease }>('/api/admin/releases/pin', { method: 'POST', body: { id } })).release,
+	unpin: () => request<{ ok: boolean }>('/api/admin/releases/pin', { method: 'DELETE' })
+};
+
+/** Per-user settings. */
+export const settingsApi = {
+	get: async () => {
+		const s = await request<Partial<UserSettings>>('/api/me/settings');
+		return { auto_update_servers: s.auto_update_servers !== false } satisfies UserSettings;
+	},
+	patch: (b: Partial<UserSettings>) => request<UserSettings>('/api/me/settings', { method: 'PATCH', body: b })
 };
 
 /** Connectors (v3.2): Google / GitHub OAuth, remote MCP servers and the catalog. */

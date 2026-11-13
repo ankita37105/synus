@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/synus/hub/internal/contracts"
 )
 
 // ---- SSRF host validation ----
@@ -165,6 +167,22 @@ type recorder struct {
 	mu       sync.Mutex
 	events   []string // "phase|line"
 	statuses []string
+	reports  []contracts.InstallReport
+}
+
+func (r *recorder) report(_ context.Context, _, _ string, rep contracts.InstallReport) {
+	r.mu.Lock()
+	r.reports = append(r.reports, rep)
+	r.mu.Unlock()
+}
+
+func (r *recorder) lastReport() (contracts.InstallReport, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.reports) == 0 {
+		return contracts.InstallReport{}, false
+	}
+	return r.reports[len(r.reports)-1], true
 }
 
 func (r *recorder) emit(_, _, phase, line string) {
@@ -216,6 +234,12 @@ type rig struct {
 
 func newRig(t *testing.T, cfg Config) *rig {
 	t.Helper()
+	return newRigHooks(t, cfg, nil)
+}
+
+// newRigHooks is newRig with a chance to change the hooks (mod may be nil).
+func newRigHooks(t *testing.T, cfg Config, mod func(*Hooks)) *rig {
+	t.Helper()
 	cfg.AllowPrivate = true
 	cfg.PublicURL = "https://hub.example.com"
 	if cfg.DialTimeout == 0 {
@@ -223,12 +247,17 @@ func newRig(t *testing.T, cfg Config) *rig {
 	}
 	rec := &recorder{}
 	q := &chanQueue{done: make(chan error, 1)}
-	p := New(cfg, Hooks{
+	h := Hooks{
 		Emit:           rec.emit,
 		SetStatus:      rec.setStatus,
 		IssueJoinToken: func(context.Context, string, string) (string, error) { return testToken, nil },
 		Script:         func() ([]byte, error) { return []byte(testScript), nil },
-	}, q)
+		Report:         rec.report,
+	}
+	if mod != nil {
+		mod(&h)
+	}
+	p := New(cfg, h, q)
 	t.Cleanup(p.Close)
 	return &rig{p: p, rec: rec, q: q}
 }
@@ -255,21 +284,57 @@ func zeroed(b []byte) bool {
 
 // installOutput is what the fake installer prints.
 func installHandler(isRoot, sudoNeedsPassword bool, extra string) execHandler {
+	return fakeHost{root: isRoot, sudoNeedsPassword: sudoNeedsPassword, extra: extra}.handler()
+}
+
+// fakeHost scripts the fake server's answers.
+type fakeHost struct {
+	root              bool
+	sudoNeedsPassword bool
+	sudoPassword      string // accepted by `sudo -S -v` (and the install)
+	extra             string // an extra installer output line
+	motd              string // printed before every command's output (shell rc noise)
+	installExit       int
+	installOut        []string // replaces the default installer output when set
+	diagOut           []string // output of the diagnostics command
+}
+
+func (f fakeHost) handler() execHandler {
 	return func(cmd string, stdin []byte, out, errw io.Writer) int {
+		if f.motd != "" {
+			fmt.Fprintln(out, f.motd)
+		}
+		isRoot, sudoNeedsPassword, extra := f.root, f.sudoNeedsPassword, f.extra
 		switch {
-		case cmd == "id -u":
+		case cmd == uidCmd:
 			if isRoot {
-				fmt.Fprintln(out, "0")
+				fmt.Fprintln(out, "SYNUS_UID=0")
 			} else {
-				fmt.Fprintln(out, "1000")
+				fmt.Fprintln(out, "SYNUS_UID=1000")
 			}
 			return 0
-		case cmd == "sudo -n true":
+		case cmd == sudoCheckCmd:
 			if sudoNeedsPassword {
 				fmt.Fprintln(errw, "sudo: a password is required")
 				return 1
 			}
 			return 0
+		case cmd == sudoVerifyCmd:
+			if string(stdin) == f.sudoPassword+"\n" {
+				return 0
+			}
+			fmt.Fprintln(errw, "sudo: 1 incorrect password attempt")
+			return 1
+		case strings.Contains(cmd, "journalctl"):
+			for _, l := range f.diagOut {
+				fmt.Fprintln(out, l)
+			}
+			return 0
+		case f.installOut != nil:
+			for _, l := range f.installOut {
+				fmt.Fprintln(errw, l)
+			}
+			return f.installExit
 		default:
 			fmt.Fprintln(out, "[synus-install] SYNUS_PHASE installing_deps")
 			fmt.Fprintln(out, "[synus-install] installing system packages")
@@ -393,7 +458,7 @@ func TestInstallAsRootPassword(t *testing.T) {
 	}
 
 	cmds := srv.commands()
-	if len(cmds) != 2 || cmds[0] != "id -u" {
+	if len(cmds) != 2 || cmds[0] != uidCmd {
 		t.Fatalf("commands = %q", cmds)
 	}
 	wantCmd := "exec bash -s -- --hub 'https://hub.example.com'"
@@ -431,7 +496,7 @@ func TestInstallAsRootPassword(t *testing.T) {
 
 func TestInstallNonRootSudoPasswordViaStdin(t *testing.T) {
 	const pw = "pw-correct-horse-42"
-	srv := startSSH(t, "deploy", pw, installHandler(false, true, ""))
+	srv := startSSH(t, "deploy", pw, fakeHost{sudoNeedsPassword: true, sudoPassword: pw}.handler())
 	r := newRig(t, Config{})
 	pwb := []byte(pw)
 	fp, err := r.p.Probe(context.Background(), "u1", "n1", Target{"127.0.0.1", srv.port, "deploy"}, Credentials{Password: pwb})
@@ -445,19 +510,22 @@ func TestInstallNonRootSudoPasswordViaStdin(t *testing.T) {
 		t.Fatalf("job: %v\nevents:\n%s", err, r.rec.all())
 	}
 	cmds := srv.commands()
-	if len(cmds) != 3 || cmds[1] != "sudo -n true" {
+	if len(cmds) != 4 || cmds[1] != sudoCheckCmd || cmds[2] != sudoVerifyCmd {
 		t.Fatalf("commands = %q", cmds)
 	}
-	if !strings.HasPrefix(cmds[2], "exec sudo -S -p '' -k bash -s -- --hub ") {
-		t.Fatalf("sudo command = %q", cmds[2])
+	if got := string(srv.stdinOf(2)); got != pw+"\n" {
+		t.Fatalf("sudo -v stdin = %q; want only the password line", got)
 	}
-	assertTokenNotInArgv(t, cmds[2], testToken)
+	if !strings.HasPrefix(cmds[3], "exec sudo -S -p '' -k bash -s -- --hub ") {
+		t.Fatalf("sudo command = %q", cmds[3])
+	}
+	assertTokenNotInArgv(t, cmds[3], testToken)
 	for i, c := range cmds {
 		if strings.Contains(c, pw) {
 			t.Errorf("password found in argv of command %d: %q", i, c)
 		}
 	}
-	if got := string(srv.stdinOf(2)); got != pw+"\n"+tokenPrefix+testScript {
+	if got := string(srv.stdinOf(3)); got != pw+"\n"+tokenPrefix+testScript {
 		t.Fatalf("stdin = %q; want password line then script", got)
 	}
 	if strings.Contains(r.rec.all(), pw) {

@@ -428,7 +428,7 @@ func TestE2E_ProjectOfflinePinnedServer(t *testing.T) {
 	eventually(t, "n1 offline", func() bool { return nodeStatusOf(e, tokA, n1.id) == "offline" })
 	// The project stays on its server; it is never silently moved to n2.
 	code, m := e.do("POST", "/api/threads/"+th+"/messages", tokA, map[string]any{"content": "hello", "node_id": "auto"})
-	e.expectStatus(409, "node_offline", code, m, "pinned server offline")
+	e.expectStatus(409, "no_server_ready", code, m, "pinned server offline")
 	n2.quiet(150*time.Millisecond, wire.FrameRun)
 	if _, l := e.do("GET", "/api/tasks", tokA, nil); len(l["tasks"].([]any)) != 0 {
 		t.Fatal("a rejected message must not leave a task behind")

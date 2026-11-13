@@ -2293,7 +2293,12 @@ def _resolve_runtime_agent_kwargs() -> dict:
     try:
         runtime, fallback_entry = resolve_runtime_with_fallback(_load_gateway_config())
     except Exception as exc:
-        raise RuntimeError(format_runtime_provider_error(exc)) from exc
+        picked = _first_named_provider_runtime(_primary_provider, _primary_model)
+        if picked is None:
+            raise RuntimeError(format_runtime_provider_error(exc)) from exc
+        runtime, picked_model = picked
+        out = {**_runtime_agent_kwargs(runtime), "capabilities": dict(runtime.get("capabilities") or {})}
+        return {**out, "model": picked_model} if picked_model else out
 
     if fallback_entry is not None:
         # The entry's model is the one this agent must send (#112600). Carry the fallback notice so the
@@ -2326,6 +2331,78 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "args": list(runtime.get("args") or []),
         "credential_pool": runtime.get("credential_pool"),
         "request_overrides": runtime.get("request_overrides")}
+
+
+def _first_named_provider_runtime(primary_provider: str, primary_model: str) -> Optional[tuple]:
+    """Synus nodes (F1): ``model.provider`` may be unset while synus-link has written named
+    ``providers:`` entries. Instead of failing every run before its own per-request ``provider`` is
+    applied, use the first named entry that resolves as the default route. Only when no default
+    provider is configured; an explicitly configured but broken default still fails as before.
+    Returns ``(runtime, model)`` or None."""
+    if primary_provider and primary_provider.lower() != "auto":
+        return None
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    providers = (_load_gateway_config() or {}).get("providers")
+    if not isinstance(providers, dict):
+        return None
+    for name, entry in providers.items():
+        if not isinstance(entry, dict) or entry.get("enabled") is False:
+            continue
+        entry_model = str(entry.get("model") or entry.get("default_model") or "").strip()
+        try:
+            runtime = resolve_runtime_provider(requested=str(name), target_model=primary_model or entry_model or None)
+        except Exception:
+            logger.debug("named provider %s did not resolve as default", name, exc_info=True)
+            continue
+        if not (runtime.get("api_key") or runtime.get("command") or _is_loopback_url(runtime.get("base_url"))):
+            continue  # a keyless cloud endpoint would only fail later with a worse error
+        logger.info("No default provider configured; using named provider %s as the default route", name)
+        return runtime, ("" if primary_model else entry_model)
+    return None
+
+
+# Synus nodes (G34): the Synus app is the command channel. synus-link sets this .env variable to the
+# comma-separated platforms the user configured in the Synus panel (``telegram,discord``); the overlay
+# installer seeds it empty. While it is defined, every other messaging platform stays off even when a
+# token for it is present in the environment. Unset (dev checkouts, upstream tests): no filtering.
+SYNUS_GATEWAY_PLATFORMS_ENV = "SYNUS_GATEWAY_PLATFORMS"
+_SYNUS_ALWAYS_ON_PLATFORMS = frozenset({"api_server", "local"})
+
+
+def synus_platform_allowlist() -> Optional[frozenset]:
+    """Platform values allowed by ``SYNUS_GATEWAY_PLATFORMS``, or None when the variable is unset."""
+    raw = os.environ.get(SYNUS_GATEWAY_PLATFORMS_ENV)
+    if raw is None:
+        return None
+    return frozenset(p.strip().lower() for p in re.split(r"[,\s]+", raw) if p.strip())
+
+
+def _apply_synus_platform_allowlist(config: Any) -> list:
+    """Disable enabled platforms the Synus allowlist does not name; returns the disabled values."""
+    allowed = synus_platform_allowlist()
+    if allowed is None:
+        return []
+    disabled = []
+    for platform, platform_config in (getattr(config, "platforms", None) or {}).items():
+        value = str(getattr(platform, "value", platform)).lower()
+        if not getattr(platform_config, "enabled", False) or value in _SYNUS_ALWAYS_ON_PLATFORMS or value in allowed:
+            continue
+        platform_config.enabled = False
+        disabled.append(value)
+    if disabled:
+        logger.warning(
+            "Synus: messaging platform(s) %s not enabled in the Synus panel (%s); left off",
+            ", ".join(sorted(disabled)), SYNUS_GATEWAY_PLATFORMS_ENV)
+    return disabled
+
+
+def _is_loopback_url(url: Any) -> bool:
+    from urllib.parse import urlparse
+    try:
+        host = (urlparse(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("localhost", "127.0.0.1", "::1")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3410,6 +3487,7 @@ class GatewayRunner(
         # Injected configs keep their mode (including None), except the launching profile's
         # standalone opt-out: --config must not turn that profile into a host multiplexer.
         self.config = config if config is not None else load_gateway_config_for_runner()
+        _apply_synus_platform_allowlist(self.config)
         if config is not None:
             from hermes_cli.gateway_multiplex_mode import standalone_launcher_decision, log_multiplex_decision
             decision = standalone_launcher_decision(self.config)

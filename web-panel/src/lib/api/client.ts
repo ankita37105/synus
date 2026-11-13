@@ -12,8 +12,11 @@ export const CSRF_HEADER = 'X-Synus-CSRF';
 export class ApiError extends Error {
 	status: number;
 	code: string;
-	constructor(status: number, code: string, message: string) {
+	/** the hub error object (extra fields, e.g. no_server_ready: reason, node_name, cloud_available) */
+	data?: Record<string, unknown>;
+	constructor(status: number, code: string, message: string, data?: Record<string, unknown>) {
 		super(message);
+		if (data) this.data = data;
 		this.name = 'ApiError';
 		this.status = status;
 		this.code = code;
@@ -112,7 +115,7 @@ export async function request<T = unknown>(path: string, opts: RequestOpts = {})
 			code,
 			err?.message ?? (res.statusText || `Request failed (${res.status})`)
 		);
-		throw new ApiError(res.status, code, message);
+		throw new ApiError(res.status, code, message, err && typeof err === "object" ? (err as Record<string, unknown>) : undefined);
 	}
 	return data as T;
 }

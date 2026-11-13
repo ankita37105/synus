@@ -1,0 +1,93 @@
+: open
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+id: 0
+data: {"event": "tool.started", "run_id": "run_5c668ac7c1a84b48860a5cf6b9dce093", "timestamp": 1794504044.7151773, "tool": "clarify", "preview": "Which colour should the capture button be?", "tool_call_id": "call_stub_1794504020986", "seq": 0}
+
+id: 1
+data: {"event": "clarify.request", "run_id": "run_5c668ac7c1a84b48860a5cf6b9dce093", "timestamp": 1794504045.2380555, "kind": "clarify", "prompt_id": "40d746f4ad", "execution_generation": 1, "question": "Which colour should the capture button be?\nReply \"skip\" to skip this question.", "choices": ["blue (Recommended)", "green"], "multi_select": false, "seq": 1}
+
+id: 2
+data: {"event": "clarify.settled", "run_id": "run_5c668ac7c1a84b48860a5cf6b9dce093", "timestamp": 1794504045.7119284, "prompt_id": "40d746f4ad", "execution_generation": 1, "seq": 2}
+
+id: 3
+data: {"event": "tool.completed", "run_id": "run_5c668ac7c1a84b48860a5cf6b9dce093", "timestamp": 1794504046.1614892, "tool": "clarify", "duration": 0, "error": false, "tool_call_id": "call_stub_1794504020986", "preview": "", "seq": 3}
+
+id: 4
+data: {"event": "message.delta", "run_id": "run_5c668ac7c1a84b48860a5cf6b9dce093", "timestamp": 1794504047.327431, "delta": "\n\nCapture ", "seq": 4}
+
+id: 5
+data: {"event": "message.delta", "run_id": "run_5c668ac7c1a84b48860a5cf6b9dce093", "timestamp": 1794504047.4790099, "delta": "clarify ", "seq": 5}
+
+id: 6
+data: {"event": "message.delta", "run_id": "run_5c668ac7c1a84b48860a5cf6b9dce093", "timestamp": 1794504047.605584, "delta": "done. ", "seq": 6}
+
+id: 7
+data: {"event": "message.delta", "run_id": "run_5c668ac7c1a84b48860a5cf6b9dce093", "timestamp": 1794504047.6141057, "delta": "STUB-FINAL-OK", "seq": 7}
+
+id: 8
+data: {"event": "run.completed", "run_id": "run_5c668ac7c1a84b48860a5cf6b9dce093", "timestamp": 1794504051.4717126, "output": "Capture clarify done. STUB-FINAL-OK", "usage": {"input_tokens": 20, "output_tokens": 20, "total_tokens": 40}, "runtime": {"provider": "", "model": "", "route_source": "global"}, "completed": true, "partial": false, "interrupted": false, "seq": 8}
+
+: stream closed
+

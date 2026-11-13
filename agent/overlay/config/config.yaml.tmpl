@@ -12,6 +12,7 @@
 #   {{SYNUS_HOME}}    install dir on the VPS (contains overlay/)
 #   {{SYNUS_WORKDIR}} agent working dir, normally /home/synus/synus  (context file lives here)
 #   {{APPROVAL_MODE}} smart | manual | off   (default smart; see approvals below)
+#   {{APPROVAL_TIMEOUT}} seconds an approval card waits in the Synus chat before it is denied (default 600)
 #
 # The user's LLM API key is NEVER written into this file. The daemon writes it to
 # $SYNUS_HOME/.env under the variable named in key_env below, mode 0600.
@@ -83,9 +84,14 @@ approvals:
   # manual = every dangerous command asks the user
   # off    = no prompts (equivalent to --yolo); use only if the user explicitly chose "auto"
   mode: "{{APPROVAL_MODE}}"
-  timeout: 300
-  # Headless contexts have no human to answer: deny and let the agent find another path.
-  cron_mode: deny
+  # Seconds an unanswered approval card waits before it fails closed (deny). The Synus app may not be
+  # open when a card arrives, so this is longer than the upstream 300. Changeable from the Synus panel.
+  timeout: {{APPROVAL_TIMEOUT}}
+  # Scheduled (cron) jobs: queue_to_chat = the approval card goes to the server's "Scheduled" thread
+  # in the Synus app and the job waits up to cron_queue_timeout seconds for an answer, then denies.
+  # Agents without queue support treat any value other than approve as deny (fail closed).
+  cron_mode: queue_to_chat
+  cron_queue_timeout: 3600
   # api_server sessions: runs started via /v1/runs (and streaming chat completions) can still
   # receive approval cards that the Synus app answers via POST /v1/runs/{id}/approval.
   unattended_mode: deny
@@ -116,6 +122,17 @@ approvals:
     - "*curl*@*.synus/secrets*"
     - "*printenv*SYNUS_SECRET*"
     - "env | grep *SYNUS_SECRET*"
+    # The agent's own .env (~/.synus/.env) holds the model keys, the API server key, the connector token
+    # and any bot token. Block shell access to that file and to the agent process environment. Narrow on
+    # purpose: project .env files under ~/synus/projects stay usable.
+    - "*.synus/.env*"
+    - "*synus_home*/.env*"
+    - "*hermes_home*/.env*"
+    - "*/proc/*/environ*"
+    - "*synus_key_*"
+    - "*api_server_key*"
+    - "*synus_connectors_token*"
+    - "*_bot_token*"
   smart_policy: |
     This is a personal VPS run by an autonomous agent. ESCALATE anything that touches the
     credential vault (~/.synus/secrets), SSH keys, firewall, users, or system packages;
@@ -142,6 +159,16 @@ agent:
   max_turns: 500
   # Idle timeout for gateway/api runs in seconds; only fires when nothing is happening.
   gateway_timeout: 1800
+
+# ----------------------------------------------------------------------------
+# Toolsets per platform. api_server = runs from the Synus app. The upstream api-server toolset leaves out
+# clarify (it assumes nobody can answer); the Synus app shows clarify questions as cards and answers via
+# POST /v1/runs/{id}/clarify, so it is added back here. Keep hermes-api-server first: it is the base set.
+# ----------------------------------------------------------------------------
+platform_toolsets:
+  api_server:
+    - hermes-api-server
+    - clarify
 
 # ----------------------------------------------------------------------------
 # Delegation (subagents): defaults are fine. Subagents must not auto-approve dangerous commands.
@@ -186,7 +213,12 @@ delegation:
 # These are ENVIRONMENT variables, not config keys; the daemon writes them to $SYNUS_HOME/.env:
 #   API_SERVER_ENABLED=true
 #   API_SERVER_HOST=127.0.0.1        # default; keep loopback, expose via the Synus connector only
-#   API_SERVER_PORT=8642             # default
+#   API_SERVER_PORT=8650             # Synus default (install.sh, synus-link)
 #   API_SERVER_KEY=<random secret generated per install>
+#
+# Messaging platforms (Telegram, Discord, ...): OFF unless the user turns one on in the Synus panel.
+# synus-link writes the bot token (e.g. TELEGRAM_BOT_TOKEN) and lists the platform in
+#   SYNUS_GATEWAY_PLATFORMS=telegram          # comma-separated; seeded empty by install_overlay.sh
+# While that variable exists, every platform it does not name stays disabled even if a token is present.
 # Dashboard: intentionally NOT started. Do not run `synus dashboard` on this server.
 # ----------------------------------------------------------------------------

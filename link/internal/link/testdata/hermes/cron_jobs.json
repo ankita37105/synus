@@ -1,0 +1,583 @@
+{
+  "scenario": "cron",
+  "calls": [
+    {
+      "method": "GET",
+      "path": "/api/jobs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "jobs": []
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {
+        "name": "capture-job",
+        "schedule": "every 1h",
+        "prompt": "SCN=cron say hi",
+        "deliver": "local"
+      },
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "job": {
+          "id": "4f48198b2ec1",
+          "name": "capture-job",
+          "prompt": "SCN=cron say hi",
+          "skills": [],
+          "skill": null,
+          "model": null,
+          "provider": null,
+          "base_url": null,
+          "script": null,
+          "no_agent": false,
+          "monitor_script": null,
+          "monitor_url": null,
+          "monitor_state": null,
+          "context_from": null,
+          "schedule": {
+            "kind": "interval",
+            "minutes": 60,
+            "display": "every 60m"
+          },
+          "schedule_display": "every 60m",
+          "repeat": {
+            "times": null,
+            "completed": 0
+          },
+          "enabled": true,
+          "state": "scheduled",
+          "paused_at": null,
+          "paused_reason": null,
+          "created_at": "2026-11-12T23:10:20.323799+05:30",
+          "next_run_at": "2026-11-13T00:10:20.442761+05:30",
+          "last_run_at": null,
+          "last_status": null,
+          "last_error": null,
+          "last_delivery_error": null,
+          "last_delivery_unverified": null,
+          "last_failure": null,
+          "failure_streak": 0,
+          "deliver": "local",
+          "origin": {
+            "platform": "api_server",
+            "chat_id": "api",
+            "source_ip": "127.0.0.1",
+            "peer_ip": "127.0.0.1",
+            "user_agent": "Python-urllib/3.14"
+          },
+          "enabled_toolsets": null,
+          "workdir": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs/4f48198b2ec1",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "job": {
+          "id": "4f48198b2ec1",
+          "name": "capture-job",
+          "prompt": "SCN=cron say hi",
+          "skills": [],
+          "skill": null,
+          "model": null,
+          "provider": null,
+          "base_url": null,
+          "script": null,
+          "no_agent": false,
+          "monitor_script": null,
+          "monitor_url": null,
+          "monitor_state": null,
+          "context_from": null,
+          "schedule": {
+            "kind": "interval",
+            "minutes": 60,
+            "display": "every 60m"
+          },
+          "schedule_display": "every 60m",
+          "repeat": {
+            "times": null,
+            "completed": 0
+          },
+          "enabled": true,
+          "state": "scheduled",
+          "paused_at": null,
+          "paused_reason": null,
+          "created_at": "2026-11-12T23:10:20.323799+05:30",
+          "next_run_at": "2026-11-13T00:10:20.442761+05:30",
+          "last_run_at": null,
+          "last_status": null,
+          "last_error": null,
+          "last_delivery_error": null,
+          "last_delivery_unverified": null,
+          "last_failure": null,
+          "failure_streak": 0,
+          "deliver": "local",
+          "origin": {
+            "platform": "api_server",
+            "chat_id": "api",
+            "source_ip": "127.0.0.1",
+            "peer_ip": "127.0.0.1",
+            "user_agent": "Python-urllib/3.14"
+          },
+          "enabled_toolsets": null,
+          "workdir": null
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/jobs/4f48198b2ec1",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {
+        "schedule": "every 2h"
+      },
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "job": {
+          "id": "4f48198b2ec1",
+          "name": "capture-job",
+          "prompt": "SCN=cron say hi",
+          "skills": [],
+          "skill": null,
+          "model": null,
+          "provider": null,
+          "base_url": null,
+          "script": null,
+          "no_agent": false,
+          "monitor_script": null,
+          "monitor_url": null,
+          "monitor_state": null,
+          "context_from": null,
+          "schedule": {
+            "kind": "interval",
+            "minutes": 120,
+            "display": "every 120m"
+          },
+          "schedule_display": "every 120m",
+          "repeat": {
+            "times": null,
+            "completed": 0
+          },
+          "enabled": true,
+          "state": "scheduled",
+          "paused_at": null,
+          "paused_reason": null,
+          "created_at": "2026-11-12T23:10:20.323799+05:30",
+          "next_run_at": "2026-11-13T01:10:21.849917+05:30",
+          "last_run_at": null,
+          "last_status": null,
+          "last_error": null,
+          "last_delivery_error": null,
+          "last_delivery_unverified": null,
+          "last_failure": null,
+          "failure_streak": 0,
+          "deliver": "local",
+          "origin": {
+            "platform": "api_server",
+            "chat_id": "api",
+            "source_ip": "127.0.0.1",
+            "peer_ip": "127.0.0.1",
+            "user_agent": "Python-urllib/3.14"
+          },
+          "enabled_toolsets": null,
+          "workdir": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/4f48198b2ec1/pause",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {},
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "job": {
+          "id": "4f48198b2ec1",
+          "name": "capture-job",
+          "prompt": "SCN=cron say hi",
+          "skills": [],
+          "skill": null,
+          "model": null,
+          "provider": null,
+          "base_url": null,
+          "script": null,
+          "no_agent": false,
+          "monitor_script": null,
+          "monitor_url": null,
+          "monitor_state": null,
+          "context_from": null,
+          "schedule": {
+            "kind": "interval",
+            "minutes": 120,
+            "display": "every 120m"
+          },
+          "schedule_display": "every 120m",
+          "repeat": {
+            "times": null,
+            "completed": 0
+          },
+          "enabled": false,
+          "state": "paused",
+          "paused_at": "2026-11-12T23:10:22.142181+05:30",
+          "paused_reason": null,
+          "created_at": "2026-11-12T23:10:20.323799+05:30",
+          "next_run_at": "2026-11-13T01:10:21.849917+05:30",
+          "last_run_at": null,
+          "last_status": null,
+          "last_error": null,
+          "last_delivery_error": null,
+          "last_delivery_unverified": null,
+          "last_failure": null,
+          "failure_streak": 0,
+          "deliver": "local",
+          "origin": {
+            "platform": "api_server",
+            "chat_id": "api",
+            "source_ip": "127.0.0.1",
+            "peer_ip": "127.0.0.1",
+            "user_agent": "Python-urllib/3.14"
+          },
+          "enabled_toolsets": null,
+          "workdir": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/4f48198b2ec1/resume",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {},
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "job": {
+          "id": "4f48198b2ec1",
+          "name": "capture-job",
+          "prompt": "SCN=cron say hi",
+          "skills": [],
+          "skill": null,
+          "model": null,
+          "provider": null,
+          "base_url": null,
+          "script": null,
+          "no_agent": false,
+          "monitor_script": null,
+          "monitor_url": null,
+          "monitor_state": null,
+          "context_from": null,
+          "schedule": {
+            "kind": "interval",
+            "minutes": 120,
+            "display": "every 120m"
+          },
+          "schedule_display": "every 120m",
+          "repeat": {
+            "times": null,
+            "completed": 0
+          },
+          "enabled": true,
+          "state": "scheduled",
+          "paused_at": null,
+          "paused_reason": null,
+          "created_at": "2026-11-12T23:10:20.323799+05:30",
+          "next_run_at": "2026-11-13T01:10:22.665103+05:30",
+          "last_run_at": null,
+          "last_status": null,
+          "last_error": null,
+          "last_delivery_error": null,
+          "last_delivery_unverified": null,
+          "last_failure": null,
+          "failure_streak": 0,
+          "deliver": "local",
+          "origin": {
+            "platform": "api_server",
+            "chat_id": "api",
+            "source_ip": "127.0.0.1",
+            "peer_ip": "127.0.0.1",
+            "user_agent": "Python-urllib/3.14"
+          },
+          "enabled_toolsets": null,
+          "workdir": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/4f48198b2ec1/run",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>",
+        "Content-Type": "application/json"
+      },
+      "request_body": {},
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "job": {
+          "id": "4f48198b2ec1",
+          "name": "capture-job",
+          "prompt": "SCN=cron say hi",
+          "skills": [],
+          "skill": null,
+          "model": null,
+          "provider": null,
+          "base_url": null,
+          "script": null,
+          "no_agent": false,
+          "monitor_script": null,
+          "monitor_url": null,
+          "monitor_state": null,
+          "context_from": null,
+          "schedule": {
+            "kind": "interval",
+            "minutes": 120,
+            "display": "every 120m"
+          },
+          "schedule_display": "every 120m",
+          "repeat": {
+            "times": null,
+            "completed": 0
+          },
+          "enabled": true,
+          "state": "scheduled",
+          "paused_at": null,
+          "paused_reason": null,
+          "created_at": "2026-11-12T23:10:20.323799+05:30",
+          "next_run_at": "2026-11-12T23:10:23.032664+05:30",
+          "last_run_at": null,
+          "last_status": null,
+          "last_error": null,
+          "last_delivery_error": null,
+          "last_delivery_unverified": null,
+          "last_failure": null,
+          "failure_streak": 0,
+          "deliver": "local",
+          "origin": {
+            "platform": "api_server",
+            "chat_id": "api",
+            "source_ip": "127.0.0.1",
+            "peer_ip": "127.0.0.1",
+            "user_agent": "Python-urllib/3.14"
+          },
+          "enabled_toolsets": null,
+          "workdir": null,
+          "manual_run_at": "2026-11-12T23:10:23.032664+05:30",
+          "manual_run_restore_at": "2026-11-13T01:10:22.665103+05:30",
+          "manual_run_prompt": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs/4f48198b2ec1",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "job": {
+          "id": "4f48198b2ec1",
+          "name": "capture-job",
+          "prompt": "SCN=cron say hi",
+          "skills": [],
+          "skill": null,
+          "model": null,
+          "provider": null,
+          "base_url": null,
+          "script": null,
+          "no_agent": false,
+          "monitor_script": null,
+          "monitor_url": null,
+          "monitor_state": null,
+          "context_from": null,
+          "schedule": {
+            "kind": "interval",
+            "minutes": 120,
+            "display": "every 120m"
+          },
+          "schedule_display": "every 120m",
+          "repeat": {
+            "times": null,
+            "completed": 0
+          },
+          "enabled": true,
+          "state": "scheduled",
+          "paused_at": null,
+          "paused_reason": null,
+          "created_at": "2026-11-12T23:10:20.323799+05:30",
+          "next_run_at": "2026-11-13T01:10:22.665103+05:30",
+          "last_run_at": "2026-11-12T23:11:51.181859+05:30",
+          "last_status": "ok",
+          "last_error": null,
+          "last_delivery_error": null,
+          "last_delivery_unverified": null,
+          "last_failure": null,
+          "failure_streak": 0,
+          "deliver": "local",
+          "origin": {
+            "platform": "api_server",
+            "chat_id": "api",
+            "source_ip": "127.0.0.1",
+            "peer_ip": "127.0.0.1",
+            "user_agent": "Python-urllib/3.14"
+          },
+          "enabled_toolsets": null,
+          "workdir": null,
+          "fire_claim": null,
+          "canonical_completions": [
+            "50e7c44ffa0e4ef5958afc2ced13937b"
+          ]
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "jobs": [
+          {
+            "id": "4f48198b2ec1",
+            "name": "capture-job",
+            "prompt": "SCN=cron say hi",
+            "skills": [],
+            "skill": null,
+            "model": null,
+            "provider": null,
+            "base_url": null,
+            "script": null,
+            "no_agent": false,
+            "monitor_script": null,
+            "monitor_url": null,
+            "monitor_state": null,
+            "context_from": null,
+            "schedule": {
+              "kind": "interval",
+              "minutes": 120,
+              "display": "every 120m"
+            },
+            "schedule_display": "every 120m",
+            "repeat": {
+              "times": null,
+              "completed": 0
+            },
+            "enabled": true,
+            "state": "scheduled",
+            "paused_at": null,
+            "paused_reason": null,
+            "created_at": "2026-11-12T23:10:20.323799+05:30",
+            "next_run_at": "2026-11-13T01:10:22.665103+05:30",
+            "last_run_at": "2026-11-12T23:11:51.181859+05:30",
+            "last_status": "ok",
+            "last_error": null,
+            "last_delivery_error": null,
+            "last_delivery_unverified": null,
+            "last_failure": null,
+            "failure_streak": 0,
+            "deliver": "local",
+            "origin": {
+              "platform": "api_server",
+              "chat_id": "api",
+              "source_ip": "127.0.0.1",
+              "peer_ip": "127.0.0.1",
+              "user_agent": "Python-urllib/3.14"
+            },
+            "enabled_toolsets": null,
+            "workdir": null,
+            "fire_claim": null,
+            "canonical_completions": [
+              "50e7c44ffa0e4ef5958afc2ced13937b"
+            ],
+            "latest_execution": {
+              "id": "50e7c44ffa0e4ef5958afc2ced13937b",
+              "job_id": "4f48198b2ec1",
+              "source": "builtin",
+              "process_id": "eaddfe04760e4b17926c62a241306eb6",
+              "pid": 20440,
+              "process_started_at": 179450466025,
+              "status": "completed",
+              "handoff_pending": 0,
+              "handoff_started_at": null,
+              "claimed_at": "2026-11-12T23:10:52.278215+05:30",
+              "started_at": "2026-11-12T23:10:53.309435+05:30",
+              "finished_at": "2026-11-12T23:11:51.441716+05:30",
+              "error": null,
+              "delivery_outcome": "suppressed",
+              "scheduled_instant": null,
+              "progress_at": null
+            },
+            "live_execution": null
+          }
+        ]
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/jobs/4f48198b2ec1",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

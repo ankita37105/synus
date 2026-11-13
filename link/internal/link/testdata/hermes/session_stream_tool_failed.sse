@@ -1,0 +1,51 @@
+event: run.started
+data: {"user_message": {"role": "user", "content": "SCN=fail List a missing dir."}, "runtime": {"provider": "", "model": "", "route_source": "global", "requested": {"provider": "", "model": ""}}, "session_id": "capture_session_session_stream_tool_failed", "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 1, "ts": 1794504076.6145005}
+
+event: message.started
+data: {"message": {"id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d", "role": "assistant"}, "session_id": "capture_session_session_stream_tool_failed", "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 2, "ts": 1794504076.6145473}
+
+event: tool.started
+data: {"message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d", "tool_name": "terminal", "preview": "ls /definitely/not/here-capture", "args": {"command": "ls /definitely/not/here-capture"}, "session_id": "capture_session_session_stream_tool_failed", "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 3, "ts": 1794504084.2896416}
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+: keepalive
+
+event: tool.failed
+data: {"message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d", "tool_name": "terminal", "preview": null, "args": null, "session_id": "capture_session_session_stream_tool_failed", "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 4, "ts": 1794504182.6626675}
+
+event: assistant.delta
+data: {"message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d", "delta": "\n\nCapture ", "session_id": "capture_session_session_stream_tool_failed", "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 5, "ts": 1794504184.2005954}
+
+event: assistant.delta
+data: {"message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d", "delta": "fail ", "session_id": "capture_session_session_stream_tool_failed", "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 6, "ts": 1794504184.4348667}
+
+event: assistant.delta
+data: {"message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d", "delta": "done. ", "session_id": "capture_session_session_stream_tool_failed", "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 7, "ts": 1794504184.6422825}
+
+event: assistant.delta
+data: {"message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d", "delta": "STUB-FINAL-OK", "session_id": "capture_session_session_stream_tool_failed", "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 8, "ts": 1794504184.672539}
+
+event: assistant.completed
+data: {"session_id": "capture_session_session_stream_tool_failed", "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d", "content": "Capture fail done. STUB-FINAL-OK", "completed": true, "partial": false, "interrupted": false, "runtime": {"provider": "", "model": "", "route_source": "global", "requested": {"provider": "", "model": ""}}, "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 9, "ts": 1794504186.1765027}
+
+event: run.completed
+data: {"session_id": "capture_session_session_stream_tool_failed", "message_id": "msg_04eb9c7d26b64c23b16ef83e2c458d3d", "completed": true, "partial": false, "interrupted": false, "messages": [{"role": "assistant", "content": "", "tool_calls": [{"call_id": "call_stub_1794504082899", "function": {"arguments": "{\"command\": \"ls /definitely/not/here-capture\"}", "name": "terminal"}, "id": "call_stub_1794504082899", "response_item_id": "fc_stub_1794504082899", "type": "function"}], "timestamp": 1794504083.2215638, "finish_reason": "tool_calls", "reasoning": null}, {"role": "tool", "content": "{\"output\": \"ls: cannot access '/definitely/not/here-capture': No such file or directory\", \"exit_code\": 2, \"error\": null}", "tool_call_id": "call_stub_1794504082899", "tool_name": "terminal", "timestamp": 1794504182.2122087}, {"role": "assistant", "content": "Capture fail done. STUB-FINAL-OK", "timestamp": 1794504185.066181, "finish_reason": "stop", "reasoning": null}], "usage": {"input_tokens": 20, "output_tokens": 20, "total_tokens": 40}, "runtime": {"provider": "", "model": "", "route_source": "global", "requested": {"provider": "", "model": ""}}, "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 10, "ts": 1794504186.176544}
+
+event: done
+data: {"session_id": "capture_session_session_stream_tool_failed", "run_id": "run_c330f8c7495445d6b45e5dff480852b6", "seq": 11, "ts": 1794504186.176625}
+

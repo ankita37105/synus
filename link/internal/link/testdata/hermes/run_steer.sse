@@ -1,0 +1,25 @@
+: open
+
+id: 0
+data: {"event": "tool.started", "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b", "timestamp": 1794487287.1075752, "tool": "terminal", "preview": "sleep 6", "tool_call_id": "call_stub_1794487286938", "seq": 0}
+
+id: 1
+data: {"event": "run.steered", "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b", "timestamp": 1794487288.1176565, "accepted": true, "seq": 1}
+
+id: 2
+data: {"event": "tool.completed", "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b", "timestamp": 1794487295.421068, "tool": "terminal", "duration": 0, "error": false, "tool_call_id": "call_stub_1794487286938", "preview": "", "seq": 2}
+
+id: 3
+data: {"event": "message.delta", "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b", "timestamp": 1794487295.5206296, "delta": "\n\nStub ", "seq": 3}
+
+id: 4
+data: {"event": "message.delta", "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b", "timestamp": 1794487295.5553021, "delta": "reply. ", "seq": 4}
+
+id: 5
+data: {"event": "message.delta", "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b", "timestamp": 1794487295.5897532, "delta": "STUB-FINAL-OK", "seq": 5}
+
+id: 6
+data: {"event": "run.completed", "run_id": "run_fab9d1fdc6b14aceb5e159c4960dc99b", "timestamp": 1794487295.906751, "output": "Stub reply. STUB-FINAL-OK", "usage": {"input_tokens": 20, "output_tokens": 20, "total_tokens": 40}, "runtime": {"provider": "", "model": "", "route_source": "global"}, "completed": true, "partial": false, "interrupted": false, "seq": 6}
+
+: stream closed
+

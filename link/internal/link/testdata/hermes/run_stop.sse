@@ -1,0 +1,13 @@
+: open
+
+id: 0
+data: {"event": "tool.started", "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2", "timestamp": 1794487296.751882, "tool": "terminal", "preview": "sleep 60", "tool_call_id": "call_stub_1794487296593", "seq": 0}
+
+id: 1
+data: {"event": "tool.completed", "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2", "timestamp": 1794487299.2449155, "tool": "terminal", "duration": 0, "error": true, "tool_call_id": "call_stub_1794487296593", "preview": "", "seq": 1}
+
+id: 2
+data: {"event": "run.cancelled", "run_id": "run_16d3833641c14ed0a72a1dec9b56e2a2", "timestamp": 1794487299.4406307, "completed": false, "partial": false, "interrupted": true, "turn_exit_reason": "interrupted_by_user", "seq": 2}
+
+: stream closed
+

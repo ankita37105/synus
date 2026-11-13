@@ -1,0 +1,2166 @@
+{
+  "scenario": "admin",
+  "calls": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "status": "ok",
+        "platform": "synus-agent",
+        "version": "0.23.1"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/health/detailed",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "status": "ok",
+        "readiness": {
+          "status": "ok",
+          "checks": {
+            "state_db": {
+              "status": "ok"
+            },
+            "session_store": {
+              "status": "ok"
+            },
+            "config": {
+              "status": "ok"
+            },
+            "model": {
+              "status": "ok"
+            },
+            "disk": {
+              "status": "ok",
+              "used_percent": 78.1,
+              "free_bytes": 54597685248
+            },
+            "gateway": {
+              "status": "ok",
+              "state": "running",
+              "connected_platforms": 1,
+              "platforms": 1
+            },
+            "background_queues": {
+              "status": "ok",
+              "active_api_runs": 0,
+              "process_completions": 0,
+              "active_delegations": 0
+            }
+          }
+        },
+        "platform": "synus-agent",
+        "version": "0.23.1",
+        "gateway_state": "running",
+        "platforms": {
+          "api_server": {
+            "state": "connected",
+            "error_code": null,
+            "error_message": null,
+            "updated_at": "2026-11-12T12:41:39.439433+00:00",
+            "writer_pid": 18196,
+            "writer_start_time": 179448656756,
+            "needs_attention": false,
+            "retrying_since": null,
+            "listener_base": "http://127.0.0.1:62231",
+            "metrics": {
+              "host": "127.0.0.1",
+              "port": 62231,
+              "active_runs": 0,
+              "stored_runs": 8,
+              "last_request_at": "2026-11-12T12:41:39.438102+00:00",
+              "last_heartbeat": "2026-11-12T12:41:39.498667+00:00",
+              "metrics_today": {
+                "day": "2026-11-12",
+                "requests": 8,
+                "messages": 8,
+                "tokens": 260,
+                "latency_p95_ms": 145237.86
+              }
+            }
+          }
+        },
+        "api_server": {
+          "host": "127.0.0.1",
+          "port": 62231,
+          "active_runs": 0,
+          "stored_runs": 8,
+          "last_request_at": "2026-11-12T12:41:39.438102+00:00",
+          "last_heartbeat": "2026-11-12T12:41:39.498667+00:00",
+          "metrics_today": {
+            "day": "2026-11-12",
+            "requests": 8,
+            "messages": 8,
+            "tokens": 260,
+            "latency_p95_ms": 145237.86
+          }
+        },
+        "metrics_today": {
+          "day": "2026-11-12",
+          "requests": 8,
+          "messages": 8,
+          "tokens": 260,
+          "latency_p95_ms": 145237.86
+        },
+        "last_heartbeat": "2026-11-12T12:41:39.498667+00:00",
+        "active_agents": 2,
+        "gateway_busy": true,
+        "gateway_drainable": true,
+        "exit_reason": null,
+        "updated_at": "2026-11-12T12:41:39.439355+00:00",
+        "pid": 18196
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/health",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "status": "ok",
+        "platform": "synus-agent",
+        "version": "0.23.1"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "synus",
+            "object": "model",
+            "created": 1794487299,
+            "owned_by": "synus",
+            "permission": [],
+            "root": "synus",
+            "parent": null
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/capabilities",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.api_server.capabilities",
+        "platform": "synus-agent",
+        "model": "synus",
+        "auth": {
+          "type": "bearer",
+          "required": true
+        },
+        "runtime": {
+          "mode": "server_agent",
+          "tool_execution": "server",
+          "split_runtime": false,
+          "description": "The API server creates a server-side Synus AIAgent; tools execute on the API-server host unless a future explicit split-runtime mode is enabled."
+        },
+        "features": {
+          "chat_completions": true,
+          "chat_completions_streaming": true,
+          "responses_api": true,
+          "responses_streaming": true,
+          "run_submission": true,
+          "runs_idempotency": {
+            "supported": true,
+            "durable": true,
+            "retention_seconds": 86400
+          },
+          "run_status": true,
+          "run_events_sse": true,
+          "run_stop": true,
+          "run_steer": true,
+          "run_approval_response": true,
+          "tool_progress_events": true,
+          "approval_events": true,
+          "session_resources": true,
+          "model_options": true,
+          "session_chat": true,
+          "session_chat_streaming": true,
+          "session_fork": true,
+          "session_model_lock": true,
+          "reasoning_streaming": true,
+          "admin_config_rw": false,
+          "jobs_admin": false,
+          "memory_write_api": false,
+          "skills_api": true,
+          "audio_api": false,
+          "realtime_voice": false,
+          "session_continuity_header": "X-Hermes-Session-Id",
+          "session_key_header": "X-Hermes-Session-Key",
+          "run_unknown_resolution": true,
+          "cors": false
+        },
+        "endpoints": {
+          "health": {
+            "method": "GET",
+            "path": "/health"
+          },
+          "health_detailed": {
+            "method": "GET",
+            "path": "/health/detailed"
+          },
+          "models": {
+            "method": "GET",
+            "path": "/v1/models"
+          },
+          "model_options": {
+            "method": "GET",
+            "path": "/api/model/options"
+          },
+          "chat_completions": {
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          },
+          "responses": {
+            "method": "POST",
+            "path": "/v1/responses"
+          },
+          "runs": {
+            "method": "POST",
+            "path": "/v1/runs"
+          },
+          "run_status": {
+            "method": "GET",
+            "path": "/v1/runs/{run_id}"
+          },
+          "run_events": {
+            "method": "GET",
+            "path": "/v1/runs/{run_id}/events"
+          },
+          "run_approval": {
+            "method": "POST",
+            "path": "/v1/runs/{run_id}/approval"
+          },
+          "run_steer": {
+            "method": "POST",
+            "path": "/v1/runs/{run_id}/steer"
+          },
+          "run_unknown_resolution": {
+            "method": "POST",
+            "path": "/v1/runs/{run_id}/resolve-unknown"
+          },
+          "run_stop": {
+            "method": "POST",
+            "path": "/v1/runs/{run_id}/stop"
+          },
+          "skills": {
+            "method": "GET",
+            "path": "/v1/skills"
+          },
+          "toolsets": {
+            "method": "GET",
+            "path": "/v1/toolsets"
+          },
+          "sessions": {
+            "method": "GET",
+            "path": "/api/sessions"
+          },
+          "session_create": {
+            "method": "POST",
+            "path": "/api/sessions"
+          },
+          "session": {
+            "method": "GET",
+            "path": "/api/sessions/{session_id}"
+          },
+          "session_update": {
+            "method": "PATCH",
+            "path": "/api/sessions/{session_id}"
+          },
+          "session_delete": {
+            "method": "DELETE",
+            "path": "/api/sessions/{session_id}"
+          },
+          "session_messages": {
+            "method": "GET",
+            "path": "/api/sessions/{session_id}/messages"
+          },
+          "session_fork": {
+            "method": "POST",
+            "path": "/api/sessions/{session_id}/fork"
+          },
+          "session_chat": {
+            "method": "POST",
+            "path": "/api/sessions/{session_id}/chat"
+          },
+          "session_chat_stream": {
+            "method": "POST",
+            "path": "/api/sessions/{session_id}/chat/stream"
+          },
+          "session_model_lock": {
+            "method": "POST",
+            "path": "/api/sessions/{session_id}/model"
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/model/options",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "providers": [
+          {
+            "slug": "nous",
+            "name": "Nous Portal",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "oauth_device_code",
+            "key_env": "",
+            "warning": "run `hermes model` to configure (oauth_device_code)",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "fireworks",
+            "name": "Fireworks AI",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "FIREWORKS_API_KEY",
+            "warning": "paste FIREWORKS_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "openrouter",
+            "name": "OpenRouter",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "",
+            "warning": "run `hermes model` to configure (api_key)",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "novita",
+            "name": "NovitaAI",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "NOVITA_API_KEY",
+            "warning": "paste NOVITA_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "lmstudio",
+            "name": "LM Studio",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "LM_API_KEY",
+            "warning": "paste LM_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "anthropic",
+            "name": "Anthropic",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "ANTHROPIC_API_KEY",
+            "warning": "paste ANTHROPIC_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "openai-codex",
+            "name": "ChatGPT or Codex Subscription",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "oauth_external",
+            "key_env": "",
+            "warning": "run `hermes model` to configure (oauth_external)",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "openai-api",
+            "name": "OpenAI API",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "OPENAI_API_KEY",
+            "warning": "paste OPENAI_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "alibaba",
+            "name": "Qwen Cloud",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "DASHSCOPE_API_KEY",
+            "warning": "paste DASHSCOPE_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "xai-oauth",
+            "name": "xAI Grok OAuth (SuperGrok / Premium+)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "oauth_external",
+            "key_env": "",
+            "warning": "run `hermes model` to configure (oauth_external)",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "xiaomi",
+            "name": "Xiaomi MiMo",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "XIAOMI_API_KEY",
+            "warning": "paste XIAOMI_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "tencent-tokenhub",
+            "name": "Tencent TokenHub",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "TOKENHUB_API_KEY",
+            "warning": "paste TOKENHUB_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "tencent-tokenplan",
+            "name": "Tencent TokenPlan",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "TOKENPLAN_API_KEY",
+            "warning": "paste TOKENPLAN_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "nvidia",
+            "name": "NVIDIA NIM",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "NVIDIA_API_KEY",
+            "warning": "paste NVIDIA_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "huggingface",
+            "name": "Hugging Face",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "HF_TOKEN",
+            "warning": "paste HF_TOKEN to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "gemini",
+            "name": "Google AI Studio",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "GOOGLE_API_KEY",
+            "warning": "paste GOOGLE_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "vertex",
+            "name": "Google Vertex AI",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "vertex",
+            "key_env": "",
+            "warning": "run `hermes model` to configure (vertex)",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "deepseek",
+            "name": "DeepSeek",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "DEEPSEEK_API_KEY",
+            "warning": "paste DEEPSEEK_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "xai",
+            "name": "xAI",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "XAI_API_KEY",
+            "warning": "paste XAI_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "zai",
+            "name": "Z.AI / GLM",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "GLM_API_KEY",
+            "warning": "paste GLM_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "kimi-coding",
+            "name": "Kimi / Kimi Coding Plan",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "KIMI_API_KEY",
+            "warning": "paste KIMI_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "kimi-coding-cn",
+            "name": "Kimi / Moonshot (China)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "KIMI_CN_API_KEY",
+            "warning": "paste KIMI_CN_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "stepfun",
+            "name": "StepFun Step Plan",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "STEPFUN_API_KEY",
+            "warning": "paste STEPFUN_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "minimax",
+            "name": "MiniMax",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "MINIMAX_API_KEY",
+            "warning": "paste MINIMAX_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "minimax-oauth",
+            "name": "MiniMax (OAuth)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "oauth_minimax",
+            "key_env": "",
+            "warning": "run `hermes model` to configure (oauth_minimax)",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "minimax-cn",
+            "name": "MiniMax (China)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "MINIMAX_CN_API_KEY",
+            "warning": "paste MINIMAX_CN_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "ollama-cloud",
+            "name": "Ollama Cloud",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "OLLAMA_API_KEY",
+            "warning": "paste OLLAMA_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "arcee",
+            "name": "Arcee AI",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "ARCEEAI_API_KEY",
+            "warning": "paste ARCEEAI_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "gmi",
+            "name": "GMI Cloud",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "GMI_API_KEY",
+            "warning": "paste GMI_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "kilocode",
+            "name": "Kilo Code",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "KILOCODE_API_KEY",
+            "warning": "paste KILOCODE_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "opencode-zen",
+            "name": "OpenCode Zen",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "OPENCODE_ZEN_API_KEY",
+            "warning": "paste OPENCODE_ZEN_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "opencode-go",
+            "name": "OpenCode Go",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "OPENCODE_GO_API_KEY",
+            "warning": "paste OPENCODE_GO_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "bedrock",
+            "name": "AWS Bedrock",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "aws_sdk",
+            "key_env": "",
+            "warning": "run `hermes model` to configure (aws_sdk)",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "azure-foundry",
+            "name": "Azure Foundry",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "AZURE_FOUNDRY_API_KEY",
+            "warning": "paste AZURE_FOUNDRY_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "ai-gateway",
+            "name": "Vercel AI Gateway",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "AI_GATEWAY_API_KEY",
+            "warning": "paste AI_GATEWAY_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "qwen-oauth",
+            "name": "Qwen OAuth (Portal)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "oauth_external",
+            "key_env": "",
+            "warning": "run `hermes model` to configure (oauth_external)",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "actual",
+            "name": "Actual Computer",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "ACTUAL_API_KEY",
+            "warning": "paste ACTUAL_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "alibaba-cn",
+            "name": "Alibaba Cloud DashScope (China)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "DASHSCOPE_API_KEY",
+            "warning": "paste DASHSCOPE_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "alibaba-token-plan",
+            "name": "Alibaba Cloud (Token Plan)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "ALIBABA_TOKEN_PLAN_API_KEY",
+            "warning": "paste ALIBABA_TOKEN_PLAN_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "alibaba-token-plan-cn",
+            "name": "Alibaba Cloud (Token Plan, China)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "ALIBABA_TOKEN_PLAN_CN_API_KEY",
+            "warning": "paste ALIBABA_TOKEN_PLAN_CN_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "alibaba-coding-plan",
+            "name": "Alibaba Cloud (Coding Plan)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "ALIBABA_CODING_PLAN_API_KEY",
+            "warning": "paste ALIBABA_CODING_PLAN_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "alibaba-coding-plan-cn",
+            "name": "Alibaba Cloud (Coding Plan, China)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "ALIBABA_CODING_PLAN_CN_API_KEY",
+            "warning": "paste ALIBABA_CODING_PLAN_CN_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "commandcode",
+            "name": "CommandCode",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "COMMANDCODE_API_KEY",
+            "warning": "paste COMMANDCODE_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "commandcode-anthropic",
+            "name": "CommandCode (Anthropic)",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "COMMANDCODE_API_KEY",
+            "warning": "paste COMMANDCODE_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "custom",
+            "name": "Custom endpoint",
+            "is_current": true,
+            "is_user_defined": true,
+            "models": [
+              "stub-model"
+            ],
+            "total_models": 1,
+            "source": "model-config",
+            "api_url": "http://127.0.0.1:62230/v1",
+            "native_catalog_empty": false,
+            "authenticated": true,
+            "capabilities": {
+              "stub-model": {
+                "fast": false,
+                "reasoning": true
+              }
+            },
+            "featured_models": [],
+            "aliases": [
+              "custom",
+              "custom endpoint",
+              "custom-endpoint",
+              "custom:custom",
+              "custom:custom-endpoint"
+            ]
+          },
+          {
+            "slug": "deepinfra",
+            "name": "DeepInfra",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "DEEPINFRA_API_KEY",
+            "warning": "paste DEEPINFRA_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "meta-ai",
+            "name": "Meta Model API",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "MODEL_API_KEY",
+            "warning": "paste MODEL_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "nebius-token-factory",
+            "name": "Nebius Token Factory",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "NEBIUS_API_KEY",
+            "warning": "paste NEBIUS_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "router",
+            "name": "Ramp Router",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "RAMP_ROUTER_API_KEY",
+            "warning": "paste RAMP_ROUTER_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          },
+          {
+            "slug": "upstage",
+            "name": "Upstage Solar",
+            "is_current": false,
+            "is_user_defined": false,
+            "models": [],
+            "total_models": 0,
+            "source": "canonical",
+            "authenticated": false,
+            "auth_type": "api_key",
+            "key_env": "UPSTAGE_API_KEY",
+            "warning": "paste UPSTAGE_API_KEY to activate",
+            "capabilities": {},
+            "featured_models": []
+          }
+        ],
+        "model": "stub-model",
+        "provider": "custom"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/skills",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 500,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "error": {
+          "message": "Failed to enumerate skills",
+          "type": "server_error",
+          "param": null,
+          "code": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/toolsets",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "list",
+        "platform": "api_server",
+        "data": [
+          {
+            "name": "web",
+            "label": "🔍 Web Search & Scraping",
+            "description": "web_search, web_extract",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "web_extract",
+              "web_search"
+            ]
+          },
+          {
+            "name": "browser",
+            "label": "🌐 Browser Automation",
+            "description": "navigate, click, type, scroll",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "browser_cdp",
+              "browser_dialog",
+              "browser_exec",
+              "browser_vault"
+            ]
+          },
+          {
+            "name": "terminal",
+            "label": "💻 Terminal & Processes",
+            "description": "terminal, process",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "process_manage",
+              "terminal"
+            ]
+          },
+          {
+            "name": "file",
+            "label": "📁 File Operations",
+            "description": "read, write, patch, search",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "patch",
+              "read_file",
+              "search_files",
+              "write_file"
+            ]
+          },
+          {
+            "name": "code_execution",
+            "label": "⚡ Code Execution",
+            "description": "execute_code",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "execute_code"
+            ]
+          },
+          {
+            "name": "vision",
+            "label": "👁️  Vision / Image Analysis",
+            "description": "vision_analyze",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "vision_analyze"
+            ]
+          },
+          {
+            "name": "video",
+            "label": "🎬 Video Analysis",
+            "description": "video_analyze (requires video-capable model)",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "video_analyze"
+            ]
+          },
+          {
+            "name": "image_gen",
+            "label": "🎨 Image Generation",
+            "description": "image_generate",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "image_generate"
+            ]
+          },
+          {
+            "name": "video_gen",
+            "label": "🎬 Video Generation",
+            "description": "video_generate (text/image/reference)",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "video_generate",
+              "xai_video_edit",
+              "xai_video_extend"
+            ]
+          },
+          {
+            "name": "x_search",
+            "label": "🐦 X (Twitter) Search",
+            "description": "x_search (requires xAI OAuth or XAI_API_KEY)",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "x_search"
+            ]
+          },
+          {
+            "name": "tts",
+            "label": "🔊 Text-to-Speech",
+            "description": "text_to_speech",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "text_to_speech"
+            ]
+          },
+          {
+            "name": "stt",
+            "label": "🎙️ Speech-to-Text",
+            "description": "voice transcription (gateway voice messages + voice mode)",
+            "enabled": false,
+            "configured": true,
+            "tools": []
+          },
+          {
+            "name": "skills",
+            "label": "📚 Skills",
+            "description": "list, view, manage",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "skill_manage",
+              "skill_view",
+              "skills_list"
+            ]
+          },
+          {
+            "name": "todo",
+            "label": "📋 Task Planning",
+            "description": "todo_list",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "todo_list"
+            ]
+          },
+          {
+            "name": "kanban",
+            "label": "📌 Kanban",
+            "description": "opt-in task board tools for this platform",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "kanban_attach",
+              "kanban_attach_url",
+              "kanban_attachments",
+              "kanban_block",
+              "kanban_comment",
+              "kanban_complete",
+              "kanban_create",
+              "kanban_heartbeat",
+              "kanban_link",
+              "kanban_list",
+              "kanban_request_changes",
+              "kanban_request_review",
+              "kanban_schedule",
+              "kanban_show",
+              "kanban_unblock"
+            ]
+          },
+          {
+            "name": "memory",
+            "label": "💾 Memory",
+            "description": "persistent memory across sessions",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "memory"
+            ]
+          },
+          {
+            "name": "context_engine",
+            "label": "🧩 Context Engine",
+            "description": "runtime tools from the active context engine",
+            "enabled": false,
+            "configured": true,
+            "tools": []
+          },
+          {
+            "name": "session_search",
+            "label": "🔎 Session Search",
+            "description": "search past conversations",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "session_search"
+            ]
+          },
+          {
+            "name": "connections",
+            "label": "🔌 Connections",
+            "description": "remote connector tools and account authorization",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "manage_connections"
+            ]
+          },
+          {
+            "name": "clarify",
+            "label": "❓ Clarifying Questions",
+            "description": "clarify",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "clarify"
+            ]
+          },
+          {
+            "name": "delegation",
+            "label": "👥 Task Delegation",
+            "description": "delegate_task",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "delegate_task"
+            ]
+          },
+          {
+            "name": "cronjob",
+            "label": "⏰ Cron Jobs",
+            "description": "create/list/update/pause/resume/run, with optional attached skills",
+            "enabled": true,
+            "configured": true,
+            "tools": [
+              "cronjob_manage"
+            ]
+          },
+          {
+            "name": "discord",
+            "label": "💬 Discord (read/participate)",
+            "description": "fetch messages, search members, create thread",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "discord"
+            ]
+          },
+          {
+            "name": "discord_admin",
+            "label": "🛡️  Discord Server Admin",
+            "description": "list channels/roles, pin, assign roles",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "discord_admin"
+            ]
+          },
+          {
+            "name": "computer_use",
+            "label": "🖱️  Computer Use (macOS/Windows/Linux)",
+            "description": "background desktop control via cua-driver",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "computer_use"
+            ]
+          },
+          {
+            "name": "a2a",
+            "label": "🔌 A2A",
+            "description": "A2A (Agent-to-Agent) protocol v1.0 support for Hermes Agent — both directions of the open Linux Foundation standard for inter-agent communication.\nOUTBOUND (client tools): a2a_discover, a2a_call, a2a_list, a2a_history, and a2a_orchestrate let the agent fetch another agent's Agent Card and send it tasks over JSON-RPC — works with any A2A-compliant peer (Hermes, LangChain, CrewAI, Google ADK, OpenClaw, ...).\nINBOUND (platform adapter): exposes Hermes as an A2A-discoverable agent. An Agent Card is served at /.well-known/agent-card.json (v1.0 canonical path; legacy agent.json also answers) and incoming tasks are routed into the agent's live gateway session like any other platform — so the agent that replies is the same one talking to its user, with full memory and context, not a throwaway clone.\nSecurity is on by default: no bearer token configured => localhost-only bind. Inbound task text passes through prompt-injection filters; outbound text is scrubbed of credential-shaped strings; every exchange is audit-logged and persisted to disk outside the context-compaction pipeline so conversations survive compaction and restarts.\nPure stdlib transport (http.server + urllib) — no a2a-sdk dependency required.\n",
+            "enabled": false,
+            "configured": true,
+            "tools": [
+              "a2a_call",
+              "a2a_discover",
+              "a2a_history",
+              "a2a_list",
+              "a2a_orchestrate"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "run_13977c7dcf7f41198a257bf06172217b",
+            "source": "api_server",
+            "user_id": "api",
+            "model": "stub-model",
+            "title": "Stub reply. STUB-FINAL-OK",
+            "started_at": 1794487117.356571,
+            "ended_at": null,
+            "end_reason": null,
+            "message_count": 30,
+            "tool_call_count": 6,
+            "input_tokens": 130,
+            "output_tokens": 130,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "actual_cost_usd": null,
+            "api_call_count": 13,
+            "parent_session_id": null,
+            "last_active": 1794487299.2512245,
+            "preview": "SCN=text Say hello.",
+            "pinned": false,
+            "archived": false,
+            "hidden": false,
+            "has_system_prompt": true,
+            "has_model_config": true,
+            "is_internal_child": false
+          }
+        ],
+        "limit": 50,
+        "offset": 0,
+        "has_more": false
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/run_13977c7dcf7f41198a257bf06172217b",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "hermes.session",
+        "session": {
+          "id": "run_13977c7dcf7f41198a257bf06172217b",
+          "source": "api_server",
+          "user_id": "api",
+          "model": "stub-model",
+          "title": "Stub reply. STUB-FINAL-OK",
+          "started_at": 1794487117.356571,
+          "ended_at": null,
+          "end_reason": null,
+          "message_count": 30,
+          "tool_call_count": 6,
+          "input_tokens": 130,
+          "output_tokens": 130,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "estimated_cost_usd": 0.0,
+          "actual_cost_usd": null,
+          "api_call_count": 13,
+          "parent_session_id": null,
+          "pinned": false,
+          "archived": false,
+          "hidden": false,
+          "has_system_prompt": true,
+          "has_model_config": true,
+          "is_internal_child": false
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/run_13977c7dcf7f41198a257bf06172217b/messages",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "Content-Type": "application/json; charset=utf-8"
+      },
+      "response": {
+        "object": "list",
+        "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+        "data": [
+          {
+            "id": 1,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "user",
+            "content": "SCN=text Say hello.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487121.029592,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 2,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "Capture text done. STUB-FINAL-OK",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487262.2510998,
+            "token_count": null,
+            "finish_reason": "stop",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 3,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "session_meta",
+            "content": null,
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487262.939011,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 4,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "user",
+            "content": "SCN=tool Run a command.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487263.86807,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 5,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "",
+            "tool_call_id": null,
+            "tool_calls": [
+              {
+                "id": "call_stub_1794487264851",
+                "call_id": "call_stub_1794487264851",
+                "response_item_id": "fc_stub_1794487264851",
+                "type": "function",
+                "function": {
+                  "name": "terminal",
+                  "arguments": "{\"command\": \"echo capture-tool-ok\"}"
+                }
+              }
+            ],
+            "tool_name": null,
+            "timestamp": 1794487264.9868824,
+            "token_count": null,
+            "finish_reason": "tool_calls",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 6,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "tool",
+            "content": "{\"output\": \"capture-tool-ok\", \"exit_code\": 0, \"error\": null}",
+            "tool_call_id": "call_stub_1794487264851",
+            "tool_calls": null,
+            "tool_name": "terminal",
+            "timestamp": 1794487273.6808753,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 7,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "Capture tool done. STUB-FINAL-OK",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487274.1248581,
+            "token_count": null,
+            "finish_reason": "stop",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 8,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "user",
+            "content": "SCN=fail List a missing dir.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487274.670144,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 9,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "",
+            "tool_call_id": null,
+            "tool_calls": [
+              {
+                "id": "call_stub_1794487275478",
+                "call_id": "call_stub_1794487275478",
+                "response_item_id": "fc_stub_1794487275478",
+                "type": "function",
+                "function": {
+                  "name": "terminal",
+                  "arguments": "{\"command\": \"ls /definitely/not/here-capture\"}"
+                }
+              }
+            ],
+            "tool_name": null,
+            "timestamp": 1794487275.5750053,
+            "token_count": null,
+            "finish_reason": "tool_calls",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 10,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "tool",
+            "content": "{\"output\": \"ls: cannot access '/definitely/not/here-capture': No such file or directory\", \"exit_code\": 2, \"error\": null}",
+            "tool_call_id": "call_stub_1794487275478",
+            "tool_calls": null,
+            "tool_name": "terminal",
+            "timestamp": 1794487277.4854586,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 11,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "Capture fail done. STUB-FINAL-OK",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487277.8104682,
+            "token_count": null,
+            "finish_reason": "stop",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 12,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "user",
+            "content": "SCN=approve Clean the scratch dir.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487278.418723,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 13,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "",
+            "tool_call_id": null,
+            "tool_calls": [
+              {
+                "id": "call_stub_1794487278940",
+                "call_id": "call_stub_1794487278940",
+                "response_item_id": "fc_stub_1794487278940",
+                "type": "function",
+                "function": {
+                  "name": "terminal",
+                  "arguments": "{\"command\": \"rm -rf ./capture-scratch\"}"
+                }
+              }
+            ],
+            "tool_name": null,
+            "timestamp": 1794487279.026942,
+            "token_count": null,
+            "finish_reason": "tool_calls",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 14,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "tool",
+            "content": "{\"output\": \"\", \"exit_code\": 0, \"error\": null, \"approval\": \"Command required approval (recursive delete) and was approved by the user.\"}",
+            "tool_call_id": "call_stub_1794487278940",
+            "tool_calls": null,
+            "tool_name": "terminal",
+            "timestamp": 1794487281.6482754,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 15,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "Capture approve done. STUB-FINAL-OK",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487281.9680846,
+            "token_count": null,
+            "finish_reason": "stop",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 16,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "user",
+            "content": "SCN=deny Clean the scratch dir.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487282.414037,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 17,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "",
+            "tool_call_id": null,
+            "tool_calls": [
+              {
+                "id": "call_stub_1794487282859",
+                "call_id": "call_stub_1794487282859",
+                "response_item_id": "fc_stub_1794487282859",
+                "type": "function",
+                "function": {
+                  "name": "terminal",
+                  "arguments": "{\"command\": \"rm -rf ./capture-scratch\"}"
+                }
+              }
+            ],
+            "tool_name": null,
+            "timestamp": 1794487282.9596941,
+            "token_count": null,
+            "finish_reason": "tool_calls",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 18,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "tool",
+            "content": "{\"output\": \"\", \"exit_code\": -1, \"error\": \"BLOCKED: Command denied by user. The user has NOT consented to this action. Do NOT retry this command, do NOT rephrase it, and do NOT attempt the same outcome via a different command. Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action.\", \"status\": \"blocked\", \"user_summary\": \"You denied this command — it did not run.\"}",
+            "tool_call_id": "call_stub_1794487282859",
+            "tool_calls": null,
+            "tool_name": "terminal",
+            "timestamp": 1794487283.4760342,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 19,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "Capture deny done. STUB-FINAL-OK",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487283.8158069,
+            "token_count": null,
+            "finish_reason": "stop",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 20,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "user",
+            "content": "SCN=clarify Pick a colour.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487284.561166,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 21,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "Capture clarify done. STUB-FINAL-OK",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487285.4841466,
+            "token_count": null,
+            "finish_reason": "stop",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 22,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "user",
+            "content": "SCN=steer Wait a bit.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487285.996737,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 23,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "",
+            "tool_call_id": null,
+            "tool_calls": [
+              {
+                "id": "call_stub_1794487286938",
+                "call_id": "call_stub_1794487286938",
+                "response_item_id": "fc_stub_1794487286938",
+                "type": "function",
+                "function": {
+                  "name": "terminal",
+                  "arguments": "{\"command\": \"sleep 6\"}"
+                }
+              }
+            ],
+            "tool_name": null,
+            "timestamp": 1794487287.037037,
+            "token_count": null,
+            "finish_reason": "tool_calls",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 24,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "tool",
+            "content": "{\"output\": \"\", \"exit_code\": 0, \"error\": null}",
+            "tool_call_id": "call_stub_1794487286938",
+            "tool_calls": null,
+            "tool_name": "terminal",
+            "timestamp": 1794487295.3839927,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 25,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "user",
+            "content": "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history]\nAlso mention the word STEERED.\n[/OUT-OF-BAND USER MESSAGE]",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487295.6785944,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "steer"
+          },
+          {
+            "id": 26,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "Stub reply. STUB-FINAL-OK",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487295.6552162,
+            "token_count": null,
+            "finish_reason": "stop",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 27,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "user",
+            "content": "SCN=stop Wait a long time.",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487296.097921,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "internal_notification"
+          },
+          {
+            "id": 28,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "",
+            "tool_call_id": null,
+            "tool_calls": [
+              {
+                "id": "call_stub_1794487296593",
+                "call_id": "call_stub_1794487296593",
+                "response_item_id": "fc_stub_1794487296593",
+                "type": "function",
+                "function": {
+                  "name": "terminal",
+                  "arguments": "{\"command\": \"sleep 60\"}"
+                }
+              }
+            ],
+            "tool_name": null,
+            "timestamp": 1794487296.6827729,
+            "token_count": null,
+            "finish_reason": "tool_calls",
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 29,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "tool",
+            "content": "{\"output\": \"[Command interrupted]\", \"exit_code\": 130, \"error\": null}",
+            "tool_call_id": "call_stub_1794487296593",
+            "tool_calls": null,
+            "tool_name": "terminal",
+            "timestamp": 1794487299.2125366,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": null
+          },
+          {
+            "id": 30,
+            "session_id": "run_13977c7dcf7f41198a257bf06172217b",
+            "role": "assistant",
+            "content": "",
+            "tool_call_id": null,
+            "tool_calls": null,
+            "tool_name": null,
+            "timestamp": 1794487299.2512245,
+            "token_count": null,
+            "finish_reason": null,
+            "reasoning": null,
+            "reasoning_content": null,
+            "display_kind": "hidden"
+          }
+        ],
+        "pagination": {
+          "limit": 500,
+          "offset": 0,
+          "order": "latest",
+          "returned": 30
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 404,
+      "response_headers": {
+        "Content-Type": "text/plain; charset=utf-8"
+      },
+      "response": "404: Not Found"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memory",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 404,
+      "response_headers": {
+        "Content-Type": "text/plain; charset=utf-8"
+      },
+      "response": "404: Not Found"
+    },
+    {
+      "method": "GET",
+      "path": "/api/doctor",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 404,
+      "response_headers": {
+        "Content-Type": "text/plain; charset=utf-8"
+      },
+      "response": "404: Not Found"
+    },
+    {
+      "method": "GET",
+      "path": "/api/skills",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 404,
+      "response_headers": {
+        "Content-Type": "text/plain; charset=utf-8"
+      },
+      "response": "404: Not Found"
+    },
+    {
+      "method": "GET",
+      "path": "/api/toolsets",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 404,
+      "response_headers": {
+        "Content-Type": "text/plain; charset=utf-8"
+      },
+      "response": "404: Not Found"
+    },
+    {
+      "method": "GET",
+      "path": "/api/config",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 404,
+      "response_headers": {
+        "Content-Type": "text/plain; charset=utf-8"
+      },
+      "response": "404: Not Found"
+    },
+    {
+      "method": "GET",
+      "path": "/api/platforms",
+      "request_headers": {
+        "Authorization": "Bearer <API_SERVER_KEY>"
+      },
+      "request_body": null,
+      "status": 404,
+      "response_headers": {
+        "Content-Type": "text/plain; charset=utf-8"
+      },
+      "response": "404: Not Found"
+    }
+  ]
+}

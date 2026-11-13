@@ -125,6 +125,9 @@ func (c *Client) runOnce(ctx context.Context) error {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sess := &session{conn: conn}
+	if c.H.ResourcesFn == nil {
+		c.H.ResourcesFn = func() any { return c.sample() }
+	}
 	c.H.SetSession(sess)
 	defer c.H.SetSession(nil)
 	hello := c.H.HelloData()
@@ -163,11 +166,22 @@ func (c *Client) runOnce(ctx context.Context) error {
 	}
 }
 
-func (c *Client) sample() sysinfo.Resources {
-	if c.Sample == nil {
-		return sysinfo.Resources{}
+// resourcesPayload is hello.resources and the resources frame: host resources plus
+// the agent's health (agent_ok, agent_pid, agent_error).
+type resourcesPayload struct {
+	sysinfo.Resources
+	AgentHealth
+}
+
+func (c *Client) sample() resourcesPayload {
+	var p resourcesPayload
+	if c.Sample != nil {
+		p.Resources = c.Sample()
 	}
-	return c.Sample()
+	if c.H != nil {
+		p.AgentHealth = c.H.agentHealth()
+	}
+	return p
 }
 
 // schedules reports the agent's cron jobs right after hello, then whenever they change.

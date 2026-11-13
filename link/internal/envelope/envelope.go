@@ -25,7 +25,23 @@ func ValidID(id string) bool { return IDPattern.MatchString(id) }
 const (
 	KindModel = "model"
 	KindEnv   = "env"
+	// KindPlatformToken is a gateway bot token (Telegram, Discord, Slack): Env names the .env variable.
+	KindPlatformToken = "platform_token"
 )
+
+// PlatformTokenEnv is the allowlist of .env names a platform_token envelope may set
+// (mirrors engine-go wire.PlatformTokenEnv).
+var PlatformTokenEnv = []string{"TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"}
+
+// ValidPlatformEnv reports whether name may be set by a platform_token secret.
+func ValidPlatformEnv(name string) bool {
+	for _, n := range PlatformTokenEnv {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
 
 // Creds is the value of a kind=env envelope.
 type Creds struct {
@@ -43,6 +59,7 @@ type Envelope struct {
 	BaseURL      string `json:"base_url,omitempty"`
 	DefaultModel string `json:"default_model,omitempty"`
 	SiteURL      string `json:"site_url,omitempty"`
+	Env          string `json:"env,omitempty"` // platform_token: the .env variable to set
 	// Label is optional: the contract does not list it, but when the browser seals it the
 	// node prefers it over the (unauthenticated) frame label.
 	Label string `json:"label,omitempty"`
@@ -50,6 +67,7 @@ type Envelope struct {
 
 	// Exactly one of these is set, per Kind.
 	APIKey string `json:"-"`
+	Token  string `json:"-"` // platform_token value
 	Creds  *Creds `json:"-"`
 }
 
@@ -85,7 +103,7 @@ func Parse(plaintext []byte, frameID, frameKind string) (*Envelope, error) {
 	if e.TS <= 0 {
 		return nil, errors.New("envelope ts is missing")
 	}
-	for _, f := range []string{e.Provider, e.BaseURL, e.DefaultModel, e.SiteURL, e.Label} {
+	for _, f := range []string{e.Provider, e.BaseURL, e.DefaultModel, e.SiteURL, e.Label, e.Env} {
 		if strings.ContainsAny(f, "\r\n\x00") || len(f) > 2048 {
 			return nil, errors.New("envelope field contains control characters or is too long")
 		}
@@ -110,6 +128,19 @@ func Parse(plaintext []byte, frameID, frameKind string) (*Envelope, error) {
 			return nil, errors.New("env envelope value must be an object")
 		}
 		e.Creds = &c
+	case KindPlatformToken:
+		var tok string
+		if err := json.Unmarshal(raw.Value, &tok); err != nil {
+			return nil, errors.New("platform_token envelope value must be a string")
+		}
+		tok = strings.TrimSpace(tok)
+		if tok == "" || len(tok) > 1024 {
+			return nil, errors.New("platform_token envelope value is empty or too long")
+		}
+		if !ValidPlatformEnv(e.Env) {
+			return nil, errors.New("platform_token envelope names a variable that is not allowed")
+		}
+		e.Token = tok
 	default:
 		return nil, errors.New("unknown envelope kind")
 	}
@@ -119,6 +150,7 @@ func Parse(plaintext []byte, frameID, frameKind string) (*Envelope, error) {
 // Wipe zeroes the secret value fields (best effort; Go strings are immutable).
 func (e *Envelope) Wipe() {
 	e.APIKey = ""
+	e.Token = ""
 	if e.Creds != nil {
 		*e.Creds = Creds{}
 	}

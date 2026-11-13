@@ -80,6 +80,7 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 		usage  Usage
 		room   budget
 		done   bool // response.completed / response.incomplete seen
+		reason string
 	)
 	err = readSSE(resp.Body, func(ev sseEvent) error {
 		if done || ev.Data == "" {
@@ -105,13 +106,16 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 				} `json:"usage"`
 				Error *struct {
 					Message string `json:"message"`
+					Code    string `json:"code"`
 				} `json:"error"`
 				IncompleteDetails *struct {
 					Reason string `json:"reason"`
 				} `json:"incomplete_details"`
 			} `json:"response"`
+			Code  string `json:"code"`
 			Error *struct {
 				Message string `json:"message"`
+				Code    string `json:"code"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(ev.Data), &e); err != nil {
@@ -183,18 +187,28 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 				usage = Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens}
 			}
 			done = true
+			reason = StopEnd
+			if typ == "response.incomplete" {
+				reason = "incomplete"
+				if d := e.Response.IncompleteDetails; d != nil && d.Reason != "" {
+					reason = d.Reason
+				}
+				if reason == "max_output_tokens" {
+					reason = StopLength
+				}
+			}
 		case "response.failed":
-			msg := "the response failed"
+			msg, code := "the response failed", ""
 			if e.Response.Error != nil && e.Response.Error.Message != "" {
-				msg = e.Response.Error.Message
+				msg, code = e.Response.Error.Message, e.Response.Error.Code
 			}
-			return c.errorf(0, "%s: %s", c.provider, truncate(msg, 400))
+			return c.eventErr(code, msg)
 		case "error":
-			msg := e.Message
+			msg, code := e.Message, e.Code
 			if e.Error != nil && e.Error.Message != "" {
-				msg = e.Error.Message
+				msg, code = e.Error.Message, e.Error.Code
 			}
-			return c.errorf(0, "%s: %s", c.provider, truncate(msg, 400))
+			return c.eventErr(code, msg)
 		}
 		return nil
 	})
@@ -207,7 +221,10 @@ func (c *openAIResponses) Stream(ctx context.Context, req Request, onDelta func(
 	if !done {
 		return Message{}, usage, c.streamErr(ctx, errStreamEarly)
 	}
-	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls)}
+	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls), StopReason: reason}
+	if reason == StopEnd && len(msg.ToolCalls) > 0 {
+		msg.StopReason = StopToolCalls
+	}
 	u := usage
 	if err := onDelta(Delta{ToolCalls: msg.ToolCalls, Done: true, Usage: &u}); err != nil {
 		return Message{}, usage, err

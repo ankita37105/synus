@@ -1,7 +1,10 @@
 // Live agent state, folded from the sync event stream (and from the Dexie replay
 // on startup). Components read these reactive maps directly.
 import type {
+	ApprovalChoice,
 	ApprovalPayload,
+	ClarifyPayload,
+	PrivilegedAction,
 	DeltaPayload,
 	FileInfo,
 	FilePayload,
@@ -37,12 +40,25 @@ export interface ApprovalRow {
 	/** connector side-effect tool (gmail_send ...) and its arguments */
 	tool?: string;
 	args?: Record<string, unknown>;
+	/** "approval" (default), "privileged" (root helper action) or "clarify" (the agent asks a question) */
+	kind?: 'approval' | 'privileged' | 'clarify';
+	/** what the user may pick; absent = once and deny */
+	choices?: ApprovalChoice[];
+	/** clarify: suggested answers */
+	options?: string[];
+	privileged?: PrivilegedAction;
+	/** what the user decided: the choice taken, or the reply to a clarify question */
+	answer?: string;
+	/** queued by a cron job rather than a live chat */
+	source?: 'chat' | 'schedule';
 	status: 'pending' | 'approved' | 'denied' | 'closed';
 }
 export interface NodeProgress {
 	phase?: string;
 	log: string[];
 }
+
+const isOpen = (s: string) => s === 'queued' || s === 'running' || s === 'waiting';
 
 export interface LiveHooks {
 	node?: (n: SynusNode | string) => void;
@@ -79,20 +95,47 @@ class Live {
 	setTasks(list: Task[]) {
 		const next: Record<string, Task> = { ...this.tasks };
 		// Live events (already applied) are newer than this REST snapshot; don't clobber them.
-		const open = (s: string) => s === 'queued' || s === 'running' || s === 'waiting';
+		const ended: Task[] = [];
 		for (const t of list) {
 			const cur = next[t.id];
-			if (!cur || (open(cur.status) && !open(t.status))) next[t.id] = t;
+			if (!cur || (isOpen(cur.status) && !isOpen(t.status))) {
+				next[t.id] = t;
+				if (!isOpen(t.status)) ended.push(t);
+			}
 		}
 		this.tasks = next;
+		for (const t of ended) this.endStreaming(t.thread_id, t.id);
 	}
 
-	/** Merge REST-loaded messages into the live map (by id; live content wins while streaming). */
+	/**
+	 * A task ended: none of its replies is still streaming (no stuck cursor; Copy and Retry show).
+	 * Replies are linked to their task by task_id; one without a link is cleared too.
+	 */
+	private endStreaming(threadId: string, taskId: string) {
+		const list = threadId ? this.messages[threadId] : undefined;
+		if (!list?.some((m) => m.streaming && (m.task_id === taskId || !m.task_id))) return;
+		this.messages[threadId] = list.map((m) =>
+			m.streaming && (m.task_id === taskId || !m.task_id) ? { ...m, streaming: false } : m
+		);
+	}
+
+	/** A live reply is still being written (its task runs, or we can't tell and the hub has less). */
+	private stillStreaming(live: Message, rest: Message): boolean {
+		if (!live.streaming) return false;
+		const t = live.task_id ? this.tasks[live.task_id] : undefined;
+		if (t) return isOpen(t.status);
+		return live.content.length > rest.content.length;
+	}
+
+	/**
+	 * Merge REST-loaded messages into the live map (by id). Live content wins while it is really
+	 * still streaming; a stale one (its task ended, e.g. a dropped stream) takes the hub's copy.
+	 */
 	mergeMessages(threadId: string, list: Message[]) {
 		const cur = new Map((this.messages[threadId] ?? []).map((m) => [m.id, m]));
 		for (const m of list) {
 			const existing = cur.get(m.id);
-			if (existing?.streaming) continue;
+			if (existing && this.stillStreaming(existing, m)) continue;
 			cur.set(m.id, { ...m, streaming: false });
 		}
 		this.messages[threadId] = [...cur.values()].sort((a, b) => ms(a.created_at) - ms(b.created_at));
@@ -130,14 +173,22 @@ class Live {
 		delete this.messages[threadId];
 	}
 
-	markApproval(taskId: string, approvalId: string, status: ApprovalRow['status']) {
+	markApproval(taskId: string, approvalId: string, status: ApprovalRow['status'], extra: Partial<Pick<ApprovalRow, 'answer'>> = {}) {
 		const list = this.approvals[taskId];
 		if (!list) return;
-		this.approvals[taskId] = list.map((a) => (a.approval_id === approvalId ? { ...a, status } : a));
+		this.approvals[taskId] = list.map((a) => (a.approval_id === approvalId ? { ...a, status, ...extra } : a));
 	}
 
 	pendingApprovals(taskId: string): ApprovalRow[] {
 		return (this.approvals[taskId] ?? []).filter((a) => a.status === 'pending');
+	}
+
+	/** A new install run starts on this server (retry/repair): forget the previous run's phase and log. */
+	resetProgress(nodeId: string) {
+		if (!this.progress[nodeId]) return;
+		const next = { ...this.progress };
+		delete next[nodeId];
+		this.progress = next;
 	}
 
 	applyEvents(evs: StoredEvent[]) {
@@ -170,13 +221,16 @@ class Live {
 				if (!threadId || !p.message_id) return;
 				const list = this.messages[threadId] ?? [];
 				const cur = list.find((m) => m.id === p.message_id);
+				const text = p.text ?? '';
+				// reset: the hub retries this turn, so the partial text so far is dropped
+				if (p.reset && !cur && !text) return;
 				const next: Message = cur
-					? { ...cur, content: cur.content + p.text, streaming: true }
+					? { ...cur, content: p.reset ? text : cur.content + text, streaming: true }
 					: {
 							id: p.message_id,
 							thread_id: threadId,
 							role: 'assistant',
-							content: p.text,
+							content: text,
 							task_id: p.task_id,
 							created_at: ev.createdAt,
 							streaming: true
@@ -227,7 +281,28 @@ class Live {
 						status: 'pending',
 						...(p.command ? { command: p.command } : {}),
 						...(p.tool ? { tool: p.tool } : {}),
-						...(p.args && typeof p.args === 'object' ? { args: p.args } : {})
+						...(p.args && typeof p.args === 'object' ? { args: p.args } : {}),
+						...(p.kind === 'privileged' ? { kind: 'privileged' as const } : {}),
+						...(p.choices?.length ? { choices: p.choices } : {}),
+						...(p.privileged ? { privileged: p.privileged } : {}),
+						...(p.source ? { source: p.source } : {})
+					}
+				];
+				break;
+			}
+			case 'clarify_request': {
+				const p = ev.payload as ClarifyPayload;
+				if (!p?.task_id || !p.clarify_id) return;
+				const list = this.approvals[p.task_id] ?? [];
+				if (list.some((a) => a.approval_id === p.clarify_id)) return;
+				this.approvals[p.task_id] = [
+					...list,
+					{
+						approval_id: p.clarify_id,
+						summary: p.question,
+						status: 'pending',
+						kind: 'clarify',
+						...(p.choices?.length ? { options: p.choices } : {})
 					}
 				];
 				break;
@@ -236,6 +311,7 @@ class Live {
 				const t = ev.payload as Task;
 				if (!t?.id) return;
 				this.tasks[t.id] = t;
+				if (!isOpen(t.status)) this.endStreaming(t.thread_id || ev.threadId, t.id);
 				if (t.status !== 'waiting' && this.approvals[t.id]) {
 					this.approvals[t.id] = (this.approvals[t.id] ?? []).map((a) =>
 						a.status === 'pending' ? { ...a, status: 'closed' } : a
@@ -248,7 +324,10 @@ class Live {
 				const p = ev.payload as NodeStatusPayload;
 				const id = typeof p.node === 'string' ? p.node : p.node?.id;
 				if (id && (p.phase || p.log_line)) {
-					const cur = this.progress[id] ?? { log: [] };
+					// a run that starts over at "connecting" (retry/repair, also on replay) starts a new log
+					const prev = this.progress[id];
+					const restart = p.phase === 'connecting' && !!prev?.phase && prev.phase !== 'connecting';
+					const cur = !prev || restart ? { log: [] } : prev;
 					this.progress[id] = {
 						phase: p.phase ?? cur.phase,
 						log: p.log_line ? [...cur.log, p.log_line].slice(-80) : cur.log

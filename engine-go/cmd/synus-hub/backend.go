@@ -16,6 +16,7 @@ import (
 	"github.com/synus/hub/internal/envcfg"
 	"github.com/synus/hub/internal/files"
 	"github.com/synus/hub/internal/jobs"
+	"github.com/synus/hub/internal/provision"
 	"github.com/synus/hub/internal/store"
 	"github.com/synus/hub/internal/store/pg"
 	syncpkg "github.com/synus/hub/internal/sync"
@@ -118,7 +119,19 @@ func jobOptions() jobs.Options {
 	if d, err := time.ParseDuration(envcfg.Get("SYNUS_NODE_STALE_AFTER")); err == nil && d > 0 {
 		o.StaleAfter = d
 	}
+	// The install job must outlive the installer session plus the online wait.
+	o.InstallTimeout = installTimeout()
+	o.JobTimeout = provision.Config{InstallTimeout: o.InstallTimeout}.JobTimeout()
 	return o
+}
+
+// installTimeout is how long the SSH installer session may run
+// (SYNUS_INSTALL_TIMEOUT, a Go duration; default 45m).
+func installTimeout() time.Duration {
+	if d, err := time.ParseDuration(envcfg.Get("SYNUS_INSTALL_TIMEOUT")); err == nil && d > 0 {
+		return d
+	}
+	return provision.DefaultInstallTimeout
 }
 
 func logBackends(b string, hasValkey bool, jobMode string) {

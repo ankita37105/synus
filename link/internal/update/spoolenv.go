@@ -28,8 +28,8 @@ type SpoolEnv struct {
 }
 
 const (
-	extractTimeout = 15 * time.Minute
-	installTimeout = 40 * time.Minute
+	extractTimeout = SpoolExtractTimeout
+	installTimeout = SpoolInstallTimeout
 	shortTimeout   = 5 * time.Minute
 )
 
@@ -114,9 +114,5 @@ func (s *SpoolEnv) RestartAgent(ctx context.Context) error {
 	return s.Services.RestartAgent(ctx)
 }
 
-// Health calls the agent's /health.
-func (s *SpoolEnv) Health(ctx context.Context) error {
-	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return s.Agent.Health(hctx)
-}
+// Health runs the deep agent health check (see AgentHealthy).
+func (s *SpoolEnv) Health(ctx context.Context) error { return AgentHealthy(ctx, s.Agent) }

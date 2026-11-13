@@ -28,15 +28,16 @@ import (
 // Limits from the contract.
 const (
 	NodeID      = "cloud"
-	MaxSteps    = 12
-	MaxDuration = 10 * time.Minute
+	MaxSteps    = 30
+	MaxDuration = 20 * time.Minute
 	MaxPerUser  = 2
 
 	maxHistory     = 40
 	maxToolResult  = 30000
 	maxCallsPerRun = 6 // tool calls executed per model turn
 	toolTimeout    = 90 * time.Second
-	maxTokens      = 4096
+	maxTokens      = 16384 // clamped per model by llm.ClampMaxTokens
+	maxContinues   = 2     // follow-up calls when a text answer hits the token limit
 	summaryChars   = 2048
 
 	// ApprovalWait is how long a side-effect tool call waits for the user.
@@ -88,7 +89,7 @@ type Config struct {
 	Transcribe TranscribeResolver
 	// ApprovalWait overrides the 10 minute approval wait (tests).
 	ApprovalWait time.Duration
-	// MaxDuration overrides the 10 minute wall-clock limit (tests).
+	// MaxDuration overrides the 20 minute wall-clock limit (tests).
 	MaxDuration time.Duration
 }
 
@@ -130,6 +131,21 @@ type Input struct {
 	Client    llm.Client
 	Model     string
 	ProjectID string
+	// Fallbacks are other models tried, in order, when Client keeps failing
+	// with retryable errors (the Auto model). May be empty.
+	Fallbacks []Fallback
+	// Auto records that the user picked the Auto model (Model is the choice).
+	Auto bool
+	// SkillHints is a ready-made list of skills relevant to this message
+	// (skills.Index.Hints), shown in the system prompt. May be empty.
+	SkillHints string
+}
+
+// Fallback is one alternative model for a run.
+type Fallback struct {
+	Client   llm.Client
+	Model    string
+	SecretID string
 }
 
 type run struct {
@@ -139,6 +155,102 @@ type run struct {
 	in       Input
 	cancel   context.CancelCauseFunc
 	clock    *clock
+	stepN    int // steps emitted so far (step ids)
+	// histIDs are the messages already loaded from the thread history; an
+	// injected message saved before the history load is not added twice.
+	histIDs map[string]bool
+	fbNext  int // next entry of in.Fallbacks to try
+
+	// inbox holds user messages sent while the run works (Inject). closed is
+	// set once the run will not read the inbox again.
+	inMu   sync.Mutex
+	inbox  []contracts.Message
+	closed bool
+}
+
+// wireTask is the task as sent to clients, flagged when the hub chose the model.
+func (r *run) wireTask(t contracts.Task) wire.Task {
+	v := wire.TaskOf(t)
+	v.Auto = r.in.Auto
+	return v
+}
+
+// drain takes the queued messages.
+func (r *run) drain() []contracts.Message {
+	r.inMu.Lock()
+	defer r.inMu.Unlock()
+	out := r.inbox
+	r.inbox = nil
+	return out
+}
+
+// closeIfEmpty closes the inbox unless messages are waiting; true when closed.
+func (r *run) closeIfEmpty() bool {
+	r.inMu.Lock()
+	defer r.inMu.Unlock()
+	if len(r.inbox) > 0 {
+		return false
+	}
+	r.closed = true
+	return true
+}
+
+func (r *run) close() {
+	r.inMu.Lock()
+	r.closed = true
+	r.inMu.Unlock()
+}
+
+func (r *run) isClosed() bool {
+	r.inMu.Lock()
+	defer r.inMu.Unlock()
+	return r.closed
+}
+
+// retryBackoff is the wait before each same-model retry of a model turn that
+// failed with a retryable error; its length is the retry budget. Tests
+// shrink it.
+var retryBackoff = []time.Duration{1 * time.Second, 3 * time.Second, 8 * time.Second}
+
+// Inject hands a user message to the live run of taskID. It returns true when
+// the run is live and will see msg at its next turn boundary; false when no
+// such run exists here or it is already finishing (the caller should then
+// treat the message as a new request). The caller saves msg itself.
+func (a *Agent) Inject(taskID string, msg contracts.Message) bool {
+	a.mu.Lock()
+	r := a.runs[taskID]
+	a.mu.Unlock()
+	if r == nil || (msg.ThreadID != "" && msg.ThreadID != r.in.Task.ThreadID) {
+		return false
+	}
+	r.inMu.Lock()
+	defer r.inMu.Unlock()
+	if r.closed {
+		return false
+	}
+	r.inbox = append(r.inbox, msg)
+	return true
+}
+
+// ActiveForThread returns the live run working in threadID, if any.
+func (a *Agent) ActiveForThread(threadID string) (string, bool) {
+	if threadID == "" {
+		return "", false
+	}
+	a.mu.Lock()
+	var cands []*run
+	for _, r := range a.runs {
+		if r.in.Task.ThreadID == threadID {
+			cands = append(cands, r)
+		}
+	}
+	a.mu.Unlock()
+	for _, r := range cands {
+		if !r.isClosed() {
+			return r.in.Task.ID, true
+		}
+	}
+	return "", false
 }
 
 // Start launches the run in the background. It returns ErrBusy when the user
@@ -167,6 +279,7 @@ func (a *Agent) Start(in Input) error {
 				log.Printf("cloudagent: run %s panicked: %v", in.Task.ID, p)
 				a.finish(r, contracts.TaskFailed, "the agent hit an internal error")
 			}
+			r.close()
 			cancel(nil)
 			a.mu.Lock()
 			delete(a.runs, in.Task.ID)
@@ -240,7 +353,7 @@ func (a *Agent) patch(r *run, p contracts.TaskPatch) (contracts.Task, bool) {
 		}
 		return contracts.Task{}, false
 	}
-	a.emit(r, wire.KindTaskUpdate, wire.TaskOf(t))
+	a.emit(r, wire.KindTaskUpdate, r.wireTask(t))
 	return t, true
 }
 
@@ -296,58 +409,50 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 			"Tools that change something outside Synus (send, create, update, upload) ask the user for approval first; if the user denies or the action is handed off to them, do not retry it, tell them instead.\n"
 	}
 	env := tools.Env{UserID: t.UserID, TaskID: t.ID, ThreadID: t.ThreadID}
-	msgID := randomHex(16)
-	stepN := 0
+	st := &bubble{msgID: randomHex(16)}
 	stepsDone := 0
-	prefix := "" // shown before the answer (non-vision note)
+	limit := MaxSteps
 
-	for turn := 1; turn <= MaxSteps; turn++ {
+	for turn := 1; turn <= limit; turn++ {
 		if ctx.Err() != nil {
-			a.ended(ctx, r)
+			a.ended(ctx, r, st)
 			return
 		}
-		req := llm.Request{Model: r.in.Model, Messages: msgs, MaxTokens: maxTokens}
-		if turn < MaxSteps {
-			req.Tools = specs // the last turn must answer in text
+		msgs = a.takeInbox(r, msgs)
+		var offer []llm.Tool
+		if turn < limit {
+			offer = specs // the last turn must answer in text
 		}
-		attempt := func() (llm.Message, error) {
-			co := newCoalescer(func(text string) {
-				a.emit(r, wire.KindDelta, map[string]any{"task_id": t.ID, "message_id": msgID, "text": text})
-			})
-			reply, _, err := r.in.Client.Stream(ctx, req, func(d llm.Delta) error {
-				if d.Text != "" {
-					co.add(d.Text)
-				}
-				return ctx.Err()
-			})
-			co.flush()
-			return reply, err
-		}
-		reply, err := attempt()
-		if err != nil && ctx.Err() == nil && !r.noVision && llm.HasImages(msgs) && visionRejected(err) {
-			// The model has no vision: retry once without the images.
-			r.noVision = true
-			msgs = stripImages(msgs)
-			req.Messages = msgs
-			r.pending = nil
-			prefix = noVisionNote
-			a.emit(r, wire.KindDelta, map[string]any{"task_id": t.ID, "message_id": msgID, "text": noVisionNote})
-			reply, err = attempt()
-		}
+		reply, err := a.modelTurn(ctx, r, st, &msgs, offer)
 		if err != nil {
 			if ctx.Err() != nil {
-				a.ended(ctx, r)
+				a.ended(ctx, r, st)
 				return
 			}
-			a.fail(r, "Model request", modelError(err))
+			a.failPartial(r, st, "Model request", modelError(err))
 			return
 		}
 		if len(reply.ToolCalls) == 0 {
-			a.answer(ctx, r, msgID, prefix+reply.Content)
-			return
+			content := st.prefix + reply.Content
+			if r.closeIfEmpty() {
+				a.answer(ctx, r, st.msgID, content)
+				return
+			}
+			// New messages arrived while the model answered: keep this answer
+			// and go on so the model replies to them. That turn is free.
+			if strings.TrimSpace(content) != "" {
+				if _, err := a.saveAssistant(r, st.msgID, strings.TrimSpace(content)); err != nil {
+					a.fail(r, "", "could not save the answer")
+					return
+				}
+				msgs = append(msgs, llm.Message{Role: "assistant", Content: reply.Content})
+			}
+			st = &bubble{msgID: randomHex(16)}
+			limit++
+			continue
 		}
-		if turn == MaxSteps {
-			a.fail(r, "Step limit", fmt.Sprintf("stopped after %d steps without a final answer", MaxSteps))
+		if turn == limit {
+			a.failPartial(r, st, "Step limit", fmt.Sprintf("stopped after %d steps without a final answer", limit))
 			return
 		}
 		calls := reply.ToolCalls
@@ -359,11 +464,10 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 		msgs = append(msgs, reply)
 		for _, tc := range calls {
 			if ctx.Err() != nil {
-				a.ended(ctx, r)
+				a.ended(ctx, r, st)
 				return
 			}
-			stepN++
-			stepID := fmt.Sprintf("%s-%d", t.ID, stepN)
+			stepID := a.nextStepID(r)
 			title, detail := tools.Describe(tc.Name, tc.Arguments)
 			if tc.Name == "view_image" {
 				title = "Viewing an image"
@@ -373,7 +477,7 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 			text, file, terr := a.callTool(ctx, r, env, conn, tc)
 			if ctx.Err() != nil {
 				a.step(r, stepID, title, "error", tc.Name, "cancelled", started)
-				a.ended(ctx, r)
+				a.ended(ctx, r, st)
 				return
 			}
 			state := "done"
@@ -397,6 +501,189 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 			r.pending = nil
 		}
 	}
+}
+
+func (a *Agent) nextStepID(r *run) string {
+	r.stepN++
+	return fmt.Sprintf("%s-%d", r.in.Task.ID, r.stepN)
+}
+
+// takeInbox appends the user messages sent during the run to msgs.
+func (a *Agent) takeInbox(r *run, msgs []llm.Message) []llm.Message {
+	for _, m := range r.drain() {
+		if strings.TrimSpace(m.Content) == "" || (m.ID != "" && r.histIDs[m.ID]) {
+			continue
+		}
+		msgs = append(msgs, llm.Message{Role: "user", Content: m.Content})
+		a.step(r, a.nextStepID(r), "Got your new message", "done", "", clip(m.Content, 120), time.Now())
+	}
+	return msgs
+}
+
+// bubble is the assistant message being streamed to the user: the text shown
+// so far (earlier turns and committed parts) plus the current attempt.
+type bubble struct {
+	msgID  string
+	shown  string          // committed text in the bubble
+	cur    strings.Builder // text of the attempt in flight
+	prefix string          // shown before the final answer (non-vision note)
+}
+
+func (b *bubble) partial() string { return strings.TrimSpace(b.shown + b.cur.String()) }
+
+func (b *bubble) commit() {
+	b.shown += b.cur.String()
+	b.cur.Reset()
+}
+
+func (a *Agent) delta(r *run, b *bubble, text string) {
+	a.emit(r, wire.KindDelta, map[string]any{"task_id": r.in.Task.ID, "message_id": b.msgID, "text": text})
+}
+
+// discard drops the text of the attempt in flight: the browser resets the
+// bubble ("reset": true) and gets the committed text again.
+func (a *Agent) discard(r *run, b *bubble) {
+	b.cur.Reset()
+	a.emit(r, wire.KindDelta, map[string]any{"task_id": r.in.Task.ID, "message_id": b.msgID, "text": "", "reset": true})
+	if b.shown != "" {
+		a.delta(r, b, b.shown)
+	}
+}
+
+const (
+	continueNote  = "Your previous reply was cut off by the output length limit. Continue exactly where it stopped: do not repeat anything and do not start over."
+	truncCallNote = "Your previous reply was cut off by the output length limit while writing a tool call, so the call was lost. " +
+		"Try again with a more compact call: keep the file shorter, or split the content across several smaller create_file calls."
+)
+
+// modelTurn asks the model for one reply. It retries dropped streams, falls
+// back to other models, continues answers cut off by the token limit and
+// retries a tool call that was cut off once.
+func (a *Agent) modelTurn(ctx context.Context, r *run, b *bubble, msgs *[]llm.Message, offer []llm.Tool) (llm.Message, error) {
+	build := func(extra ...llm.Message) func() llm.Request {
+		return func() llm.Request {
+			m := *msgs
+			if len(extra) > 0 {
+				m = append(append([]llm.Message(nil), m...), extra...)
+			}
+			return llm.Request{Model: r.in.Model, Messages: m, Tools: offer, MaxTokens: llm.ClampMaxTokens(r.in.Model, maxTokens)}
+		}
+	}
+	reply, err := a.streamRetry(ctx, r, b, msgs, build())
+	if err != nil {
+		return reply, err
+	}
+	if len(reply.ToolCalls) > 0 && reply.Truncated() {
+		a.discard(r, b)
+		a.step(r, a.nextStepID(r), "The reply was cut off, asking for a shorter one", "done", "", "", time.Now())
+		reply, err = a.streamRetry(ctx, r, b, msgs, build(llm.Message{Role: "user", Content: truncCallNote}))
+		if err != nil {
+			return reply, err
+		}
+	}
+	for i := 0; i < maxContinues && reply.Truncated() && len(reply.ToolCalls) == 0 && reply.Content != ""; i++ {
+		text := reply.Content
+		b.commit()
+		more, err := a.streamRetry(ctx, r, b, msgs, build(
+			llm.Message{Role: "assistant", Content: text}, llm.Message{Role: "user", Content: continueNote}))
+		if err != nil {
+			return llm.Message{Role: "assistant", Content: text}, err
+		}
+		more.Content = text + more.Content
+		reply = more
+	}
+	b.commit()
+	return reply, nil
+}
+
+// streamRetry streams one request, retrying retryable failures: up to
+// len(retryBackoff) times on the same model for a dropped stream (the last
+// retry on the first fallback model when there is one), and straight on the
+// fallback models for HTTP failures the gateway already retried. A model that
+// rejects images is retried once without them.
+func (a *Agent) streamRetry(ctx context.Context, r *run, b *bubble, msgs *[]llm.Message, build func() llm.Request) (llm.Message, error) {
+	retries := 0
+	for {
+		req := build()
+		reply, err := a.streamOnce(ctx, r, b, req)
+		if err == nil {
+			return reply, nil
+		}
+		if ctx.Err() != nil {
+			return reply, err
+		}
+		if !r.noVision && llm.HasImages(req.Messages) && visionRejected(err) {
+			// The model has no vision: retry once without the images.
+			r.noVision = true
+			*msgs = stripImages(*msgs)
+			r.pending = nil
+			a.discard(r, b)
+			b.prefix = noVisionNote
+			b.shown += noVisionNote
+			a.delta(r, b, noVisionNote)
+			continue
+		}
+		if !llm.IsRetryable(err) {
+			return reply, err
+		}
+		var le *llm.Error
+		httpLevel := errors.As(err, &le) && le.Status != 0
+		if httpLevel || retries >= len(retryBackoff) {
+			fb, ok := a.switchModel(r)
+			if !ok {
+				return reply, err
+			}
+			a.discard(r, b)
+			a.step(r, a.nextStepID(r), "The model is unavailable, switching to "+fb, "done", "", clip(modelError(err), 300), time.Now())
+			retries = len(retryBackoff)
+			continue
+		}
+		retries++
+		title := fmt.Sprintf("Connection dropped, retrying (%d/%d)", retries, len(retryBackoff))
+		if retries == len(retryBackoff) {
+			if fb, ok := a.switchModel(r); ok {
+				title += " with " + fb
+			}
+		}
+		a.discard(r, b)
+		a.step(r, a.nextStepID(r), title, "done", "", clip(modelError(err), 300), time.Now())
+		select {
+		case <-ctx.Done():
+			return llm.Message{}, ctx.Err()
+		case <-time.After(retryBackoff[retries-1]):
+		}
+	}
+}
+
+// switchModel moves the run to its next usable fallback model and records it
+// on the task; it returns the new model name.
+func (a *Agent) switchModel(r *run) (string, bool) {
+	for r.fbNext < len(r.in.Fallbacks) {
+		fb := r.in.Fallbacks[r.fbNext]
+		r.fbNext++
+		if fb.Client == nil || fb.Model == "" {
+			continue
+		}
+		r.in.Client, r.in.Model = fb.Client, fb.Model
+		m := fb.Model
+		a.patch(r, contracts.TaskPatch{Model: &m})
+		return fb.Model, true
+	}
+	return "", false
+}
+
+// streamOnce runs one model call, streaming its text into the bubble.
+func (a *Agent) streamOnce(ctx context.Context, r *run, b *bubble, req llm.Request) (llm.Message, error) {
+	co := newCoalescer(func(text string) { a.delta(r, b, text) })
+	reply, _, err := r.in.Client.Stream(ctx, req, func(d llm.Delta) error {
+		if d.Text != "" {
+			b.cur.WriteString(d.Text)
+			co.add(d.Text)
+		}
+		return ctx.Err()
+	})
+	co.flush()
+	return reply, err
 }
 
 func (a *Agent) callTool(ctx context.Context, r *run, env tools.Env, conn []connectortools.Tool, tc llm.ToolCall) (string, *files.File, error) {
@@ -445,31 +732,44 @@ func (a *Agent) callTool(ctx context.Context, r *run, env tools.Env, conn []conn
 }
 
 // answer stores the final assistant message and completes the task.
-func (a *Agent) answer(ctx context.Context, r *run, msgID, content string) {
+// saveAssistant stores and announces an assistant message of the run.
+func (a *Agent) saveAssistant(r *run, msgID, content string) (contracts.Message, error) {
 	t := r.in.Task
-	content = strings.TrimSpace(content)
-	if content == "" {
-		a.fail(r, "Model request", "the model returned an empty answer")
-		return
-	}
 	m := contracts.Message{ID: msgID, ThreadID: t.ThreadID, Role: "assistant", Content: content, TaskID: t.ID, CreatedAt: a.cfg.Now().UTC()}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(a.base), 15*time.Second)
 	defer cancel()
 	if err := a.cfg.Store.SaveMessage(sctx, t.UserID, m); err != nil {
 		log.Printf("cloudagent: save answer of %s: %v", t.ID, err)
-		a.fail(r, "", "could not save the answer")
-		return
+		return m, err
 	}
 	a.emit(r, wire.KindMessage, wire.MessageOf(m))
 	if a.cfg.Memory != nil {
 		a.cfg.Memory.IndexMessage(sctx, t.UserID, m)
 	}
+	return m, nil
+}
+
+// answer stores the final assistant message and completes the task.
+func (a *Agent) answer(ctx context.Context, r *run, msgID, content string) {
+	t := r.in.Task
+	r.close()
+	content = strings.TrimSpace(content)
+	if content == "" {
+		a.fail(r, "Model request", "the model returned an empty answer")
+		return
+	}
+	if _, err := a.saveAssistant(r, msgID, content); err != nil {
+		a.fail(r, "", "could not save the answer")
+		return
+	}
 	if _, ok := a.finish(r, contracts.TaskDone, ""); !ok {
 		return
 	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(a.base), 15*time.Second)
+	defer cancel()
 	summary := clip(content, summaryChars)
 	if nt, err := a.cfg.Store.SetTaskSummary(sctx, t.UserID, t.ID, summary); err == nil {
-		a.emit(r, wire.KindTaskUpdate, wire.TaskOf(nt))
+		a.emit(r, wire.KindTaskUpdate, r.wireTask(nt))
 		if a.cfg.Memory != nil {
 			a.cfg.Memory.IndexSummary(sctx, t.UserID, nt, summary)
 		}
@@ -478,15 +778,35 @@ func (a *Agent) answer(ctx context.Context, r *run, msgID, content string) {
 
 // fail reports a readable step error (when title is set) and fails the task.
 func (a *Agent) fail(r *run, title, msg string) {
+	r.close()
 	if title != "" {
 		a.step(r, fmt.Sprintf("%s-err", r.in.Task.ID), title, "error", "", clip(msg, 300), time.Now())
 	}
 	a.finish(r, contracts.TaskFailed, msg)
 }
 
+// keepPartial saves the text the user already saw in the bubble as an
+// assistant message, so it is not lost when the run ends early.
+func (a *Agent) keepPartial(r *run, b *bubble) {
+	r.close()
+	if b == nil {
+		return
+	}
+	if p := b.partial(); p != "" {
+		_, _ = a.saveAssistant(r, b.msgID, p)
+	}
+}
+
+// failPartial is fail after keeping the partial answer.
+func (a *Agent) failPartial(r *run, b *bubble, title, msg string) {
+	a.keepPartial(r, b)
+	a.fail(r, title, msg)
+}
+
 // ended finishes a run whose context ended: stopped by the user, timed out, or
-// the hub is shutting down.
-func (a *Agent) ended(ctx context.Context, r *run) {
+// the hub is shutting down. Text already shown is kept.
+func (a *Agent) ended(ctx context.Context, r *run, b *bubble) {
+	a.keepPartial(r, b)
 	switch cause := context.Cause(ctx); {
 	case errors.Is(cause, errStopped):
 		a.finish(r, contracts.TaskStopped, "")

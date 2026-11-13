@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/synus/hub/internal/cloudagent"
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/orch"
@@ -94,6 +96,16 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cm := cloudMsg{thread: thread, project: project, content: content, mode: mode, secretID: in.ModelSecretID, model: in.Model}
+	// A message sent while the thread's cloud run works joins that run (202
+	// with the running task) instead of starting a second one.
+	if s.cloudInject(w, r, in.NodeID, cm) {
+		return
+	}
+	// Likewise a message sent while the thread's server task runs steers that
+	// task (steer frame) instead of starting a second one.
+	if s.steerNodeTask(w, r, in.NodeID, cm) {
+		return
+	}
 	if cloudRequested(in.NodeID, thread) {
 		s.cloudPost(w, r, cm, false)
 		return
@@ -102,7 +114,7 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	// Server + model key + model: explicit node, the project's node, the
 	// thread's node (quick chats) or the best server ("auto", the default).
 	res, err := s.orch.ResolveServer(r.Context(), orch.ResolveIn{
-		UserID: userID, NodeID: in.NodeID, ThreadNodeID: thread.NodeID, Project: project,
+		UserID: userID, NodeID: in.NodeID, ThreadNodeID: thread.NodeID, ThreadID: thread.ID, Project: project,
 		SecretID: in.ModelSecretID, Model: in.Model,
 	})
 	if err != nil {
@@ -111,7 +123,7 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		var oe *orch.Error
 		if errors.As(err, &oe) {
-			writeErrCode(w, oe.Status, oe.Code, oe.Message)
+			s.writeResolveErr(w, r, oe)
 		} else {
 			writeErr(w, http.StatusInternalServerError, "could not choose a server")
 		}
@@ -148,7 +160,8 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	s.orch.IndexMessageAsync(userID, msg)
 	if err != nil {
 		if errors.Is(err, linkhub.ErrOffline) {
-			writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+			s.writeResolveErr(w, r, &orch.Error{Status: http.StatusConflict, Code: "node_offline", Message: "the server is offline",
+				NoServer: &wire.NoServerReady{NodeID: node.ID, NodeName: node.Name, Reason: wire.ReasonOffline}})
 			return
 		}
 		log.Printf("httpapi: start task on %s: %v", node.ID, err)
@@ -284,6 +297,7 @@ func (s *server) handleRespondTask(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ApprovalID string `json:"approval_id"`
 		Decision   string `json:"decision"`
+		Choice     string `json:"choice"`
 		Text       string `json:"text"`
 	}
 	if !decodeJSON(w, r, &in) {
@@ -293,8 +307,27 @@ func (s *server) handleRespondTask(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_approval_id", "approval_id is required")
 		return
 	}
-	if in.Decision != "approve" && in.Decision != "deny" {
-		writeErrCode(w, http.StatusBadRequest, "invalid_decision", "decision must be approve or deny")
+	// choice (once | session | always | deny) refines an approval; it implies the
+	// decision when that is left out. decision "answer" answers a clarify question.
+	switch in.Choice {
+	case "":
+	case wire.ChoiceOnce, wire.ChoiceSession, wire.ChoiceAlways, wire.ChoiceDeny:
+		if in.Decision == "" {
+			in.Decision = "approve"
+			if in.Choice == wire.ChoiceDeny {
+				in.Decision = "deny"
+			}
+		}
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_choice", "choice must be once, session, always or deny")
+		return
+	}
+	if in.Decision != "approve" && in.Decision != "deny" && in.Decision != wire.DecisionAnswer {
+		writeErrCode(w, http.StatusBadRequest, "invalid_decision", "decision must be approve, deny or answer")
+		return
+	}
+	if (in.Choice == wire.ChoiceDeny) != (in.Decision == "deny") && in.Choice != "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_choice", "choice and decision disagree")
 		return
 	}
 	if utf8.RuneCountInString(in.Text) > 2000 {
@@ -311,8 +344,13 @@ func (s *server) handleRespondTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Root actions are answered once or denied, never "for the session" or "always".
+	if in.Decision == "approve" && (in.Choice == wire.ChoiceSession || in.Choice == wire.ChoiceAlways) && s.deps.Link.IsPrivilegedApproval(t.ID, in.ApprovalID) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_choice", "a root action can only be approved once or denied")
+		return
+	}
 	ack, err := s.deps.Link.Request(r.Context(), t.NodeID, wire.FrameRespond,
-		wire.RespondData{TaskID: t.ID, ApprovalID: in.ApprovalID, Decision: in.Decision, Text: in.Text}, ackWait)
+		wire.RespondData{TaskID: t.ID, ApprovalID: in.ApprovalID, Decision: in.Decision, Choice: in.Choice, Text: in.Text}, ackWait)
 	if !relayAck(w, ack, err) {
 		return
 	}
@@ -438,4 +476,56 @@ func (s *server) handlePutRules(w http.ResponseWriter, r *http.Request) {
 		s.deps.Link.PushConfig(r.Context(), userID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rulesView(rules)})
+}
+
+// cloudAvailable reports whether the user could run a message in Synus cloud
+// right now: the hub has the built-in agent and the user a hub-stored key.
+func (s *server) cloudAvailable(ctx context.Context, userID string) bool {
+	if s.cloud == nil || s.deps.HubKeys == nil {
+		return false
+	}
+	_, ok, err := s.deps.HubKeys.Default(ctx, userID)
+	return err == nil && ok
+}
+
+// writeResolveErr answers a failed server selection. A server that cannot take
+// the run (offline, installing, updating, agent down, no model key through the
+// hub proxy) is 409 no_server_ready with node_id, node_name, reason and
+// cloud_available: the hub never falls back to the cloud silently. The panel
+// then offers "Run in Synus cloud this time" (the same message again with
+// node_id "cloud"; the thread keeps its server) or "Wait".
+func (s *server) writeResolveErr(w http.ResponseWriter, r *http.Request, oe *orch.Error) {
+	if oe.NoServer != nil {
+		d := *oe.NoServer
+		d.CloudAvailable = s.cloudAvailable(r.Context(), userIDFrom(r.Context()))
+		writeNoServerReady(w, oe.Message, d)
+		return
+	}
+	writeErrCode(w, oe.Status, oe.Code, oe.Message)
+}
+
+// steerNodeTask sends a message written while the thread's server task runs to
+// that task as a steer frame. It reports whether it answered the request
+// (202 {message, task}); false means start a normal task.
+func (s *server) steerNodeTask(w http.ResponseWriter, r *http.Request, nodeID string, m cloudMsg) bool {
+	if strings.TrimSpace(nodeID) == cloudagent.NodeID {
+		return false
+	}
+	msg, task, ok, err := s.orch.Steer(r.Context(), userIDFrom(r.Context()), m.thread.ID, nodeID, m.content)
+	if err != nil {
+		switch {
+		case errors.Is(err, linkhub.ErrOffline):
+			writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+		case errors.Is(err, linkhub.ErrTimeout):
+			writeErrCode(w, http.StatusGatewayTimeout, "node_timeout", "the server did not answer in time")
+		default:
+			writeErrCode(w, http.StatusBadGateway, "node_error", clipText(err.Error(), 200))
+		}
+		return true
+	}
+	if !ok {
+		return false
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"message": wire.MessageOf(msg), "task": wire.TaskOf(task)})
+	return true
 }

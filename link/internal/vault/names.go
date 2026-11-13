@@ -99,9 +99,9 @@ func ResolveBaseURL(provider, baseURL string) (string, error) {
 	switch {
 	case isKnown && baseURL == "":
 		return known, nil
-	case provider == "custom" && baseURL == "":
+	case (provider == "custom" || provider == HubProviderKind) && baseURL == "":
 		return "", CodeBaseURLRequired
-	case !isKnown && provider != "custom":
+	case !isKnown && provider != "custom" && provider != HubProviderKind:
 		return "", CodeProviderUnknown
 	}
 	u, err := url.Parse(baseURL)
@@ -110,7 +110,7 @@ func ResolveBaseURL(provider, baseURL string) (string, error) {
 	}
 	// https everywhere; plain http only for a custom provider on a loopback host
 	// (local Ollama / LM Studio on the node itself).
-	if u.Scheme != "https" && !(u.Scheme == "http" && provider == "custom" && isLoopbackHost(u.Hostname())) {
+	if u.Scheme != "https" && !(u.Scheme == "http" && (provider == "custom" || provider == HubProviderKind) && isLoopbackHost(u.Hostname())) {
 		return "", CodeBaseURLMustBeHTTPS
 	}
 	if u.User != nil {

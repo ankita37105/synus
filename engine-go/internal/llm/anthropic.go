@@ -95,11 +95,12 @@ func (c *anthropicMessages) Stream(ctx context.Context, req Request, onDelta fun
 	defer resp.Body.Close()
 
 	var (
-		text  strings.Builder
-		calls = map[int]*pendingCall{}
-		usage Usage
-		room  budget
-		done  bool // message_stop (or a stop_reason) seen
+		text   strings.Builder
+		calls  = map[int]*pendingCall{}
+		usage  Usage
+		room   budget
+		done   bool // message_stop (or a stop_reason) seen
+		reason string
 	)
 	err = readSSE(resp.Body, func(ev sseEvent) error {
 		if done || ev.Data == "" {
@@ -183,6 +184,7 @@ func (c *anthropicMessages) Stream(ctx context.Context, req Request, onDelta fun
 			if e.Delta.StopReason != "" {
 				// All content blocks are complete once a stop_reason arrives.
 				done = true
+				reason = anStopReason(e.Delta.StopReason)
 			}
 		case "message_stop":
 			done = true
@@ -191,7 +193,7 @@ func (c *anthropicMessages) Stream(ctx context.Context, req Request, onDelta fun
 			if msg == "" {
 				msg = e.Error.Type
 			}
-			return c.errorf(0, "%s: %s", c.provider, truncate(msg, 400))
+			return c.eventErr(e.Error.Type, msg)
 		}
 		return nil
 	})
@@ -204,10 +206,23 @@ func (c *anthropicMessages) Stream(ctx context.Context, req Request, onDelta fun
 	if !done {
 		return Message{}, usage, c.streamErr(ctx, errStreamEarly)
 	}
-	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls)}
+	msg := Message{Role: "assistant", Content: text.String(), ToolCalls: finishCalls(calls), StopReason: reason}
 	u := usage
 	if err := onDelta(Delta{ToolCalls: msg.ToolCalls, Done: true, Usage: &u}); err != nil {
 		return Message{}, usage, err
 	}
 	return msg, usage, nil
+}
+
+// anStopReason normalises an Anthropic stop_reason.
+func anStopReason(r string) string {
+	switch r {
+	case "max_tokens":
+		return StopLength
+	case "tool_use":
+		return StopToolCalls
+	case "end_turn", "stop_sequence":
+		return StopEnd
+	}
+	return r
 }

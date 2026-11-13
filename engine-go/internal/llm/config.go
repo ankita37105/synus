@@ -296,3 +296,11 @@ func validHeaderName(k string) bool {
 	}
 	return true
 }
+
+// DefaultBaseURL is the provider's default endpoint ("" for custom or unknown).
+func DefaultBaseURL(provider string) string { return providers[provider].baseURL }
+
+// GuardedHTTPClient is the shared HTTP client the adapters use: no redirects,
+// no environment proxy, and (unless SYNUS_ALLOW_PRIVATE_HOSTS=1) no private
+// addresses. Raw pass-through callers (the hub LLM proxy) must use it too.
+func GuardedHTTPClient() *http.Client { return guardedHTTPClient() }

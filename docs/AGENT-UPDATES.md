@@ -1,5 +1,7 @@
 # Taking a new Hermes Agent release
 
+Status: checked against the code on 2026-11-13. Items marked **Not built yet** are not in the code.
+
 `agent/` is Hermes Agent (Nous Research, MIT) plus our changes, kept as a squashed git subtree.
 Every edit we made to an upstream file carries a `# SYNUS:` comment and is listed in
 `agent/SYNUS_CHANGES.md`. Our own files (`synus_brand.py`, `overlay/`, `scripts/synus/`,
@@ -43,7 +45,20 @@ uv sync --locked --python 3.14 --extra messaging --group dev
 uv run --no-sync pytest -q tests/synus
 ```
 
-CI runs the same job on every pull request. Run the upstream tests for any area you had to merge by hand.
+CI runs the same job on every pull request (job `agent-synus` in `.github/workflows/ci.yml`). Run the
+upstream tests for any area you had to merge by hand.
+
+Servers install the agent with `uv sync --locked --no-dev --python 3.14` plus the extras listed in
+`AgentExtras` (`link/internal/update/osenv.go`): `messaging`, `mcp`, `anthropic` and `documents`, so hub
+connectors, Anthropic keys and the document skills work on servers. If upstream renames or adds an extra the
+agent needs, update `AgentExtras` and test with the same extras locally:
+
+```sh
+uv sync --locked --python 3.14 --extra messaging --extra mcp --extra anthropic --extra documents --group dev
+```
+
+Also check that the agent's `/v1/runs` events and endpoints still match what synus-link expects
+(`link/internal/hermes/client.go`, `link/README.md`). A renamed SSE event silently breaks chats on servers.
 
 ## 4. Build locally (optional) and push
 
@@ -59,11 +74,22 @@ connected server. See [DEPLOY.md](DEPLOY.md), step 6.
 
 ## 5. Rollout
 
-There is no canary. Each deploy reaches every connected server (at most 5 at a time).
+There is no canary. Each release reaches every connected server (at most 5 at a time).
+
+The agent version comes from a content hash of `agent/`, so only a change under `agent/` updates the agent
+(see [DEPLOY.md](DEPLOY.md), step 6). synus-link refuses to swap itself or the agent while a chat or task is
+running on that server and answers `busy`. The hub keeps the last 3 releases in `<SYNUS_BUNDLE_DIR>/history`
+(`/data/bundles/history` on the Coolify image).
+
+The hub tells its update scheduler which servers are busy, and it retries the deferred updates every 30 seconds.
+Admins can roll back to the previous release, or pin an older archived one, with the release admin API
+(`POST /api/admin/releases/rollback`, `POST /api/admin/releases/pin`, `DELETE /api/admin/releases/pin`; see
+SYNUS-API.md). There is no panel button for it yet. **Not built yet:** a per-user switch to turn automatic updates
+off. Updates are on for every server.
 
 1. Before you merge: run `tests/synus` and the upstream tests for any area you merged by hand.
 2. After the deploy: watch the first servers update. Check errors, persona, skills loading and
-   schedules (`systemctl status synus-agent` on a node).
+   schedules (`sudo synus status` and `sudo synus doctor` on a node).
 3. A failed health check rolls that node back on its own. A bad change that passes the check
    still reaches every server, so test before you push.
 

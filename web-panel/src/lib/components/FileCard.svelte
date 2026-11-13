@@ -1,10 +1,13 @@
 <script lang="ts">
-	// A file the agent created (or the user uploaded): icon by type, name, size, Download and, for
+	// A file the agent created (or the user uploaded): icon by type, name, size, Preview (web pages,
+	// SVG, Markdown, text and code, CSV, JSON, images, PDF: opens the side panel), Download and, for
 	// PDFs and images, Open (new tab). Images also show an inline thumbnail with a lightbox.
 	// Downloads are a plain same-origin link (the session cookie authorises it and the hub answers
 	// with Content-Disposition: attachment). Mock mode has no real URL, so it saves through fetch.
 	import { fetchBlob, fileUrl, MOCK, type FileInfo } from '$lib/api';
 	import { toast } from '$lib/state/toast.svelte';
+	import { preview } from '$lib/state/preview.svelte';
+	import { canPreview, previewKind, wrapperDoc, svgDoc } from '$lib/util/preview';
 	import { KIND_ICON, KIND_LABEL, canOpen, fileKind, fileSize, isImage, openViaFetch, saveViaFetch } from '$lib/util/files';
 	import Icon from './Icon.svelte';
 	import ImageThumb from './ImageThumb.svelte';
@@ -12,13 +15,21 @@
 	interface Props {
 		file: FileInfo;
 		ondelete?: () => void;
+		/** called after the preview panel was opened on this file (the Files dialog closes itself) */
+		onpreview?: () => void;
 	}
-	let { file, ondelete }: Props = $props();
+	let { file, ondelete, onpreview }: Props = $props();
 
 	const kind = $derived(fileKind(file.name, file.mime));
 	const href = $derived(fileUrl(file.id));
 	const image = $derived(isImage(file.name, file.mime));
 	const openable = $derived(canOpen(file.name, file.mime));
+	const previewable = $derived(canPreview(file.name, file.mime));
+	const showing = $derived(preview.file?.id === file.id);
+	function showPreview() {
+		preview.show(file);
+		onpreview?.();
+	}
 
 	async function onclick(e: MouseEvent) {
 		if (!MOCK) return;
@@ -31,6 +42,13 @@
 	}
 	async function open() {
 		try {
+			// an SVG opened as a top-level blob: page would run its scripts with the Synus origin
+			if (previewKind(file.name, file.mime) === 'svg') {
+				const svg = await (await fetchBlob(href)).text();
+				const page = new Blob([wrapperDoc(file.name, svgDoc(svg))], { type: 'text/html' });
+				await openViaFetch(href, 'text/html', async () => page);
+				return;
+			}
 			await openViaFetch(href, file.mime, fetchBlob);
 		} catch (err) {
 			toast.err(err);
@@ -51,9 +69,14 @@
 			<p class="truncate text-label" data-testid="file-name">{file.name}</p>
 			<p class="text-xs text-subtle" data-testid="file-kind">{KIND_LABEL[kind]} · {fileSize(file.size)}</p>
 		</div>
+		{#if previewable}
+			<button type="button" class="{pill} {showing ? 'border-border-strong bg-hover' : ''}" data-testid="file-preview" aria-label="Preview {file.name}" aria-pressed={showing} onclick={showPreview}>
+				<Icon name="eye" size={14} /><span class="hidden sm:inline">Preview</span>
+			</button>
+		{/if}
 		{#if openable}
 			<button type="button" class={pill} data-testid="file-open" aria-label="Open {file.name} in a new tab" onclick={open}>
-				<Icon name="external" size={14} /> Open
+				<Icon name="external" size={14} /><span class="hidden sm:inline">Open</span>
 			</button>
 		{/if}
 		<a {href} download={file.name} {onclick} data-testid="file-download" class={pill} aria-label="Download {file.name}">

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,6 +36,9 @@ type cloudMsg struct {
 // initCloud builds the built-in agent when the hub has model keys (Deps.CloudKeys)
 // and the link hub (for events). Without them cloud mode is simply off.
 func (s *server) initCloud() {
+	if s.orch != nil && s.deps.Files != nil {
+		s.orch.SetFiles(s.deps.Files) // message attachments reach server runs
+	}
 	if s.deps.HubKeys == nil || s.deps.Link == nil || s.orch == nil {
 		return
 	}
@@ -52,7 +56,8 @@ func (s *server) initCloud() {
 			return connectortools.ForUserWith(ctx, s.deps.Connectors, userID, s.deps.ConnectorToolOpts)
 		}
 	}
-	cfg.ConnectorTools = withSkillTools(base, loadSkills())
+	s.skills = loadSkills()
+	cfg.ConnectorTools = withSkillTools(base, s.skills)
 	s.cloud = cloudagent.New(cfg)
 	go func() {
 		<-s.deps.Link.Done()
@@ -163,9 +168,10 @@ func cloudRequested(nodeID string, thread contracts.Thread) bool {
 	return nodeID == cloudagent.NodeID || (nodeID == "" && thread.NodeID == cloudagent.NodeID && thread.ProjectID == "")
 }
 
-// cloudFallback runs the message on the hub when server selection found no
-// usable server and the user has a hub-stored key. It reports whether it
-// answered the request.
+// cloudFallback runs the message on the hub when the user has NO server at all
+// (cloud-only users) and a hub-stored key. A user who has servers never falls
+// back silently: chooseErr answers no_server_ready and the panel asks. It
+// reports whether it answered the request.
 func (s *server) cloudFallback(w http.ResponseWriter, r *http.Request, m cloudMsg, resolveErr error) bool {
 	var oe *orch.Error
 	if !errors.As(resolveErr, &oe) || oe.Code != "no_server_available" {
@@ -175,50 +181,74 @@ func (s *server) cloudFallback(w http.ResponseWriter, r *http.Request, m cloudMs
 }
 
 // cloudPost starts a cloud run for the message and answers the request. With
-// auto set it only proceeds when the user has a default hub-stored key and
-// otherwise returns false without writing a response.
-func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, auto bool) bool {
+// fallback set (no usable server) it only proceeds when the user has a
+// hub-stored key and otherwise returns false without writing a response.
+//
+// Model "auto" (or no model when the key has none) lets the hub choose the
+// model from all of the user's hub-stored keys (llm.PickAuto) with a fallback
+// chain on other models; the task records the concrete model chosen.
+func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, fallback bool) bool {
 	ctx := r.Context()
 	userID := userIDFrom(ctx)
 	if s.cloud == nil {
-		if auto {
+		if fallback {
 			return false
 		}
 		writeErrCode(w, http.StatusServiceUnavailable, "cloud_unavailable", "Synus cloud is not enabled on this hub")
 		return true
 	}
-	secretID := m.secretID
-	if secretID == "" {
-		id, ok, err := s.deps.HubKeys.Default(ctx, userID)
-		if err != nil {
-			log.Printf("httpapi: cloud default key: %v", err)
-			if auto {
-				return false
-			}
-			writeErr(w, http.StatusInternalServerError, "could not load model keys")
-			return true
-		}
-		if !ok {
-			if auto {
-				return false
-			}
-			writeErrCode(w, http.StatusBadRequest, "no_model", "add a model key first")
-			return true
-		}
-		secretID = id
-	}
-	client, defModel, err := s.deps.HubKeys.Client(ctx, userID, secretID)
-	if err != nil {
-		writeErrCode(w, http.StatusBadRequest, "model_unavailable", "that model key cannot be used for Synus cloud")
-		return true
-	}
 	model := strings.TrimSpace(m.model)
-	if model == "" {
-		model = strings.TrimSpace(defModel)
+	auto := strings.EqualFold(model, llm.AutoModel)
+	secretID := m.secretID
+	var client llm.Client
+	if !auto {
+		if secretID == "" {
+			id, ok, err := s.deps.HubKeys.Default(ctx, userID)
+			if err != nil {
+				log.Printf("httpapi: cloud default key: %v", err)
+				if fallback {
+					return false
+				}
+				writeErr(w, http.StatusInternalServerError, "could not load model keys")
+				return true
+			}
+			if !ok {
+				if fallback {
+					return false
+				}
+				writeErrCode(w, http.StatusBadRequest, "no_model", "add a model key first")
+				return true
+			}
+			secretID = id
+		}
+		c, defModel, err := s.deps.HubKeys.Client(ctx, userID, secretID)
+		switch {
+		case err != nil && model == "" && errors.Is(err, hubkeys.ErrNoModel):
+			auto = true // the key names no model: let the hub choose
+		case err != nil:
+			writeErrCode(w, http.StatusBadRequest, "model_unavailable", "that model key cannot be used for Synus cloud")
+			return true
+		default:
+			client = c
+			if model == "" {
+				model = strings.TrimSpace(defModel)
+			}
+			if model == "" {
+				auto = true
+			}
+		}
 	}
-	if model == "" {
-		writeErrCode(w, http.StatusBadRequest, "model_required", "choose a model")
-		return true
+	var fallbacks []cloudagent.Fallback
+	if auto {
+		pick, ok := s.autoModel(ctx, userID, m)
+		if !ok {
+			if fallback {
+				return false
+			}
+			writeErrCode(w, http.StatusBadRequest, "model_required", "choose a model (Auto found no usable model on your keys)")
+			return true
+		}
+		client, model, secretID, fallbacks = pick.Client, pick.Model, pick.SecretID, pick.rest
 	}
 	if s.cloud.Active(userID) >= cloudagent.MaxPerUser {
 		writeErrCode(w, http.StatusTooManyRequests, "too_many_runs", "two cloud tasks are already running; wait for one to finish")
@@ -246,10 +276,14 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, a
 		return true
 	}
 	s.deps.Link.Emit(ctx, userID, m.thread.ID, wire.KindMessage, wire.MessageOf(msg))
-	s.deps.Link.Emit(ctx, userID, m.thread.ID, wire.KindTaskUpdate, wire.TaskOf(task))
+	wt := wire.TaskOf(task)
+	wt.Auto = auto
+	s.deps.Link.Emit(ctx, userID, m.thread.ID, wire.KindTaskUpdate, wt)
 	s.orch.IndexMessageAsync(userID, msg)
 
-	if err := s.cloud.Start(cloudagent.Input{Task: task, Client: client, Model: model, ProjectID: projectID}); err != nil {
+	in := cloudagent.Input{Task: task, Client: client, Model: model, ProjectID: projectID,
+		Fallbacks: fallbacks, Auto: auto, SkillHints: s.skills.Hints(m.content, 5)}
+	if err := s.cloud.Start(in); err != nil {
 		s.failCloudTask(userID, task, "could not start the task")
 		if errors.Is(err, cloudagent.ErrBusy) {
 			writeErrCode(w, http.StatusTooManyRequests, "too_many_runs", "two cloud tasks are already running; wait for one to finish")
@@ -258,6 +292,113 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, a
 		}
 		return true
 	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"message": wire.MessageOf(msg), "task": wt})
+	return true
+}
+
+// maxAutoFallbacks caps the Auto model's fallback chain.
+const maxAutoFallbacks = 3
+
+// autoPick is the Auto model's choice for one message.
+type autoPick struct {
+	cloudagent.Fallback // the chosen client, model and key
+	rest                []cloudagent.Fallback
+}
+
+// autoModel chooses the model for m from all of the user's hub-stored keys
+// (the same listing as GET /api/models): the best usable candidate plus up to
+// maxAutoFallbacks others, preferring other keys. ok is false when no key
+// yields a usable model.
+func (s *server) autoModel(ctx context.Context, userID string, m cloudMsg) (autoPick, bool) {
+	entries, err := s.listModels(ctx, userID, true)
+	if err != nil {
+		log.Printf("httpapi: auto model: list models: %v", err)
+		return autoPick{}, false
+	}
+	cands := make([]llm.Candidate, 0, len(entries))
+	for _, e := range entries {
+		cands = append(cands, llm.NewCandidate(e.SecretID, e.Provider, e.Model))
+	}
+	ordered := llm.PickAuto(cands, llm.AutoRequest{Text: m.content, Images: hasImageAttachment(m.content), Mode: m.mode})
+	clients := map[string]llm.Client{}
+	bad := map[string]bool{}
+	clientFor := func(secretID string) llm.Client {
+		if c, ok := clients[secretID]; ok {
+			return c
+		}
+		if bad[secretID] {
+			return nil
+		}
+		c, _, err := s.deps.HubKeys.Client(ctx, userID, secretID)
+		// A key without a default model still serves the models it lists.
+		if c == nil || (err != nil && !errors.Is(err, hubkeys.ErrNoModel)) {
+			bad[secretID] = true
+			return nil
+		}
+		clients[secretID] = c
+		return c
+	}
+	var usable []llm.Candidate
+	for _, c := range ordered {
+		if clientFor(c.SecretID) != nil {
+			usable = append(usable, c)
+		}
+	}
+	if len(usable) == 0 {
+		return autoPick{}, false
+	}
+	fb := func(c llm.Candidate) cloudagent.Fallback {
+		return cloudagent.Fallback{Client: clients[c.SecretID], Model: c.Model, SecretID: c.SecretID}
+	}
+	pick := autoPick{Fallback: fb(usable[0])}
+	for _, c := range llm.FallbackChain(usable, maxAutoFallbacks) {
+		pick.rest = append(pick.rest, fb(c))
+	}
+	return pick, true
+}
+
+var attachedImageRe = regexp.MustCompile(`(?i)\[Attached file: [^\]]*?\.(png|jpe?g|gif|webp|bmp|tiff?) \(file_id: [A-Za-z0-9_-]{1,64}\)\]`)
+
+// hasImageAttachment reports whether the message references an uploaded image
+// (the web app appends "[Attached file: name (file_id: id)]" lines).
+func hasImageAttachment(content string) bool { return attachedImageRe.MatchString(content) }
+
+// cloudInject hands a message for a thread with a live cloud run to that run
+// instead of starting a second one: the message is saved on the running task,
+// shown to the user's clients, and answered by the run at its next turn. It
+// reports whether it answered the request (202 {message, task}).
+func (s *server) cloudInject(w http.ResponseWriter, r *http.Request, nodeID string, m cloudMsg) bool {
+	switch strings.TrimSpace(nodeID) {
+	case "", "auto", cloudagent.NodeID:
+	default:
+		return false // aimed at a specific server: a separate task there
+	}
+	if s.cloud == nil {
+		return false
+	}
+	taskID, ok := s.cloud.ActiveForThread(m.thread.ID)
+	if !ok {
+		return false
+	}
+	ctx := r.Context()
+	userID := userIDFrom(ctx)
+	task, err := s.deps.Store.GetTask(ctx, userID, taskID)
+	if err != nil || task.ThreadID != m.thread.ID || contracts.TaskTerminal(task.Status) {
+		return false
+	}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: m.thread.ID, Role: "user", Content: m.content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	if !s.cloud.Inject(task.ID, msg) {
+		return false // the run is finishing: start a new one
+	}
+	if err := s.deps.Store.SaveMessage(ctx, userID, msg); err != nil {
+		// The run already has it and will answer; only the history misses it.
+		// Still answer 202: an error would make the client resend it and the
+		// run would see the message twice.
+		log.Printf("httpapi: save injected message: %v", err)
+	} else {
+		s.orch.IndexMessageAsync(userID, msg)
+	}
+	s.deps.Link.Emit(ctx, userID, m.thread.ID, wire.KindMessage, wire.MessageOf(msg))
 	writeJSON(w, http.StatusAccepted, map[string]any{"message": wire.MessageOf(msg), "task": wire.TaskOf(task)})
 	return true
 }
