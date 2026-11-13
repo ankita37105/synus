@@ -2,6 +2,7 @@
 -- (docs/specs/PVAULT-NODE.md 3.6). Sites are keyed by the NODE origin hash (base64url SHA-256 of
 -- "pv1|site|" || normalised origin); the hub never sees an origin, cookie or label from these tables.
 -- Timestamps are unix seconds (bigint): the shared pvsql layer writes plain integers here.
+-- +goose Up
 CREATE TABLE pv_session_health (
   user_id     text   NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   node_id     text   NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -31,3 +32,8 @@ CREATE TABLE pv_refresh (
   PRIMARY KEY (user_id, blind_site)
 );
 -- down: DROP TABLE pv_refresh; DROP TABLE pv_site_policy; DROP TABLE pv_session_health;
+
+-- +goose Down
+DROP TABLE IF EXISTS pv_refresh;
+DROP TABLE IF EXISTS pv_site_policy;
+DROP TABLE IF EXISTS pv_session_health;
