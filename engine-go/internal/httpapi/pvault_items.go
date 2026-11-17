@@ -195,7 +195,7 @@ func (rt *pvRuntime) handlePutGrants(w http.ResponseWriter, r *http.Request, c *
 			res.Error = "sealed_ik_required"
 		default:
 			sealed, err := pvault.DecodeB64(g.SealedIK)
-			if err != nil || len(sealed) != pvSealedIKBytes {
+			if err != nil || (len(sealed) != pvSealedIKBytes && len(sealed) != pvSealedIKBytes+pvGrantSigBytes) {
 				res.Error = "bad_sealed_ik"
 				break
 			}
@@ -238,6 +238,9 @@ func (rt *pvRuntime) handlePutGrants(w http.ResponseWriter, r *http.Request, c *
 
 // pvSealedIKBytes is crypto_box_seal of a 32-byte item key: 32 + 16 + 32.
 const pvSealedIKBytes = 80
+
+// pvGrantSigBytes is the Ed25519 signature a browser appends to a sealed_ik; the node verifies it (PVAULT-CRYPTO 5.1).
+const pvGrantSigBytes = 64
 
 func rosterNodeSet(roster string) map[string]bool {
 	out := map[string]bool{}

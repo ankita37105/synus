@@ -113,7 +113,7 @@ func (h *Handler) handleRun(f Frame) {
 		rr.Provider = vault.ProviderRef(taskProviderID(d.TaskID))
 	}
 	if err == nil {
-		h.applyPoolFallbacks(d) // sealed pool members join the agent's fallback chain
+		rr.ModelOptions = h.poolFallbackOptions(d) // this run's own fallback chain (sealed pool members)
 	}
 	if err == nil {
 		rr.Input = rulesNote(h.RulesFile) + rr.Input

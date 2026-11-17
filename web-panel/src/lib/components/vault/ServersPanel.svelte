@@ -6,7 +6,9 @@
 	import { errMessage } from '$lib/api/client';
 	import { app } from '$lib/state/app.svelte';
 	import { toast } from '$lib/state/toast.svelte';
-	import { normFp } from '$lib/vault/crypto';
+	import { normFp, vaultFingerprint } from '$lib/vault/crypto';
+	import { b64e } from '$lib/vault/encoding';
+	import { getRing } from '$lib/vault/session';
 	import type { NodeVaultInfo } from '$lib/vault/share';
 	import { vault } from '$lib/vault/vault.svelte';
 	import Badge from '../Badge.svelte';
@@ -17,8 +19,26 @@
 	let verifying = $state<NodeVaultInfo | null>(null);
 	let typed = $state('');
 	let busy = $state(false);
+	let trusting = $state<string | null>(null);
+	async function trust(nodeId: string) {
+		trusting = nodeId;
+		try {
+			await vault.trustServer(nodeId);
+			toast.ok('Done. This server will now accept items from your vault.');
+		} catch (e) {
+			toast.err(errMessage(e));
+		} finally {
+			trusting = null;
+		}
+	}
 
-	onMount(() => void vault.loadNodeInfo());
+	// The vault signing key's fingerprint: the first time a server sees your vault it holds off until its owner
+	// confirms this value with `synus-vaultd trust-confirm`, so a hub cannot slip in its own key.
+	let signFp = $state('');
+	onMount(() => {
+		void vault.loadNodeInfo();
+		vaultFingerprint(b64e(getRing().keys.signPub)).then((f) => (signFp = f)).catch(() => {});
+	});
 
 	const rows = $derived(
 		app.nodes.map((n) => ({ node: n, info: vault.nodeInfo.find((k) => k.nodeId === n.id) ?? null }))
@@ -46,6 +66,11 @@
 	<p class="mb-4 mt-1 max-w-xl text-sm text-muted">
 		Your servers hold the logins and keys you share with them, so your agent can use them without ever showing them to you or to a chat. Verify each server once so Synus can never swap in a fake one.
 	</p>
+	{#if signFp}
+		<p class="mb-4 max-w-xl text-sm text-muted" data-testid="vault-sign-fp">
+			Your vault's signing fingerprint is <span class="font-mono" style="letter-spacing:0">{signFp}</span>. Servers installed from the command shown in this app already expect it. For a server installed without it, use "Trust this server's vault" below once you know the server is yours.
+		</p>
+	{/if}
 	{#if rows.length}
 		<ul class="divide-y divide-border border-y border-border" data-testid="vault-servers">
 			{#each rows as r (r.node.id)}
@@ -58,6 +83,7 @@
 					</div>
 					{#if r.info?.state === 'pinned'}
 						<Badge tone="ok">Verified</Badge>
+						<Button variant="ghost" size="sm" loading={trusting === r.info.nodeId} onclick={() => r.info && trust(r.info.nodeId)} label="Trust {r.node.name}'s vault">Trust this server's vault</Button>
 						<Button variant="ghost" size="sm" onclick={() => r.info && vault.unpinServer(r.info.nodeId)} label="Stop trusting {r.node.name}">Remove</Button>
 					{:else if r.info}
 						<Button size="sm" onclick={() => { verifying = r.info; typed = ''; }}>{r.info.state === 'mismatch' ? 'Re-verify' : 'Verify'}</Button>

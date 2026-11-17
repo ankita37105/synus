@@ -105,13 +105,19 @@ func (s *server) firstPoolSecret(ctx context.Context, userID, poolID string) str
 }
 
 // legacyAllowed is what an unscoped (legacy) node token may use: the owner's
-// default hub key, and the keys and pools of tasks that ran on this node.
+// default hub key, and the keys and pools of tasks currently running or
+// waiting on this node (not finished ones).
 func (s *server) legacyAllowed(ctx context.Context, node contracts.Node) (secrets, pools map[string]bool) {
 	secrets, pools = map[string]bool{}, map[string]bool{}
 	if id, ok, err := s.deps.HubKeys.Default(ctx, node.UserID); err == nil && ok {
 		secrets[id] = true
 	}
 	for _, t := range s.nodeTasks(ctx, node) {
+		// Only live runs: a finished task's keys are no longer reachable by
+		// the (never-expiring) legacy token.
+		if t.Status != contracts.TaskRunning && t.Status != contracts.TaskWaiting {
+			continue
+		}
 		if t.ModelSecretID != "" {
 			secrets[t.ModelSecretID] = true
 		}
@@ -218,6 +224,12 @@ func (s *server) servePool(w http.ResponseWriter, r *http.Request, wireName stri
 				}
 				continue
 			}
+			break
+		}
+		// The incoming request was charged in llmBegin (first attempt); every
+		// failover attempt is a further upstream call and is charged too.
+		// The budget is in-memory (see llmBudget), same as the per-request one.
+		if n >= 1 && !s.spendLLMBudget(userID) {
 			break
 		}
 		n++

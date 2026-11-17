@@ -463,7 +463,38 @@ func readLLMBody(w http.ResponseWriter, r *http.Request, wireName string) ([]byt
 		llmErr(w, wireName, http.StatusRequestEntityTooLarge, "body_too_large", "request body too large or unreadable")
 		return nil, false
 	}
-	return b, true
+	return clampMaxTokens(b), true
+}
+
+// nodeLLMMaxTokensCeiling caps the output-token limit a node may request.
+const nodeLLMMaxTokensCeiling = 32000
+
+// clampMaxTokens lowers max_tokens / max_completion_tokens / max_output_tokens
+// to the ceiling when present and larger; absent or smaller values are untouched.
+func clampMaxTokens(b []byte) []byte {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil {
+		return b
+	}
+	changed := false
+	for _, k := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens"} {
+		raw, ok := m[k]
+		if !ok {
+			continue
+		}
+		var f float64
+		if json.Unmarshal(raw, &f) == nil && f > nodeLLMMaxTokensCeiling {
+			m[k] = json.RawMessage(strconv.Itoa(nodeLLMMaxTokensCeiling))
+			changed = true
+		}
+	}
+	if !changed {
+		return b
+	}
+	if out, err := json.Marshal(m); err == nil {
+		return out
+	}
+	return b
 }
 
 // ---- models ----

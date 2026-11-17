@@ -130,7 +130,8 @@ Added during implementation (hub + browser agreement):
 
 | Method + path | Gate | Body / response |
 |---|---|---|
-| `POST /api/pvault/recovery/pin` | open | `{"node_id","sealed_request":B64}` where `sealed_request = crypto_box_seal(JSON{"pin":"<10+ digits>"}, node_vault_pub)`. The hub forwards it as `pv.recover` `{"action":"set_pin","sealed_request"}` and waits for the node's `pv.ack`. `200 {"ok":true}`; `422 pin_weak` (node ack code `pin_weak`); `409 node_offline` / `node_unsupported`; `404 node_not_found`; 10 / hour per user |
+| `POST /api/pvault/recovery/pin` | open | `{"node_id","sealed_request":B64}` where `sealed_request = crypto_box_seal(JSON{"pin":"<10+ digits>"}, node_vault_pub)`. The body also carries `recovery_id` (fresh random id), `ts` and `sig`: the browser's signature (PVAULT-CRYPTO 5.2), which the hub forwards untouched and the node verifies. The hub forwards it as `pv.recover` `{"action":"set_pin","recovery_id","ts","sig","sealed_request"}` and waits for the node's `pv.ack`. `200 {"ok":true}`; `422 pin_weak` (node ack code `pin_weak`); `409 node_offline` / `node_unsupported`; `404 node_not_found`; 10 / hour per user |
+| `POST /api/pvault/trust` | open | `{"node_id","ts","sig":B64}`: the browser's signature `pv1|trust|node_id|node_vault_fp|ts` (PVAULT-NODE 6.1). Forwarded as `pv.trust`. `200 {"ok":true}`; `409 node_offline` / `node_unsupported`; `502 node_refused`; `404 node_not_found` |
 
 Hub behaviour decisions made while implementing (all additive to the text above):
 * `GET /api/pvault/keywraps` in step-up mode: an account with no usable second factor (no verified email while the mailer is configured, no TOTP) may read the `passphrase` and `recovery` wraps (only) with any fresh logged-in session, also while the vault is locked, rate limited 20/min. Needed because the step-up proof requires the vault key, which requires the wraps. With a factor configured the route stays gated (open or enroll scope).
@@ -139,7 +140,7 @@ Hub behaviour decisions made while implementing (all additive to the text above)
 * Wrong-code errors: `403 invalid_code`, `410 code_expired` (no live code), `429 code_locked` (5 tries used).
 * The handshake origin check treats a missing `Origin` header as a mismatch (browsers always send it on POST).
 * After an item-key change (`PUT /items` with a different `wrapped_ik`), existing node grants are marked `queued` with `error:"rekey_pending"` and are not pushed until the browser re-grants (`PUT /node-grants` with the new `version`).
-* `PUT /node-grants` requires the node to be in the stored roster (`error:"not_in_roster"`) and `sealed_ik` to be an 80-byte sealed box.
+* `PUT /node-grants` requires the node to be in the stored roster (`error:"not_in_roster"`) and `sealed_ik` to be an 80-byte sealed box, or that box followed by the browser's 64-byte grant signature (PVAULT-CRYPTO 5.1).
 * `passkey_request` and the passkey registration `options` are the inner WebAuthn `publicKey` option objects (no `{publicKey: ...}` wrapper). Assertion/attestation JSON may omit `type` and `rawId`.
 
 ## 7. Node grants, roster, inbox

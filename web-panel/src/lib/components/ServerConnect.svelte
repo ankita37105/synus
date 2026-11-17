@@ -5,7 +5,8 @@
 	// agent's public key) -> put a model key on it.
 	// Also re-runs the install on an existing server (`target`: retry a failed install, repair one).
 	// SSH credentials are sent once, never stored, and cleared on submit.
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
+	import { signKeyFingerprint, withVaultFp } from '$lib/vault/trust';
 	import { api, errMessage, installErrorText, type NodeAuth, type Secret, type SynusNode } from '$lib/api';
 	import type { InstallOpts } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
@@ -75,6 +76,10 @@
 
 	let nodeId = $state<string | null>(null);
 	let command = $state('');
+	// With an unlocked Private Vault the command pins this server to the user's vault signing key (--vault-fp).
+	let vaultFp = $state('');
+	onMount(() => void signKeyFingerprint().then((f) => (vaultFp = f)));
+	const shownCommand = $derived(withVaultFp(command, vaultFp));
 	let verified = $state(false);
 	let finished = false;
 	let addKey = $state<Secret | null>(null);
@@ -527,8 +532,8 @@
 			<div>
 				<p class="text-base">Run this on your server as root or as a user with sudo. It expires in 30 minutes and works once.</p>
 				<div class="mt-3 flex items-start gap-2 rounded-lg border border-border-strong bg-surface p-3">
-					<code class="min-w-0 flex-1 break-all font-mono text-[12.5px] leading-relaxed" style="letter-spacing:0">{command}</code>
-					<Button variant="secondary" size="sm" icon label="Copy command" onclick={() => copy(command, 'Command')}><Icon name="copy" size={14} /></Button>
+					<code class="min-w-0 flex-1 break-all font-mono text-[12.5px] leading-relaxed" style="letter-spacing:0">{shownCommand}</code>
+					<Button variant="secondary" size="sm" icon label="Copy command" onclick={() => copy(shownCommand, 'Command')}><Icon name="copy" size={14} /></Button>
 				</div>
 			</div>
 		{/if}

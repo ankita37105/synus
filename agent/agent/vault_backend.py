@@ -2,9 +2,11 @@
 
 ``SynusBrokerBackend`` talks to the server's ``synus-vaultd`` over its Unix socket (frozen protocol:
 docs/specs/PVAULT-NODE.md section 2: 4-byte big-endian length + UTF-8 JSON, sequential request/response).
-The daemon holds every secret and does the filling, the HTTP calls and the session work itself, so this
-client only ever sends labels, field names, selectors and CDP coordinates, and only ever receives
-labels, field names, ok flags and daemon-redacted HTTP bodies. ``exec_env`` (the one op that returns
+The daemon holds every secret. ``login`` makes it log in to the site in ITS OWN headless browser (never the
+agent's) and hand the resulting session cookies, for the item's allowed origins only, to the agent's browser; it
+also does the HTTP calls and the session work. This client only ever sends labels, URLs and CDP coordinates, and
+only ever receives labels, field names, ok flags and daemon-redacted HTTP bodies. Passwords and TOTP seeds never
+leave the vault browser; the session cookies do end up in the agent's browser (it needs them to act logged in). ``exec_env`` (the one op that returns
 values) is deliberately NOT implemented here: it belongs to the ``synus-secrets`` CLI.
 
 ``FernetVaultBackend`` adapts the standalone Hermes store (``agent/vault_store.py``) to the same
@@ -40,6 +42,15 @@ PLACEHOLDER_RE = re.compile(r"\{\{\s*vault:([^}]+)\}\}", re.IGNORECASE)
 
 _SAFE_MESSAGES = {
     "bad_request": "vault request was rejected",
+    "sig_required": "vault request was rejected: it was not signed by the owner's browser",
+    "sig_invalid": "vault request was rejected: the owner's signature did not verify",
+    "sig_stale": "vault request was rejected: the signed request expired",
+    "replay": "vault request was rejected: it was already used",
+    "grant_unsigned": "this saved item was not signed by the owner's browser; ask the user to reopen their vault",
+    "grant_sig_invalid": "this saved item's signature did not verify; ask the user to reopen their vault",
+    "trust_unconfirmed": "this server's vault is not trusted yet; ask the user to click 'Trust this server's vault' in Settings > Servers",
+    "trust_fp_mismatch": "this server's vault was set up for a different vault key; ask the user to repair the server",
+    "fp_mismatch": "vault fingerprint mismatch; ask the user to repair the server",
     "unauthorized_peer": "vault unavailable",
     "not_found": "no saved item with that label",
     "ambiguous_label": "more than one saved item matches; use the item handle from list",
@@ -50,6 +61,13 @@ _SAFE_MESSAGES = {
     "cdp_error": "vault could not drive the browser page",
     "approval_required": "approval required",
     "approval_invalid": "approval invalid",
+    "exec_unavailable": "the vault cannot run commands on this server",
+    "no_browser": "this server's vault has no browser of its own installed, so it cannot log in for you; ask the user to log in by hand",
+    "login_failed": "the vault could not log in (wrong or changed password, a captcha, or an approval on the user's device); ask the user",
+    "second_factor_required": "the site asks for a verification code the vault does not have; ask the user to finish the login",
+    "unsafe_field": "the site's login form did not pass the vault's safety checks, so nothing was typed; ask the user to log in by hand",
+    "navigation_failed": "the vault's browser could not open the login page",
+    "cdp_not_agent_browser": "the vault could not confirm that the debugging port is your own browser, so it did not hand over the session",
     "rate_limited": "vault is rate limited, wait a minute",
     "too_large": "request or response too large",
     "timeout": "vault timed out",
@@ -118,8 +136,14 @@ class VaultBackend(ABC):
     def list_items(self, type: Optional[str] = None) -> list[dict[str, Any]]:
         """Items as ``{item_id, type, label, fields, origins, allowed_hosts, node_pending, has_session}``."""
 
+    def login(self, item: str, cdp_url: str, target_id: str, start_url: Optional[str] = None) -> dict[str, Any]:
+        """Log in to the site in the VAULT's own browser, then hand the session cookies to this agent's browser
+        (``cdp_url`` / ``target_id``). The password and TOTP seed never reach the agent or its browser."""
+        raise VaultUnsupported()
+
     def fill(self, item: str, cdp_url: str, target_id: str, fields: list[dict[str, Any]],
              submit: Optional[str] = None) -> dict[str, Any]:
+        """Old op name, kept for older agents: the daemon now runs ``login`` (fields/selectors are ignored)."""
         raise VaultUnsupported()
 
     def totp_fill(self, item: str, cdp_url: str, target_id: str, selector: str,
@@ -267,15 +291,22 @@ class SynusBrokerBackend(VaultBackend):
         items = result.get("items")
         return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
 
+    def login(self, item, cdp_url, target_id, start_url=None):
+        args: dict[str, Any] = {"item": item, "cdp_url": cdp_url, "target_id": target_id}
+        if start_url:
+            args["start_url"] = start_url
+        # A login starts a browser, loads the site and may wait for a second step: well beyond a normal op.
+        return self.call("login", args, timeout=100.0)
+
     def fill(self, item, cdp_url, target_id, fields, submit=None):
         return self.call("fill", {"item": item, "cdp_url": cdp_url, "target_id": target_id,
-                                  "fields": fields, "submit": submit})
+                                  "fields": fields, "submit": submit}, timeout=100.0)
 
     def totp_fill(self, item, cdp_url, target_id, selector, submit=None):
         args: dict[str, Any] = {"item": item, "cdp_url": cdp_url, "target_id": target_id, "selector": selector}
         if submit:
             args["submit"] = submit
-        return self.call("totp_fill", args)
+        return self.call("totp_fill", args, timeout=100.0)
 
     def http(self, request: dict[str, Any]) -> dict[str, Any]:
         wait = float(request.get("timeout_ms") or 15000) / 1000.0 + 5.0

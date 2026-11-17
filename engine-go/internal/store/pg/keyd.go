@@ -203,3 +203,46 @@ func (s *Store) PruneUseLog(ctx context.Context, before time.Time) (int64, error
 	}
 	return tag.RowsAffected(), nil
 }
+
+// ---- keyd.LeaseRegistry (migration 020): lease metadata only, no keys ----
+
+var _ keyd.LeaseRegistry = (*Store)(nil)
+
+// PutLeaseMeta implements keyd.LeaseRegistry.
+func (s *Store) PutLeaseMeta(ctx context.Context, userID, connID string, exp time.Time, source string) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO keyd_leases(user_id, connector_id, expires_at, source, updated_at) VALUES($1,$2,$3,$4,now())
+		 ON CONFLICT (user_id, connector_id) DO UPDATE SET expires_at = EXCLUDED.expires_at, source = EXCLUDED.source, updated_at = now()`,
+		userID, connID, exp.UTC(), source)
+	if err == nil { // opportunistic cleanup of long-dead rows
+		_, _ = s.pool.Exec(ctx, `DELETE FROM keyd_leases WHERE expires_at < now() - interval '1 hour'`)
+	}
+	return mapErr("put lease meta", err)
+}
+
+// GetLeaseMeta implements keyd.LeaseRegistry.
+func (s *Store) GetLeaseMeta(ctx context.Context, userID, connID string) (time.Time, string, bool, error) {
+	var exp time.Time
+	var src string
+	err := s.pool.QueryRow(ctx, `SELECT expires_at, source FROM keyd_leases WHERE user_id = $1 AND connector_id = $2`, userID, connID).Scan(&exp, &src)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, "", false, nil
+	}
+	if err != nil {
+		return time.Time{}, "", false, mapErr("get lease meta", err)
+	}
+	return exp.UTC(), src, true, nil
+}
+
+// DropLeaseMeta implements keyd.LeaseRegistry.
+func (s *Store) DropLeaseMeta(ctx context.Context, userID, connID string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM keyd_leases WHERE user_id = $1 AND connector_id = $2`, userID, connID)
+	return mapErr("drop lease meta", err)
+}
+
+// CountLeaseMeta implements keyd.LeaseRegistry.
+func (s *Store) CountLeaseMeta(ctx context.Context, now time.Time) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM keyd_leases WHERE expires_at > $1`, now.UTC()).Scan(&n)
+	return n, mapErr("count lease meta", err)
+}

@@ -119,6 +119,7 @@ func (s *server) registerPVault(mux *http.ServeMux) {
 	// server-side recovery
 	mux.Handle("POST /api/pvault/recovery/start", rt.gate(gExemptEnroll, rt.handleRecoveryStart))
 	mux.Handle("POST /api/pvault/recovery/pin", rt.gate(gOpen, rt.handleRecoveryPin))
+	mux.Handle("POST /api/pvault/trust", rt.gate(gOpen, rt.handleTrust))
 	mux.Handle("GET /api/pvault/recovery/status", rt.gate(gExemptInit, rt.handleRecoveryStatus))
 	mux.Handle("POST /api/pvault/recovery/cancel", http.HandlerFunc(rt.handleRecoveryCancel))
 	rt.registerSessions(mux)
@@ -335,7 +336,9 @@ func (rt *pvRuntime) stateJSON(ctx context.Context, c *pvCtx) (map[string]any, e
 	as := rt.s.accountSec()
 	if as != nil {
 		out["mailer"] = as.MailerEnabled()
-		if addr, err := as.VerifiedEmail(ctx, c.uid); err == nil && addr != "" {
+		// has_email means "an emailed code can be a proof": it needs a working
+		// mailer too, or the UI would ask for a code that can never arrive.
+		if addr, err := as.VerifiedEmail(ctx, c.uid); err == nil && addr != "" && as.MailerEnabled() {
 			out["has_email"] = true
 		}
 		if on, err := as.TOTPEnabled(ctx, c.uid); err == nil && on {

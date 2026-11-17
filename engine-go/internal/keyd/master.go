@@ -88,6 +88,12 @@ func LegacyMaster(env MasterEnv) ([]byte, error) {
 //   - unset and the file cannot be created: IKM = M1 ("derived": legacy
 //     strength, reported loudly) so a read-only /data never breaks a deploy.
 func ResolveMaster(dataDir string, env MasterEnv) (Master, error) {
+	if env.Shared && strings.TrimSpace(env.MasterKey) == "" {
+		// Without a per-instance file, the only other source is a key derived
+		// from SYNUS_TOKEN_SECRET, which the (less trusted) hub process holds:
+		// that would hand the hub the KEK. Refuse instead.
+		return Master{}, errors.New("keyd: shared database (Valkey/replicas) requires SYNUS_MASTER_KEY; refusing to derive the key from SYNUS_TOKEN_SECRET, which the hub process also holds")
+	}
 	m1, err := LegacyMaster(env)
 	if err != nil {
 		return Master{}, err
@@ -131,23 +137,33 @@ func (e *KeyFileError) Error() string {
 func (e *KeyFileError) Unwrap() error { return e.Err }
 
 func loadOrCreateKeyFile(dir string) ([]byte, error) {
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return nil, &KeyFileError{Err: fmt.Errorf("%s is a symlink", dir)}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	p := filepath.Join(dir, "master.key")
 	for i := 0; i < 3; i++ {
-		if b, err := os.ReadFile(p); err == nil {
+		if fi, lerr := os.Lstat(p); lerr == nil && !fi.Mode().IsRegular() {
+			return nil, &KeyFileError{Err: fmt.Errorf("not a regular file (%v)", fi.Mode().Type())}
+		}
+		if b, err := readKeyFileSafe(p); err == nil {
 			if len(b) < 32 {
 				return nil, &KeyFileError{Err: errors.New("shorter than 32 bytes")}
 			}
 			return b, nil
 		} else if !os.IsNotExist(err) {
-			if _, serr := os.Stat(p); serr == nil {
+			var kfe *KeyFileError
+			if errors.As(err, &kfe) {
+				return nil, err
+			}
+			if _, serr := os.Lstat(p); serr == nil {
 				return nil, &KeyFileError{Err: err}
 			}
 			return nil, err
 		}
-		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|openNoFollow, 0o600)
 		if err != nil {
 			if os.IsExist(err) {
 				continue // lost a race with a concurrent start: read theirs

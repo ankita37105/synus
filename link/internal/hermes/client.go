@@ -31,6 +31,9 @@ type RunRequest struct {
 	// Provider is a provider name from config.yaml (providers: map); Model the model id.
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model,omitempty"`
+	// ModelOptions carries per-run options; "fallback_providers" is this run's own fallback chain
+	// (Synus agent overlay: gateway/platforms/api_server.py _run_fallback_chain).
+	ModelOptions map[string]any `json:"model_options,omitempty"`
 
 	// SessionKey is sent as X-Hermes-Session-Key (the Synus thread id): the agent keeps one
 	// conversation per key, so only the new input has to be sent once a session exists.

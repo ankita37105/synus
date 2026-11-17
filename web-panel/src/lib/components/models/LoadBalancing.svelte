@@ -53,7 +53,10 @@
 		{#if !poolsState.loaded}
 			<p class="text-sm text-subtle">Loading…</p>
 		{:else if poolsState.error}
-			<p class="text-sm text-danger" role="alert">{poolsState.error}</p>
+			<div class="flex flex-wrap items-center gap-3">
+				<p class="text-sm text-danger" role="alert">{poolsState.error}</p>
+				<Button variant="secondary" size="sm" onclick={() => void poolsState.load()}>Try again</Button>
+			</div>
 		{:else if poolsState.pools.length === 0}
 			<div class="flex flex-col items-center rounded-lg border border-dashed border-border-strong px-6 py-8 text-center" data-testid="pools-empty">
 				<span class="mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-border text-muted"><Icon name="layers" size={18} /></span>

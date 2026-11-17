@@ -28,6 +28,7 @@ const (
 	TypePVRecover       = "pv.recover"
 	TypePVSites         = "pv.sites"          // hub to node: single-session site rules
 	TypePVSessionForget = "pv.session_forget" // hub to node: delete one saved session
+	TypePVTrust         = "pv.trust"          // hub to node: browser-signed confirmation of the pending signing key
 
 	TypePVSessions       = "pv.sessions"        // node to hub: session health (status only)
 	TypePVRefreshRequest = "pv.refresh_request" // node to hub: an expired session could be refreshed
@@ -60,6 +61,7 @@ var pvOps = map[string]string{
 	TypePVRecover:       "pv_recover",
 	TypePVSites:         "pv_sites",
 	TypePVSessionForget: "pv_session_forget",
+	TypePVTrust:         "pv_trust",
 }
 
 type pvWire struct {
@@ -110,7 +112,7 @@ func (h *Handler) dispatchPV(f Frame) {
 	case TypePVInboxPub:
 		// Convenience copy only: the node takes inbox_pub from the verified roster.
 		h.pvAck(f, nil, nil)
-	case TypePVRoster, TypePVPut, TypePVDelete, TypePVSessionSync, TypePVRecover, TypePVSites, TypePVSessionForget:
+	case TypePVRoster, TypePVPut, TypePVDelete, TypePVSessionSync, TypePVRecover, TypePVSites, TypePVSessionForget, TypePVTrust:
 		h.enqueueStore(func() { h.handlePV(f) }) // ordered with the other store changes
 	default:
 		h.pvAck(f, &vaultd.Error{Code: "bad_request", Msg: "unknown pv frame"}, nil)

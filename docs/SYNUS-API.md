@@ -36,6 +36,7 @@ and reject unsigned, mismatched, or `seq <= last_installed_seq` (no downgrade). 
 | GET, PATCH | /api/me/settings | PATCH `{auto_update_servers: bool}` (default true) | 200 `{auto_update_servers}` — "Update my servers automatically"; off stops automatic server updates, manual update still works |
 | GET/PUT | /api/agent | `{name, avatar:{shape:"orb"|"square"|"blob"|"spark", color:"#rrggbb"}}` | agent profile |
 | GET | /api/health | – | `{ok:true, version}` |
+| GET | /api/version | – | public: `{version, commit, built_at}`. `version` is `dev` locally, else a 12-char commit or `build-<hash>` when the deploy has no commit; `commit` (full SHA) and `built_at` (UTC) are `""` when unknown. No secrets |
 
 `user = {id, email, name, created_at}`
 
@@ -366,6 +367,7 @@ Types:
 | GET | /api/connectors/oauth/callback | finishes OAuth, stores tokens encrypted (same envelope scheme as hub keys), redirects to `/settings/connectors?connected=<type>` |
 | POST | /api/connectors/mcp | `{label, url, auth, secret?}` → 201 connector (lists tools on create; fails clearly if unreachable) |
 | DELETE | /api/connectors/{id} | revoke at provider when possible + delete tokens |
+| PATCH | /api/connectors/{id} | `{read_only: bool}` → 200 connector. Adds/removes the `read_only` scope on an `mcp` connector: when set, only non-side-effect tools are exposed to agents. 400 `read_only_unsupported` for Google/GitHub, 404 `connector_not_found` |
 | POST | /api/connectors/{id}/test | `{ok, tools:[name]}` |
 | GET | /api/connectors/catalog | `{version, catalog:[entry]}` from `connectors-catalog/catalog.json` (entries with a templated `mcp_url` carry `url_template:true` and `params:[placeholder names]`) |
 | POST | /api/connectors/catalog/{id}/connect | `{secret?, label?, scopes?, params?}`. `remote_oauth` → 200 `{auth_url}` (generic MCP OAuth: protected-resource + authorization-server discovery, dynamic client registration, PKCE; same callback). `remote_key` → 201 connector (key sent per the entry's `auth_header`/`key_label`). `node_local` → 501 `node_local_not_supported`. `params` fills `{x}`/`<x>` placeholders; host placeholders accept hostnames only, path placeholders slugs only, then the normal https + SSRF checks run |
@@ -397,7 +399,7 @@ panel-managed agent settings. Go types: `engine-go/internal/wire/{wire,vps,file}
 `contracts/nodes.go`; link mirror: `link/internal/link/protocol.go`. A link that lacks a capability is never sent the frame or field for it. A route answers `501 {"error":{"code":"not_implemented"}}` only when the server's link is too old for it.
 
 ### Hello, capabilities, resources
-- `hello` adds `protocol` (2; absent = 1), `caps` (`steer`, `files`, `clarify`, `approval_choices`, `agent_api`, `agent_config`, `diagnostics`, `schedule_runs`, `sessions`, `hub_llm`, `privileged`, `reattach`), `link_version`, `arch`, `update_failed`, `active_tasks` (hub task ids still running; with `reattach` the hub fails the node's other running tasks). The hub sends a v3.3 frame or field only to a node whose caps list it.
+- `hello` adds `protocol` (2; absent = 1), `caps` (`steer`, `files`, `clarify`, `approval_choices`, `agent_api`, `agent_config`, `diagnostics`, `schedule_runs`, `sessions`, `hub_llm`, `privileged`, `reattach`), `link_version`, `arch`, `update_failed`, `active_tasks` (hub task ids still running; optional, an old link omits it). With `reattach` and only when the field is present (an empty list counts, absence never does), the hub fails the node's other running tasks (after the grace) and sends `stop` for any listed task it already finished. The hub sends a v3.3 frame or field only to a node whose caps list it.
 - `resources` (and `hello.resources`) adds `agent_ok`, `agent_pid`, `agent_error` (`agent_down`, `agent_missing`, ...).
 - `node` adds (omitted when empty): `install_phase`, `install_error` (`<code>: <message>`), `install_log_tail` (redacted, <= 16 KiB), `install_opts`, `link_version`, `update_failed` (`{agent|link: version}`), `agent_ok`, `os`, `arch`, `caps`.
 - `install_opts` = `{with_docker, with_browser, no_swap, no_delegations}`. The first three are installer flags, accepted by `POST /api/nodes`, `/api/nodes/join-token`, `/api/nodes/{id}/join-token`, `/api/nodes/{id}/retry-install` and `/api/nodes/{id}/confirm-host`. `no_delegations` is not an installer flag: it changes only through `PATCH /api/nodes/{id}`. `allow_apt` is still accepted and stored for compatibility but no longer adds an installer flag. There is no full-sudo option: root work goes through the approval-gated broker (`synus-priv`), which every installer run sets up.
@@ -640,17 +642,17 @@ Account security (session or Bearer; the usual CSRF rules for cookies):
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| POST | /api/account/email/set | `{email?}` (default: the login email) | `202 {sent, expires_in:600}`; `503 mailer_unavailable`; 5 per hour per user (set and verify together) |
-| POST | /api/account/email/verify | `{code}` | `200 {email, verified:true}`; `403 invalid_code`, `410 code_expired`, `429 code_locked` |
+| POST | /api/account/email/set | `{password, email?}` (default: the login email; `403 invalid_password`) | `202 {sent, expires_in:600}`; `503 mailer_unavailable`; 5 per hour per user (set and verify together) |
+| POST | /api/account/email/verify | `{code}` | `200 {email, verified:true}`, and a notice goes to the previous verified address when one is replaced; `403 invalid_code`, `410 code_expired`, `429 code_locked` |
 | GET | /api/account/security | – | `{email:{address,verified}, totp, backup_codes_left, passkeys, mailer}` |
-| POST | /api/account/2fa/totp/begin | `{}` | `200 {secret, otpauth_uri}`; `409 totp_enabled` |
+| POST | /api/account/2fa/totp/begin | `{password}` | `200 {secret, otpauth_uri}`; `409 totp_enabled` |
 | POST | /api/account/2fa/totp/confirm | `{code}` | `200 {backup_codes:[10]}` shown once (Crockford `XXXXX-XXXXX`) |
 | POST | /api/account/2fa/totp/disable | `{password, code or backup_code}` | `204`; wipes the secret and the codes |
 | POST/GET | /api/account/2fa/backup-codes | `{code}` / – | regenerate (TOTP code required) / `{remaining}` |
-| POST | /api/account/passkeys/register/begin | `{name}` | `200 {options}` (WebAuthn creation options; the `prf` extension is requested) |
+| POST | /api/account/passkeys/register/begin | `{name, password}` | `200 {options}` (WebAuthn creation options; the `prf` extension is requested) |
 | POST | /api/account/passkeys/register/complete | `{name, credential, prf_enabled}` | `201 {id, name, prf}`; `400 passkey_invalid` |
 | GET | /api/account/passkeys | – | `{passkeys:[{id,name,prf,created_at,last_used_at}]}` |
-| DELETE | /api/account/passkeys/{id} | – | `204`; `409 passkey_in_use` (a vault wrap, or strict mode with one passkey, depends on it) |
+| DELETE | /api/account/passkeys/{id} | `{password}` | `204`; `409 passkey_in_use` (a vault wrap, or strict mode with one passkey, depends on it) |
 
 TOTP is SHA-1, 6 digits, 30 s, +-1 step, and a step is accepted once (`last_step`). Email codes are 6 digits, 10 minutes, 5 tries, stored as `HMAC-SHA256(hubKey, "otp|"+id+"|"+code)`; backup codes as `HMAC-SHA256(hubKey, "bk|"+user+"|"+code)`; the TOTP secret is AES-256-GCM sealed with a key derived from the hub master key (AAD `account_totp|user_id`). Deleting the account removes every `pv_*` and `account_*` row.
 

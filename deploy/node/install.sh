@@ -99,6 +99,11 @@ VAULT_USER="synus-vault"
 VAULT_GROUP="synus-agent-vault"
 VAULT_STATE="/var/lib/synus-vault"
 VAULT_SOCK_DIR="/run/synus"
+# The vault's own headless browser (logins are typed there, never into the agent's browser): own account, own profile dir,
+# and a root-owned copy of the Chromium binary (the agent can write its own).
+VAULT_BROWSER_USER="synus-vault-browser"
+VAULT_BROWSER_STATE="/var/lib/synus-vault-browser"
+VAULT_BROWSER_DIR="/opt/synus-vault-browser"
 # Answers to cron approvals: written by synus-link only, readable by the agent (0755), so the agent
 # can see the user's answer but never forge one. Outside ${LINK_STATE} because that is 0700.
 CRON_DECISIONS="/var/lib/synus-cron-decisions"
@@ -126,6 +131,7 @@ WITH_BROWSER=0
 SWAP_MODE="auto"
 REREGISTER=0
 INSECURE_DEV=0
+VAULT_FP=""  # expected fingerprint of the user's vault signing key (--vault-fp), written to vaultd.json
 TMP=""
 NODE_TOKEN=""
 ARCH=""
@@ -187,6 +193,7 @@ Options
   --no-swap           same as --swap off
   --reregister        replace this server's registration (needs a new join token)
   --insecure-dev      allow an http://localhost hub (testing only)
+  --vault-fp FP       fingerprint of your Private Vault signing key (the app adds it): the vault daemon then trusts only that key
   -h, --help          show this help
 
 Supported: Ubuntu 22.04+ / Debian 12+, amd64 or arm64, systemd, run as root.
@@ -387,6 +394,9 @@ parse_args() {
       --reregister)     REREGISTER=1; shift ;;
       --no-sudo-apt)    shift ;;  # old flag, ignored
       --insecure-dev)   INSECURE_DEV=1; shift ;;
+      --vault-fp)       [ $# -ge 2 ] || usage_error "--vault-fp needs a value"
+                        case "$2" in ""|*[!A-Za-z2-7-]*) usage_error "--vault-fp is not a fingerprint" ;; esac
+                        VAULT_FP="$2"; shift 2 ;;
       -h|--help)        usage; exit 0 ;;
       --*)              usage_error "unknown option: $1" ;;
       *)                positional+=("$1"); shift ;;
@@ -541,6 +551,16 @@ setup_accounts() {
     useradd --system --no-create-home --home-dir "$VAULT_STATE" --shell /usr/sbin/nologin --user-group "$VAULT_USER"
   fi
   passwd -l "$VAULT_USER" >/dev/null 2>&1 || true
+  # The vault browser is a third account: not the agent, not synus-vault. A browser compromise then reaches neither the
+  # agent's files nor the vault's keys.
+  if ! id -u "$VAULT_BROWSER_USER" >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir "$VAULT_BROWSER_STATE" --shell /usr/sbin/nologin --user-group "$VAULT_BROWSER_USER"
+  fi
+  passwd -l "$VAULT_BROWSER_USER" >/dev/null 2>&1 || true
+  local bg
+  for bg in "$SYNUS_USER" "$LINK_USER" "$SPOOL_GROUP" "$VAULT_GROUP" "$VAULT_USER"; do
+    if id -nG "$VAULT_BROWSER_USER" | tr ' ' '\n' | grep -qx "$bg"; then gpasswd -d "$VAULT_BROWSER_USER" "$bg" >/dev/null; fi
+  done
   usermod -a -G "$VAULT_GROUP" "$SYNUS_USER"
   usermod -a -G "$VAULT_GROUP" "$LINK_USER"
   local vg
@@ -567,6 +587,9 @@ setup_accounts() {
   no_symlink "$VAULT_STATE"
   install -d -m 0700 -o "$VAULT_USER" -g "$VAULT_USER" "$VAULT_STATE"
   chmod 0700 "$VAULT_STATE"
+  no_symlink "$VAULT_BROWSER_STATE"
+  install -d -m 0700 -o "$VAULT_BROWSER_USER" -g "$VAULT_BROWSER_USER" "$VAULT_BROWSER_STATE"
+  chmod 0700 "$VAULT_BROWSER_STATE"
   as_link mkdir -p "$LINK_STATE/ctl" "$LINK_STATE/tmp"
   as_link chmod 700 "$LINK_STATE/ctl" "$LINK_STATE/tmp"
   install -d -m 2770 -o "$LINK_USER" -g "$SPOOL_GROUP" "$SPOOL"
@@ -902,7 +925,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=
 STATE=/var/lib/synus-link
 HOME_DIR=/home/synus
 AGENT_HOME=/home/synus/.synus
-UNITS="synus-agent synus-link synus-vaultd synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-host-uninstall.path synus-link-swap.path"
+UNITS="synus-agent synus-link synus-vaultd synus-vault-exec.socket synus-vault-browser.socket synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-host-uninstall.path synus-link-swap.path"
 usage() {
   cat <<'EOF'
 usage: synus <command>
@@ -1094,7 +1117,7 @@ ProtectSystem=full"
   cat > /etc/systemd/system/synus-agent.service <<EOF
 [Unit]
 Description=Synus agent
-After=network-online.target
+After=network-online.target synus-vaultd.service
 Wants=network-online.target
 # No agent installed yet (a failed first install): stay down instead of crash-looping.
 ConditionPathExists=${SYNUS_HOME}/.env
@@ -1139,7 +1162,7 @@ EOF
   cat > /etc/systemd/system/synus-link.service <<EOF
 [Unit]
 Description=Synus link (connects this server to Synus)
-After=network-online.target synus-agent.service
+After=network-online.target synus-agent.service synus-vaultd.service
 Wants=network-online.target
 # Uninstall removes state.json; the daemon then stays down (also after reboot).
 ConditionPathExists=${LINK_STATE}/state.json
@@ -2105,8 +2128,8 @@ EOF
   chmod 0775 "$VAULT_SOCK_DIR"
 
   install -d -m 0755 -o root -g root "$ETC_DIR"
-  printf '{"agent_uid":%s,"link_uid":%s,"cdp_ports":[9222],"socket_group":"%s"}\n' \
-    "$(id -u "$SYNUS_USER")" "$(id -u "$LINK_USER")" "$VAULT_GROUP" > "${ETC_DIR}/vaultd.json.new"
+  printf '{"agent_uid":%s,"link_uid":%s,"cdp_ports":[9222],"socket_group":"%s"%s}\n' \
+    "$(id -u "$SYNUS_USER")" "$(id -u "$LINK_USER")" "$VAULT_GROUP" "${VAULT_FP:+,\"vault_fp\":\"$VAULT_FP\"}" > "${ETC_DIR}/vaultd.json.new"
   chown root:root "${ETC_DIR}/vaultd.json.new"
   chmod 0644 "${ETC_DIR}/vaultd.json.new"
   mv -f "${ETC_DIR}/vaultd.json.new" "${ETC_DIR}/vaultd.json"
@@ -2152,21 +2175,186 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@mount @swap @reboot @module @raw-io @clock @debug @obsolete
 SystemCallErrorNumber=EPERM
-# No capabilities at all. exec_env trusts SO_PEERCRED uid plus a single-use approval token bound to the exact command
-# (the old /proc/<pid>/exe check needed CAP_SYS_PTRACE and was dropped).
+# No capabilities at all. exec_run trusts SO_PEERCRED uid plus a single-use approval token bound to the exact command
+# (the old /proc/<pid>/exe check needed CAP_SYS_PTRACE and was dropped). Approved commands are NOT started from this
+# sandbox: vaultd hands them to synus-vault-exec@.service (socket activation, below), which runs as ${SYNUS_USER}.
 CapabilityBoundingSet=
 AmbientCapabilities=
 
 [Install]
 WantedBy=multi-user.target
 EOF
+
+  # Where approved commands run (PVAULT-NODE 3.3). Only synus-vaultd (user ${VAULT_USER}) and root can connect: the socket
+  # is root:${VAULT_USER} 0660 and ${SYNUS_USER} is not in that group. Each connection starts one exec-child as
+  # ${SYNUS_USER}, with the agent's kind of sandbox (it must reach /home/${SYNUS_USER}), not vaultd's.
+  cat > /etc/systemd/system/synus-vault-exec.socket <<EOF
+[Unit]
+Description=Synus Private Vault: socket for approved commands
+After=synus-vaultd.service
+
+[Socket]
+ListenStream=${VAULT_SOCK_DIR}/vault-exec.sock
+SocketUser=root
+SocketGroup=${VAULT_USER}
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target
+EOF
+  cat > /etc/systemd/system/synus-vault-exec@.service <<EOF
+[Unit]
+Description=Synus Private Vault: run one approved command (%i)
+After=synus-vaultd.service
+
+[Service]
+User=${SYNUS_USER}
+Group=${SYNUS_USER}
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/local/bin/synus-vaultd exec-child
+# One command, at most 5 minutes, and everything it started goes with it.
+RuntimeMaxSec=300
+KillMode=control-group
+UMask=0007
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+InaccessiblePaths=-${LINK_STATE} -${SPOOL} -${PROXY_ENV} -${INSTALL_LOG} -${VAULT_STATE}
+EOF
   systemctl daemon-reload
 }
 # --- end Private Vault daemon ---
 
+# --- Vault browser (synus-vault-browser) ---
+# Logins are typed into the vault's OWN headless Chromium, never into the agent's browser (which the agent controls and
+# could read back). It runs as its own account ${VAULT_BROWSER_USER} (not the agent, not ${VAULT_USER}), with
+# --remote-debugging-pipe (there is no TCP debugging port) and a fresh profile under ${VAULT_BROWSER_STATE} (0700) per
+# login. systemd socket activation starts one `synus-vaultd browser-child` per connection to
+# ${VAULT_SOCK_DIR}/vault-browser.sock (root:${VAULT_USER} 0660: only vaultd and root can connect), like synus-vault-exec.
+
+# The Chromium the agent already installed (Playwright cache), newest first, or "" when there is none.
+find_agent_chromium() {
+  local d c best=""
+  for d in "${PLAYWRIGHT_BROWSERS_PATH:-}" /opt/playwright "${SYNUS_HOME_DIR}/.cache/ms-playwright" "${SYNUS_HOME}/.cache/ms-playwright"; do
+    [ -n "$d" ] && [ -d "$d" ] && [ ! -L "$d" ] || continue
+    for c in "$d"/chromium-*/chrome-linux/chrome "$d"/chromium-*/chrome-linux64/chrome \
+             "$d"/chromium_headless_shell-*/chrome-linux/headless_shell "$d"/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell; do
+      if [ -f "$c" ] && [ -x "$c" ] && [ ! -L "$c" ]; then best="$c"; fi
+    done
+    [ -z "$best" ] || break
+  done
+  printf '%s' "$best"
+}
+
+install_vault_browser() {
+  STEP_CODE="vault_browser_failed"
+  log "setting up the vault's own browser (${VAULT_BROWSER_USER})"
+  local bin="" src c
+  src="$(find_agent_chromium)"
+  if [ -n "$src" ]; then
+    # The agent can write its own copy, and this browser runs as another account: run a root-owned COPY, never the agent's files.
+    no_symlink "$VAULT_BROWSER_DIR" "${VAULT_BROWSER_DIR}.new"
+    rm -rf "${VAULT_BROWSER_DIR}.new"
+    install -d -m 0755 -o root -g root "${VAULT_BROWSER_DIR}.new"
+    if cp -a "$(dirname "$src")" "${VAULT_BROWSER_DIR}.new/chromium" 2>/dev/null; then
+      chown -R root:root "${VAULT_BROWSER_DIR}.new"
+      chmod -R go-w "${VAULT_BROWSER_DIR}.new"
+      rm -rf "$VAULT_BROWSER_DIR"
+      mv -f "${VAULT_BROWSER_DIR}.new" "$VAULT_BROWSER_DIR"
+      bin="${VAULT_BROWSER_DIR}/chromium/$(basename "$src")"
+    else
+      rm -rf "${VAULT_BROWSER_DIR}.new"
+      warn "could not copy the agent's Chromium; trying a system Chromium"
+    fi
+  fi
+  if [ -z "$bin" ]; then
+    for c in /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome-stable /usr/bin/google-chrome; do
+      if [ -x "$c" ]; then bin="$c"; break; fi
+    done
+  fi
+  if [ -z "$bin" ]; then
+    warn "no Chromium found (the agent has not installed one and there is no system package): the vault cannot log in to sites on this server until one is installed; then re-run the installer"
+  fi
+
+  install -d -m 0755 -o root -g root /etc/systemd/system
+  cat > /etc/systemd/system/synus-vault-browser.socket <<EOF
+[Unit]
+Description=Synus Private Vault: socket for the vault's own browser
+After=synus-vaultd.service
+
+[Socket]
+ListenStream=${VAULT_SOCK_DIR}/vault-browser.sock
+SocketUser=root
+SocketGroup=${VAULT_USER}
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target
+EOF
+  # Chromium needs its own sandbox (user namespaces), JIT (no MemoryDenyWriteExecute) and egress; everything else is closed.
+  cat > /etc/systemd/system/synus-vault-browser@.service <<EOF
+[Unit]
+Description=Synus Private Vault: one browser login (%i)
+After=synus-vaultd.service
+
+[Service]
+User=${VAULT_BROWSER_USER}
+Group=${VAULT_BROWSER_USER}
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+Environment=HOME=${VAULT_BROWSER_STATE}
+Environment=SYNUS_VAULT_BROWSER_DIR=${VAULT_BROWSER_STATE}
+${bin:+Environment=SYNUS_VAULT_BROWSER_BIN=${bin}}
+ExecStart=/usr/local/bin/synus-vaultd browser-child
+# One login, at most 3 minutes, and the browser goes with it.
+RuntimeMaxSec=180
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=${VAULT_BROWSER_STATE}
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+IPAddressDeny=169.254.169.254
+InaccessiblePaths=-${LINK_STATE} -${SPOOL} -${PROXY_ENV} -${INSTALL_LOG} -${VAULT_STATE} -${SYNUS_HOME_DIR}
+EOF
+  systemctl daemon-reload
+}
+# --- end Vault browser ---
+
 # Start the vault before the agent and the link so both find the socket; move legacy logins (env.json) into it.
 start_vaultd() {
   STEP_CODE="vaultd_failed"
+  # The agent account must not be able to reach the exec socket (root:${VAULT_USER} 0660), or it could ask for any command.
+  if id -nG "$SYNUS_USER" | tr ' ' '\n' | grep -qx "$VAULT_USER"; then
+    gpasswd -d "$SYNUS_USER" "$VAULT_USER" >/dev/null 2>&1 || true
+    if id -nG "$SYNUS_USER" | tr ' ' '\n' | grep -qx "$VAULT_USER"; then
+      fail vaultd_failed "${SYNUS_USER} is in the ${VAULT_USER} group, which guards the approved-command socket"
+    fi
+  fi
   systemctl enable synus-vaultd.service >/dev/null
   systemctl restart synus-vaultd.service
   local i ok=0
@@ -2179,10 +2367,16 @@ start_vaultd() {
     # Degrade to a server without a Private Vault (hosts that cannot grant the unit its sandbox or capability):
     # without the config the link, secrets CLI and vault code keep the pre-vault behaviour.
     warn "synus-vaultd did not create ${VAULT_SOCK_DIR}/vault.sock within 20 s; continuing WITHOUT the Private Vault (see: journalctl -u synus-vaultd)"
-    systemctl disable --now synus-vaultd.service >/dev/null 2>&1 || true
+    systemctl disable --now synus-vaultd.service synus-vault-exec.socket synus-vault-browser.socket >/dev/null 2>&1 || true
     rm -f "${ETC_DIR}/vaultd.json"
     return 0
   fi
+  systemctl enable synus-vault-exec.socket >/dev/null
+  systemctl restart synus-vault-exec.socket ||
+    warn "synus-vault-exec.socket did not start: commands run with a vault secret (synus-secrets run) will fail until it does"
+  systemctl enable synus-vault-browser.socket >/dev/null
+  systemctl restart synus-vault-browser.socket ||
+    warn "synus-vault-browser.socket did not start: the vault cannot log in to sites (login op) until it does"
   if [ -f "${SYNUS_HOME}/secrets/env.json" ] && [ ! -L "${SYNUS_HOME}/secrets/env.json" ]; then
     log "moving saved logins from ${SYNUS_HOME}/secrets/env.json into the vault"
     /usr/local/bin/synus-vaultd migrate-env --file "${SYNUS_HOME}/secrets/env.json" ||
@@ -2279,6 +2473,7 @@ main() {
   install_units
   install_broker
   install_vault
+  install_vault_browser
   start_services
   finish
 }

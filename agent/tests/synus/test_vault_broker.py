@@ -97,6 +97,8 @@ def daemon():
         state["calls"].append(op)
         if op == "list":
             return True, {"items": ITEMS}
+        if op == "login":
+            return True, {"origin": "https://shop.example", "logged_in": True, "cookies_applied": 2, "second_factor": True}
         if op == "fill":
             return True, {"origin": "https://shop.example", "submitted": False,
                           "filled": [{"field": f["field"], "selector": f["selector"], "ok": True} for f in args["fields"]]}
@@ -259,44 +261,75 @@ def page(monkeypatch):
     return types.SimpleNamespace(evals=evals, mod=bvb)
 
 
-def test_fill_sends_cdp_url_and_target_and_returns_no_secret(daemon, broker, page):
-    out = page.mod.broker_fill(broker, "i_shop", "t1")
-    req = next(r for r in daemon.requests if r["op"] == "fill")["args"]
-    assert req["cdp_url"] == "http://127.0.0.1:9222" and req["target_id"] == "TARGET-1" and req["item"] == "i_shop"
-    assert [f["field"] for f in req["fields"]] == ["username", "password"]
-    assert all(f["selector"].startswith('[data-hermes-vault-slot="') for f in req["fields"])
+def test_login_asks_the_vault_and_returns_no_secret(daemon, broker, page):
+    out = page.mod.broker_login(broker, "i_shop", "t1")
+    req = next(r for r in daemon.requests if r["op"] == "login")["args"]
+    # The agent sends only the item, where ITS browser is (to receive the session) and an optional start URL.
+    assert req == {"item": "i_shop", "cdp_url": "http://127.0.0.1:9222", "target_id": "TARGET-1"}
     res = json.loads(out)
-    assert res["success"] and res["filled_fields"] == 2 and res["origin"] == "https://shop.example"
+    assert res["success"] and res["logged_in"] and res["origin"] == "https://shop.example" and res["session_cookies"] == 2
+    assert res["two_factor"] == "entered by the vault" and "never see the password" in res["next"]
     assert PASSWORD not in out and USERNAME not in out
-    assert any("removeAttribute" in e for e in page.evals)  # selector stamps cleaned up
+    # No selector stamping, no typing, no page inspection: the agent browser is never asked to hold a secret.
+    assert page.evals == []
+    assert "fill" not in daemon.state["calls"] and "totp_fill" not in daemon.state["calls"]
 
 
-def test_fill_refuses_wrong_origin_before_calling_the_daemon(daemon, broker, page, monkeypatch):
+def test_login_passes_a_start_url_that_is_on_the_saved_site(daemon, broker, page):
+    page.mod.broker_login(broker, "i_shop", "t1", "https://shop.example/account/login?next=%2F")
+    req = next(r for r in daemon.requests if r["op"] == "login")["args"]
+    assert req["start_url"] == "https://shop.example/account/login?next=%2F"
+    page.mod.broker_login(broker, "i_shop", "t1", "https://api.shop.example/sso")  # an allowed host
+    assert [r["args"].get("start_url") for r in daemon.requests if r["op"] == "login"][-1] == "https://api.shop.example/sso"
+
+
+def test_login_refuses_a_start_url_off_the_saved_site_before_calling_the_daemon(daemon, broker, page):
+    for bad in ("https://evil.example/login", "https://shop.example.evil.example/", "http://shop.example/"):
+        out = json.loads(page.mod.broker_login(broker, "i_shop", "t1", bad))
+        assert not out["success"] and out["error_type"] == "origin_mismatch"
+    assert "login" not in daemon.state["calls"]
+
+
+def test_login_refuses_when_the_agent_tab_is_on_another_site(daemon, broker, page, monkeypatch):
     import tools.browser_vault_tool as bvt
     monkeypatch.setattr(bvt, "_current_page_origin", lambda tid: "https://evil.example")
+    out = json.loads(page.mod.broker_login(broker, "i_shop", "t1"))
+    assert not out["success"] and out["error_type"] == "origin_mismatch"
+    assert "login" not in daemon.state["calls"]
+
+
+def test_login_works_from_a_blank_tab(daemon, broker, page, monkeypatch):
+    import tools.browser_vault_tool as bvt
+    monkeypatch.setattr(bvt, "_current_page_origin", lambda tid: None)
+    assert json.loads(page.mod.broker_login(broker, "i_shop", "t1"))["success"]
+
+
+def test_old_fill_action_is_a_login(daemon, broker, page):
     out = json.loads(page.mod.broker_fill(broker, "i_shop", "t1"))
-    assert not out["success"] and out["error"] == "origin mismatch: saved login is for https://shop.example"
-    assert "fill" not in daemon.state["calls"]
+    assert out["success"] and out["logged_in"]
+    assert [r["op"] for r in daemon.requests].count("login") == 1
 
 
-def test_fill_daemon_origin_mismatch_is_generic_and_lists_saved_origin(daemon, broker, page):
+def test_login_daemon_errors_are_fixed_text(daemon, broker, page):
     daemon.handler = lambda op, a: (True, {"items": ITEMS}) if op == "list" else (False, {"code": "origin_mismatch", "message": PASSWORD})
-    out = page.mod.broker_fill(broker, "i_shop", "t1")
+    out = page.mod.broker_login(broker, "i_shop", "t1")
     assert "origin mismatch: saved login is for https://shop.example" in out and PASSWORD not in out
+    for code in ("login_failed", "no_browser", "second_factor_required", "unsafe_field", "cdp_not_agent_browser", "navigation_failed"):
+        daemon.handler = lambda op, a, c=code: (True, {"items": ITEMS}) if op == "list" else (False, {"code": c, "message": PASSWORD})
+        res = json.loads(page.mod.broker_login(broker, "i_shop", "t1"))
+        assert not res["success"] and res["error_type"] == code and PASSWORD not in json.dumps(res)
+        assert res["error"] != "vault unavailable"  # a real message, not the generic fallback
 
 
-def test_fill_rejects_non_login_items(broker, page):
-    out = json.loads(page.mod.broker_fill(broker, "i_key", "t1"))
+def test_login_rejects_non_login_items(broker, page):
+    out = json.loads(page.mod.broker_login(broker, "i_key", "t1"))
     assert not out["success"] and "synus-secrets run" in out["error"]
 
 
-def test_enter_code_uses_totp_fill_and_never_returns_a_code(daemon, broker, page, monkeypatch):
-    import tools.browser_vault_tool as bvt
-    monkeypatch.setattr(bvt, "_eval_js", lambda t, e: {"success": True, "result": json.dumps(
-        [{"autocomplete": "one-time-code", "formIndex": 0, "index": 4, "label": "Code", "name": "otp", "type": "text"}])})
-    out = page.mod.broker_enter_code(broker, "i_shop", "t1")
-    req = next(r for r in daemon.requests if r["op"] == "totp_fill")["args"]
-    assert req["selector"].endswith(':4"]') and json.loads(out)["success"]
+def test_enter_code_never_types_a_code_the_vault_does_it_during_login(daemon, broker, page):
+    out = json.loads(page.mod.broker_enter_code(broker, "i_shop", "t1"))
+    assert not out["success"] and out["error_type"] == "handled_by_login" and "login" in out["error"]
+    assert "totp_fill" not in [r["op"] for r in daemon.requests]
 
 
 def test_enter_code_without_authenticator_falls_back_to_user_prompt(broker, page):
@@ -335,10 +368,15 @@ def test_tool_handler_routes_through_broker_and_keeps_schema(daemon, broker, pag
     monkeypatch.setattr(bvt, "_fenced_page_op", lambda tid, fn: fn())
     listed = json.loads(bvt._handle_vault({"action": "list"}, task_id="t1"))
     assert listed["items"][0]["label"] == "Shop"
+    logged = json.loads(bvt._handle_vault({"action": "login", "handle": "i_shop", "url": "https://shop.example/login"}, task_id="t1"))
+    assert logged["success"] and logged["logged_in"]
+    assert next(r for r in daemon.requests if r["op"] == "login")["args"]["start_url"] == "https://shop.example/login"
     filled = json.loads(bvt._handle_vault({"action": "fill", "handle": "i_shop"}, task_id="t1"))
     assert filled["success"]
     assert json.loads(bvt._handle_vault({"action": "fill", "handle": "i_shop", "target": "preview"}, task_id="t1"))["error_type"] == "invalid_target"
-    assert set(bvt.BROWSER_VAULT_SCHEMA["parameters"]["properties"]) == {"action", "handle", "backend", "label", "target"}
+    assert set(bvt.BROWSER_VAULT_SCHEMA["parameters"]["properties"]) == {"action", "handle", "url", "backend", "label", "target"}
+    assert "login" in bvt.BROWSER_VAULT_SCHEMA["parameters"]["properties"]["action"]["enum"]
+    assert "never see the password" in bvt.BROWSER_VAULT_SCHEMA["description"]
 
 
 # ---------------------------------------------------------------- http placeholders + terminal
@@ -472,7 +510,7 @@ def _owned_elsewhere(daemon, owner="vps-2", owner_id="n_2"):
     base = daemon.handler
 
     def handler(op, args):
-        if op in ("fill", "session_apply"):
+        if op in ("login", "fill", "session_apply"):
             return False, {"code": "site_owned_elsewhere", "message": PASSWORD,
                            "data": {"owner": owner, "owner_id": owner_id}}
         return base(op, args)

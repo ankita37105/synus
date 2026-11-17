@@ -298,8 +298,8 @@ func TestRateLimits(t *testing.T) {
 	args := keyd.UnwrapArgs{Purpose: keyd.PurposeHubKey, ObjectID: "sec1", Blob: blob}
 	var denied *keyd.Error
 	for i := 0; i < 62; i++ {
-		if i%30 == 29 {
-			e.cl.add(1100 * time.Millisecond) // stay under the global 50 ops/s
+		if i%15 == 14 {
+			e.cl.add(1100 * time.Millisecond) // stay under the per-user 20 ops/s
 		}
 		if err := e.raw.Call(e.ctx, keyd.OpUnwrap, "u1", args, nil); err != nil {
 			errors.As(err, &denied)
@@ -320,7 +320,7 @@ func TestRateLimits(t *testing.T) {
 	if err := e.raw.Call(e.ctx, keyd.OpUnwrap, "u1", args, nil); err != nil {
 		t.Fatalf("after window: %v", err)
 	}
-	// Global per-second ceiling.
+	// Per-user per-second ceiling (20/s).
 	e.cl.add(5 * time.Second)
 	n := 0
 	for i := 0; i < 80; i++ {
@@ -328,8 +328,25 @@ func TestRateLimits(t *testing.T) {
 			n++
 		}
 	}
-	if n != 50 {
-		t.Fatalf("global ceiling let %d ops through, want 50", n)
+	if n != 20 {
+		t.Fatalf("per-user ceiling let %d ops through, want 20", n)
+	}
+	// One flooding user does not starve another.
+	if err := e.raw.Call(e.ctx, keyd.OpWrap, "u10", keyd.WrapArgs{Purpose: keyd.PurposeHubKey, ObjectID: "o", Plaintext: []byte("a")}, nil); err != nil {
+		t.Fatalf("other user starved: %v", err)
+	}
+	// Global per-second ceiling (200/s) across many users.
+	e.cl.add(5 * time.Second)
+	n = 0
+	for u := 0; u < 15; u++ {
+		for i := 0; i < 20; i++ {
+			if err := e.raw.Call(e.ctx, keyd.OpWrap, fmt.Sprintf("g%d", u), keyd.WrapArgs{Purpose: keyd.PurposeHubKey, ObjectID: "o", Plaintext: []byte("a")}, nil); err == nil {
+				n++
+			}
+		}
+	}
+	if n != 200 {
+		t.Fatalf("global ceiling let %d ops through, want 200", n)
 	}
 }
 
@@ -338,7 +355,7 @@ func TestTokenRateLimitPerConnector(t *testing.T) {
 	id := connect(t, e.hub, "u1")
 	ok, limited := 0, 0
 	for i := 0; i < 125; i++ {
-		if i%40 == 39 {
+		if i%15 == 14 {
 			e.cl.add(1100 * time.Millisecond)
 		}
 		_, err := e.rawCall(keyd.OpToken, "u1", keyd.TokenArgs{ConnectorID: id, Tool: "send_email", Purpose: keyd.UseMCPCall})
@@ -822,9 +839,11 @@ func TestResolveMaster(t *testing.T) {
 	if err != nil || m4.Mode != "env" || !bytes.Equal(m4.IKM, []byte(env)) {
 		t.Fatalf("shared env: %+v %v", m4, err)
 	}
-	m5, err := keyd.ResolveMaster(t.TempDir(), keyd.MasterEnv{TokenSecret: tokenSecret, Shared: true})
-	if err != nil || m5.Mode != "derived" || !bytes.Equal(m5.IKM, wantM1) {
-		t.Fatalf("shared token: %+v %v", m5, err)
+	// Shared mode without SYNUS_MASTER_KEY must NOT fall back to the token
+	// secret (the hub holds it): refused.
+	if _, err := keyd.ResolveMaster(t.TempDir(), keyd.MasterEnv{TokenSecret: tokenSecret, Shared: true}); err == nil ||
+		!strings.Contains(err.Error(), "SYNUS_MASTER_KEY") {
+		t.Fatalf("shared without master key accepted: %v", err)
 	}
 	// Short explicit key is refused; nothing at all is refused.
 	if _, err := keyd.ResolveMaster(t.TempDir(), keyd.MasterEnv{MasterKey: "short"}); err == nil {
@@ -976,5 +995,71 @@ func TestPingStatsAndIsolationReport(t *testing.T) {
 	st, err := e.kd.Stats(e.ctx)
 	if err != nil || st.Isolation != "same_uid" || st.KEKMode != "file" {
 		t.Fatalf("stats: %+v %v", st, err)
+	}
+}
+
+// ---- leases across replicas ----
+
+// second starts another keyd replica sharing e's database and clock.
+func (e *env) second() (*keyd.Server, *keyd.Custody) {
+	srv, err := keyd.NewServer(keyd.Options{
+		Master: keyd.Master{IKM: append([]byte(nil), testIKM...), M1: append([]byte(nil), testM1...), Mode: "file"},
+		DB:     e.db, Now: e.cl.now, Isolation: "same_uid", Version: "test",
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(srv.Close)
+	return srv, keyd.NewCustody(keyd.LocalCaller{S: srv})
+}
+
+func TestLeaseAcrossReplicas(t *testing.T) {
+	e := newEnv(t)
+	id := connect(t, e.hub, "u1")
+	dek := bytes.Repeat([]byte{7}, 32)
+	if _, err := e.kd.ZKEnable(e.ctx, "u1", id, dek, 10*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	_, kdB := e.second()
+	// Replica B sees the lease granted on A (status, expiry) ...
+	on, exp, err := kdB.LeaseStatus(e.ctx, "u1", id)
+	if err != nil || !on {
+		t.Fatalf("lease not visible on replica B: %v %v", on, err)
+	}
+	if want := e.cl.now().Add(10 * time.Minute); exp.Sub(want) > time.Second || want.Sub(exp) > time.Second {
+		t.Fatalf("expiry differs: %v vs %v", exp, want)
+	}
+	// ... but never holds the key: the record carries metadata only.
+	if err := kdB.C.Call(e.ctx, keyd.OpLeaseGet, "u1", map[string]string{"connector_id": id, "purpose": keyd.PurposeConnectorZK}, nil); err == nil {
+		t.Fatal("replica without the key returned a lease")
+	}
+	// Re-unlock on B makes the key available there too.
+	if _, err := kdB.LeasePut(e.ctx, "u1", id, dek, 5*time.Minute, "browser"); err != nil {
+		t.Fatal(err)
+	}
+	if err := kdB.C.Call(e.ctx, keyd.OpLeaseGet, "u1", map[string]string{"connector_id": id, "purpose": keyd.PurposeConnectorZK}, nil); err != nil {
+		t.Fatalf("lease.get on B after re-unlock: %v", err)
+	}
+	// Dropping on B locks A as well.
+	if err := kdB.LeaseDrop(e.ctx, "u1", id); err != nil {
+		t.Fatal(err)
+	}
+	if on, _, _ := e.kd.LeaseStatus(e.ctx, "u1", id); on {
+		t.Fatal("lease still active on A after drop on B")
+	}
+	e.hub.ForgetTokens("u1", id)
+	if _, err := e.hub.AccessToken(e.ctx, "u1", id); !errors.Is(err, connectors.ErrLocked) {
+		t.Fatalf("A still unlocked after drop on B: %v", err)
+	}
+	// Expiry is shared: grant on A, let it lapse, both agree.
+	if _, err := e.kd.LeasePut(e.ctx, "u1", id, dek, time.Minute, "browser"); err != nil {
+		t.Fatal(err)
+	}
+	e.cl.add(2 * time.Minute)
+	if on, _, _ := kdB.LeaseStatus(e.ctx, "u1", id); on {
+		t.Fatal("expired lease active on B")
+	}
+	if on, _, _ := e.kd.LeaseStatus(e.ctx, "u1", id); on {
+		t.Fatal("expired lease active on A")
 	}
 }

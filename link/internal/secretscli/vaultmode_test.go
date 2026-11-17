@@ -15,7 +15,15 @@ import (
 )
 
 func TestHelperProcessPrintsSecret(t *testing.T) {
-	if os.Getenv("GO_WANT_HELPER") != "1" {
+	// Selected by an argument, not by an environment variable: the daemon starts the command with a fixed
+	// environment of its own.
+	want := false
+	for _, a := range os.Args {
+		if a == "HELPER_PRINT_SECRET" {
+			want = true
+		}
+	}
+	if !want {
 		return
 	}
 	os.Stdout.WriteString("password=" + os.Getenv("SYNUS_SECRET_GITHUB_MAIN_PASSWORD") + "\n")
@@ -31,6 +39,7 @@ func vaultRig(t *testing.T) (agentSock, linkSock string) {
 		t.Fatal(err)
 	}
 	d := vaultd.NewWithStore(vaultd.Config{AgentUID: 1000, LinkUID: 1001}, st)
+	d.ExecDial = vaultd.InProcessExecDial // the exec-child runs in-process in tests
 	dir, _ := os.MkdirTemp("", "sc")
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	start := func(name string, uid int) string {
@@ -49,10 +58,9 @@ func vaultRig(t *testing.T) (agentSock, linkSock string) {
 func TestVaultModeRunFiltersOutputAndNeedsApproval(t *testing.T) {
 	agentSock, linkSock := vaultRig(t)
 	t.Setenv("SYNUS_VAULT_SOCK", agentSock)
-	t.Setenv("GO_WANT_HELPER", "1")
 	ctx := context.Background()
 	const pw = "hunter2-VAULT-SENTINEL"
-	if err := (&vaultd.Client{Path: agentSock}).Do(ctx, "put_env", map[string]any{"id": "e1", "label": "GitHub Main",
+	if err := (&vaultd.Client{Path: linkSock}).Do(ctx, "put_env", map[string]any{"id": "e1", "label": "GitHub Main",
 		"site_url": "https://github.com", "username": "octo-user", "password": pw}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +75,7 @@ func TestVaultModeRunFiltersOutputAndNeedsApproval(t *testing.T) {
 		t.Fatalf("%d %s %s", code, out.String(), errb.String())
 	}
 
-	cmd := []string{"--label", "GitHub Main", "--", os.Args[0], "-test.run=TestHelperProcessPrintsSecret"}
+	cmd := []string{"--label", "GitHub Main", "--", os.Args[0], "-test.run=TestHelperProcessPrintsSecret", "HELPER_PRINT_SECRET"}
 
 	// No approval available: refused, the helper never runs.
 	oldApprove := Approve
@@ -82,13 +90,9 @@ func TestVaultModeRunFiltersOutputAndNeedsApproval(t *testing.T) {
 
 	// Approved by the link: the child runs with the value, its output is filtered.
 	var gotLabels []string
-	Approve = func(ctx context.Context, labels []string, argvSHA string, argv []string) (string, error) {
+	Approve = func(ctx context.Context, labels []string, argvSHA string, argv []string, cwd string) (string, error) {
 		gotLabels = labels
-		var res struct {
-			Tok string `json:"approval_token"`
-		}
-		err := (&vaultd.Client{Path: linkSock}).Do(ctx, "approval_issue", map[string]any{"labels": labels, "argv_sha256": argvSHA}, &res)
-		return res.Tok, err
+		return issueAs(t, ctx, linkSock, labels, argv, cwd), nil
 	}
 	out.Reset()
 	errb.Reset()
@@ -104,6 +108,56 @@ func TestVaultModeRunFiltersOutputAndNeedsApproval(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "«vault:GitHub Main.password»") || !strings.Contains(errb.String(), "«vault:GitHub Main.username»") {
 		t.Fatalf("not redacted: %q / %q", out.String(), errb.String())
+	}
+}
+
+// issueAs is what synus-link does after the user approved: ask vaultd for the token for exactly this command.
+func issueAs(t *testing.T, ctx context.Context, linkSock string, labels, argv []string, cwd string) string {
+	t.Helper()
+	b, err := vaultd.InspectExec(argv, cwd, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Tok string `json:"approval_token"`
+	}
+	if err := (&vaultd.Client{Path: linkSock}).Do(ctx, "approval_issue", map[string]any{"labels": labels, "argv": argv,
+		"cwd": cwd, "expect": b}, &res); err != nil {
+		t.Fatal(err)
+	}
+	return res.Tok
+}
+
+// The agent can never read the values itself: exec_env is gone and a token is only good for exec_run, which
+// returns redacted output.
+func TestAgentCannotReadValuesAfterApproval(t *testing.T) {
+	agentSock, linkSock := vaultRig(t)
+	ctx := context.Background()
+	const pw = "hunter2-AGENT-SENTINEL"
+	if err := (&vaultd.Client{Path: linkSock}).Do(ctx, "put_env", map[string]any{"id": "e1", "label": "GitHub Main",
+		"site_url": "https://github.com", "username": "octo", "password": pw}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cwd, _ := os.Getwd()
+	argv := []string{os.Args[0], "-test.run=TestHelperProcessPrintsSecret", "HELPER_PRINT_SECRET"}
+	tok := issueAs(t, ctx, linkSock, []string{"GitHub Main"}, argv, cwd)
+	var res map[string]any
+	err := (&vaultd.Client{Path: agentSock}).Do(ctx, "exec_env", map[string]any{"labels": []string{"GitHub Main"},
+		"argv_sha256": ArgvSHA256(argv), "approval_token": tok}, &res)
+	var ve *vaultd.Error
+	if !errors.As(err, &ve) || ve.Code != "unauthorized_peer" || len(res) != 0 {
+		t.Fatalf("exec_env must be closed to the agent: %v %v", err, res)
+	}
+	// The token survived (exec_env never looked at it) and works for the approved command only.
+	var run struct {
+		Stdout string `json:"stdout"`
+	}
+	if err := (&vaultd.Client{Path: agentSock}).Do(ctx, "exec_run", map[string]any{"labels": []string{"GitHub Main"},
+		"argv": argv, "cwd": cwd, "approval_token": tok}, &run); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(run.Stdout, pw) || !strings.Contains(run.Stdout, "«vault:GitHub Main.password»") {
+		t.Fatalf("%q", run.Stdout)
 	}
 }
 
@@ -149,8 +203,11 @@ func (f *fakeLink) Delegate(context.Context, string, string, string, string) (st
 	return "", "", nil
 }
 func (f *fakeLink) Wait(context.Context, string) (string, string, error) { return "", "", nil }
-func (f *fakeLink) ApproveSecretRun(_ context.Context, task string, labels []string, sha string, argv []string) (delegate.SecretReply, error) {
-	f.got = delegate.Request{TaskID: task, Labels: labels, ArgvSHA256: sha, Command: argv}
+func (f *fakeLink) ApproveSecretRun(ctx context.Context, task string, labels []string, sha string, argv []string) (delegate.SecretReply, error) {
+	return f.ApproveSecretRunIn(ctx, task, labels, sha, argv, "")
+}
+func (f *fakeLink) ApproveSecretRunIn(_ context.Context, task string, labels []string, sha string, argv []string, cwd string) (delegate.SecretReply, error) {
+	f.got = delegate.Request{TaskID: task, Labels: labels, ArgvSHA256: sha, Command: argv, Cwd: cwd}
 	return f.reply, nil
 }
 
@@ -175,43 +232,43 @@ func TestLinkApproverAsksTheLinkAndMapsAnswers(t *testing.T) {
 
 	f := &fakeLink{reply: delegate.SecretReply{Status: "ok", Token: "TOK-1"}}
 	sock := serveFakeLink(t, f)
-	tok, err := linkApprover(context.Background(), sock, "task-9", []string{"Shop API"}, sha, argv)
+	tok, err := linkApprover(context.Background(), sock, "task-9", []string{"Shop API"}, sha, argv, "/work")
 	if err != nil || tok != "TOK-1" {
 		t.Fatalf("%q %v", tok, err)
 	}
 	// The link got the exact command, labels and hash it is to show and bind.
-	if f.got.TaskID != "task-9" || f.got.ArgvSHA256 != sha || strings.Join(f.got.Command, " ") != strings.Join(argv, " ") || f.got.Labels[0] != "Shop API" {
+	if f.got.TaskID != "task-9" || f.got.ArgvSHA256 != sha || strings.Join(f.got.Command, " ") != strings.Join(argv, " ") || f.got.Labels[0] != "Shop API" || f.got.Cwd != "/work" {
 		t.Fatalf("%+v", f.got)
 	}
 
 	f.reply = delegate.SecretReply{Status: "denied", Code: "denied", Msg: "no"}
-	if _, err := linkApprover(context.Background(), sock, "", []string{"Shop API"}, sha, argv); !errors.Is(err, ErrDenied) {
+	if _, err := linkApprover(context.Background(), sock, "", []string{"Shop API"}, sha, argv, "/work"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("denial lost: %v", err)
 	}
 	f.reply = delegate.SecretReply{Status: "error", Code: "expired", Msg: "the user did not answer in time"}
-	if _, err := linkApprover(context.Background(), sock, "", []string{"Shop API"}, sha, argv); err == nil || errors.Is(err, ErrDenied) ||
+	if _, err := linkApprover(context.Background(), sock, "", []string{"Shop API"}, sha, argv, "/work"); err == nil || errors.Is(err, ErrDenied) ||
 		!strings.Contains(err.Error(), "did not answer") {
 		t.Fatalf("%v", err)
 	}
 	// Link not running.
-	if _, err := linkApprover(context.Background(), filepath.Join(t.TempDir(), "none.sock"), "", []string{"X"}, sha, argv); err == nil ||
+	if _, err := linkApprover(context.Background(), filepath.Join(t.TempDir(), "none.sock"), "", []string{"X"}, sha, argv, "/work"); err == nil ||
 		!strings.Contains(err.Error(), "could not be reached") {
 		t.Fatalf("%v", err)
 	}
 }
 
 func TestRunExitsWithDeniedWhenTheUserSaysNo(t *testing.T) {
-	agentSock, _ := vaultRig(t)
+	agentSock, linkSock := vaultRig(t)
 	t.Setenv("SYNUS_VAULT_SOCK", agentSock)
-	if err := (&vaultd.Client{Path: agentSock}).Do(context.Background(), "put_env", map[string]any{"id": "e1", "label": "GitHub Main",
+	if err := (&vaultd.Client{Path: linkSock}).Do(context.Background(), "put_env", map[string]any{"id": "e1", "label": "GitHub Main",
 		"site_url": "https://github.com", "username": "u", "password": "p"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	old := Approve
 	defer func() { Approve = old }()
-	Approve = func(context.Context, []string, string, []string) (string, error) { return "", ErrDenied }
+	Approve = func(context.Context, []string, string, []string, string) (string, error) { return "", ErrDenied }
 	var out, errb bytes.Buffer
-	if code := Main("", []string{"run", "--label", "GitHub Main", "--", "echo", "hi"}, &out, &errb); code != ExitDenied ||
+	if code := Main("", []string{"run", "--label", "GitHub Main", "--", os.Args[0], "hi"}, &out, &errb); code != ExitDenied ||
 		out.Len() != 0 || !strings.Contains(errb.String(), "denied") {
 		t.Fatalf("%d %q %q", code, out.String(), errb.String())
 	}

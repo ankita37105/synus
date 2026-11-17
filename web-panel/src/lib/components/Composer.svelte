@@ -180,6 +180,9 @@
 				attachments = [];
 				queueMicrotask(resize);
 			}
+		} catch (err) {
+			// keep the draft so nothing is lost, and don't leave an unhandled rejection behind
+			toast.warn(err instanceof Error && err.message ? err.message : 'Could not send the message. Try again.');
 		} finally {
 			sending = false;
 		}

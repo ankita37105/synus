@@ -252,6 +252,29 @@ def _apply_runtime_agent_overrides(
     return runtime_kwargs
 
 
+_SYNUS_MANAGED_PROVIDER_PREFIX = "custom:synus-"
+
+
+def _run_fallback_chain(
+    configured: Optional[list[dict[str, Any]]], model_options: Any) -> Optional[list[dict[str, Any]]]:
+    """Synus overlay: this run's own fallback chain (``model_options.fallback_providers``, sent by
+    synus-link per task) instead of the shared config.yaml chain, so concurrent runs on one node never
+    overwrite each other's pool members. Hand-added (non-managed) config entries stay first; the
+    managed ``custom:synus-*`` ones come only from the request. Absent key: configured chain unchanged."""
+    if not isinstance(model_options, dict) or "fallback_providers" not in model_options:
+        return configured
+    chain = [e for e in (configured or [])
+             if not str(e.get("provider") or "").startswith(_SYNUS_MANAGED_PROVIDER_PREFIX)]
+    raw = model_options.get("fallback_providers")
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict):
+            continue
+        provider, model = str(e.get("provider") or "").strip(), str(e.get("model") or "").strip()
+        if provider.startswith(_SYNUS_MANAGED_PROVIDER_PREFIX) and model                 and not any(c.get("provider") == provider and c.get("model") == model for c in chain):
+            chain.append({"provider": provider, "model": model})
+    return chain or None
+
+
 def _resolve_request_runtime_agent_kwargs(provider: str, target_model: Optional[str] = None) -> dict[str, Any]:
     """gateway.run._resolve_runtime_agent_kwargs() for an explicit provider/model, so an API
     caller uses the same authenticated provider catalog without mutating config.yaml."""
@@ -2245,7 +2268,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "status_callback": status_callback,
             "session_db": self._ensure_session_db(),
             # Same fallback provider chain as Telegram/Discord/Slack.
-            "fallback_model": None if confirmed_runtime_lock else GatewayRunner._load_fallback_model(),
+            "fallback_model": None if confirmed_runtime_lock else _run_fallback_chain(
+                GatewayRunner._load_fallback_model(), model_options),
             "reasoning_config": request_reasoning_config,
             "gateway_session_key": gateway_session_key,
             # The session's provider from the previous request, so its queued recall reaches this turn

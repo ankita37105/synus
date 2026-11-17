@@ -19,6 +19,8 @@
 	let emailCode = $state('');
 	let emailBusy = $state(false);
 	let emailErr = $state('');
+	let emailPassword = $state('');
+	let totpPassword = $state('');
 
 	// 2FA
 	let enrol = $state<{ secret: string; uri: string; qr: string } | null>(null);
@@ -51,7 +53,7 @@
 		emailErr = '';
 		emailBusy = true;
 		try {
-			await accountSecurity.emailSet(email.trim());
+			await accountSecurity.emailSet(email.trim(), emailPassword);
 			emailSent = true;
 			toast.ok('We sent a 6 digit code. Enter it below.');
 		} catch (e) {
@@ -80,7 +82,7 @@
 		totpErr = '';
 		totpBusy = true;
 		try {
-			const r = await accountSecurity.totpBegin();
+			const r = await accountSecurity.totpBegin(totpPassword);
 			enrol = { secret: r.secret, uri: r.otpauth_uri, qr: await qrDataUrl(r.otpauth_uri).catch(() => '') };
 		} catch (e) {
 			totpErr = errMessage(e);
@@ -155,6 +157,7 @@
 				{:else}
 					<div class="flex max-w-xl flex-wrap items-end gap-3">
 						<Input class="min-w-[14rem] flex-1" label="Email address" type="email" bind:value={email} autocomplete="email" />
+						<Input class="min-w-[12rem] flex-1" label="Account password" type="password" bind:value={emailPassword} autocomplete="current-password" />
 						<Button loading={emailBusy && !emailSent} onclick={sendEmail}>{emailSent ? 'Send again' : 'Send code'}</Button>
 					</div>
 					{#if !sec.mailer}<p class="mt-2 text-sm text-subtle">This Synus server cannot send email yet, so verification codes will not arrive.</p>{/if}
@@ -174,7 +177,10 @@
 					{#if sec.totp}<Badge tone="ok">On</Badge>{:else}<Badge>Off</Badge>{/if}
 				</div>
 				{#if !sec.totp && !enrol}
-					<Button loading={totpBusy} onclick={beginTotp}>Turn on</Button>
+					<div class="flex max-w-xl flex-wrap items-end gap-3">
+						<Input class="min-w-[12rem] flex-1" label="Account password" type="password" bind:value={totpPassword} autocomplete="current-password" />
+						<Button loading={totpBusy} onclick={beginTotp}>Turn on</Button>
+					</div>
 				{:else if enrol}
 					<div class="flex max-w-xl flex-wrap items-start gap-5">
 						{#if enrol.qr}<img src={enrol.qr} alt="QR code to add Synus to your authenticator app" width="144" height="144" class="rounded-md border border-border bg-white" />{/if}

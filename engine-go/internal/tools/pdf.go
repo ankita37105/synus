@@ -21,8 +21,10 @@ const (
 	fontMonoFm = "gomono"
 )
 
-// pdfSafe maps text to what the embedded Go fonts can show: Latin, Greek,
-// Cyrillic and common symbols are kept; emoji, CJK and other scripts become "?".
+// pdfSafe strips characters that have no glyph by design (controls, zero-width,
+// variation selectors). Everything else is kept; per-glyph font fallback (CJK,
+// emoji) happens in pdfFonts, and characters no embedded font has are drawn as a
+// placeholder box rather than "?".
 func pdfSafe(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -32,8 +34,6 @@ func pdfSafe(s string) string {
 			return -1
 		case r == 0x200b || r == 0xfeff || (r >= 0xfe00 && r <= 0xfe0f) || r == 0x200d:
 			return -1
-		case r >= 0x2600:
-			return '?'
 		}
 		return r
 	}, s)
@@ -66,7 +66,7 @@ func BuildPDF(markdown, title string) (out []byte, err error) {
 	pdf.AddPage()
 	pdf.SetFont(fontSans, "", pdfBody)
 
-	w := &pdfWriter{pdf: pdf}
+	w := &pdfWriter{pdf: pdf, fonts: newPDFFonts(pdf)}
 	for _, b := range parseMarkdown(markdown) {
 		w.block(b)
 	}
@@ -80,7 +80,10 @@ func BuildPDF(markdown, title string) (out []byte, err error) {
 	return buf.Bytes(), nil
 }
 
-type pdfWriter struct{ pdf *fpdf.Fpdf }
+type pdfWriter struct {
+	pdf   *fpdf.Fpdf
+	fonts *pdfFonts
+}
 
 func fontStyle(r Run, forceBold bool) string {
 	s := ""
@@ -100,12 +103,17 @@ func (w *pdfWriter) runs(runs []Run, size, lineH float64, forceBold bool) {
 		if t == "" {
 			continue
 		}
-		if r.Code {
-			w.pdf.SetFont(fontMonoFm, "", size-1)
-		} else {
-			w.pdf.SetFont(fontSans, fontStyle(r, forceBold), size)
+		for _, seg := range w.fonts.split(t) {
+			switch {
+			case seg.face != faceSans:
+				w.pdf.SetFont(w.fonts.use(seg.face), "", size)
+			case r.Code:
+				w.pdf.SetFont(fontMonoFm, "", size-1)
+			default:
+				w.pdf.SetFont(fontSans, fontStyle(r, forceBold), size)
+			}
+			w.pdf.Write(lineH, seg.text)
 		}
-		w.pdf.Write(lineH, t)
 	}
 	w.pdf.SetFont(fontSans, "", size)
 }
@@ -153,11 +161,19 @@ func (w *pdfWriter) block(b block) {
 		pdf.SetLeftMargin(pdfMargin)
 		pdf.Ln(pdfLineH + 1)
 	case bCode:
-		pdf.SetFont(fontMonoFm, "", 9)
 		pdf.SetFillColor(242, 242, 242)
 		for _, line := range strings.Split(pdfSafe(b.code), "\n") {
+			line = strings.ReplaceAll(line, "\t", "    ")
+			fam := fontMonoFm
+			if line != "" {
+				// Go Mono has no CJK/emoji: switch such lines to a fallback font.
+				if txt, f := w.fonts.whole(line); f != fontSans {
+					line, fam = txt, f
+				}
+			}
+			pdf.SetFont(fam, "", 9)
 			pdf.SetX(pdfMargin)
-			pdf.MultiCell(0, 4.6, strings.ReplaceAll(line, "\t", "    "), "", "L", true)
+			pdf.MultiCell(0, 4.6, line, "", "L", true)
 		}
 		pdf.SetFont(fontSans, "", pdfBody)
 		pdf.Ln(3)
@@ -185,13 +201,15 @@ func (w *pdfWriter) table(b block) {
 		if ri == 0 {
 			style = "B"
 		}
-		pdf.SetFont(fontSans, style, 10)
 		texts := make([]string, cols)
+		fams := make([]string, cols)
 		maxLines := 1
 		for ci := 0; ci < cols; ci++ {
+			fams[ci] = fontSans
 			if ci < len(row) {
-				texts[ci] = pdfSafe(plain(row[ci]))
+				texts[ci], fams[ci] = w.fonts.whole(pdfSafe(plain(row[ci])))
 			}
+			pdf.SetFont(fams[ci], cellStyle(style, fams[ci]), 10)
 			n := len(pdf.SplitText(texts[ci], colW-2*pad))
 			if n > maxLines {
 				maxLines = n
@@ -211,6 +229,7 @@ func (w *pdfWriter) table(b block) {
 				pdf.Rect(x, y, colW, h, "D")
 			}
 			pdf.SetXY(x+pad, y+pad)
+			pdf.SetFont(fams[ci], cellStyle(style, fams[ci]), 10)
 			pdf.MultiCell(colW-2*pad, lh, texts[ci], "", "L", false)
 			x += colW
 		}
@@ -218,4 +237,12 @@ func (w *pdfWriter) table(b block) {
 	}
 	pdf.SetFont(fontSans, "", pdfBody)
 	pdf.Ln(4)
+}
+
+// cellStyle drops bold for fallback fonts, which only ship a regular weight.
+func cellStyle(style, family string) string {
+	if family != fontSans {
+		return ""
+	}
+	return style
 }

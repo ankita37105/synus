@@ -249,3 +249,37 @@ def test_cron_outputs_validation(monkeypatch, home, tmp_path):
     assert call("GET", "/synus/cron/outputs?limit=zz", headers=AUTH)[0] == 400
     status, body = call("GET", "/synus/cron/outputs", headers=AUTH)
     assert status == 200 and body["data"] == []
+
+
+# ---- hub-managed local MCP servers
+
+def test_mcp_put_and_delete(home, monkeypatch):
+    reloads = []
+    monkeypatch.setattr(synus_admin, "_reload_mcp_servers", lambda: reloads.append(1) or True)
+    saved = {}
+    import hermes_cli.config as cfgmod
+    monkeypatch.setattr(cfgmod, "read_user_config_raw", lambda *a, **k: dict(saved))
+    monkeypatch.setattr(cfgmod, "save_config", lambda c, **k: (saved.clear(), saved.update(c)))
+    envs = {}
+    monkeypatch.setattr(cfgmod, "save_env_value", lambda k, v: envs.__setitem__(k, v))
+    monkeypatch.setattr(cfgmod, "remove_env_value", lambda k: envs.pop(k, None) is not None)
+
+    body = {"command": "npx", "args": ["-y", "n8n-mcp"], "env": {"N8N_API_KEY": "s3cret"}}
+    status, out = call("PUT", "/synus/mcp/synus-n8n-mcp-local", headers=AUTH, json=body)
+    assert status == 200 and out["reloaded"] is True
+    entry = saved["mcp_servers"]["synus-n8n-mcp-local"]
+    assert entry["command"] == "npx" and entry["args"] == ["-y", "n8n-mcp"]
+    assert "s3cret" not in str(saved)  # config only carries a ${VAR} reference
+    assert list(envs.values()) == ["s3cret"]
+
+    status, out = call("DELETE", "/synus/mcp/synus-n8n-mcp-local", headers=AUTH)
+    assert status == 200 and out["removed"] is True
+    assert saved["mcp_servers"] == {} and envs == {}
+
+
+def test_mcp_put_validation(home):
+    assert call("PUT", "/synus/mcp/evil", headers=AUTH, json={"command": "x"})[0] == 400
+    assert call("PUT", "/synus/mcp/synus-a", headers=AUTH, json={})[0] == 400
+    assert call("PUT", "/synus/mcp/synus-a", headers=AUTH, json={"command": "x", "env": {"bad key": "v"}})[0] == 400
+    assert call("DELETE", "/synus/mcp/notmine", headers=AUTH)[0] == 400
+    assert call("PUT", "/synus/mcp/synus-a", json={"command": "x"})[0] == 401

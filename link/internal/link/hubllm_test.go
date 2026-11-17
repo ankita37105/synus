@@ -96,3 +96,73 @@ func TestHubLLMRouteFailsWithoutToken(t *testing.T) {
 		t.Fatalf("node token leaked into config.yaml:\n%s", cfg)
 	}
 }
+
+const testScopedToken = "snl_s.test-scoped"
+
+func newHubEnv(t *testing.T) (*env, *fakeLLMHub) {
+	e := newEnv(t)
+	hub := &fakeLLMHub{}
+	e.h.SetFiles(FileConfig{HubURL: "https://hub.example.com/", NodeToken: testNodeToken, HTTP: &http.Client{Transport: hub}})
+	return e, hub
+}
+
+func TestHubLLMScopedRunWritesNoLegacyToken(t *testing.T) {
+	e, hub := newHubEnv(t)
+	c := e.start(t)
+	e.hub.waitFor(t, "hello", hasType(TypeHello))
+	e.hub.send(t, c, TypeRun, RunData{TaskID: "task-s1", ThreadID: "thr-s1", Mode: "fast",
+		Messages: []ChatMessage{{Role: "user", Content: "hi"}}, LLMToken: testScopedToken,
+		Model: ModelSel{SecretID: "hubk1", Model: "claude-x"}})
+	body := <-e.agent.started
+	if body["provider"] != vault.ProviderRef("tk_task-s1") {
+		t.Fatalf("provider = %v, want the per-task entry", body["provider"])
+	}
+	cfg, _ := os.ReadFile(e.vault.ConfigFile())
+	if s := string(cfg); strings.Contains(s, testLLMToken) || strings.Contains(s, vault.ProviderName("hubk1")) || !strings.Contains(s, testScopedToken) {
+		t.Fatalf("config.yaml must hold only the scoped token:\n%s", s)
+	}
+	if hub.calls.Load() != 0 {
+		t.Fatalf("the legacy token was fetched %d times", hub.calls.Load())
+	}
+	if !e.h.scopedHub() {
+		t.Fatal("scoped support must be remembered")
+	}
+}
+
+func TestHubLLMScopedKeepsOnlyDefaultLegacyEntry(t *testing.T) {
+	e, _ := newHubEnv(t)
+	c := e.start(t)
+	e.hub.waitFor(t, "hello", hasType(TypeHello))
+	// An old-hub run writes legacy entries (the fallback still works); the first becomes the default.
+	for _, k := range []string{"hubk2", "hubk3"} {
+		if err := e.h.ensureHubProvider(RunData{TaskID: "t-old", Model: ModelSel{SecretID: k}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() string { b, _ := os.ReadFile(e.vault.ConfigFile()); return string(b) }
+	if s := read(); !strings.Contains(s, vault.ProviderName("hubk2")) || !strings.Contains(s, vault.ProviderName("hubk3")) {
+		t.Fatalf("legacy fallback did not write the entries:\n%s", s)
+	}
+	// Before the hub proved scoped support, startup cleanup leaves everything alone.
+	e.h.removeLegacyHubProviders()
+	if !strings.Contains(read(), vault.ProviderName("hubk3")) {
+		t.Fatal("legacy entry removed although scoped tokens are unproven")
+	}
+	e.h.noteScopedHub("other") // the hub issued a scoped token; startup cleanup now applies
+	e.h.removeLegacyHubProviders()
+	s := read()
+	if !strings.Contains(s, vault.ProviderName("hubk2")) || strings.Contains(s, vault.ProviderName("hubk3")) {
+		t.Fatalf("want only the default key's legacy entry:\n%s", s)
+	}
+	if strings.Count(s, testLLMToken) != 1 {
+		t.Fatalf("exactly one legacy token expected:\n%s", s)
+	}
+	// With scoped support known, a run lacking a scoped token must fail, not write a legacy entry.
+	if err := e.h.ensureHubProvider(RunData{TaskID: "t-new", Model: ModelSel{SecretID: "hubk3"}}); err == nil {
+		t.Fatal("expected failure without a scoped token")
+	}
+	if strings.Contains(read(), vault.ProviderName("hubk3")) {
+		t.Fatal("legacy entry rewritten for a non-default key")
+	}
+	_ = c
+}

@@ -480,6 +480,8 @@ type conn struct {
 	dmu    sync.Mutex // guards pend and dtimer (delta coalescing, events.go)
 	pend   map[string]*pendingDelta
 	dtimer *time.Timer
+	fmu    sync.Mutex // serializes flushDeltas so emitted order matches arrival order
+	tcache map[string]cachedTask // task lookups for delta ingest (guarded by dmu)
 }
 
 // withMCP returns d with this connection's connector endpoint attached.

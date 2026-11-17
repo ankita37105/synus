@@ -204,3 +204,45 @@ func TestOversizedEventGetsANotice(t *testing.T) {
 		t.Fatalf("expected one notice delta, got %d: %q", cs.deltas, cs.text.String())
 	}
 }
+
+func TestHelloWithoutActiveTasksFieldDoesNotFailTasks(t *testing.T) {
+	f := newFixture(t, newStore(t))
+	orch := &fakeOrch{}
+	f.hub.SetHandler(orch)
+	task := f.taskAt(t, contracts.TaskRunning, "", time.Now().Add(-time.Hour))
+	ts := f.serve(t)
+	ws := dial(t, ts)
+	defer ws.CloseNow()
+	sendFrame(t, ws, wire.FrameHello, map[string]any{"protocol": 2, "caps": []string{wire.CapReattach}})
+	time.Sleep(300 * time.Millisecond)
+	if _, ok := orch.get(task.ID); ok {
+		t.Fatal("task failed although the hello carried no active_tasks")
+	}
+}
+
+func TestHelloStopsFinishedTaskNodeStillRuns(t *testing.T) {
+	f := newFixture(t, newStore(t))
+	f.hub.SetHandler(&fakeOrch{})
+	done := f.taskAt(t, contracts.TaskDone, "", time.Now().Add(-time.Hour))
+	ts := f.serve(t)
+	ws := dial(t, ts)
+	defer ws.CloseNow()
+	sendFrame(t, ws, wire.FrameHello, map[string]any{"protocol": 2, "caps": []string{wire.CapReattach}, "active_tasks": []string{done.ID}})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		_, b, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatalf("no stop frame: %v", err)
+		}
+		var fr wire.Frame
+		if json.Unmarshal(b, &fr) == nil && fr.Type == wire.FrameStop {
+			var sd wire.StopData
+			_ = json.Unmarshal(fr.Data, &sd)
+			if sd.TaskID != done.ID {
+				t.Fatalf("stop for %s", sd.TaskID)
+			}
+			return
+		}
+	}
+}

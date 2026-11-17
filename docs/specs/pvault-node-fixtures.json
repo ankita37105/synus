@@ -7,26 +7,42 @@
     "approval_required",
     "bad_request",
     "cdp_error",
+    "cdp_not_agent_browser",
     "ct_open_failed",
+    "exec_unavailable",
     "field_not_found",
+    "fp_mismatch",
+    "grant_sig_invalid",
+    "grant_unsigned",
     "host_not_allowed",
     "ik_open_failed",
     "internal",
+    "login_failed",
+    "navigation_failed",
+    "no_browser",
     "no_target",
     "not_found",
     "origin_mismatch",
     "payload_invalid",
     "rate_limited",
+    "replay",
     "roster_invalid",
     "roster_mismatch",
     "roster_required",
     "roster_rollback",
+    "second_factor_required",
+    "sig_invalid",
+    "sig_required",
+    "sig_stale",
     "site_owned_elsewhere",
     "storage_error",
     "timeout",
     "too_large",
     "trust_conflict",
+    "trust_fp_mismatch",
+    "trust_unconfirmed",
     "unauthorized_peer",
+    "unsafe_field",
     "user_mismatch",
     "vaultd_unavailable",
     "version_stale"
@@ -49,6 +65,9 @@
           "initialized": true,
           "items": 2,
           "roster_ts": 1,
+          "sign_pub_fp": "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH",
+          "signed_grants": false,
+          "trust_unconfirmed": false,
           "user_id": "u_test",
           "vault_pub_fp": "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH",
           "version": "0.1.0"
@@ -144,28 +163,16 @@
       }
     },
     {
-      "name": "fill_ok",
+      "name": "login_ok",
       "peer": "agent",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "fill",
+        "op": "login",
         "args": {
           "cdp_url": "http://127.0.0.1:9222",
-          "fields": [
-            {
-              "clear": true,
-              "field": "username",
-              "selector": "input[name=email]"
-            },
-            {
-              "clear": true,
-              "field": "password",
-              "selector": "#pw"
-            }
-          ],
           "item": "AAAAAAAAAAAAAAAAAAAAAA",
-          "submit": null,
+          "start_url": "https://shop.example/login",
           "target_id": "T1"
         }
       },
@@ -174,46 +181,24 @@
         "id": "fixture",
         "ok": true,
         "result": {
-          "filled": [
-            {
-              "field": "username",
-              "selector": "input[name=email]",
-              "ok": true
-            },
-            {
-              "field": "password",
-              "selector": "#pw",
-              "ok": true
-            }
-          ],
+          "cookies_applied": 2,
+          "logged_in": true,
+          "next": "reload or navigate the page: it is logged in",
           "origin": "https://shop.example",
-          "submitted": false
+          "second_factor": false
         }
       }
     },
     {
-      "name": "fill_ok_submit_enter",
+      "name": "login_by_label_default_url",
       "peer": "agent",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "fill",
+        "op": "login",
         "args": {
           "cdp_url": "http://127.0.0.1:9222",
-          "fields": [
-            {
-              "clear": true,
-              "field": "username",
-              "selector": "input[name=email]"
-            },
-            {
-              "clear": true,
-              "field": "password",
-              "selector": "#pw"
-            }
-          ],
           "item": "Shop",
-          "submit": "key:Enter",
           "target_id": "T1"
         }
       },
@@ -222,95 +207,24 @@
         "id": "fixture",
         "ok": true,
         "result": {
-          "filled": [
-            {
-              "field": "username",
-              "selector": "input[name=email]",
-              "ok": true
-            },
-            {
-              "field": "password",
-              "selector": "#pw",
-              "ok": true
-            }
-          ],
+          "cookies_applied": 2,
+          "logged_in": true,
+          "next": "reload or navigate the page: it is logged in",
           "origin": "https://shop.example",
-          "submitted": true
+          "second_factor": false
         }
       }
     },
     {
-      "name": "fill_selector_missing",
+      "name": "login_not_found",
       "peer": "agent",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "fill",
+        "op": "login",
         "args": {
           "cdp_url": "http://127.0.0.1:9222",
-          "fields": [
-            {
-              "clear": true,
-              "field": "username",
-              "selector": "input[name=email]"
-            },
-            {
-              "clear": true,
-              "field": "password",
-              "selector": "#nope"
-            }
-          ],
-          "item": "AAAAAAAAAAAAAAAAAAAAAA",
-          "submit": null,
-          "target_id": "T1"
-        }
-      },
-      "response": {
-        "v": 1,
-        "id": "fixture",
-        "ok": true,
-        "result": {
-          "filled": [
-            {
-              "field": "username",
-              "selector": "input[name=email]",
-              "ok": true
-            },
-            {
-              "field": "password",
-              "selector": "#nope",
-              "ok": false,
-              "code": "field_not_found"
-            }
-          ],
-          "origin": "https://shop.example",
-          "submitted": false
-        }
-      }
-    },
-    {
-      "name": "fill_not_found",
-      "peer": "agent",
-      "request": {
-        "v": 1,
-        "id": "fixture",
-        "op": "fill",
-        "args": {
-          "cdp_url": "http://127.0.0.1:9222",
-          "fields": [
-            {
-              "clear": true,
-              "field": "username",
-              "selector": "input[name=email]"
-            },
-            {
-              "clear": true,
-              "field": "password",
-              "selector": "#pw"
-            }
-          ],
           "item": "No Such Login",
-          "submit": null,
           "target_id": "T1"
         }
       },
@@ -325,28 +239,15 @@
       }
     },
     {
-      "name": "fill_no_target",
+      "name": "login_no_target",
       "peer": "agent",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "fill",
+        "op": "login",
         "args": {
           "cdp_url": "http://10.0.0.1:9222",
-          "fields": [
-            {
-              "clear": true,
-              "field": "username",
-              "selector": "input[name=email]"
-            },
-            {
-              "clear": true,
-              "field": "password",
-              "selector": "#pw"
-            }
-          ],
           "item": "AAAAAAAAAAAAAAAAAAAAAA",
-          "submit": null,
           "target_id": "T1"
         }
       },
@@ -361,17 +262,15 @@
       }
     },
     {
-      "name": "fill_bad_request",
+      "name": "login_bad_request",
       "peer": "agent",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "fill",
+        "op": "login",
         "args": {
           "cdp_url": "http://127.0.0.1:9222",
-          "fields": [],
-          "item": "AAAAAAAAAAAAAAAAAAAAAA",
-          "submit": null,
+          "item": "",
           "target_id": "T1"
         }
       },
@@ -381,12 +280,105 @@
         "ok": false,
         "error": {
           "code": "bad_request",
-          "message": "fields must list 1 to 8 entries"
+          "message": "item is required"
         }
       }
     },
     {
-      "name": "fill_origin_mismatch",
+      "name": "login_start_url_origin_mismatch",
+      "peer": "agent",
+      "request": {
+        "v": 1,
+        "id": "fixture",
+        "op": "login",
+        "args": {
+          "cdp_url": "http://127.0.0.1:9222",
+          "item": "AAAAAAAAAAAAAAAAAAAAAA",
+          "start_url": "https://evil.example/login",
+          "target_id": "T1"
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": "fixture",
+        "ok": false,
+        "error": {
+          "code": "origin_mismatch",
+          "message": "start_url is not on an origin saved for this item"
+        }
+      }
+    },
+    {
+      "name": "login_unsafe_field",
+      "peer": "agent",
+      "request": {
+        "v": 1,
+        "id": "fixture",
+        "op": "login",
+        "args": {
+          "cdp_url": "http://127.0.0.1:9222",
+          "item": "AAAAAAAAAAAAAAAAAAAAAA",
+          "target_id": "T1"
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": "fixture",
+        "ok": false,
+        "error": {
+          "code": "unsafe_field",
+          "message": "the login field failed the safety checks (focus, frame or type); nothing was typed"
+        }
+      }
+    },
+    {
+      "name": "login_failed",
+      "peer": "agent",
+      "request": {
+        "v": 1,
+        "id": "fixture",
+        "op": "login",
+        "args": {
+          "cdp_url": "http://127.0.0.1:9222",
+          "item": "AAAAAAAAAAAAAAAAAAAAAA",
+          "target_id": "T1"
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": "fixture",
+        "ok": false,
+        "error": {
+          "code": "login_failed",
+          "message": "the site did not accept the login (wrong password, captcha or an approval the vault cannot give)"
+        }
+      }
+    },
+    {
+      "name": "login_agent_page_origin_mismatch",
+      "peer": "agent",
+      "request": {
+        "v": 1,
+        "id": "fixture",
+        "op": "login",
+        "args": {
+          "cdp_url": "http://127.0.0.1:9222",
+          "item": "AAAAAAAAAAAAAAAAAAAAAA",
+          "target_id": "T1"
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": "fixture",
+        "ok": false,
+        "error": {
+          "code": "origin_mismatch",
+          "message": "the agent's page is on a different origin"
+        }
+      }
+    },
+    {
+      "name": "fill_alias_ok",
       "peer": "agent",
       "request": {
         "v": 1,
@@ -414,15 +406,28 @@
       "response": {
         "v": 1,
         "id": "fixture",
-        "ok": false,
-        "error": {
-          "code": "origin_mismatch",
-          "message": "the page is not on an origin saved for this item"
+        "ok": true,
+        "result": {
+          "cookies_applied": 2,
+          "filled": [
+            {
+              "field": "username",
+              "ok": true
+            },
+            {
+              "field": "password",
+              "ok": true
+            }
+          ],
+          "logged_in": true,
+          "note": "logged in by the vault's own browser; reload the page",
+          "origin": "https://shop.example",
+          "submitted": true
         }
       }
     },
     {
-      "name": "totp_fill_ok",
+      "name": "totp_fill_alias_ok",
       "peer": "agent",
       "request": {
         "v": 1,
@@ -441,8 +446,9 @@
         "ok": true,
         "result": {
           "filled": true,
+          "handled_by": "login",
           "origin": "https://shop.example",
-          "valid_for_s": 21
+          "valid_for_s": 0
         }
       }
     },
@@ -471,28 +477,15 @@
       }
     },
     {
-      "name": "fill_pending_item",
+      "name": "login_pending_item",
       "peer": "agent",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "fill",
+        "op": "login",
         "args": {
           "cdp_url": "http://127.0.0.1:9222",
-          "fields": [
-            {
-              "clear": true,
-              "field": "username",
-              "selector": "input[name=email]"
-            },
-            {
-              "clear": true,
-              "field": "password",
-              "selector": "#pw"
-            }
-          ],
           "item": "p_FIXTURE-PENDING-ID",
-          "submit": null,
           "target_id": "T1"
         }
       },
@@ -501,20 +494,11 @@
         "id": "fixture",
         "ok": true,
         "result": {
-          "filled": [
-            {
-              "field": "username",
-              "selector": "input[name=email]",
-              "ok": true
-            },
-            {
-              "field": "password",
-              "selector": "#pw",
-              "ok": true
-            }
-          ],
+          "cookies_applied": 1,
+          "logged_in": true,
+          "next": "reload or navigate the page: it is logged in",
           "origin": "https://news.example",
-          "submitted": false
+          "second_factor": false
         }
       }
     },
@@ -808,22 +792,15 @@
       }
     },
     {
-      "name": "fill_site_owned_elsewhere",
+      "name": "login_site_owned_elsewhere",
       "peer": "agent",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "fill",
+        "op": "login",
         "args": {
           "cdp_url": "http://127.0.0.1:9222",
-          "fields": [
-            {
-              "field": "username",
-              "selector": "input[name=email]"
-            }
-          ],
           "item": "AAAAAAAAAAAAAAAAAAAAAA",
-          "submit": null,
           "target_id": "T1"
         }
       },
@@ -1009,14 +986,23 @@
       }
     },
     {
-      "name": "exec_env_approval_required",
+      "name": "exec_run_approval_required",
       "peer": "cli",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "exec_env",
+        "op": "exec_run",
         "args": {
-          "argv_sha256": "abababababababababababababababababababababababababababababababab",
+          "argv": [
+            "/usr/local/bin/fixture-cmd",
+            "-test.run=^TestExecHelperProcess$",
+            "EXEC_HELPER"
+          ],
+          "cwd": "/work",
+          "env": {
+            "HOME": "/home/synus",
+            "LANG": "C.UTF-8"
+          },
           "labels": [
             "Shop API"
           ]
@@ -1033,6 +1019,31 @@
       }
     },
     {
+      "name": "exec_env_agent_refused",
+      "peer": "cli",
+      "request": {
+        "v": 1,
+        "id": "fixture",
+        "op": "exec_env",
+        "args": {
+          "approval_token": "x",
+          "argv_sha256": "abababababababababababababababababababababababababababababababab",
+          "labels": [
+            "Shop API"
+          ]
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": "fixture",
+        "ok": false,
+        "error": {
+          "code": "unauthorized_peer",
+          "message": "this peer may not call exec_env"
+        }
+      }
+    },
+    {
       "name": "approval_issue_ok",
       "peer": "link",
       "request": {
@@ -1040,7 +1051,20 @@
         "id": "fixture",
         "op": "approval_issue",
         "args": {
-          "argv_sha256": "abababababababababababababababababababababababababababababababab",
+          "argv": [
+            "/usr/local/bin/fixture-cmd",
+            "-test.run=^TestExecHelperProcess$",
+            "EXEC_HELPER"
+          ],
+          "cwd": "/work",
+          "expect": {
+            "exe_path": "/usr/local/bin/fixture-cmd",
+            "exe_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "cwd": "/work",
+            "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "exe_agent_writable": false,
+            "scripts_opaque": false
+          },
           "labels": [
             "Shop API"
           ],
@@ -1057,15 +1081,24 @@
       }
     },
     {
-      "name": "exec_env_ok",
+      "name": "exec_run_ok",
       "peer": "cli",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "exec_env",
+        "op": "exec_run",
         "args": {
           "approval_token": "FIXTURE-APPROVAL-TOKEN",
-          "argv_sha256": "abababababababababababababababababababababababababababababababab",
+          "argv": [
+            "/usr/local/bin/fixture-cmd",
+            "-test.run=^TestExecHelperProcess$",
+            "EXEC_HELPER"
+          ],
+          "cwd": "/work",
+          "env": {
+            "HOME": "/home/synus",
+            "LANG": "C.UTF-8"
+          },
           "labels": [
             "Shop API"
           ]
@@ -1076,25 +1109,32 @@
         "id": "fixture",
         "ok": true,
         "result": {
-          "env": {
-            "SHOP_API_KEY": "sk-SENTINEL-ENVKEY-0123456789abcdef"
-          },
-          "refs": {
-            "SHOP_API_KEY": "Shop API.value"
-          }
+          "exit_code": 3,
+          "stderr": "user=\n",
+          "stdout": "password= key=«vault:Shop API.value» gh=\nld=[] node=[] home=[/home/synus]\n",
+          "truncated": false
         }
       }
     },
     {
-      "name": "exec_env_token_reused",
+      "name": "exec_run_token_reused",
       "peer": "cli",
       "request": {
         "v": 1,
         "id": "fixture",
-        "op": "exec_env",
+        "op": "exec_run",
         "args": {
           "approval_token": "FIXTURE-APPROVAL-TOKEN",
-          "argv_sha256": "abababababababababababababababababababababababababababababababab",
+          "argv": [
+            "/usr/local/bin/fixture-cmd",
+            "-test.run=^TestExecHelperProcess$",
+            "EXEC_HELPER"
+          ],
+          "cwd": "/work",
+          "env": {
+            "HOME": "/home/synus",
+            "LANG": "C.UTF-8"
+          },
           "labels": [
             "Shop API"
           ]
@@ -1118,7 +1158,20 @@
         "id": "fixture",
         "op": "approval_issue",
         "args": {
-          "argv_sha256": "abababababababababababababababababababababababababababababababab",
+          "argv": [
+            "/usr/local/bin/fixture-cmd",
+            "-test.run=^TestExecHelperProcess$",
+            "EXEC_HELPER"
+          ],
+          "cwd": "/work",
+          "expect": {
+            "exe_path": "/usr/local/bin/fixture-cmd",
+            "exe_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "cwd": "/work",
+            "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "exe_agent_writable": false,
+            "scripts_opaque": false
+          },
           "labels": [
             "Shop API"
           ]

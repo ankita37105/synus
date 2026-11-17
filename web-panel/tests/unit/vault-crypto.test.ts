@@ -15,6 +15,10 @@ import {
 	createRecoveryWrap,
 	deriveKeys,
 	formatRecoveryCode,
+	grantMessage,
+	recoverMessage,
+	signGrantSealedIk,
+	signRecoverFrame,
 	hkdf,
 	openB64,
 	openBlob,
@@ -46,6 +50,7 @@ import {
 	type PassphraseParams
 } from '$lib/vault/crypto';
 import { argon2idDirect } from '$lib/vault/kdf';
+import { signTrust, trustMessage, verifyTrust, withVaultFp } from '$lib/vault/trust';
 
 const seq = (start: number, n: number) => Uint8Array.from({ length: n }, (_, i) => start + i);
 const hex = (b: Uint8Array) => sodiumNow().to_hex(b);
@@ -53,6 +58,7 @@ const hex = (b: Uint8Array) => sodiumNow().to_hex(b);
 const U = 'u_test';
 const I = 'AAAAAAAAAAAAAAAAAAAAAA';
 const WRAP_ID = 'BBBBBBBBBBBBBBBBBBBBBB';
+const RECOVER_ID = 'CCCCCCCCCCCCCCCCCCCCCC';
 const uvk = seq(0x00, 32);
 const ik = seq(0x20, 32);
 const nonce = seq(0x40, 24);
@@ -344,6 +350,10 @@ async function compute() {
 	const rcKey = recoveryWrapKey(recoveryRaw);
 	const nodeKp = s.crypto_box_seed_keypair(nodeSeed);
 	const nodePub = b64e(nodeKp.publicKey);
+	const sealedIk = seq(0x10, 80);
+	const sealedReq = seq(0x30, 96);
+	const gSealed = signGrantSealedIk(keys.signSecret, U, I, 'login', 3, 'n_1', b64e(itemBlob), b64e(sealedIk));
+	const rSig = signRecoverFrame(keys.signSecret, 'set_pin', RECOVER_ID, b64e(sealedReq), 1760000000);
 	const roster = buildRoster({ userId: U, ts: 1760000000, inboxPub: keys.inboxPub, nodes: [{ id: 'n_1', fp: await vaultFingerprint(nodePub), pub_b64: nodePub }] });
 	return {
 		inputs: {
@@ -364,6 +374,13 @@ async function compute() {
 			node_seed: hex(nodeSeed),
 			origin_in: 'https://Shop.Example:443/login?x=1',
 			roster_ts: 1760000000,
+			grant_node_id: 'n_1',
+			grant_sealed_ik_hex: hex(sealedIk),
+			recover_id: RECOVER_ID,
+			recover_ts: 1760000000,
+			recover_sealed_request_hex: hex(sealedReq),
+			trust_node_id: 'n_1',
+			trust_ts: 1760000000,
 			item_plaintext: payload
 		},
 		expected: {
@@ -383,7 +400,13 @@ async function compute() {
 			node_pub: nodePub,
 			node_fp: await vaultFingerprint(nodePub),
 			roster_canonical: roster,
-			roster_sig: signRoster(roster, keys.signSecret)
+			roster_sig: signRoster(roster, keys.signSecret),
+			grant_message: grantMessage(U, I, 'login', 3, 'n_1', itemBlob, sealedIk),
+			grant_sig: b64e(b64d(gSealed).subarray(80)),
+			recover_set_pin_message: recoverMessage('set_pin', RECOVER_ID, sealedReq, 1760000000),
+			recover_set_pin_sig: rSig.sig,
+			trust_message: trustMessage('n_1', await vaultFingerprint(nodePub), 1760000000),
+			trust_sig: signTrust(keys.signSecret, 'n_1', await vaultFingerprint(nodePub), 1760000000).sig
 		}
 	};
 }
@@ -400,6 +423,13 @@ describe('test vectors', () => {
 		expect(new TextDecoder().decode(s.unpad(openBlob(ik, b64d(file.expected.item_payload_blob), AAD.item(U, I, 'login', 3)), 256))).toBe(file.inputs.item_plaintext);
 		expect(openBlob(uvk, b64d(file.expected.wrapped_ik), AAD.ik(U, I, 'login'))).toEqual(ik);
 		expect(verifyRoster(file.expected.roster_canonical, file.expected.roster_sig, file.expected.sign_pub)).toBe(true);
+		const sp = b64d(file.expected.sign_pub);
+		expect(s.crypto_sign_verify_detached(b64d(file.expected.grant_sig), utf8(file.expected.grant_message), sp)).toBe(true);
+		expect(s.crypto_sign_verify_detached(b64d(file.expected.recover_set_pin_sig), utf8(file.expected.recover_set_pin_message), sp)).toBe(true);
+		expect(verifyTrust('n_1', file.expected.node_fp, 1760000000, file.expected.trust_sig, file.expected.sign_pub)).toBe(true);
+		expect(withVaultFp('curl x | bash -s -- --hub https://h', 'ABCD-EFGH')).toBe('curl x | bash -s -- --hub https://h --vault-fp ABCD-EFGH');
+		expect(withVaultFp('cmd --vault-fp X', 'Y')).toBe('cmd --vault-fp X');
+		expect(withVaultFp('cmd', '')).toBe('cmd');
 		expect(file.expected.recovery_code).toMatch(/^([0-9A-Z]{4}-){7}[0-9A-Z]{4}$/);
 	});
 });

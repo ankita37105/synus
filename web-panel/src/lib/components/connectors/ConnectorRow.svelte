@@ -4,6 +4,7 @@
 	import { toolCount, typeName, unlockLeft } from '$lib/util/connectors';
 	import Badge from '../Badge.svelte';
 	import Button from '../Button.svelte';
+	import Switch from '../agent/Switch.svelte';
 	import ConnectorIcon from './ConnectorIcon.svelte';
 
 	interface Props {
@@ -16,6 +17,24 @@
 	}
 	let { connector, iconUrl, ondisconnect, onreconnect, onprivate }: Props = $props();
 	const left = $derived(unlockLeft(connector.unlocked_until));
+
+	// Read-only mode: only the tools that change nothing reach the agent. The hub supports it for MCP servers.
+	let roOverride = $state<boolean | null>(null);
+	let roBusy = $state(false);
+	let roError = $state('');
+	const readOnly = $derived(roOverride ?? connector.scopes.includes('read_only'));
+	async function setReadOnly(next: boolean) {
+		roBusy = true;
+		roError = '';
+		try {
+			await connectorsApi.setReadOnly(connector.id, next);
+			roOverride = next;
+		} catch (e) {
+			roError = errMessage(e);
+		} finally {
+			roBusy = false;
+		}
+	}
 
 	let testing = $state(false);
 	let result = $state<{ ok: boolean; text: string } | null>(null);
@@ -47,6 +66,9 @@
 			<p class="flex flex-wrap items-center gap-2">
 				<span class="truncate text-label">{connector.label}</span>
 				<Badge tone={connector.status === 'connected' ? 'ok' : connector.status === 'expired' ? 'warn' : 'err'}>{statusText}</Badge>
+				{#if readOnly}
+					<Badge tone="neutral">Read only</Badge>
+				{/if}
 				{#if connector.private}
 					<Badge tone={left ? 'ok' : 'warn'}>{left ? `Private, unlocked ${left}` : 'Private, locked'}</Badge>
 				{/if}
@@ -73,6 +95,13 @@
 			<Button variant="danger" size="sm" label="Disconnect {connector.label}" onclick={ondisconnect}>Disconnect</Button>
 		</div>
 	</div>
+	{#if connector.type === 'mcp'}
+		<div class="mt-3 flex items-center gap-3 border-t border-border pt-3">
+			<Switch checked={readOnly} label="Read only for {connector.label}" disabled={roBusy} onchange={setReadOnly} />
+			<p class="text-sm text-muted"><span class="text-label">Read only.</span> The agent can look things up here but not send, create, change or delete anything.</p>
+		</div>
+		{#if roError}<p class="mt-2 text-sm text-danger" role="alert">{roError}</p>{/if}
+	{/if}
 	{#if result}
 		<p class="mt-2 text-sm {result.ok ? 'text-done' : 'text-danger'}" role={result.ok ? 'status' : 'alert'} data-testid="connector-test-result">{result.text}</p>
 	{/if}

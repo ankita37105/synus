@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Log in to a site with a login saved in the Synus vault, without ever holding the password.
 
-This script contains no secret and reads no file of secrets. It opens a headless Chromium (Playwright)
-with a loopback debugging port, and asks the vault daemon (``synus-vaultd``, socket
-/run/synus/vault.sock) to type the saved username/password into the form fields. It prints only
-SUCCESS/FAILED, the final URL and the page title.
+This script contains no secret and reads no file of secrets. It opens a headless Chromium (Playwright) with a
+loopback debugging port and asks the vault daemon (``synus-vaultd``, socket /run/synus/vault.sock) to LOG IN: the
+daemon logs in to the site in its own browser (not this one) and then gives this browser the session cookies for
+the site. This browser never sees the password or the one-time code. It prints only SUCCESS/FAILED, the final URL
+and the page title.
 
 Deps: pip install playwright && playwright install chromium
 """
@@ -20,10 +21,10 @@ SOCK = os.environ.get("SYNUS_VAULT_SOCK") or "/run/synus/vault.sock"
 CDP_PORT = int(os.environ.get("SYNUS_VAULT_CDP_PORT") or 9222)  # must be listed in the daemon's cdp_ports
 
 
-def vault(op, args):
+def vault(op, args, timeout=100):
     """One request/response over the daemon socket (4-byte big-endian length + JSON)."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(30)
+    s.settimeout(timeout)
     s.connect(SOCK)
     body = json.dumps({"v": 1, "id": "vl", "op": op, "args": args}).encode()
     s.sendall(struct.pack(">I", len(body)) + body)
@@ -44,26 +45,18 @@ def vault(op, args):
     return resp.get("result") or {}
 
 
-def origin_of(url):
-    parts = url.split("/", 3)
-    return parts[0] + "//" + parts[2]
-
-
-def target_id(origin):
+def target_id():
     with urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/list", timeout=5) as r:
         for t in json.load(r):
-            if t.get("type") == "page" and t.get("url", "").startswith(origin):
+            if t.get("type") == "page":
                 return t["id"]
-    raise SystemExit("could not find the login page target")
+    raise SystemExit("could not find the browser page target")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--label", required=True)
     ap.add_argument("--login-url", required=True)
-    ap.add_argument("--user-sel", default='input[type=email], input[name*=user i], input[name*=login i], input[name*=email i], input[id*=user i], input[id*=email i], input[type=text]')
-    ap.add_argument("--pass-sel", default="input[type=password]")
-    ap.add_argument("--submit-sel", default='button[type=submit], input[type=submit], button:has-text("Log in"), button:has-text("Sign in")')
     ap.add_argument("--success-url-contains", default="")
     ap.add_argument("--timeout", type=int, default=30000)
     args = ap.parse_args()
@@ -77,42 +70,24 @@ def main():
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=[f"--remote-debugging-port={CDP_PORT}"])
-        page = browser.new_context().new_page()
+        page = browser.new_context().new_page()  # blank: the vault hands the session to a blank tab or one on the site
         page.set_default_timeout(args.timeout)
-        page.goto(args.login_url, wait_until="domcontentloaded")
-        cdp, tid = f"http://127.0.0.1:{CDP_PORT}", target_id(origin_of(args.login_url))
-
-        def fill(*names):
-            sels = {"username": args.user_sel, "password": args.pass_sel}
-            return vault("fill", {"item": item, "cdp_url": cdp, "target_id": tid, "submit": None,
-                                  "fields": [{"field": n, "selector": sels[n], "clear": True} for n in names]})
-
-        # Two-step forms: username, next, then password.
-        if page.locator(args.pass_sel).count() == 0 or not page.locator(args.pass_sel).first.is_visible():
-            fill("username")
-            page.locator(args.submit_sel).first.click()
-            page.wait_for_selector(args.pass_sel)
-            res = fill("password")
-        else:
-            res = fill("username", "password")
-        if not all(f.get("ok") for f in res.get("filled", [])):
-            print("FAILED a field was not found on the page")
+        cdp = f"http://127.0.0.1:{CDP_PORT}"
+        try:
+            vault("login", {"item": item, "start_url": args.login_url, "cdp_url": cdp, "target_id": target_id()})
+        except SystemExit as exc:
+            print(f"FAILED {exc}")
             browser.close()
             sys.exit(1)
-        page.locator(args.submit_sel).first.click()
+        page.goto(args.login_url, wait_until="domcontentloaded")
         page.wait_for_load_state("networkidle")
         body = page.content().lower()
         if any(w in body for w in ("captcha", "verification code", "two-factor", "2-step", "one-time code")):
-            print("BLOCKED: CAPTCHA or second factor requested; use browser_vault enter_code or ask the user to hand off")
+            print("BLOCKED: CAPTCHA or second factor requested; ask the user to hand off")
             browser.close()
             sys.exit(3)
-        still_login = page.locator(args.pass_sel).count() > 0 and page.locator(args.pass_sel).first.is_visible()
+        still_login = page.locator("input[type=password]").count() > 0 and page.locator("input[type=password]").first.is_visible()
         ok = not still_login and (args.success_url_contains in page.url)
-        if ok:
-            try:
-                vault("session_capture", {"cdp_url": cdp, "target_id": tid, "origin": origin_of(page.url)})
-            except SystemExit:
-                pass  # saving the session is a convenience
         print(("SUCCESS" if ok else "FAILED") + f" url={page.url} title={page.title()!r}")
         browser.close()
         sys.exit(0 if ok else 1)

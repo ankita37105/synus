@@ -5,6 +5,7 @@ import {
 	buildRoster,
 	parseRoster,
 	sealIkForNode,
+	signGrantSealedIk,
 	signRoster,
 	verifyRoster,
 	vaultFingerprint,
@@ -81,7 +82,6 @@ export interface ShareResult {
 }
 
 const desiredNodes = (item: VaultItem, pinned: RosterNode[]): RosterNode[] => {
-	if (item.type === 'connector_dek') return [];
 	const s = scopeOf(item.payload as Record<string, unknown>);
 	return s === 'all' ? pinned : pinned.filter((n) => s.includes(n.id));
 };
@@ -101,10 +101,22 @@ export async function syncShares(items: VaultItem[], pinned: RosterNode[]): Prom
 		return res;
 	}
 	const byItem = new Map<string, Set<string>>();
+	const stale = new Map<string, Set<string>>(); // grants the node applied for an older version (or that failed)
 	for (const g of grants) {
 		if (!byItem.has(g.item_id)) byItem.set(g.item_id, new Set());
 		byItem.get(g.item_id)!.add(g.node_id);
+		const old = g.state === 'failed' || (g.applied_version ?? 0) > 0;
+		if (old) {
+			if (!stale.has(g.item_id)) stale.set(g.item_id, new Set());
+			stale.get(g.item_id)!.add(g.node_id);
+		}
 	}
+	const { userId, keys } = getRing();
+	// A grant is signed for one item version + ciphertext + node: sealed key then signature (PVAULT-CRYPTO 5.1).
+	const grantFor = (it: VaultItem, ik: Uint8Array, n: RosterNode) => {
+		if (!it.ct) throw new Error('item ciphertext unavailable');
+		return signGrantSealedIk(keys.signSecret, userId, it.id, it.type, it.version, n.id, it.ct, sealIkForNode(ik, n.pub_b64));
+	};
 	const batch: { item_id: string; node_id: string; sealed_ik: string; version: number }[] = [];
 	const flush = async () => {
 		while (batch.length) {
@@ -140,13 +152,14 @@ export async function syncShares(items: VaultItem[], pinned: RosterNode[]): Prom
 				current = saved.item;
 				ik = saved.ik;
 				items[items.indexOf(item)] = current;
-				for (const n of want) batch.push({ item_id: current.id, node_id: n.id, sealed_ik: sealIkForNode(ik, n.pub_b64), version: current.version });
+				for (const n of want) batch.push({ item_id: current.id, node_id: n.id, sealed_ik: grantFor(current, ik, n), version: current.version });
 				continue;
 			}
-			const add = want.filter((n) => !have.has(n.id));
+			// new servers, plus servers still holding an older version (an edit changes the ciphertext the signature covers)
+			const add = want.filter((n) => !have.has(n.id) || stale.get(item.id)?.has(n.id));
 			if (!add.length) continue;
 			ik = itemIk(current);
-			for (const n of add) batch.push({ item_id: current.id, node_id: n.id, sealed_ik: sealIkForNode(ik, n.pub_b64), version: current.version });
+			for (const n of add) batch.push({ item_id: current.id, node_id: n.id, sealed_ik: grantFor(current, ik, n), version: current.version });
 		} catch {
 			res.failed++;
 		} finally {

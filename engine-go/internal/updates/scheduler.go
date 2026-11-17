@@ -155,6 +155,13 @@ type Scheduler struct {
 	queue   []*job
 	failed  map[failKey]bool
 	results map[string]map[string]Result // nodeID -> component -> last result
+
+	// Staged rollout (rollout.go); rollout is nil until SetRolloutStore.
+	rstore  RolloutStore
+	rollout *RolloutState
+	rdirty  bool
+	nowFn   func() time.Time // tests
+	autoOff map[string]bool  // nodes whose owner turned automatic updates off
 }
 
 // New builds a scheduler.
@@ -174,7 +181,7 @@ func New(cfg Config) *Scheduler {
 	return &Scheduler{
 		cfg: cfg, busy: cfg.Busy, auto: cfg.AutoUpdate,
 		known: map[string]nodeInfo{}, active: map[string]*job{}, failed: map[failKey]bool{},
-		results: map[string]map[string]Result{},
+		results: map[string]map[string]Result{}, autoOff: map[string]bool{},
 	}
 }
 
@@ -208,6 +215,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		case <-t.C:
 			s.CheckAll()
 		case <-b.C:
+			s.RolloutTick()
 			s.Kick()
 		}
 	}
@@ -370,11 +378,14 @@ func (s *Scheduler) check(nodeID string) {
 	}
 	auto := s.autoOn(info.userID)
 	s.mu.Lock()
-	if !auto {
+	s.autoOff[nodeID] = !auto
+	opened := s.rolloutStepLocked(r)
+	gated := s.rollout != nil && !s.rollout.allows(nodeID) // staged rollout: not this node's turn yet
+	if !auto || gated {
 		s.dropAutomaticLocked(nodeID)
 	}
 	for _, comp := range []string{ComponentAgent, ComponentLink} {
-		if !auto {
+		if !auto || gated {
 			break
 		}
 		cur := current(info.HelloInfo, comp)
@@ -390,8 +401,12 @@ func (s *Scheduler) check(nodeID string) {
 	}
 	started, waiting := s.pumpLocked()
 	s.mu.Unlock()
+	s.persist()
 	s.tellWaiting(waiting)
 	s.startAll(started)
+	if opened {
+		s.CheckAll()
+	}
 }
 
 // dropAutomaticLocked removes queued (not running) automatic jobs of a node.

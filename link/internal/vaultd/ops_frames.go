@@ -134,6 +134,9 @@ func opPVPut(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, aud *au
 	if a.UserID != t.UserID {
 		return nil, errf("user_mismatch", "item belongs to another user")
 	}
+	if t.Unconfirmed && trustConfirmRequired {
+		return nil, errf("trust_unconfirmed", "run synus-vaultd trust-confirm locally first")
+	}
 	ct, err := dec(a.CT)
 	if err != nil {
 		return nil, errf("bad_request", "ct is not valid base64")
@@ -179,6 +182,9 @@ func opPVPut(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, aud *au
 		if err != nil {
 			return nil, errf("ik_open_failed", "sealed_ik is not valid base64")
 		}
+		if sealed, err = d.checkGrantSig(t, a.UserID, a.ItemID, a.Type, a.Version, ct, sealed); err != nil {
+			return nil, err
+		}
 		ik, err = d.S.kp.Open(sealed)
 		if err != nil || len(ik) != 32 {
 			zero(ik)
@@ -187,6 +193,9 @@ func opPVPut(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, aud *au
 	} else {
 		if existing == nil {
 			return nil, errf("ik_open_failed", "no item key for a new item")
+		}
+		if t.SignedGrants {
+			return nil, errf("grant_unsigned", "this server only accepts signed grants")
 		}
 		ik, err = dec(existing.IK)
 		if err != nil || len(ik) != 32 {
@@ -303,6 +312,16 @@ func opPVRoster(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, _ *a
 		return nil, errf("roster_mismatch", "this server is not listed in the roster")
 	}
 	nt := &Trust{UserID: r.UserID, SignPub: a.SignPub, Roster: a.Roster, RosterSig: a.Sig, RosterTS: r.TS}
+	if t != nil {
+		nt.Unconfirmed, nt.SignedGrants = t.Unconfirmed, t.SignedGrants
+	} else if want := normFP(d.Cfg.VaultFP); want != "" {
+		// install.sh was told which signing key to expect: a different key is refused, the right one needs no confirming.
+		if normFP(signPubFP(nt)) != want {
+			return nil, errf("trust_fp_mismatch", "roster is signed by a key other than the one this server was installed for")
+		}
+	} else {
+		nt.Unconfirmed = true // first use: wait for a confirmation (panel button, install flag or trust-confirm)
+	}
 	if err := d.S.saveTrust(nt); err != nil {
 		return nil, errf("storage_error", "could not store the roster")
 	}

@@ -29,7 +29,7 @@ func sleepMs(n int) { time.Sleep(time.Duration(n) * time.Millisecond) }
 func (p *pvH) verifyEmail() string {
 	p.t.Helper()
 	tok := p.session()
-	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{}), http.StatusAccepted, "")
+	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{"password": pvPassword}), http.StatusAccepted, "")
 	m := p.want(p.call(tok, "POST", "/api/account/email/verify", map[string]any{"code": p.mail.lastCode(p.t)}), http.StatusOK, "")
 	if m["verified"] != true || m["email"] != p.email {
 		p.t.Fatalf("verify %v", m)
@@ -40,17 +40,30 @@ func (p *pvH) verifyEmail() string {
 // enableTOTP turns on 2FA and returns the secret (so tests can compute codes).
 func (p *pvH) enableTOTP(tok string) (secret string, backup []any) {
 	p.t.Helper()
-	b := p.want(p.call(tok, "POST", "/api/account/2fa/totp/begin", map[string]any{}), http.StatusOK, "")
+	b := p.want(p.call(tok, "POST", "/api/account/2fa/totp/begin", map[string]any{"password": pvPassword}), http.StatusOK, "")
 	secret = b["secret"].(string)
 	code, _ := accountsec.TOTPCode(secret, accountsec.TOTPStep(time.Now()))
 	c := p.want(p.call(tok, "POST", "/api/account/2fa/totp/confirm", map[string]any{"code": code}), http.StatusOK, "")
 	return secret, c["backup_codes"].([]any)
 }
 
+// Without a mailer the state must say so and never offer an email code.
+func TestPVaultStateNoMailer(t *testing.T) {
+	p := newPVH(t, false)
+	tok := p.session()
+	if st := p.state(tok); st["mailer"] != false || st["has_email"] != false {
+		t.Fatalf("no-mailer state %v", st)
+	}
+	p2 := newPVH(t, true)
+	if st := p2.state(p2.session()); st["mailer"] != true {
+		t.Fatalf("mailer state %v", st)
+	}
+}
+
 func TestAccountEmailNeedsMailer(t *testing.T) {
 	p := newPVH(t, false)
 	tok := p.session()
-	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{}), http.StatusServiceUnavailable, "mailer_unavailable")
+	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{"password": pvPassword}), http.StatusServiceUnavailable, "mailer_unavailable")
 	sum := p.want(p.call(tok, "GET", "/api/account/security", nil), http.StatusOK, "")
 	if sum["mailer"] != false || sum["totp"] != false || sum["passkeys"].(float64) != 0 || sum["backup_codes_left"].(float64) != 0 {
 		t.Fatalf("summary %v", sum)
@@ -64,8 +77,8 @@ func TestAccountEmailNeedsMailer(t *testing.T) {
 func TestAccountEmailVerificationAndRateLimit(t *testing.T) {
 	p := newPVH(t, true)
 	tok := p.session()
-	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{"email": "not an address"}), http.StatusBadRequest, "")
-	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{"email": "new@example.org"}), http.StatusAccepted, "")
+	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{"password": pvPassword, "email": "not an address"}), http.StatusBadRequest, "")
+	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{"password": pvPassword, "email": "new@example.org"}), http.StatusAccepted, "")
 	if got := p.mail.sent[0].to; got != "new@example.org" {
 		t.Fatalf("code sent to %q", got)
 	}
@@ -82,7 +95,7 @@ func TestAccountEmailVerificationAndRateLimit(t *testing.T) {
 	// 5 per hour per user across set+verify (3 used above).
 	var limited bool
 	for i := 0; i < 5; i++ {
-		if p.call(tok, "POST", "/api/account/email/set", map[string]any{}).Code == http.StatusTooManyRequests {
+		if p.call(tok, "POST", "/api/account/email/set", map[string]any{"password": pvPassword}).Code == http.StatusTooManyRequests {
 			limited = true
 		}
 	}
@@ -94,7 +107,7 @@ func TestAccountEmailVerificationAndRateLimit(t *testing.T) {
 func TestAccountEmailOTPFiveTriesThenDead(t *testing.T) {
 	p := newPVH(t, true)
 	tok := p.session()
-	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{}), http.StatusAccepted, "")
+	p.want(p.call(tok, "POST", "/api/account/email/set", map[string]any{"password": pvPassword}), http.StatusAccepted, "")
 	good := p.mail.lastCode(t)
 	wrong := "000000"
 	if wrong == good {
@@ -130,7 +143,7 @@ func (p *pvH) srvAccountSec() *accountsec.Service {
 func TestAccountTOTPLifecycleOverHTTP(t *testing.T) {
 	p := newPVH(t, false)
 	tok := p.session()
-	b := p.want(p.call(tok, "POST", "/api/account/2fa/totp/begin", map[string]any{}), http.StatusOK, "")
+	b := p.want(p.call(tok, "POST", "/api/account/2fa/totp/begin", map[string]any{"password": pvPassword}), http.StatusOK, "")
 	secret := b["secret"].(string)
 	uri := b["otpauth_uri"].(string)
 	for _, w := range []string{"otpauth://totp/Synus:" + p.email, "secret=" + secret, "issuer=Synus", "digits=6", "period=30", "algorithm=SHA1"} {
@@ -157,7 +170,7 @@ func TestAccountTOTPLifecycleOverHTTP(t *testing.T) {
 		t.Fatalf("%v", n)
 	}
 	// Begin again is refused while enabled; the confirm step is a replay.
-	p.want(p.call(tok, "POST", "/api/account/2fa/totp/begin", map[string]any{}), http.StatusConflict, "totp_enabled")
+	p.want(p.call(tok, "POST", "/api/account/2fa/totp/begin", map[string]any{"password": pvPassword}), http.StatusConflict, "totp_enabled")
 	p.want(p.call(tok, "POST", "/api/account/2fa/backup-codes", map[string]any{"code": code}), http.StatusForbidden, "invalid_code")
 	// Disable needs the password and a second factor.
 	p.want(p.call(tok, "POST", "/api/account/2fa/totp/disable", map[string]any{"backup_code": codes[0], "password": "wrong"}), http.StatusForbidden, "invalid_password")
@@ -173,7 +186,7 @@ func TestAccountTOTPLifecycleOverHTTP(t *testing.T) {
 func TestAccountPasskeyEndpoints(t *testing.T) {
 	p := newPVH(t, false)
 	tok := p.session()
-	rec := p.call(tok, "POST", "/api/account/passkeys/register/begin", map[string]any{"name": "My key"})
+	rec := p.call(tok, "POST", "/api/account/passkeys/register/begin", map[string]any{"password": pvPassword, "name": "My key"})
 	m := p.want(rec, http.StatusOK, "")
 	opts := m["options"].(map[string]any)
 	if opts["challenge"] == nil || opts["rp"].(map[string]any)["id"] != "example.com" {
@@ -183,7 +196,7 @@ func TestAccountPasskeyEndpoints(t *testing.T) {
 	if _, ok := ext["prf"]; !ok {
 		t.Fatalf("prf extension missing: %v", opts["extensions"])
 	}
-	p.want(p.call(tok, "POST", "/api/account/passkeys/register/begin", map[string]any{"name": ""}), http.StatusBadRequest, "")
+	p.want(p.call(tok, "POST", "/api/account/passkeys/register/begin", map[string]any{"password": pvPassword, "name": ""}), http.StatusBadRequest, "")
 	// A forged attestation does not register anything.
 	p.want(p.call(tok, "POST", "/api/account/passkeys/register/complete", map[string]any{
 		"name": "My key", "credential": map[string]any{"id": "AAAA", "response": map[string]any{"clientDataJSON": "AAAA", "attestationObject": "AAAA"}}, "prf_enabled": true,
@@ -192,7 +205,7 @@ func TestAccountPasskeyEndpoints(t *testing.T) {
 	if len(list["passkeys"].([]any)) != 0 {
 		t.Fatal("a passkey was stored")
 	}
-	p.want(p.call(tok, "DELETE", "/api/account/passkeys/nope", nil), http.StatusNotFound, "not_found")
+	p.want(p.call(tok, "DELETE", "/api/account/passkeys/nope", map[string]any{"password": pvPassword}), http.StatusNotFound, "not_found")
 	// Strict mode needs a passkey.
 	open := p.setupAndOpen()
 	p.want(p.call(open, "PUT", "/api/pvault/state", map[string]any{"strict": true}), http.StatusConflict, "passkey_required")
@@ -555,7 +568,7 @@ func TestPVaultNoEndpointReturnsPlaintext(t *testing.T) {
 	// Exercise every read endpoint the vault and account security expose.
 	tok2 := p.verifyEmail()
 	p.enableTOTP(tok2)
-	p.want(p.call(tok2, "POST", "/api/account/passkeys/register/begin", map[string]any{"name": "k"}), http.StatusOK, "")
+	p.want(p.call(tok2, "POST", "/api/account/passkeys/register/begin", map[string]any{"password": pvPassword, "name": "k"}), http.StatusOK, "")
 	paths := []string{
 		"/api/pvault/state", "/api/pvault/keywraps", "/api/pvault/items", "/api/pvault/items?since=0", "/api/pvault/devices",
 		"/api/pvault/node-grants", "/api/pvault/node-keys", "/api/pvault/inbox", "/api/pvault/recovery/status",
@@ -676,6 +689,13 @@ func TestPVaultRosterGrantsAndInbox(t *testing.T) {
 	}
 	if r := res(grant(iid, node.ID, "AAAA", 1)); r["state"] != "failed" || r["error"] != "bad_sealed_ik" {
 		t.Fatalf("short sealed_ik %v", r)
+	}
+	// A browser-signed grant is the 80-byte box followed by a 64-byte signature; other lengths are refused.
+	if r := res(grant(iid, node.ID, pvault.B64.EncodeToString(make([]byte, 144)), it["version"].(float64))); r["state"] != "queued" {
+		t.Fatalf("signed grant %v", r)
+	}
+	if r := res(grant(iid, node.ID, pvault.B64.EncodeToString(make([]byte, 100)), 1)); r["error"] != "bad_sealed_ik" {
+		t.Fatalf("odd sealed_ik %v", r)
 	}
 	if r := res(grant(pvault.RandomID(), node.ID, sealed, 1)); r["state"] != "failed" || r["error"] != "item_not_found" {
 		t.Fatalf("unknown item %v", r)
@@ -835,7 +855,7 @@ func TestPVaultRequiresOpenForWrites(t *testing.T) {
 // registerSoftPasskey registers a software passkey through the HTTP endpoints.
 func (p *pvH) registerSoftPasskey(tok string) *softauth.Authenticator {
 	p.t.Helper()
-	m := p.want(p.call(tok, "POST", "/api/account/passkeys/register/begin", map[string]any{"name": "Soft key"}), http.StatusOK, "")
+	m := p.want(p.call(tok, "POST", "/api/account/passkeys/register/begin", map[string]any{"password": pvPassword, "name": "Soft key"}), http.StatusOK, "")
 	opts, _ := json.Marshal(m["options"])
 	au := softauth.New()
 	cred, err := au.Register(opts, "http://example.com", "example.com")
@@ -869,13 +889,13 @@ func TestAccountPasskeyRegistrationOverHTTP(t *testing.T) {
 	p.want(p.call(tok, "POST", "/api/pvault/keywraps", map[string]any{
 		"id": wrapID, "kind": "passkey", "params": map[string]any{"cred_id": au.CredIDB64(), "prf_salt": pvault.B64.EncodeToString(prf)}, "wrapped_uvk": wrappedIK(),
 	}), http.StatusCreated, "")
-	p.want(p.call(tok, "DELETE", "/api/account/passkeys/"+au.CredIDB64(), nil), http.StatusConflict, "passkey_in_use")
+	p.want(p.call(tok, "DELETE", "/api/account/passkeys/"+au.CredIDB64(), map[string]any{"password": pvPassword}), http.StatusConflict, "passkey_in_use")
 	p.want(p.call(tok, "DELETE", "/api/pvault/keywraps/"+wrapID, nil), http.StatusNoContent, "")
 	// Strict mode pins the last passkey too.
 	p.want(p.call(tok, "PUT", "/api/pvault/state", map[string]any{"strict": true}), http.StatusOK, "")
-	p.want(p.call(tok, "DELETE", "/api/account/passkeys/"+au.CredIDB64(), nil), http.StatusConflict, "passkey_in_use")
+	p.want(p.call(tok, "DELETE", "/api/account/passkeys/"+au.CredIDB64(), map[string]any{"password": pvPassword}), http.StatusConflict, "passkey_in_use")
 	p.want(p.call(tok, "PUT", "/api/pvault/state", map[string]any{"strict": false}), http.StatusOK, "")
-	p.want(p.call(tok, "DELETE", "/api/account/passkeys/"+au.CredIDB64(), nil), http.StatusNoContent, "")
+	p.want(p.call(tok, "DELETE", "/api/account/passkeys/"+au.CredIDB64(), map[string]any{"password": pvPassword}), http.StatusNoContent, "")
 }
 
 func TestPVaultStrictHandshakeNeedsValidPasskeyAssertion(t *testing.T) {
@@ -940,5 +960,67 @@ func TestPVaultStrictHandshakeWrongAssertionLocks(t *testing.T) {
 	p.want(rec, http.StatusLocked, "vault_locked")
 	if s, _ := p.pv.PVGetState(context.Background(), p.uid); s.LockReason != pvault.ReasonPasskeyFailed {
 		t.Fatalf("reason %q", s.LockReason)
+	}
+}
+
+func TestPVaultReverifyTOTPLockout(t *testing.T) {
+	p := newPVH(t, true)
+	p.setup()
+	tok := p.verifyEmail()
+	secret, _ := p.enableTOTP(tok)
+	p.want(p.handshake(tok), http.StatusOK, "")
+	fresh := p.lockedOut(tok, func(b map[string]any) map[string]any {
+		other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		return map[string]any{"handshake_id": b["handshake_id"], "device_id": p.devID, "sig": pvSignRaw(other, b["challenge"].(string))}
+	})
+	p.want(p.call(fresh, "POST", "/api/pvault/reverify/send", map[string]any{"purpose": "reverify", "method": "email"}), http.StatusAccepted, "")
+	code := p.mail.lastCode(t)
+	bad := map[string]any{"purpose": "reverify", "email_code": code, "totp_code": "000000"}
+	for i := 0; i < rvLockAfter-1; i++ {
+		p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", bad), http.StatusForbidden, "invalid_code")
+	}
+	m := p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", bad), http.StatusTooManyRequests, "account_locked")
+	if ra, _ := m["retry_after"].(float64); ra < 14*60 || ra > 15*60 {
+		t.Fatalf("retry_after %v", m["retry_after"])
+	}
+	// Even the right code is refused while locked.
+	totp, _ := accountsec.TOTPCode(secret, accountsec.TOTPStep(time.Now())+1)
+	p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", map[string]any{"purpose": "reverify", "email_code": code, "totp_code": totp}), http.StatusTooManyRequests, "account_locked")
+}
+
+func TestFactorLockoutBackoff(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	l := newFactorLockout()
+	l.now = func() time.Time { return now }
+	for i := 0; i < rvLockAfter-1; i++ {
+		l.fail("u")
+		if l.locked("u") != 0 {
+			t.Fatalf("locked after %d failures", i+1)
+		}
+	}
+	l.fail("u")
+	if d := l.locked("u"); d != rvLockBase {
+		t.Fatalf("first lock %v", d)
+	}
+	now = now.Add(rvLockBase + time.Second)
+	if l.locked("u") != 0 {
+		t.Fatal("lock did not expire")
+	}
+	l.fail("u")
+	if d := l.locked("u"); d != 2*rvLockBase {
+		t.Fatalf("second lock %v", d)
+	}
+	for i := 0; i < 20; i++ {
+		l.fail("u")
+	}
+	if d := l.locked("u"); d != rvLockMax {
+		t.Fatalf("cap %v", d)
+	}
+	l.reset("u")
+	if l.locked("u") != 0 {
+		t.Fatal("reset did not clear")
+	}
+	if l.locked("other") != 0 {
+		t.Fatal("unrelated user locked")
 	}
 }

@@ -283,7 +283,7 @@ type CatalogConnectResult struct {
 }
 
 // ErrNodeLocal is returned for node_local entries: they are installed by
-// pushing config to a user's servers, which is not implemented here yet.
+// pushing config to a user's servers (NodeLocalSpec / SaveNodeLocal).
 var ErrNodeLocal = errors.New("connectors: node-local connectors connect through a server")
 
 var authSchemes = []string{"bearer ", "basic ", "apikey ", "token ", "digest "}
@@ -342,8 +342,8 @@ func (m *Manager) ConnectCatalog(ctx context.Context, userID, id string, in Cata
 		label = e.Name
 	}
 	if e.Kind == KindNodeLocal {
-		// TODO(node-local): push the entry's command/env to the user's chosen
-		// servers (push_config) once the node side supports it.
+		// node_local entries need a server: the HTTP handler routes them to
+		// connectNodeLocal (httpapi/connectors_nodelocal.go) before getting here.
 		return CatalogConnectResult{}, ErrNodeLocal
 	}
 	mcpURL, err := fillTemplate(e.MCPURL, in.Params)

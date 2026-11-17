@@ -12,6 +12,52 @@ export interface InboxSummary {
 	env: number;
 	skipped: number;
 	items: VaultItem[];
+	/** changes to an existing login/session that wait for the user's confirmation (never applied silently) */
+	review?: number;
+}
+
+/** Marker on a pending item: it proposes to replace item `replaces`. Pending items are never shared with servers (scope []). */
+export interface PendingReview {
+	replaces: string;
+	node_id?: string;
+	ts: number;
+}
+export const pendingOf = (i: VaultItem): PendingReview | null => {
+	const p = (i.payload as Record<string, unknown>).pending_review as PendingReview | undefined;
+	return p && typeof p === 'object' && typeof p.replaces === 'string' ? p : null;
+};
+export const isPendingReview = (i: VaultItem) => pendingOf(i) !== null;
+
+const MAX_PREVIOUS = 3;
+
+/** What accepting a pending login/session would change, for the confirm dialog. Secrets are not included, only whether they differ. */
+export function reviewDiff(target: VaultItem, pending: VaultItem): { field: string; from: string; to: string }[] {
+	const a = target.payload as Record<string, unknown>;
+	const b = pending.payload as Record<string, unknown>;
+	if (target.type === 'login') {
+		return [{ field: 'Password', from: 'saved password', to: a.password === b.password ? 'same password' : 'new password from your server' }];
+	}
+	const cookies = (p: Record<string, unknown>) => ((p.storage_state as { cookies?: unknown[] } | undefined)?.cookies ?? []).length;
+	return [
+		{ field: 'Saved session', from: `${cookies(a)} cookies`, to: `${cookies(b)} cookies, captured ${new Date(Number(b.captured_at ?? 0) * 1000).toLocaleString()}` }
+	];
+}
+
+/** The payload to save over the target when the user accepts. The old password stays recoverable in previous_passwords (newest first). */
+export function acceptedPayload(target: VaultItem, pending: VaultItem): Record<string, unknown> {
+	const a = { ...(target.payload as Record<string, unknown>) };
+	const b = pending.payload as Record<string, unknown>;
+	if (target.type === 'login') {
+		const prev = Array.isArray(a.previous_passwords) ? (a.previous_passwords as unknown[]) : [];
+		a.previous_passwords = [{ password: a.password, replaced_at: Math.floor(Date.now() / 1000) }, ...prev].slice(0, MAX_PREVIOUS);
+		a.password = b.password;
+		return a;
+	}
+	// sessions are short-lived cookies: the new capture replaces the old one
+	a.storage_state = b.storage_state;
+	a.captured_at = b.captured_at;
+	if (b.node_id) a.node_id = b.node_id;
+	return a;
 }
 
 const hostOf = (origin: string) => {
@@ -23,7 +69,7 @@ const hostOf = (origin: string) => {
 };
 
 /** Turn one opened message into an item (or an update of an existing one). */
-export async function applyMessage(m: InboxMessage, all: VaultItem[]): Promise<{ kind: 'logins' | 'sessions' | 'env'; item: VaultItem }> {
+export async function applyMessage(m: InboxMessage, all: VaultItem[]): Promise<{ kind: 'logins' | 'sessions' | 'env' | 'review' | 'same'; item: VaultItem }> {
 	const p = m.payload;
 	if (m.type === 'save_login') {
 		const origin = normOrigin(String(p.origin ?? ''));
@@ -32,9 +78,23 @@ export async function applyMessage(m: InboxMessage, all: VaultItem[]): Promise<{
 		if (!password) throw new VaultError('bad_blob', 'Empty password.');
 		const existing = all.find((i) => i.type === 'login' && (i.payload as LoginPayload).origins?.[0] === origin && (i.payload as LoginPayload).username === username);
 		if (existing) {
-			const next = { ...(existing.payload as LoginPayload), password };
-			const { item } = await saveItem({ existing, type: 'login', payload: next });
-			return { kind: 'logins', item };
+			// A server (or a compromised hub pretending to be one) must never silently replace a saved password.
+			if ((existing.payload as LoginPayload).password === password) return { kind: 'same', item: existing };
+			const prior = all.find((i) => pendingOf(i)?.replaces === existing.id);
+			const payload: LoginPayload = {
+				v: 1,
+				label: prior ? (prior.payload as LoginPayload).label : uniqueLabel(all, `${existing.label} pending review`),
+				url: origin,
+				origins: [origin],
+				username,
+				password,
+				allowed_hosts: [hostOf(origin)],
+				notes: `Proposed by your server on ${new Date((m.ts || Date.now() / 1000) * 1000).toLocaleDateString()}. Review it before it replaces ${existing.label}.`,
+				scope: [],
+				pending_review: { replaces: existing.id, ...(m.node_id ? { node_id: m.node_id } : {}), ts: Number(m.ts || Math.floor(Date.now() / 1000)) } satisfies PendingReview
+			};
+			const { item } = await saveItem({ existing: prior ?? null, type: 'login', payload });
+			return { kind: 'review', item };
 		}
 		const label = uniqueLabel(all, typeof p.label === 'string' && p.label ? p.label : hostOf(origin));
 		const payload: LoginPayload = {
@@ -65,7 +125,19 @@ export async function applyMessage(m: InboxMessage, all: VaultItem[]): Promise<{
 			...(m.node_id ? { node_id: m.node_id } : {}),
 			scope: existing ? ((existing.payload as SessionPayload).scope ?? 'all') : 'all'
 		};
-		const { item } = await saveItem({ existing, type: 'session', payload });
+		if (existing) {
+			// never overwrite a saved session silently: park the new capture for review (not shared with servers)
+			const prior = all.find((i) => pendingOf(i)?.replaces === existing.id);
+			const pend = {
+				...payload,
+				label: `${hostOf(origin)} session pending review`,
+				scope: [] as string[],
+				pending_review: { replaces: existing.id, ...(m.node_id ? { node_id: m.node_id } : {}), ts: Number(m.ts || Math.floor(Date.now() / 1000)) } satisfies PendingReview
+			};
+			const { item } = await saveItem({ existing: prior ?? null, type: 'session', payload: pend });
+			return { kind: 'review', item };
+		}
+		const { item } = await saveItem({ type: 'session', payload });
 		return { kind: 'sessions', item };
 	}
 	if (m.type === 'env') {
@@ -99,7 +171,8 @@ export async function processInbox(current: VaultItem[]): Promise<InboxSummary> 
 			const idx = all.findIndex((i) => i.id === r.item.id);
 			if (idx >= 0) all[idx] = r.item;
 			else all.push(r.item);
-			out[r.kind]++;
+			if (r.kind === 'review') out.review = (out.review ?? 0) + 1;
+			else if (r.kind !== 'same') out[r.kind]++;
 			out.items.push(r.item);
 		} catch (e) {
 			if (e instanceof VaultError && (e.code === 'bad_origin' || e.code === 'bad_blob' || e.code === 'unknown_type' || e.code === 'bad_name' || e.code === 'bad_label')) {
@@ -118,6 +191,7 @@ export function inboxToast(s: InboxSummary): string | null {
 	if (s.logins) parts.push(`${s.logins} login${s.logins === 1 ? '' : 's'}`);
 	if (s.sessions) parts.push(`${s.sessions} session${s.sessions === 1 ? '' : 's'}`);
 	if (s.env) parts.push(`${s.env} key${s.env === 1 ? '' : 's'}`);
-	if (!parts.length) return null;
-	return `${parts.join(' and ')} saved by your servers ${parts.length === 1 && s.logins + s.sessions + s.env === 1 ? 'was' : 'were'} added`;
+	const added = parts.length ? `${parts.join(' and ')} saved by your servers ${parts.length === 1 && s.logins + s.sessions + s.env === 1 ? 'was' : 'were'} added` : null;
+	const review = s.review ? `${s.review} change${s.review === 1 ? '' : 's'} from your servers ${s.review === 1 ? 'needs' : 'need'} your review` : null;
+	return [added, review].filter(Boolean).join('. ') || null;
 }

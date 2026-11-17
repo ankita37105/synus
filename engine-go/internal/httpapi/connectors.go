@@ -23,6 +23,7 @@ func (s *server) registerConnectors(mux *http.ServeMux) {
 	mux.Handle("POST /api/connectors/mcp", s.auth(http.HandlerFunc(s.handleAddMCP)))
 	mux.Handle("POST /api/connectors/{type}/start", s.auth(http.HandlerFunc(s.handleConnectorStart)))
 	mux.Handle("DELETE /api/connectors/{id}", s.auth(http.HandlerFunc(s.handleDeleteConnector)))
+	mux.Handle("PATCH /api/connectors/{id}", s.auth(http.HandlerFunc(s.handlePatchConnector)))
 	mux.Handle("POST /api/connectors/{id}/test", s.auth(http.HandlerFunc(s.handleTestConnector)))
 	// The browser lands here from the provider. The session cookie is
 	// SameSite=Strict and therefore absent on this cross-site redirect; the
@@ -115,6 +116,8 @@ type connectorJSON struct {
 	MCPURL    string   `json:"mcp_url,omitempty"`
 	MCPAuth   string   `json:"mcp_auth,omitempty"`
 	CatalogID string   `json:"catalog_id,omitempty"`
+	// NodeID is the server a node_local connector runs on.
+	NodeID string `json:"node_id,omitempty"`
 	// Private: sealed under a key only the user holds (zero-knowledge mode);
 	// UnlockedUntil is the unix time the RAM lease ends (0 = locked).
 	Private       bool      `json:"private"`
@@ -134,10 +137,14 @@ func toConnectorJSON(c connectors.Connector) connectorJSON {
 			mcpURL = u.String()
 		}
 	}
-	return connectorJSON{
+	j := connectorJSON{
 		ID: c.ID, Type: c.Type, Label: c.Label, Status: c.Status, Account: c.Account, Scopes: scopes,
 		MCPURL: mcpURL, MCPAuth: c.MCPAuth, CatalogID: c.CatalogID, CreatedAt: c.CreatedAt, Private: c.Private,
 	}
+	if c.Type == connectors.TypeNodeMCP {
+		j.NodeID, j.Account = c.Account, ""
+	}
+	return j
 }
 
 // mgr returns the connector manager (nil when connectors are not configured).
@@ -190,7 +197,9 @@ func writeConnectorErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, connectors.ErrNoCatalogEntry):
 		writeErrCode(w, http.StatusNotFound, "catalog_entry_not_found", "no such catalog entry")
 	case errors.Is(err, connectors.ErrNodeLocal):
-		writeErrCode(w, http.StatusNotImplemented, "node_local_not_supported", "this connector runs on one of your servers and cannot be connected from the hub yet")
+		writeErrCode(w, http.StatusBadRequest, "node_required", "this connector runs on one of your servers: choose the server")
+	case errors.Is(err, connectors.ErrNodeLocalDuplicate):
+		writeErrCode(w, http.StatusConflict, "already_connected", "this connector is already connected to that server")
 	case errors.Is(err, connectors.ErrInvalidArgs):
 		writeErrCode(w, http.StatusBadRequest, "invalid_request", err.Error())
 	default:
@@ -311,6 +320,9 @@ type catalogConnectBody struct {
 	Scopes []string `json:"scopes"`
 	// Params fill the placeholders of url_template entries (e.g. {"subdomain":"acme"}).
 	Params map[string]string `json:"params"`
+	// node_local entries: the server to run on and the entry's env values.
+	NodeID string            `json:"node_id"`
+	Env    map[string]string `json:"env"`
 }
 
 func (s *server) handleCatalogConnect(w http.ResponseWriter, r *http.Request) {
@@ -324,6 +336,10 @@ func (s *server) handleCatalogConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	var in catalogConnectBody
 	if !decodeJSONOptional(w, r, &in) {
+		return
+	}
+	if e, cerr := s.mgr().CatalogEntry(r.PathValue("id")); cerr == nil && e.Kind == connectors.KindNodeLocal {
+		s.connectNodeLocal(w, r, userID, e, in)
 		return
 	}
 	res, err := s.mgr().ConnectCatalog(r.Context(), userID, r.PathValue("id"), connectors.CatalogConnectInput{
@@ -344,11 +360,37 @@ func (s *server) handleDeleteConnector(w http.ResponseWriter, r *http.Request) {
 	if !s.needConnectors(w) {
 		return
 	}
+	if s.disconnectNodeLocal(w, r, userIDFrom(r.Context()), r.PathValue("id")) {
+		return
+	}
 	if err := s.mgr().Delete(r.Context(), userIDFrom(r.Context()), r.PathValue("id")); err != nil {
 		writeConnectorErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handlePatchConnector toggles read-only mode: {read_only: bool}.
+func (s *server) handlePatchConnector(w http.ResponseWriter, r *http.Request) {
+	if !s.needConnectors(w) {
+		return
+	}
+	var in struct {
+		ReadOnly *bool `json:"read_only"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	if in.ReadOnly == nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_request", "read_only (boolean) is required")
+		return
+	}
+	c, err := s.mgr().SetReadOnly(r.Context(), userIDFrom(r.Context()), r.PathValue("id"), *in.ReadOnly)
+	if err != nil {
+		writeConnectorErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toConnectorJSON(c))
 }
 
 func (s *server) handleTestConnector(w http.ResponseWriter, r *http.Request) {

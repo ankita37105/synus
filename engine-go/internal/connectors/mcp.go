@@ -100,6 +100,7 @@ type mcpConn struct {
 	hvalue  string
 	session string
 	nextID  int
+	legacy  *mcpLegacy // set when the server only speaks legacy HTTP+SSE
 }
 
 func (c *mcpConn) setAuth(req *http.Request) {
@@ -111,6 +112,9 @@ func (c *mcpConn) setAuth(req *http.Request) {
 // rpc posts one JSON-RPC message. With wantResult it waits for the response
 // with the matching id (reading it from JSON or an SSE stream).
 func (c *mcpConn) rpc(ctx context.Context, method string, params any, wantResult bool) (json.RawMessage, error) {
+	if c.legacy != nil {
+		return c.legacy.rpc(ctx, c, method, params, wantResult)
+	}
 	msg := map[string]any{"jsonrpc": "2.0", "method": method}
 	id := 0
 	if wantResult {
@@ -145,6 +149,8 @@ func (c *mcpConn) rpc(ctx context.Context, method string, params any, wantResult
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return nil, errors.New("the MCP server rejected the credentials")
+	case method == "initialize" && (resp.StatusCode == 400 || resp.StatusCode == 404 || resp.StatusCode == 405 || resp.StatusCode == 406 || resp.StatusCode == 415):
+		return nil, errMCPNotStreamable
 	case resp.StatusCode >= 400:
 		return nil, fmt.Errorf("the MCP server answered HTTP %d", resp.StatusCode)
 	}
@@ -234,8 +240,8 @@ func readSSEResponse(r io.Reader, id int) (json.RawMessage, error) {
 
 // ListMCPTools connects to an MCP server (Streamable HTTP) and returns its tool
 // names. auth is none|bearer|header|oauth; for bearer and oauth secret is the
-// token, for header it is the value of header. The legacy HTTP+SSE transport
-// is not supported yet (TODO).
+// token, for header it is the value of header. Falls back to the legacy
+// HTTP+SSE transport when Streamable HTTP initialize is rejected.
 func (m *Manager) ListMCPTools(ctx context.Context, rawURL, auth, header, secret string) ([]string, error) {
 	u, err := validateURL(ctx, rawURL, m.cfg.AllowPrivate)
 	if err != nil {
@@ -255,9 +261,17 @@ func (m *Manager) ListMCPTools(ctx context.Context, rawURL, auth, header, secret
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "synus-hub", "version": "1"},
 	}, true); err != nil {
-		return nil, err
+		if !errors.Is(err, errMCPNotStreamable) {
+			return nil, err
+		}
+		// legacy HTTP+SSE fallback (dialLegacy performs the handshake itself)
+		if lerr := c.dialLegacy(ictx); lerr != nil {
+			return nil, fmt.Errorf("streamable http not supported; sse: %w", lerr)
+		}
+	} else {
+		_, _ = c.rpc(ictx, "notifications/initialized", nil, false)
 	}
-	_, _ = c.rpc(ictx, "notifications/initialized", nil, false)
+	defer c.closeLegacy()
 	names := []string{}
 	var cursor string
 	for page := 0; page < 10; page++ {

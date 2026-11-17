@@ -23,6 +23,8 @@ type Store interface {
 	ApplyConfig(ctx context.Context, d PushConfigData) error
 	// EnsureProject creates ~/synus/projects/<slug>/ in the agent user's home.
 	EnsureProject(ctx context.Context, slug string) error
+	// SweepTaskProviders removes per-task "tk_" provider entries whose task id is not in keep.
+	SweepTaskProviders(ctx context.Context, keep []string) error
 }
 
 // DirectStore writes the agent home in-process (development, tests, and the apply side).
@@ -150,6 +152,14 @@ func applyJob(ctx context.Context, home, spoolDir string, j spool.Job) error {
 		return osenv.Activate(j.Version)
 	case spool.OpEnsureProject:
 		return ds.EnsureProject(ctx, j.Slug)
+	case spool.OpSweepTaskProviders:
+		var a struct {
+			Keep []string `json:"keep"`
+		}
+		if err := json.Unmarshal(j.Args, &a); err != nil {
+			return errors.New("invalid sweep payload")
+		}
+		return ds.SweepTaskProviders(ctx, a.Keep)
 	case spool.OpRemoveVersion:
 		return osenv.RemoveVersion(j.Version)
 	}
@@ -186,4 +196,23 @@ func (s *DirectStore) EnsureProject(_ context.Context, slug string) error {
 // EnsureProject implements Store.
 func (s *SpoolStore) EnsureProject(ctx context.Context, slug string) error {
 	return s.do(ctx, spool.Job{Op: spool.OpEnsureProject, Slug: slug})
+}
+
+// SweepTaskProviders implements Store.
+func (s *DirectStore) SweepTaskProviders(_ context.Context, keep []string) error {
+	m := make(map[string]bool, len(keep))
+	for _, k := range keep {
+		m[k] = true
+	}
+	_, err := s.Vault.SweepTaskProviders(m)
+	return err
+}
+
+// SweepTaskProviders implements Store.
+func (s *SpoolStore) SweepTaskProviders(ctx context.Context, keep []string) error {
+	raw, err := json.Marshal(map[string]any{"keep": keep})
+	if err != nil {
+		return err
+	}
+	return s.do(ctx, spool.Job{Op: spool.OpSweepTaskProviders, Args: raw})
 }

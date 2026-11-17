@@ -95,6 +95,8 @@ func TestContractFixtures(t *testing.T) {
 	}
 	var raws []rawCase
 	tokenNorm := map[string]string{}
+	var execNorm *strings.Replacer // set once the exec_run command is known
+	signFPRe := regexp.MustCompile(`"sign_pub_fp":\s*"[^"]*"`)
 	dateRe := regexp.MustCompile(`"Date":"[^"]*",?`)
 	// finalize normalises everything that differs between runs (ports, ids, tokens, key fingerprints).
 	finalize := func(b []byte) json.RawMessage {
@@ -103,9 +105,16 @@ func TestContractFixtures(t *testing.T) {
 			s = strings.ReplaceAll(s, pendingID, "p_FIXTURE-PENDING-ID")
 		}
 		s = strings.ReplaceAll(s, e.d.vaultFP(), "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH")
+		if tr, _ := e.d.S.LoadTrust(); tr != nil {
+			s = strings.ReplaceAll(s, signPubFP(tr), "SSSS-SSSS-SSSS-SSSS-SSSS-SSSS-SSSS-SSSS") // random signing key per run
+		}
 		for k, v := range tokenNorm {
 			s = strings.ReplaceAll(s, k, v)
 		}
+		if execNorm != nil {
+			s = execNorm.Replace(s)
+		}
+		s = signFPRe.ReplaceAllString(s, `"sign_pub_fp":"AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH"`) // random per run
 		s = dateRe.ReplaceAllString(s, "") // volatile header from the Go test server
 		s = strings.ReplaceAll(s, `,}`, `}`)
 		var buf bytes.Buffer
@@ -145,39 +154,51 @@ func TestContractFixtures(t *testing.T) {
 	okOf(run(e, "list", "agent", agentPeer, "list", map[string]any{}), "list")
 	okOf(run(e, "list_env_only", "agent", agentPeer, "list", map[string]any{"type": "env"}), "list env")
 
-	// fill: success with submit, missing selector (per-entry failure), refusals
-	res := okOf(run(e, "fill_ok", "agent", agentPeer, "fill", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1",
-		"fields": loginFields("input[name=email]", "#pw"), "submit": nil}), "fill_ok")
-	if res["origin"] != "https://shop.example" || res["submitted"] != false {
+	// login: the vault logs in in its own browser and hands the cookies to the agent browser. fill / totp_fill are
+	// recorded as aliases of it (old agents).
+	shortVB(t)
+	vsite := newFakeSite(t, "bob", "pw-SENTINEL-1234")
+	e.d.BrowserDial = vsite.dial
+	f.mu.Lock()
+	f.origin = "null" // the agent tab is blank
+	f.mu.Unlock()
+	res := okOf(run(e, "login_ok", "agent", agentPeer, "login", map[string]any{"item": idLogin, "start_url": "https://shop.example/login",
+		"cdp_url": f.url(), "target_id": "T1"}), "login_ok")
+	if res["origin"] != "https://shop.example" || res["logged_in"] != true {
 		t.Fatalf("%v", res)
 	}
-	okOf(run(e, "fill_ok_submit_enter", "agent", agentPeer, "fill", map[string]any{"item": "Shop", "cdp_url": f.url(), "target_id": "T1",
-		"fields": loginFields("input[name=email]", "#pw"), "submit": "key:Enter"}), "fill submit")
-	res = okOf(run(e, "fill_selector_missing", "agent", agentPeer, "fill", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1",
-		"fields": loginFields("input[name=email]", "#nope"), "submit": nil}), "fill missing")
-	if ent := res["filled"].([]any)[1].(map[string]any); ent["ok"] != false || ent["code"] != "field_not_found" {
-		t.Fatalf("%v", ent)
-	}
-	run(e, "fill_not_found", "agent", agentPeer, "fill", map[string]any{"item": "No Such Login", "cdp_url": f.url(), "target_id": "T1",
-		"fields": loginFields("input[name=email]", "#pw"), "submit": nil})
-	run(e, "fill_no_target", "agent", agentPeer, "fill", map[string]any{"item": idLogin, "cdp_url": "http://10.0.0.1:9222", "target_id": "T1",
-		"fields": loginFields("input[name=email]", "#pw"), "submit": nil})
-	run(e, "fill_bad_request", "agent", agentPeer, "fill", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1",
-		"fields": []any{}, "submit": nil})
+	okOf(run(e, "login_by_label_default_url", "agent", agentPeer, "login", map[string]any{"item": "Shop", "cdp_url": f.url(), "target_id": "T1"}), "login label")
+	run(e, "login_not_found", "agent", agentPeer, "login", map[string]any{"item": "No Such Login", "cdp_url": f.url(), "target_id": "T1"})
+	run(e, "login_no_target", "agent", agentPeer, "login", map[string]any{"item": idLogin, "cdp_url": "http://10.0.0.1:9222", "target_id": "T1"})
+	run(e, "login_bad_request", "agent", agentPeer, "login", map[string]any{"item": "", "cdp_url": f.url(), "target_id": "T1"})
+	run(e, "login_start_url_origin_mismatch", "agent", agentPeer, "login", map[string]any{"item": idLogin, "start_url": "https://evil.example/login",
+		"cdp_url": f.url(), "target_id": "T1"})
+	vsite.inactive = true
+	run(e, "login_unsafe_field", "agent", agentPeer, "login", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1"})
+	vsite.inactive = false
+	vsite.pw = "not-the-saved-password"
+	run(e, "login_failed", "agent", agentPeer, "login", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1"})
+	vsite.pw = "pw-SENTINEL-1234"
 	f.mu.Lock()
 	f.origin = "https://evil.example"
 	f.mu.Unlock()
-	run(e, "fill_origin_mismatch", "agent", agentPeer, "fill", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1",
-		"fields": loginFields("input[name=email]", "#pw"), "submit": nil})
+	run(e, "login_agent_page_origin_mismatch", "agent", agentPeer, "login", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1"})
 	f.mu.Lock()
-	f.origin = "https://shop.example"
+	f.origin = "null"
 	f.mu.Unlock()
-
-	// totp_fill
-	res = okOf(run(e, "totp_fill_ok", "agent", agentPeer, "totp_fill", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1",
-		"selector": "#otp"}), "totp")
+	// Old names (older agents): fill logs in, totp_fill only acknowledges a login that already entered the code.
+	res = okOf(run(e, "fill_alias_ok", "agent", agentPeer, "fill", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1",
+		"fields": loginFields("input[name=email]", "#pw"), "submit": nil}), "fill alias")
+	if res["origin"] != "https://shop.example" || res["submitted"] != true {
+		t.Fatalf("%v", res)
+	}
+	res = okOf(run(e, "totp_fill_alias_ok", "agent", agentPeer, "totp_fill", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1",
+		"selector": "#otp"}), "totp alias")
 	if res["filled"] != true {
 		t.Fatalf("%v", res)
+	}
+	if n := len(f.typedTexts()); n != 0 {
+		t.Fatalf("%d texts typed into the agent browser", n)
 	}
 
 	// save_login, then fill and list by the pending id (the daemon accepts it as the item selector)
@@ -190,8 +211,9 @@ func TestContractFixtures(t *testing.T) {
 	f.mu.Lock()
 	f.origin = "https://news.example"
 	f.mu.Unlock()
-	res = okOf(run(e, "fill_pending_item", "agent", agentPeer, "fill", map[string]any{"item": pendingID, "cdp_url": f.url(), "target_id": "T1",
-		"fields": loginFields("input[name=email]", "#pw"), "submit": nil}), "fill pending")
+	vsite.user, vsite.pw = "carol", "pw-PENDING-SENTINEL"
+	res = okOf(run(e, "login_pending_item", "agent", agentPeer, "login", map[string]any{"item": pendingID, "cdp_url": f.url(), "target_id": "T1"}), "login pending")
+	vsite.user, vsite.pw = "bob", "pw-SENTINEL-1234"
 	if res["origin"] != "https://news.example" {
 		t.Fatalf("%v", res)
 	}
@@ -240,8 +262,7 @@ func TestContractFixtures(t *testing.T) {
 	f.mu.Lock()
 	f.origin = "https://shop.example"
 	f.mu.Unlock()
-	run(e, "fill_site_owned_elsewhere", "agent", agentPeer, "fill", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1",
-		"fields": []any{map[string]any{"field": "username", "selector": "input[name=email]"}}, "submit": nil})
+	run(e, "login_site_owned_elsewhere", "agent", agentPeer, "login", map[string]any{"item": idLogin, "cdp_url": f.url(), "target_id": "T1"})
 	run(e, "session_apply_site_owned_elsewhere", "agent", agentPeer, "session_apply", cap)
 	okOf(run(e, "session_status_single_session", "agent", agentPeer, "session_status", map[string]any{"origin": "https://shop.example"}), "status single")
 	okOf(run(e, "pv_sites_clear", "link", linkPeer, "pv_sites", map[string]any{"sites": []any{}}), "sites clear")
@@ -259,17 +280,30 @@ func TestContractFixtures(t *testing.T) {
 	run(e2, "http_label_not_found", "agent", agentPeer, "http", map[string]any{"method": "GET", "url": srv.URL + "/x",
 		"headers": map[string]any{"X": "{{vault:Nope.value}}"}, "timeout_ms": 15000, "max_response_bytes": 1048576, "follow_redirects": false})
 
-	// exec_env + approval (CLI = agent uid; approval_issue = link uid)
-	execArgs := map[string]any{"labels": []any{"Shop API"}, "argv_sha256": strings.Repeat("ab", 32)}
-	run(e, "exec_env_approval_required", "cli", agentPeer, "exec_env", execArgs)
+	// exec_run + approval (CLI = agent uid; approval_issue = link uid). exec_env no longer exists: the agent
+	// never receives values, vaultd runs the approved command and returns redacted output.
+	e.d.ExecDial = InProcessExecDial
+	xargv, xcwd := execHelperArgv(), execCwd()
+	xbind, err := InspectExec(xargv, xcwd, agentUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	esc := func(v string) string { b, _ := json.Marshal(v); return string(b[1 : len(b)-1]) }
+	execNorm = strings.NewReplacer(esc(xbind.ExePath), "/usr/local/bin/fixture-cmd", esc(xcwd), "/work",
+		xbind.ExeSHA, strings.Repeat("e", 64), xbind.Digest, strings.Repeat("d", 64), ArgvSHA256(xargv), strings.Repeat("a", 64))
+	runArgs := map[string]any{"labels": []any{"Shop API"}, "argv": xargv, "cwd": xcwd,
+		"env": map[string]any{"HOME": "/home/synus", "LANG": "C.UTF-8"}}
+	run(e, "exec_run_approval_required", "cli", agentPeer, "exec_run", runArgs)
+	run(e, "exec_env_agent_refused", "cli", agentPeer, "exec_env", map[string]any{"labels": []any{"Shop API"},
+		"argv_sha256": strings.Repeat("ab", 32), "approval_token": "x"})
 	tok := okOf(run(e, "approval_issue_ok", "link", linkPeer, "approval_issue",
-		map[string]any{"labels": []any{"Shop API"}, "argv_sha256": strings.Repeat("ab", 32), "ttl_s": 300}), "issue")["approval_token"].(string)
+		map[string]any{"labels": []any{"Shop API"}, "argv": xargv, "cwd": xcwd, "expect": xbind, "ttl_s": 300}), "issue")["approval_token"].(string)
 	tokenNorm[tok] = "FIXTURE-APPROVAL-TOKEN"
-	ea := map[string]any{"labels": []any{"Shop API"}, "argv_sha256": strings.Repeat("ab", 32), "approval_token": tok}
-	okOf(run(e, "exec_env_ok", "cli", agentPeer, "exec_env", ea), "exec")
-	run(e, "exec_env_token_reused", "cli", agentPeer, "exec_env", ea)
+	runArgs["approval_token"] = tok
+	okOf(run(e, "exec_run_ok", "cli", agentPeer, "exec_run", runArgs), "exec")
+	run(e, "exec_run_token_reused", "cli", agentPeer, "exec_run", runArgs)
 	run(e, "approval_issue_agent_refused", "agent", agentPeer, "approval_issue",
-		map[string]any{"labels": []any{"Shop API"}, "argv_sha256": strings.Repeat("ab", 32)})
+		map[string]any{"labels": []any{"Shop API"}, "argv": xargv, "cwd": xcwd, "expect": xbind})
 
 	for _, r := range raws {
 		cases = append(cases, fixtureCase{Name: r.name, Peer: r.peer, Request: finalize(r.rq), Response: finalize(r.rs)})
@@ -280,7 +314,7 @@ func TestContractFixtures(t *testing.T) {
 		}
 	}
 	for _, c := range cases {
-		// Only exec_env hands back values. Everything else must be value-free.
+		// No op hands back values (exec_run returns redacted output). Everything else must be value-free.
 		if c.Peer != "cli" && c.Name != "save_login_ok" && strings.Contains(string(c.Response), "SENTINEL") && c.Name != "http_ok_redacted" {
 			t.Fatalf("%s response carries a value", c.Name)
 		}

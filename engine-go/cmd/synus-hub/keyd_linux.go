@@ -101,29 +101,106 @@ func rootPhase(cfg Config) {
 	_ = os.Setenv(envKeydSplit, "1")
 }
 
-// prepareSplit creates /data/keyd for the keyd uid (dir 0710, group = hub gid:
-// the hub may enter it and connect to the socket but cannot read master.key)
-// and makes sure the hub uid owns the rest of /data.
+// envKeydAdoptHub lets an operator migrating from a same_uid deployment (where
+// keyd's directory is owned by the hub uid) hand that directory to keyd once.
+const envKeydAdoptHub = "SYNUS_KEYD_ADOPT_HUB_OWNED"
+
+// prepareSplit makes sure the hub uid owns the rest of /data and prepares
+// /data/keyd for the keyd uid (dir 0710, group = hub gid: the hub may enter it
+// and connect to the socket but cannot read master.key).
+//
+// The hub uid owns /data, so it could have renamed /data/keyd and planted its
+// own directory or symlink. Root therefore never follows or trusts a path
+// blindly: it opens the directory O_NOFOLLOW|O_DIRECTORY, checks the owner on
+// the open fd and chown/chmods through that fd.
 func prepareSplit(dataDir string) error {
 	if err := fixOwnership(dataDir, hubUID, hubGID); err != nil {
 		return err
 	}
-	dir := filepath.Join(dataDir, "keyd")
-	if err := os.MkdirAll(dir, 0o710); err != nil {
+	return prepareKeydDir(filepath.Join(dataDir, "keyd"), keydUID, hubGID, os.Getenv(envKeydAdoptHub) == "1")
+}
+
+// prepareKeydDir is prepareSplit's directory step. A missing directory is
+// created root-owned and then handed to owner (first creation only). An
+// existing one must be a real directory owned by root or by owner; one owned by
+// anyone else (the hub uid) is refused unless adoptHub is set.
+func prepareKeydDir(dir string, owner, group int, adoptHub bool) error {
+	fi, err := os.Lstat(dir)
+	switch {
+	case os.IsNotExist(err):
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	case fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir():
+		return fmt.Errorf("%s is not a plain directory (%v): refusing to use it", dir, fi.Mode().Type())
+	}
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
 		return err
 	}
-	// A key written by an earlier same_uid run is owned by the hub uid: hand the
-	// whole directory to keyd so it keeps using the same key.
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || !st.IsDir() {
+		return fmt.Errorf("%s: unexpected file type", dir)
+	}
+	switch int(sys.Uid) {
+	case owner:
+		// Already keyd's: it is not writable by anyone else, nothing to adopt.
+	case 0:
+		if err := chownTree(dir, owner, group); err != nil {
+			return fmt.Errorf("chown %s: %w", dir, err)
+		}
+	default:
+		if !adoptHub || int(sys.Uid) != hubUID {
+			return fmt.Errorf("%s is owned by uid %d (neither root nor the keyd uid %d): the hub could have planted it; "+
+				"inspect it, or set %s=1 once to hand a same_uid-era directory to keyd", dir, sys.Uid, owner, envKeydAdoptHub)
+		}
+		log.Printf("keyd: adopting %s (owned by hub uid %d) for keyd uid %d", dir, sys.Uid, owner)
+		if err := chownTree(dir, owner, group); err != nil {
+			return fmt.Errorf("chown %s: %w", dir, err)
+		}
+	}
+	if err := f.Chown(owner, group); err != nil {
+		return err
+	}
+	return f.Chmod(0o710)
+}
+
+// chownTree Lchowns the entries below dir (never following symlinks, which it
+// refuses along with multiply-linked files).
+func chownTree(dir string, uid, gid int) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		p := filepath.Join(dir, e.Name())
+		fi, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
-		return os.Lchown(p, keydUID, hubGID)
-	})
-	if err != nil {
-		return fmt.Errorf("chown %s: %w", dir, err)
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symlink", p)
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && fi.Mode().IsRegular() && st.Nlink > 1 {
+			return fmt.Errorf("%s has %d hard links", p, st.Nlink)
+		}
+		if err := os.Lchown(p, uid, gid); err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			if err := chownTree(p, uid, gid); err != nil {
+				return err
+			}
+		}
 	}
-	return os.Chmod(dir, 0o710)
+	return nil
 }
 
 // fixOwnership makes the hub uid own the data dir (a root-owned volume from an

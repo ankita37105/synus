@@ -76,6 +76,8 @@ def _call(backend, op, a):
         return backend.status()
     if op == "list":
         return backend.list_items(a.get("type"))
+    if op == "login":
+        return backend.login(a["item"], a["cdp_url"], a["target_id"], a.get("start_url"))
     if op == "fill":
         return backend.fill(a["item"], a["cdp_url"], a["target_id"], a["fields"], a["submit"])
     if op == "totp_fill":
@@ -133,38 +135,51 @@ def test_every_daemon_error_code_has_fixed_client_text():
 
 def test_fixture_covers_the_ops_the_client_uses():
     ops = {c["request"]["op"] for c in DOC["cases"]}
-    assert {"status", "list", "fill", "totp_fill", "http", "save_login", "session_capture", "session_apply",
-            "session_status", "exec_env", "approval_issue"} <= ops
+    assert {"status", "list", "login", "fill", "totp_fill", "http", "save_login", "session_capture", "session_apply",
+            "session_status", "exec_run", "approval_issue"} <= ops
     names = {c["name"] for c in DOC["cases"]}
-    for n in ("fill_pending_item", "session_apply_blank_tab", "fill_origin_mismatch", "http_host_not_allowed",
-              "exec_env_approval_required"):
+    for n in ("login_pending_item", "session_apply_blank_tab", "login_start_url_origin_mismatch", "login_unsafe_field",
+              "login_failed", "fill_alias_ok", "totp_fill_alias_ok", "http_host_not_allowed",
+              "exec_run_approval_required", "exec_env_agent_refused"):
         assert n in names
 
 
 def test_client_never_implements_exec_env():
-    # exec_env is the one op that returns values; it belongs to the synus-secrets CLI only.
+    # exec_env is gone: no op returns values to the agent. exec_run (run the approved command inside vaultd and
+    # return redacted output) belongs to the synus-secrets CLI only.
     assert not hasattr(vb.SynusBrokerBackend, "exec_env")
+    assert not hasattr(vb.SynusBrokerBackend, "exec_run")
 
 
 def _fill_case(name):
     return next(c for c in DOC["cases"] if c["name"] == name)
 
 
-def test_fill_result_maps_to_model_result_without_values():
-    from tools.browser_vault_broker import fill_tool_result
+def test_login_result_maps_to_model_result_without_values():
+    from tools.browser_vault_broker import login_tool_result
 
-    ok = json.loads(fill_tool_result(_fill_case("fill_ok_submit_enter")["response"]["result"], "https://x", {"username", "password"}))
-    assert ok["success"] is True and ok["fields"] == ["username", "password"] and ok["filled_fields"] == 2
-    assert ok["submitted"] is True and ok["origin"] == "https://shop.example"
-    miss = json.loads(fill_tool_result(_fill_case("fill_selector_missing")["response"]["result"], "https://x", {"username", "password"}))
-    assert miss["success"] is False and miss["partial"] is True and miss["fields"] == ["username"]
-    assert miss["failed_fields"] == [{"field": "password", "reason": "field_not_found"}]
-    pend = json.loads(fill_tool_result(_fill_case("fill_pending_item")["response"]["result"], "https://x", {"username", "password"}))
+    ok = json.loads(login_tool_result(_fill_case("login_ok")["response"]["result"], "https://x"))
+    assert ok["success"] is True and ok["logged_in"] is True and ok["origin"] == "https://shop.example"
+    assert ok["session_cookies"] == 2 and "never see the password" in ok["next"]
+    pend = json.loads(login_tool_result(_fill_case("login_pending_item")["response"]["result"], "https://x"))
     assert pend["origin"] == "https://news.example"
-    for out in (ok, miss, pend):
+    for out in (ok, pend):
         text = json.dumps(out)
         assert not any(s in text for s in SENTINELS)
         assert "bob" not in text and "carol" not in text
+
+
+def test_login_refusals_have_their_own_fixed_texts():
+    for name, code in (("login_start_url_origin_mismatch", "origin_mismatch"), ("login_unsafe_field", "unsafe_field"),
+                       ("login_failed", "login_failed"), ("login_not_found", "not_found"), ("login_no_target", "no_target")):
+        assert _fill_case(name)["response"]["error"]["code"] == code
+        assert vb._SAFE_MESSAGES[code] != vb._SAFE_MESSAGES["internal"]
+
+
+def test_old_fill_names_are_aliases_that_type_nothing_into_the_agent_browser():
+    fill = _fill_case("fill_alias_ok")["response"]["result"]
+    assert fill["logged_in"] is True and fill["submitted"] is True
+    assert _fill_case("totp_fill_alias_ok")["response"]["result"]["handled_by"] == "login"
 
 
 def test_pending_item_from_save_login_is_listed_and_fillable_by_id():
@@ -173,7 +188,7 @@ def test_pending_item_from_save_login_is_listed_and_fillable_by_id():
     listed = _fill_case("list_with_pending")["response"]["result"]["items"]
     pend = next(i for i in listed if i["item_id"] == saved["pending_id"])
     assert pend["node_pending"] is True and pend["type"] == "login"
-    fill = _fill_case("fill_pending_item")["request"]["args"]
+    fill = _fill_case("login_pending_item")["request"]["args"]
     assert fill["item"] == saved["pending_id"]
 
 

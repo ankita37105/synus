@@ -217,6 +217,8 @@ type secretBlob struct {
 	RefreshToken string    `json:"rt,omitempty"`
 	Expiry       time.Time `json:"exp,omitempty"`
 	MCPSecret    string    `json:"mcp_secret,omitempty"`
+	// Env is the environment of a node_local (stdio) connector.
+	Env map[string]string `json:"env,omitempty"`
 	// OAuth MCP: how to refresh and revoke.
 	ClientID     string `json:"cid,omitempty"`
 	ClientSecret string `json:"cs,omitempty"`
@@ -925,6 +927,44 @@ func (m *Manager) fetchAccount(ctx context.Context, p *provider, access string) 
 	return v.Email
 }
 
+// ---- read-only toggle ----
+
+// SetReadOnly adds or removes the "read_only" scope on an MCP connector, which
+// makes the hub expose only its non-side-effect tools. It returns the updated
+// connector. The secret blob is untouched, and the blob-versioned update means a
+// concurrent refresh or delete cannot be clobbered.
+func (m *Manager) SetReadOnly(ctx context.Context, userID, id string, on bool) (Connector, error) {
+	if _, err := m.st.GetConnector(ctx, userID, id); err != nil {
+		return Connector{}, err
+	}
+	unlock, err := m.lockConnector(ctx, userID, id)
+	if err != nil {
+		return Connector{}, err
+	}
+	defer unlock()
+	rec, err := m.st.GetConnector(ctx, userID, id)
+	if err != nil {
+		return Connector{}, err
+	}
+	if rec.Type != TypeMCP {
+		return Connector{}, flowErr("read_only_unsupported", "read-only mode is only available for MCP connectors")
+	}
+	scopes := make([]string, 0, len(rec.Scopes)+1)
+	for _, sc := range rec.Scopes {
+		if sc != "read_only" && sc != "readonly" {
+			scopes = append(scopes, sc)
+		}
+	}
+	if on {
+		scopes = append(scopes, "read_only")
+	}
+	rec.Scopes = scopes
+	if err := m.st.UpdateConnector(ctx, rec, rec.Blob); err != nil {
+		return Connector{}, err
+	}
+	return rec.Connector, nil
+}
+
 // ---- delete / test ----
 
 // Delete revokes the grant at the provider when possible (best effort) and
@@ -1066,6 +1106,8 @@ func (m *Manager) Test(ctx context.Context, userID, id string) (TestResult, erro
 			return res, nil
 		}
 		res.OK, res.Tools = true, names
+	case TypeNodeMCP:
+		res.Error = "this connector runs on your server; the hub cannot test it from here"
 	}
 	if res.OK {
 		m.setStatus(ctx, rec, StatusConnected)

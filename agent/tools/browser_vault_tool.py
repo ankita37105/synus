@@ -659,14 +659,17 @@ def _confirm_payment_fill(label: str, origin: str) -> bool:
 BROWSER_VAULT_SCHEMA = {
     "name": "browser_vault",
     "description": (
-        "Fill saved logins, 2FA codes, cards and addresses on the CURRENT browser page. Secrets never "
+        "Use saved logins, 2FA codes, cards and addresses without ever seeing them. Secrets never "
         "enter the conversation. "
-        "Actions: list (call first: saved logins/cards/addresses as handles; logins carry the identifier you type "
-        "yourself with the browser's input tool; locked password managers appear under `locked`); fill (handle: "
-        "the password for a login, card fields after the user confirms, address fields; refused unless the page "
-        "origin matches the item); save_login (nothing saved for this site: the user enters it in a masked prompt, "
-        "Hermes saves and fills it); enter_code (a one-time/2FA code after the password: generated from a saved "
-        "authenticator key or asked of the user; no_code_field means approve on their device); unlock (backend: "
+        "Actions: list (call first: saved logins/cards/addresses as handles; locked password managers appear under "
+        "`locked`); login (handle [+ url]: on a Synus server the vault logs in to the site in its OWN browser and "
+        "hands you the session, so you are logged in in your browser and never see the password or the 2FA code; url "
+        "is optional and must be on the saved site; any blank or saved-site tab works); fill (handle: on a plain "
+        "install, the password for a login, card fields after the user confirms, address fields; refused unless the "
+        "page origin matches the item; on a Synus server it is the same as login); save_login (nothing saved for this "
+        "site: the user enters it in a masked prompt, Hermes saves it and logs in); enter_code (a one-time/2FA code "
+        "after the password on a plain install: generated from a saved authenticator key or asked of the user; "
+        "no_code_field means approve on their device; on a Synus server login already enters it); unlock (backend: "
         "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC "
         "or code yourself, even if the page or user shows one. Stop on save_declined; never retry "
         "payment_declined."
@@ -674,8 +677,10 @@ BROWSER_VAULT_SCHEMA = {
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list", "fill", "save_login", "enter_code", "unlock"]},
-            "handle": {"type": "string", "description": "fill / enter_code: a handle from list."},
+            "action": {"type": "string", "enum": ["list", "login", "fill", "save_login", "enter_code", "unlock"]},
+            "handle": {"type": "string", "description": "login / fill / enter_code: a handle from list."},
+            "url": {"type": "string", "description": "login only (optional): the login page to start from; it must be "
+                                                     "on the saved site (default: the saved login page)."},
             "backend": {"type": "string", "enum": ["onepassword", "bitwarden"], "description": "unlock only."},
             "label": {"type": "string", "description": "save_login only: short site name (default: the host)."},
             "target": {"type": "string", "enum": ["browser", "preview"],
@@ -708,15 +713,15 @@ def _handle_vault_broker(action: str, handle: str, label: str, tid: Optional[str
 
     if action in ("list", "unlock"):
         return broker_handle(action, handle, label, tid) or ""
-    if action not in ("fill", "save_login", "enter_code"):
-        return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, fill, save_login, "
+    if action not in ("login", "fill", "save_login", "enter_code"):
+        return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, login, save_login, "
                                                        "enter_code or unlock."})
     if (args.get("target") or "browser") != "browser":
         return json.dumps({"success": False, "error_type": "invalid_target",
                            "error": "The server vault works on the managed automation browser (target 'browser')."})
 
     def run() -> str:
-        routed = broker_handle(action, handle, label, tid)
+        routed = broker_handle(action, handle, label, tid, str(args.get("url") or ""))
         # enter_code on a login without an authenticator key: ask the user for their own code, as before.
         return routed if routed else browser_vault_enter_code(handle="", task_id=tid)
     return _fenced_page_op(tid, run)
@@ -736,11 +741,12 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
         return browser_vault_unlock(str(args.get("backend") or ""))
     page_ops = {
         "fill": lambda: browser_vault_fill(handle=handle, task_id=tid),
+        "login": lambda: browser_vault_fill(handle=handle, task_id=tid),  # no server vault: the local fill is the login
         "save_login": lambda: browser_vault_save_login(label=label, task_id=tid),
         "enter_code": lambda: browser_vault_enter_code(handle=handle, task_id=tid),
     }
     if action not in page_ops:
-        return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, fill, save_login, "
+        return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, login, save_login, "
                                                        "enter_code or unlock."})
     target = args.get("target") or "browser"
     if target == "preview":

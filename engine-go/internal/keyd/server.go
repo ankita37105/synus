@@ -51,6 +51,22 @@ type DB interface {
 	PruneUseLog(ctx context.Context, before time.Time) (int64, error)
 }
 
+// LeaseRegistry is an optional extension of DB. When the DB implements it,
+// private-connector leases are shared between hub replicas: the registry holds
+// ONLY metadata (user, connector, expiry, source), never key material, so
+// status, expiry and drop are consistent across replicas while the key stays
+// in the RAM of the replica that received lease.put. Without it (single SQLite
+// hub, tests) leases are purely in memory.
+type LeaseRegistry interface {
+	PutLeaseMeta(ctx context.Context, userID, connectorID string, exp time.Time, source string) error
+	// GetLeaseMeta reports found=false when there is no row; an expired row is
+	// returned as found (the caller compares exp with its clock).
+	GetLeaseMeta(ctx context.Context, userID, connectorID string) (exp time.Time, source string, found bool, err error)
+	DropLeaseMeta(ctx context.Context, userID, connectorID string) error
+	// CountLeaseMeta counts leases not yet expired at now.
+	CountLeaseMeta(ctx context.Context, now time.Time) (int, error)
+}
+
 // Options configures a Server.
 type Options struct {
 	Master    Master
@@ -256,19 +272,78 @@ func (s *Server) dekFor(ctx context.Context, userID string, ver int) ([]byte, er
 	return dek, nil
 }
 
-func (s *Server) leaseDEK(userID, conn string) ([]byte, bool) {
+// registry returns the shared lease registry when the DB provides one.
+func (s *Server) registry() LeaseRegistry {
+	r, _ := s.db.(LeaseRegistry)
+	return r
+}
+
+// leaseDEK returns the in-RAM key of an active lease. With a shared registry
+// the registry decides whether the lease still exists (so a drop or expiry on
+// another replica takes effect here); the key itself is only ever present on
+// the replica that received lease.put.
+func (s *Server) leaseDEK(ctx context.Context, userID, conn string) ([]byte, bool) {
+	k := leaseKey{userID, conn}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	l := s.leases[leaseKey{userID, conn}]
+	l := s.leases[k]
 	if l == nil {
+		s.mu.Unlock()
 		return nil, false
 	}
 	if !s.now().Before(l.exp) {
 		clear(l.dek)
-		delete(s.leases, leaseKey{userID, conn})
+		delete(s.leases, k)
+		s.mu.Unlock()
+		return nil, false
+	}
+	s.mu.Unlock()
+	if reg := s.registry(); reg != nil {
+		exp, _, found, err := reg.GetLeaseMeta(ctx, userID, conn)
+		if err == nil && (!found || !s.now().Before(exp)) {
+			s.dropLocal(userID, conn)
+			return nil, false
+		}
+		if err != nil { // fail closed: cannot confirm the lease is still valid
+			return nil, false
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		l = s.leases[k]
+		if l == nil {
+			return nil, false
+		}
+		l.exp = exp
+		return l.dek, true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l = s.leases[k]
+	if l == nil {
 		return nil, false
 	}
 	return l.dek, true
+}
+
+// leaseInfo reports whether a lease is active anywhere (any replica) and when
+// it ends. active without a local key means another replica holds the key.
+func (s *Server) leaseInfo(ctx context.Context, userID, conn string) (active bool, exp time.Time, source string) {
+	if reg := s.registry(); reg != nil {
+		e, src, found, err := reg.GetLeaseMeta(ctx, userID, conn)
+		if err != nil || !found || !s.now().Before(e) {
+			if err == nil {
+				s.dropLocal(userID, conn)
+			}
+			return false, time.Time{}, ""
+		}
+		return true, e, src
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.leases[leaseKey{userID, conn}]
+	if l == nil || !s.now().Before(l.exp) {
+		return false, time.Time{}, ""
+	}
+	return true, l.exp, l.source
 }
 
 // ---- sealing (internal, no purpose gate: used by the custodian Manager and by
@@ -276,7 +351,7 @@ func (s *Server) leaseDEK(userID, conn string) ([]byte, bool) {
 
 func (s *Server) wrapBlob(ctx context.Context, userID, purpose, objectID string, pt, prev []byte) ([]byte, error) {
 	if purpose == PurposeConnector && IsZK(prev) {
-		dek, ok := s.leaseDEK(userID, objectID)
+		dek, ok := s.leaseDEK(ctx, userID, objectID)
 		if !ok {
 			return nil, ErrLeaseMissing
 		}
@@ -331,7 +406,7 @@ func (s *Server) unwrapBlob(ctx context.Context, userID, purpose, objectID strin
 		if purpose != PurposeConnector {
 			return nil, nil, errBadBlob
 		}
-		dek, ok := s.leaseDEK(userID, objectID)
+		dek, ok := s.leaseDEK(ctx, userID, objectID)
 		if !ok {
 			return nil, nil, ErrLeaseMissing
 		}
@@ -389,7 +464,12 @@ func (s *Server) Handle(ctx context.Context, req Request) (resp Response) {
 	if !validID(req.UserID, false) {
 		return fail(errf(CodeBadRequest, "user_id is required"))
 	}
-	if allowed, retry := s.lim.allow("global", 50, time.Second); !allowed {
+	// Per user first (a flooding user is stopped before it consumes the global
+	// budget and starves everyone else), then a higher global ceiling.
+	if allowed, retry := s.lim.allow("user:"+req.UserID, perUserOpsPerSec, time.Second); !allowed {
+		return fail(&Error{Code: CodeRateLimited, Message: "too many operations", RetryAfterMS: ms(retry)})
+	}
+	if allowed, retry := s.lim.allow("global", globalOpsPerSec, time.Second); !allowed {
 		return fail(&Error{Code: CodeRateLimited, Message: "too many operations", RetryAfterMS: ms(retry)})
 	}
 	switch req.Op {
@@ -713,7 +793,9 @@ func (s *Server) opLease(ctx context.Context, req Request) Response {
 			ttl = maxLeaseTTL
 		}
 		exp := s.now().Add(ttl)
-		s.putLease(req.UserID, a.ConnectorID, a.DEK, exp, clip(a.Source, 64))
+		if err := s.putLease(ctx, req.UserID, a.ConnectorID, a.DEK, exp, clip(a.Source, 64)); err != nil {
+			return fail(errf(CodeUnavailable, "lease registry unavailable"))
+		}
 		entry.OK = true
 		s.audit(entry)
 		return ok(LeaseResult{ExpiresAt: exp.Unix(), Active: true})
@@ -731,25 +813,25 @@ func (s *Server) opLease(ctx context.Context, req Request) Response {
 			s.audit(entry)
 			return fail(errf(CodePurposeDenied, "lease.get requires purpose connector_zk"))
 		}
-		dek, okk := s.leaseDEK(req.UserID, a.ConnectorID)
+		dek, okk := s.leaseDEK(ctx, req.UserID, a.ConnectorID)
 		if !okk {
 			entry.Code = CodeLeaseMissing
 			s.audit(entry)
+			if act, _, _ := s.leaseInfo(ctx, req.UserID, a.ConnectorID); act {
+				return fail(errf(CodeLeaseMissing, "lease is active on another replica; unlock again"))
+			}
 			return fail(errf(CodeLeaseMissing, "no active lease"))
 		}
 		entry.OK = true
 		s.audit(entry)
-		s.mu.Lock()
-		l := s.leases[leaseKey{req.UserID, a.ConnectorID}]
-		exp, src := l.exp, l.source
-		s.mu.Unlock()
+		_, exp, src := s.leaseInfo(ctx, req.UserID, a.ConnectorID)
 		return ok(LeaseResult{DEK: append([]byte(nil), dek...), ExpiresAt: exp.Unix(), Active: true, Source: src})
 	case OpLeaseDrop:
 		var a ConnectorArgs
 		if e := decodeArgs(req.Args, &a); e != nil || !validID(a.ConnectorID, false) {
 			return fail(errf(CodeBadRequest, "connector_id is required"))
 		}
-		s.dropLease(req.UserID, a.ConnectorID)
+		s.dropLease(ctx, req.UserID, a.ConnectorID)
 		s.audit(UseLogEntry{UserID: req.UserID, ConnectorID: a.ConnectorID, Purpose: LogLeaseDrop, OK: true})
 		return ok(struct{}{})
 	default: // lease.status
@@ -757,18 +839,22 @@ func (s *Server) opLease(ctx context.Context, req Request) Response {
 		if e := decodeArgs(req.Args, &a); e != nil || !validID(a.ConnectorID, false) {
 			return fail(errf(CodeBadRequest, "connector_id is required"))
 		}
-		if _, okk := s.leaseDEK(req.UserID, a.ConnectorID); !okk {
+		act, exp, src := s.leaseInfo(ctx, req.UserID, a.ConnectorID)
+		if !act {
 			return ok(LeaseResult{})
 		}
-		s.mu.Lock()
-		l := s.leases[leaseKey{req.UserID, a.ConnectorID}]
-		res := LeaseResult{Active: true, ExpiresAt: l.exp.Unix(), Source: l.source}
-		s.mu.Unlock()
-		return ok(res)
+		return ok(LeaseResult{Active: true, ExpiresAt: exp.Unix(), Source: src})
 	}
 }
 
-func (s *Server) putLease(user, conn string, dek []byte, exp time.Time, source string) {
+// putLease keeps the key in RAM and records only metadata (expiry, source) in
+// the shared registry. Key material never reaches the registry.
+func (s *Server) putLease(ctx context.Context, user, conn string, dek []byte, exp time.Time, source string) error {
+	if reg := s.registry(); reg != nil {
+		if err := reg.PutLeaseMeta(ctx, user, conn, exp, source); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := leaseKey{user, conn}
@@ -776,9 +862,10 @@ func (s *Server) putLease(user, conn string, dek []byte, exp time.Time, source s
 		clear(old.dek)
 	}
 	s.leases[k] = &lease{dek: append([]byte(nil), dek...), exp: exp, source: source}
+	return nil
 }
 
-func (s *Server) dropLease(user, conn string) {
+func (s *Server) dropLocal(user, conn string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := leaseKey{user, conn}
@@ -786,6 +873,14 @@ func (s *Server) dropLease(user, conn string) {
 		clear(l.dek)
 		delete(s.leases, k)
 	}
+}
+
+// dropLease forgets the lease on every replica (registry row) and here.
+func (s *Server) dropLease(ctx context.Context, user, conn string) {
+	if reg := s.registry(); reg != nil {
+		_ = reg.DropLeaseMeta(ctx, user, conn)
+	}
+	s.dropLocal(user, conn)
 }
 
 // opZK switches a connector into / out of private (zero-knowledge) mode. The
@@ -821,10 +916,10 @@ func (s *Server) opZK(ctx context.Context, req Request) Response {
 			if ttl <= 0 || ttl > maxLeaseTTL {
 				ttl = maxLeaseTTL
 			}
-			s.putLease(user, id, a.DEK, s.now().Add(ttl), "browser")
-			s.mu.Lock()
-			exp := s.leases[leaseKey{user, id}].exp
-			s.mu.Unlock()
+			exp := s.now().Add(ttl)
+			if perr := s.putLease(ctx, user, id, a.DEK, exp, "browser"); perr != nil {
+				return fail(errf(CodeUnavailable, "lease registry unavailable"))
+			}
 			entry.OK = true
 			s.audit(entry)
 			return ok(LeaseResult{Active: true, ExpiresAt: exp.Unix()})
@@ -843,7 +938,7 @@ func (s *Server) opZK(ctx context.Context, req Request) Response {
 			return s.wrapBlob(ctx, user, PurposeConnector, id, pt, nil)
 		})
 		if err == nil {
-			s.dropLease(user, id)
+			s.dropLease(ctx, user, id)
 			entry.OK = true
 			s.audit(entry)
 			return ok(struct{}{})
@@ -909,6 +1004,12 @@ func (s *Server) opStats(ctx context.Context) Response {
 	st := Stats{Isolation: s.iso, UptimeS: int64(time.Since(s.started).Seconds()), AuditDrops: s.aud.drops.Load(), KEKMode: s.mode}
 	st.V1Remaining, _ = s.db.CountV1Blobs(ctx)
 	st.DEKs, _ = s.db.CountUserDEKs(ctx)
+	if reg := s.registry(); reg != nil {
+		if n, err := reg.CountLeaseMeta(ctx, s.now()); err == nil {
+			st.Leases = n
+			return ok(st)
+		}
+	}
 	s.mu.Lock()
 	for k, l := range s.leases {
 		if s.now().Before(l.exp) {

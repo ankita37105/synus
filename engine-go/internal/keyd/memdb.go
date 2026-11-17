@@ -25,6 +25,7 @@ type MemDB struct {
 	extraUsers []string
 	// LogFail makes AddUseLog fail (tests of audit failure handling).
 	LogFail bool
+	leases  map[[2]string]memLease
 }
 
 // NewMemDB wraps conns (use connectors.NewMemStore()).
@@ -184,5 +185,50 @@ func (m *MemDB) PruneUseLog(_ context.Context, before time.Time) (int64, error) 
 		}
 	}
 	m.log = keep
+	return n, nil
+}
+
+// ---- LeaseRegistry (shared lease metadata; never key material) ----
+
+type memLease struct {
+	exp    time.Time
+	source string
+}
+
+var _ LeaseRegistry = (*MemDB)(nil)
+
+func (m *MemDB) PutLeaseMeta(_ context.Context, userID, connID string, exp time.Time, source string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.leases == nil {
+		m.leases = map[[2]string]memLease{}
+	}
+	m.leases[[2]string{userID, connID}] = memLease{exp, source}
+	return nil
+}
+
+func (m *MemDB) GetLeaseMeta(_ context.Context, userID, connID string) (time.Time, string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[[2]string{userID, connID}]
+	return l.exp, l.source, ok, nil
+}
+
+func (m *MemDB) DropLeaseMeta(_ context.Context, userID, connID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.leases, [2]string{userID, connID})
+	return nil
+}
+
+func (m *MemDB) CountLeaseMeta(_ context.Context, now time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, l := range m.leases {
+		if now.Before(l.exp) {
+			n++
+		}
+	}
 	return n, nil
 }

@@ -379,7 +379,7 @@ func userIDTables(ctx context.Context, tx *sql.Tx) ([]string, error) {
 func (s *Store) removeVault(userID string) error {
 	s.mu.Lock()
 	if v, ok := s.vaults[userID]; ok {
-		_ = v.db.Close()
+		_ = v.close()
 		delete(s.vaults, userID)
 	}
 	s.mu.Unlock()

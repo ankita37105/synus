@@ -71,7 +71,8 @@
 <form class="space-y-4" onsubmit={submit} autocomplete="off" data-testid="proof-form">
 	{#if stepup}
 		<p class="text-sm text-muted">
-			Your account has no verified email or authenticator, so prove it is you with your {useRecovery ? 'recovery code' : 'vault passphrase'}.
+			{#if !vault.hub?.mailer}This Synus server cannot send email codes, and your account has no authenticator app.{:else}Your account has no verified email or authenticator.{/if}
+			Prove it is you with your {useRecovery ? 'recovery code' : 'vault passphrase'}.
 		</p>
 		<Input
 			label={useRecovery ? 'Recovery code' : 'Vault passphrase'}

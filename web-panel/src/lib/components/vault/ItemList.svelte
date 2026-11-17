@@ -4,6 +4,7 @@
 	import { toast } from '$lib/state/toast.svelte';
 	import { ago } from '$lib/util/time';
 	import { scopeOf, type VaultItem } from '$lib/vault/items';
+	import { acceptedPayload, isPendingReview, pendingOf, reviewDiff } from '$lib/vault/inbox';
 	import { copyText } from '$lib/vault/util';
 	import { vault } from '$lib/vault/vault.svelte';
 	import { app } from '$lib/state/app.svelte';
@@ -21,9 +22,38 @@
 
 	const list = $derived(
 		vault.items
-			.filter((i) => i.type === type)
+			.filter((i) => i.type === type && !isPendingReview(i))
 			.sort((a, b) => a.label.localeCompare(b.label))
 	);
+	// Changes a server proposed to an existing login/session: never applied until the user accepts them here.
+	const reviews = $derived(
+		vault.items
+			.filter((i) => i.type === type && isPendingReview(i))
+			.map((p) => ({ pending: p, target: vault.items.find((t) => t.id === pendingOf(p)?.replaces && t.type === type) ?? null }))
+	);
+	let busyReview = $state<string | null>(null);
+	async function acceptReview(pending: VaultItem, target: VaultItem) {
+		busyReview = pending.id;
+		try {
+			await vault.save({ existing: target, type, payload: acceptedPayload(target, pending) });
+			await vault.remove(pending);
+			toast.ok(`${target.label} updated. The previous password is kept in its history.`);
+		} catch (e) {
+			toast.err(errMessage(e));
+		} finally {
+			busyReview = null;
+		}
+	}
+	async function discardReview(pending: VaultItem) {
+		busyReview = pending.id;
+		try {
+			await vault.remove(pending);
+		} catch (e) {
+			toast.err(errMessage(e));
+		} finally {
+			busyReview = null;
+		}
+	}
 	let revealed = $state<Record<string, boolean>>({});
 	let deleting = $state<VaultItem | null>(null);
 
@@ -51,6 +81,24 @@
 	}
 	const sessionCookies = (i: VaultItem) => ((P(i).storage_state as { cookies?: unknown[] } | undefined)?.cookies ?? []).length;
 </script>
+
+{#each reviews as r (r.pending.id)}
+	<div class="mb-3 rounded-lg border border-border-strong px-4 py-3 text-sm" data-testid="vault-review-{r.pending.id}">
+		<p class="text-label">A server wants to change {r.target?.label ?? 'a saved item'}</p>
+		{#if r.target}
+			{#each reviewDiff(r.target, r.pending) as d}
+				<p class="mt-1 text-subtle">{d.field}: {d.from} becomes {d.to}.</p>
+			{/each}
+			<p class="mt-1 text-subtle">Only accept this if you or one of your servers just changed it. Your current value stays in the item's history.</p>
+		{:else}
+			<p class="mt-1 text-subtle">The item it would change no longer exists.</p>
+		{/if}
+		<div class="mt-2 flex gap-2">
+			{#if r.target}<Button size="sm" disabled={busyReview === r.pending.id} onclick={() => acceptReview(r.pending, r.target!)}>Use the new one</Button>{/if}
+			<Button variant="ghost" size="sm" disabled={busyReview === r.pending.id} onclick={() => discardReview(r.pending)}>Keep what I have</Button>
+		</div>
+	</div>
+{/each}
 
 {#if list.length}
 	<ul class="divide-y divide-border border-y border-border" data-testid="vault-items-{type}">

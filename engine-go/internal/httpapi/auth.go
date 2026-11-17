@@ -200,9 +200,8 @@ type rateEntry struct {
 // Limiter is the pluggable rate-limit seam: Allow charges one attempt to every
 // key and reports whether all of them are still within budget.
 //
-// TODO(ratelimit): internal/ratelimit (in progress) will provide a shared,
-// restart-safe implementation. Wire it through Deps.NewLimiter; until then
-// every limiter is the in-process rateLimiter below.
+// Deps.NewLimiter can supply a shared (Valkey) implementation; otherwise every
+// limiter is the in-process rateLimiter below.
 type Limiter interface {
 	Allow(keys ...string) bool
 }

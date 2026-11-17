@@ -191,6 +191,8 @@ var AgentAPIRoutes = []AgentAPIRoute{
 	{"DELETE", "/synus/skills/{id}"},  // remove a hub-installed skill
 	{"GET", "/synus/platforms"},       // [{name, configured, enabled, state, error, bot_name?, pending_pairings?}]
 	{"GET", "/synus/cron/outputs"},    // recent cron job outputs
+	{"PUT", "/synus/mcp/{id}"},        // add/replace a hub-managed local stdio MCP server {command,args,env}
+	{"DELETE", "/synus/mcp/{id}"},     // remove it
 }
 
 // AgentAPIAllowed reports whether method+path is on the agent_api allowlist.

@@ -145,14 +145,14 @@ func (s *Store) HybridSearch(ctx context.Context, userID, query string, emb []fl
 	if v.vec && len(emb) > 0 {
 		// A runtime KNN failure is non-fatal: skip the vector half and let the
 		// keyword half answer the query.
-		if ids, verr := vecKNN(ctx, v.db, emb, k); verr == nil {
+		if ids, verr := vecKNN(ctx, v.ro, emb, k); verr == nil {
 			addRanked(ids)
 		}
 	}
 
 	// Keyword half.
 	if match := buildFTSMatch(query); match != "" {
-		ids, ferr := ftsBM25(ctx, v.db, match, k)
+		ids, ferr := ftsBM25(ctx, v.ro, match, k)
 		if ferr != nil {
 			return nil, ferr
 		}
@@ -186,7 +186,7 @@ func (s *Store) HybridSearch(ctx context.Context, userID, query string, emb []fl
 	out := make([]contracts.Chunk, 0, len(ranked))
 	for _, r := range ranked {
 		var c contracts.Chunk
-		err := v.db.QueryRowContext(ctx,
+		err := v.ro.QueryRowContext(ctx,
 			`SELECT id, thread_id, body FROM chunks WHERE rowid = ?`, r.rowid,
 		).Scan(&c.ID, &c.ThreadID, &c.Body)
 		if errors.Is(err, sql.ErrNoRows) {

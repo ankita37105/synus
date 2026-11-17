@@ -19,6 +19,7 @@
 	let error = $state('');
 	let passkeyName = $state('This device passkey');
 	let passkeyBusy = $state(false);
+	let passkeyPassword = $state('');
 	let passkeyMsg = $state('');
 
 	const inWizard = $derived(vault.wizard);
@@ -45,7 +46,7 @@
 		passkeyBusy = true;
 		passkeyMsg = '';
 		try {
-			const r = await vault.addPasskey(passkeyName.trim() || 'Passkey');
+			const r = await vault.addPasskey(passkeyName.trim() || 'Passkey', passkeyPassword);
 			if (r.vaultUnlock) {
 				toast.ok('Passkey added.');
 				vault.wizardStep = 'servers';
@@ -82,6 +83,7 @@
 		<p class="mb-5 mt-1.5 text-sm text-muted">Open your vault with your fingerprint, face or security key instead of typing the passphrase. Not every device supports this.</p>
 		<div class="space-y-4">
 			<Input label="Name" bind:value={passkeyName} />
+			<Input label="Account password" type="password" bind:value={passkeyPassword} autocomplete="current-password" />
 			{#if passkeyMsg}<p class="text-sm text-muted" role="status">{passkeyMsg}</p>{/if}
 			<div class="flex gap-3">
 				<Button variant="primary" loading={passkeyBusy} onclick={addPasskey}><Icon name="key" size={15} /> Add passkey</Button>

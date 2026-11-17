@@ -10,7 +10,7 @@ import (
 )
 
 func readEnvJSON(path string) ([]EnvEntry, error) {
-	b, err := os.ReadFile(path)
+	b, err := secureReadFile(path, true)
 	if err != nil {
 		return nil, err
 	}
@@ -24,10 +24,12 @@ func readEnvJSON(path string) ([]EnvEntry, error) {
 
 // removeEnvJSON overwrites env.json with zeros and unlinks it (and its empty parent dir).
 func removeEnvJSON(path string) error {
-	if err := shred(path); err != nil {
+	if err := secureShred(path, true); err != nil {
 		return err
 	}
-	_ = os.Remove(filepath.Dir(path)) // only succeeds when empty
+	if fi, err := os.Lstat(filepath.Dir(path)); err == nil && fi.IsDir() {
+		_ = os.Remove(filepath.Dir(path)) // only succeeds when empty
+	}
 	return nil
 }
 

@@ -40,7 +40,7 @@ func (s *Store) ListThreads(ctx context.Context, userID string) ([]contracts.Thr
 	if err != nil {
 		return nil, err
 	}
-	rows, err := v.db.QueryContext(ctx,
+	rows, err := v.ro.QueryContext(ctx,
 		`SELECT id, title, node_id, project_id, created_at, MAX(updated_at, created_at) AS upd
 		 FROM threads ORDER BY upd DESC, rowid DESC`)
 	if err != nil {
@@ -110,14 +110,14 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 		return nil, err
 	}
 	var one int
-	err = v.db.QueryRowContext(ctx, `SELECT 1 FROM threads WHERE id = ?`, threadID).Scan(&one)
+	err = v.ro.QueryRowContext(ctx, `SELECT 1 FROM threads WHERE id = ?`, threadID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	rows, err := v.db.QueryContext(ctx,
+	rows, err := v.ro.QueryContext(ctx,
 		`SELECT id, thread_id, role, content, task_id, created_at FROM messages
 		 WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC`, threadID)
 	if err != nil {

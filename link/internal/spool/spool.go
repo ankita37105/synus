@@ -47,6 +47,8 @@ const (
 	OpActivate      = "activate"
 	OpRemoveVersion = "remove_version"
 	OpEnsureProject = "ensure_project"
+	// OpSweepTaskProviders removes per-task hub provider entries (tk_<task>) of tasks not in Args {keep:[task ids]}.
+	OpSweepTaskProviders = "sweep_task_providers"
 	// Agent admin (U12): config.yaml keys and platform bot tokens.
 	OpAgentConfig   = "agent_config"   // Args {op:get|set, values}; Result.Data = reply
 	OpPlatformToken = "platform_token" // Args {secret_id, env, value, remove?}

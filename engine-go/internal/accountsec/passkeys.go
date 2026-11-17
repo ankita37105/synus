@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/url"
 	"strconv"
 	"strings"
@@ -195,7 +196,7 @@ func (s *Service) AssertionOptions(ctx context.Context, userID, origin string, c
 	}
 	assertion, _, err := wa.BeginLogin(u,
 		webauthn.WithChallenge(challenge),
-		webauthn.WithUserVerification(protocol.VerificationPreferred),
+		webauthn.WithUserVerification(protocol.VerificationRequired),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("accountsec: begin passkey assertion: %w", err)
@@ -229,7 +230,7 @@ func (s *Service) VerifyAssertion(ctx context.Context, userID, origin string, ch
 		UserID:               u.WebAuthnID(),
 		AllowedCredentialIDs: allowed,
 		Expires:              s.now().Add(time.Minute),
-		UserVerification:     protocol.VerificationPreferred,
+		UserVerification:     protocol.VerificationRequired,
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBody(normalizeCredential(assertion))
 	if err != nil {
@@ -240,6 +241,12 @@ func (s *Service) VerifyAssertion(ctx context.Context, userID, origin string, ch
 		return fmt.Errorf("%w: %v", ErrPasskeyInvalid, err)
 	}
 	id := base64.RawURLEncoding.EncodeToString(cred.ID)
+	// A sign counter that went backwards means the credential may be cloned: a hard
+	// failure for strict handshakes.
+	if cred.Authenticator.CloneWarning {
+		log.Printf("accountsec: passkey clone warning (sign counter regression) user=%s credential=%s", userID, id)
+		return fmt.Errorf("%w: sign counter regression (possible cloned authenticator)", ErrPasskeyInvalid)
+	}
 	for _, r := range rows {
 		if r.ID == id {
 			_ = s.Store.ASUpdatePasskeyUse(ctx, userID, id, int64(cred.Authenticator.SignCount), s.now().Unix())

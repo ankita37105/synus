@@ -78,7 +78,7 @@ type Deps struct {
 	AdminEmails []string
 	// NewLimiter optionally supplies rate limiters (name is a stable id such
 	// as "login"). Nil = in-process fixed-window limiters.
-	// TODO(ratelimit): set from internal/ratelimit once it lands.
+	// cmd/synus-hub supplies Valkey-backed limiters when VALKEY_URL is set.
 	NewLimiter func(name string, limit int, window time.Duration) Limiter
 
 	// HubKeys encrypts/decrypts hub-stored model keys (secret storage "hub") and
@@ -164,6 +164,10 @@ type server struct {
 // link time: -ldflags "-X github.com/synus/hub/internal/httpapi.Version=1.2.3".
 var Version = "dev"
 
+// Commit (full git SHA) and BuildTime (UTC RFC 3339) are set at link time like
+// Version and reported by GET /api/version. Either may be empty.
+var Commit, BuildTime string
+
 // SessionCookie is the name of the HttpOnly session cookie.
 const SessionCookie = "synus_session"
 
@@ -212,6 +216,9 @@ func New(deps Deps) http.Handler {
 		busy := newNodeBusy(s)
 		s.updates.SetBusy(busy)
 		s.updates.SetAutoUpdate(s.settings)
+		if rs, ok := deps.Store.(updates.RolloutStore); ok {
+			s.updates.SetRolloutStore(rs) // staged rollout: canary first (rollout.go)
+		}
 		deps.Link.SetHelloHook(busy.hello(s.updates.Hello))
 		go func() {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -227,6 +234,10 @@ func New(deps Deps) http.Handler {
 	// Health / readiness.
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": Version})
+	})
+
+	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"version": Version, "commit": Commit, "built_at": BuildTime})
 	})
 
 	// Public auth endpoints.
@@ -250,6 +261,10 @@ func New(deps Deps) http.Handler {
 	mux.Handle("POST /api/admin/releases/rollback", s.admin(s.handleAdminRollback))
 	mux.Handle("POST /api/admin/releases/pin", s.admin(s.handleAdminPin))
 	mux.Handle("DELETE /api/admin/releases/pin", s.admin(s.handleAdminUnpin))
+	mux.Handle("GET /api/admin/releases/rollout", s.admin(s.handleAdminRollout))
+	mux.Handle("PUT /api/admin/releases/rollout", s.admin(s.handleAdminRolloutSet))
+	mux.Handle("POST /api/admin/releases/rollout/resume", s.admin(s.handleAdminRolloutResume))
+	mux.Handle("POST /api/admin/releases/rollout/skip", s.admin(s.handleAdminRolloutSkip))
 	mux.Handle("GET /api/admin/announcements", s.admin(s.handleAdminListAnnouncements))
 	mux.Handle("POST /api/admin/announcements", s.admin(s.handleAdminCreateAnnouncement))
 	mux.Handle("PUT /api/admin/announcements/{id}", s.admin(s.handleAdminUpdateAnnouncement))

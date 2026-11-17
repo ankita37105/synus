@@ -40,4 +40,7 @@
 			</div>
 		{/each}
 	</dl>
+	{#if stats.email_codes === false}
+		<p class="mt-3 text-sm text-subtle" data-testid="email-codes-off">Email codes off — set SYNUS_SMTP_URL to turn on</p>
+	{/if}
 {/if}

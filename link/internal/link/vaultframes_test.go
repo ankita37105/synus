@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -34,6 +35,7 @@ type pvRig struct {
 
 func newPVRig(t *testing.T) *pvRig {
 	t.Helper()
+	vaultd.SetTrustConfirmRequired(false) // first-use confirmation is covered in the vaultd package
 	st, err := vaultd.OpenStore(storeDir(t))
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +173,10 @@ func TestPVFramesWiring(t *testing.T) {
 	// Outbox: a recovery step queues pv.recover_result; the link sends it and acks vaultd.
 	pin, _ := json.Marshal(map[string]string{"pin": "1234567890"})
 	sealed, _ := box.SealAnonymous(nil, pin, &r.vaultPub, rand.Reader)
-	if a := r.frame(t, TypePVRecover, map[string]any{"action": "set_pin", "sealed_request": rb.EncodeToString(sealed)}); a["ok"] != true {
+	ts := time.Now().Unix()
+	sum := sha256.Sum256(sealed)
+	sig := ed25519.Sign(r.signPriv, []byte(fmt.Sprintf("pv1|recover|set_pin|recpin1|%x|%d", sum, ts)))
+	if a := r.frame(t, TypePVRecover, map[string]any{"action": "set_pin", "recovery_id": "recpin1", "sealed_request": rb.EncodeToString(sealed), "ts": ts, "sig": rb.EncodeToString(sig)}); a["ok"] != true {
 		t.Fatalf("%v", a)
 	}
 	r.s.mu.Lock()

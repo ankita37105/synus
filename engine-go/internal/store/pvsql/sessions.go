@@ -119,7 +119,7 @@ func (x *X) PVBeginRefresh(ctx context.Context, userID, blindSite, nodeID string
 
 func (x *X) PVFinishRefresh(ctx context.Context, userID, blindSite, taskID, state, errText string, now int64) error {
 	_, err := x.exec(ctx, x.db,
-		`UPDATE pv_refresh SET state = ?, error = ?, task_id = CASE WHEN ? <> '' THEN ? ELSE task_id END, updated_at = ?
+		`UPDATE pv_refresh SET state = ?, error = ?, task_id = CASE WHEN CAST(? AS text) <> '' THEN CAST(? AS text) ELSE task_id END, updated_at = ?
 		 WHERE user_id = ? AND blind_site = ?`, state, errText, taskID, taskID, now, userID, blindSite)
 	return err
 }

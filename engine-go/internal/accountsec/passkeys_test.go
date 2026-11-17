@@ -104,6 +104,7 @@ func TestPasskeyAssertionForStrictHandshake(t *testing.T) {
 	}
 	var o struct {
 		Challenge        string `json:"challenge"`
+		UserVerification string `json:"userVerification"`
 		AllowCredentials []struct {
 			ID string `json:"id"`
 		} `json:"allowCredentials"`
@@ -113,6 +114,9 @@ func TestPasskeyAssertionForStrictHandshake(t *testing.T) {
 	}
 	if o.Challenge != base64.RawURLEncoding.EncodeToString(challenge[:]) || len(o.AllowCredentials) != 1 || o.AllowCredentials[0].ID != au.CredIDB64() {
 		t.Fatalf("assertion options %s", optsJSON)
+	}
+	if o.UserVerification != "required" {
+		t.Fatalf("strict handshake must require user verification, got %q", o.UserVerification)
 	}
 	good, _ := au.Assert(o.Challenge, origin, rpID)
 	if err := k.svc.VerifyAssertion(ctx, k.uid, origin, challenge[:], good); err != nil {
@@ -146,5 +150,29 @@ func TestPasskeyAssertionForStrictHandshake(t *testing.T) {
 	k2 := newKit(t)
 	if _, err := k2.svc.AssertionOptions(ctx, k2.uid, origin, challenge[:]); err == nil {
 		t.Error("assertion options for a user without passkeys")
+	}
+}
+
+func TestPasskeyAssertionRejectsCounterRegression(t *testing.T) {
+	k := newKit(t)
+	ctx := context.Background()
+	au := registerPasskey(t, k)
+	challenge := sha256.Sum256([]byte(`{"canonical":"clone"}`))
+	b64 := base64.RawURLEncoding.EncodeToString(challenge[:])
+	for i := 0; i < 2; i++ {
+		a, _ := au.Assert(b64, origin, rpID)
+		if err := k.svc.VerifyAssertion(ctx, k.uid, origin, challenge[:], a); err != nil {
+			t.Fatalf("assertion %d: %v", i, err)
+		}
+	}
+	// A clone starts again from a lower counter: strict mode must refuse it.
+	au.SignCount = 0
+	cloned, _ := au.Assert(b64, origin, rpID)
+	if err := k.svc.VerifyAssertion(ctx, k.uid, origin, challenge[:], cloned); !errors.Is(err, accountsec.ErrPasskeyInvalid) {
+		t.Fatalf("counter regression accepted: %v", err)
+	}
+	pks, _ := k.st.ASListPasskeys(ctx, k.uid)
+	if pks[0].SignCount != 2 {
+		t.Fatalf("stored counter moved after a clone warning: %d", pks[0].SignCount)
 	}
 }

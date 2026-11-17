@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS connector_use_log(
   at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS connector_use_log_user_idx ON connector_use_log(user_id, at DESC);
 CREATE INDEX IF NOT EXISTS connector_use_log_conn_idx ON connector_use_log(user_id, connector_id, at DESC);
+CREATE TABLE IF NOT EXISTS keyd_leases(
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, connector_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL, source TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id, connector_id));
 `
 
 var (
@@ -294,4 +298,66 @@ func (s *Store) PruneUseLog(ctx context.Context, before time.Time) (int64, error
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// ---- keyd.LeaseRegistry: lease metadata only, never key material. The SQLite
+// hub is single-replica, but keyd running as its own process shares control.db
+// with the hub, so the same registry keeps both views consistent. ----
+
+var _ keyd.LeaseRegistry = (*Store)(nil)
+
+// PutLeaseMeta implements keyd.LeaseRegistry.
+func (s *Store) PutLeaseMeta(ctx context.Context, userID, connID string, exp time.Time, source string) error {
+	db, err := s.kdb(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO keyd_leases(user_id, connector_id, expires_at, source, updated_at) VALUES(?,?,?,?,?)
+		 ON CONFLICT(user_id, connector_id) DO UPDATE SET expires_at = excluded.expires_at, source = excluded.source, updated_at = excluded.updated_at`,
+		userID, connID, exp.UnixMilli(), source, now); err != nil {
+		return err
+	}
+	_, _ = db.ExecContext(ctx, `DELETE FROM keyd_leases WHERE expires_at < ?`, time.Now().Add(-time.Hour).UnixMilli())
+	return nil
+}
+
+// GetLeaseMeta implements keyd.LeaseRegistry.
+func (s *Store) GetLeaseMeta(ctx context.Context, userID, connID string) (time.Time, string, bool, error) {
+	db, err := s.kdb(ctx)
+	if err != nil {
+		return time.Time{}, "", false, err
+	}
+	var ms int64
+	var src string
+	err = db.QueryRowContext(ctx, `SELECT expires_at, source FROM keyd_leases WHERE user_id = ? AND connector_id = ?`, userID, connID).Scan(&ms, &src)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, "", false, nil
+	}
+	if err != nil {
+		return time.Time{}, "", false, err
+	}
+	return time.UnixMilli(ms).UTC(), src, true, nil
+}
+
+// DropLeaseMeta implements keyd.LeaseRegistry.
+func (s *Store) DropLeaseMeta(ctx context.Context, userID, connID string) error {
+	db, err := s.kdb(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM keyd_leases WHERE user_id = ? AND connector_id = ?`, userID, connID)
+	return err
+}
+
+// CountLeaseMeta implements keyd.LeaseRegistry.
+func (s *Store) CountLeaseMeta(ctx context.Context, now time.Time) (int, error) {
+	db, err := s.kdb(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	err = db.QueryRowContext(ctx, `SELECT count(*) FROM keyd_leases WHERE expires_at > ?`, now.UnixMilli()).Scan(&n)
+	return n, err
 }

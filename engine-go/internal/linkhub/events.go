@@ -8,7 +8,9 @@ import (
 	"errors"
 	"log"
 	"regexp"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
@@ -170,7 +172,9 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
 	if p.Status != nil {
 		h.EmitNodeStatus(ctx, c.userID, c.nodeID, "", "")
 	}
-	if wire.HasCap(in.Caps, wire.CapReattach) {
+	// Only a link that sent the field (running task ids, possibly empty) is
+	// reconciled: an old link omits it and must never have its tasks failed.
+	if wire.HasCap(in.Caps, wire.CapReattach) && in.ActiveTasks != nil {
 		h.bg.Add(1)
 		go func() {
 			defer h.bg.Done()
@@ -289,7 +293,16 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 	if err := json.Unmarshal(data, &in); err != nil || in.TaskID == "" {
 		return
 	}
-	task, err := h.st.GetTask(ctx, c.userID, in.TaskID)
+	var task contracts.Task
+	var err error
+	if in.Kind == wire.KindDelta {
+		task, err = h.deltaTask(ctx, c, in.TaskID) // hot path: cached lookup
+	} else {
+		if in.Kind == wire.KindTaskUpdate {
+			c.forgetTask(in.TaskID)
+		}
+		task, err = h.st.GetTask(ctx, c.userID, in.TaskID)
+	}
 	if err != nil || task.NodeID != c.nodeID {
 		// Unknown task, or a node reporting on a task it was never given.
 		log.Printf("linkhub: node %s sent event for foreign/unknown task; dropped", c.nodeID)
@@ -483,9 +496,53 @@ const (
 
 // deltaFlushEvery is how long streamed text may wait before it is persisted.
 // One sync-log row then carries many tokens instead of one row per delta.
-var deltaFlushEvery = 250 * time.Millisecond
+var deltaFlushEvery = 100 * time.Millisecond
+
+// deltaSeq orders pending buffers so a flush persists them in arrival order.
+var deltaSeq atomic.Uint64
+
+const (
+	taskCacheTTL = 30 * time.Second
+	taskCacheMax = 256
+)
+
+type cachedTask struct {
+	task contracts.Task
+	at   time.Time
+}
+
+// deltaTask returns the task for a streamed-text event. Deltas only need the
+// immutable ownership fields (node, thread), so the lookup is cached per
+// connection instead of hitting the store once per token. Every other event
+// kind reads the task fresh, and a task_update drops the entry.
+func (h *Hub) deltaTask(ctx context.Context, c *conn, id string) (contracts.Task, error) {
+	c.dmu.Lock()
+	e, ok := c.tcache[id]
+	c.dmu.Unlock()
+	if ok && time.Since(e.at) < taskCacheTTL {
+		return e.task, nil
+	}
+	t, err := h.st.GetTask(ctx, c.userID, id)
+	if err != nil {
+		return t, err
+	}
+	c.dmu.Lock()
+	if c.tcache == nil || len(c.tcache) >= taskCacheMax {
+		c.tcache = map[string]cachedTask{}
+	}
+	c.tcache[id] = cachedTask{task: t, at: time.Now()}
+	c.dmu.Unlock()
+	return t, nil
+}
+
+func (c *conn) forgetTask(id string) {
+	c.dmu.Lock()
+	delete(c.tcache, id)
+	c.dmu.Unlock()
+}
 
 type pendingDelta struct {
+	seq   uint64
 	task  contracts.Task
 	m     map[string]json.RawMessage
 	text  strings.Builder
@@ -514,7 +571,7 @@ func (h *Hub) queueDelta(ctx context.Context, c *conn, task contracts.Task, payl
 	}
 	p := c.pend[key]
 	if p == nil || d.Reset {
-		p = &pendingDelta{task: task, m: m, reset: d.Reset}
+		p = &pendingDelta{seq: deltaSeq.Add(1), task: task, m: m, reset: d.Reset}
 		c.pend[key] = p
 	}
 	p.text.WriteString(d.Text)
@@ -531,6 +588,8 @@ func (h *Hub) queueDelta(ctx context.Context, c *conn, task contracts.Task, payl
 
 // flushDeltas persists every pending delta of the connection, one event each.
 func (h *Hub) flushDeltas(ctx context.Context, c *conn) {
+	c.fmu.Lock() // a timer flush must finish emitting before the next event is stored
+	defer c.fmu.Unlock()
 	c.dmu.Lock()
 	pend := c.pend
 	c.pend = nil
@@ -539,7 +598,12 @@ func (h *Hub) flushDeltas(ctx context.Context, c *conn) {
 		c.dtimer = nil
 	}
 	c.dmu.Unlock()
+	ordered := make([]*pendingDelta, 0, len(pend))
 	for _, p := range pend {
+		ordered = append(ordered, p)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].seq < ordered[j].seq })
+	for _, p := range ordered {
 		text, _ := json.Marshal(p.text.String())
 		p.m["text"] = text
 		if p.reset {
@@ -559,7 +623,26 @@ func (h *Hub) reconcileActive(userID, nodeID string, active []string) {
 	for _, id := range active {
 		has[id] = true
 	}
+	h.stopFinishedActive(userID, nodeID, active)
 	h.failNodeTasksWhere(userID, nodeID, "the server restarted and lost this run", func(t contracts.Task) bool {
 		return !has[t.ID] && time.Since(t.StartedAt) > reconcileGrace
 	})
+}
+
+// stopFinishedActive tells the node to stop runs it lists that the hub already
+// finished (done, failed or stopped), e.g. failed while the node was offline.
+func (h *Hub) stopFinishedActive(userID, nodeID string, active []string) {
+	ctx, cancel := context.WithTimeout(h.bgCtx, 30*time.Second)
+	defer cancel()
+	for i, id := range active {
+		if i >= 256 {
+			break
+		}
+		t, err := h.st.GetTask(ctx, userID, id)
+		if err != nil || t.NodeID != nodeID || !contracts.TaskTerminal(t.Status) {
+			continue
+		}
+		log.Printf("linkhub: node %s still runs finished task %s (%s); stopping it", nodeID, id, t.Status)
+		_ = h.Send(ctx, nodeID, wire.FrameStop, wire.StopData{TaskID: id})
+	}
 }

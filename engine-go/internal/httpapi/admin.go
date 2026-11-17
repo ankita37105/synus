@@ -65,6 +65,8 @@ func (s *server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		"suspended_users": st.SuspendedUsers,
 		"nodes":           map[string]int{"online": st.NodesOnline, "total": st.NodesTotal},
 		"tasks_today":     st.TasksToday,
+		// email_codes is false when the hub has no mailer (SYNUS_SMTP_URL unset).
+		"email_codes": s.accountSec() != nil && s.accountSec().MailerEnabled(),
 	})
 }
 

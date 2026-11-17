@@ -1,6 +1,6 @@
 // Package ratelimit provides a small fixed-window rate limiter with an
 // in-memory implementation (single hub) and a Valkey implementation (shared by
-// several hub replicas). It is not wired into httpapi yet; see NewMemory and NewValkey.
+// several hub replicas). cmd/synus-hub adapts it to httpapi.Limiter; see NewMemory and NewValkey.
 package ratelimit
 
 import (

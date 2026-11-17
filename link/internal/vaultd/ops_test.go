@@ -1,13 +1,14 @@
 package vaultd
 
 import (
+	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -69,117 +70,263 @@ func TestNormOrigin(t *testing.T) {
 	}
 }
 
-// ---- fill ----
+// ---- login (formerly fill / totp_fill) ----
 
+// fillSetup returns a daemon holding the "Shop" login, a fake AGENT browser (f, websocket CDP on the allowed port) and,
+// in e.site, the scripted vault browser the daemon logs in with.
 func fillSetup(t *testing.T, origin string) (*tenv, *fakeCDP) {
+	shortVB(t)
 	e := newEnv(t)
 	f := newFakeCDP(t, origin)
 	e.d.Cfg.CDPPorts = []int{f.port()}
+	e.site = newFakeSite(t, "bob", "pw-SENTINEL-1234")
+	e.d.BrowserDial = e.site.dial
 	e.grant()
 	e.must(linkPeer, "pv_put", e.putArgs(idLogin, "login", 1, loginPayload()))
 	return e, f
 }
 
 func fillArgs(f *fakeCDP) map[string]any {
-	return map[string]any{"item": "shop", "cdp_url": f.url(), "target_id": "T1",
-		"fields": []any{map[string]any{"field": "username", "selector": "input[name=email]", "clear": true},
-			map[string]any{"field": "password", "selector": "#pw"}}, "submit": "key:Enter"}
+	return map[string]any{"item": "shop", "cdp_url": f.url(), "target_id": "T1"}
 }
 
-func TestFillTypesOnExactOrigin(t *testing.T) {
-	e, f := fillSetup(t, "https://shop.example")
-	res := e.must(agentPeer, "fill", fillArgs(f))
-	if res["origin"] != "https://shop.example" || res["submitted"] != true {
+func loginArgs(f *fakeCDP, extra map[string]any) map[string]any {
+	a := fillArgs(f)
+	for k, v := range extra {
+		a[k] = v
+	}
+	return a
+}
+
+func TestLoginTypesOnlyInTheVaultBrowser(t *testing.T) {
+	e, f := fillSetup(t, "null") // the agent tab is blank
+	res := e.must(agentPeer, "login", loginArgs(f, map[string]any{"start_url": "https://shop.example/login"}))
+	if res["origin"] != "https://shop.example" || res["logged_in"] != true {
 		t.Fatalf("%v", res)
 	}
-	typed := f.typedTexts()
-	if len(typed) != 2 || typed[0].text != "bob" || typed[0].node != 11 || typed[1].text != "pw-SENTINEL-1234" || typed[1].node != 12 {
+	typed := e.site.typedAll()
+	if len(typed) != 2 || typed[0] != (siteTyped{"usr", "bob"}) || typed[1] != (siteTyped{"pw", "pw-SENTINEL-1234"}) {
 		t.Fatalf("%+v", typed)
 	}
-	// The result carries names and flags only, never a value.
-	if s := toJSON(res); strings.Contains(s, "pw-SENTINEL") || strings.Contains(s, "bob") {
-		t.Fatalf("fill result leaked a value: %s", s)
+	if e.site.keys != 1 || e.site.navURL != "https://shop.example/login" {
+		t.Fatalf("keys=%d nav=%q", e.site.keys, e.site.navURL)
 	}
-	if len(f.keys) != 2 {
-		t.Fatalf("enter not pressed: %v", f.keys)
+	// Nothing was typed into the AGENT browser, and the reply carries no value.
+	if n := len(f.typedTexts()); n != 0 {
+		t.Fatalf("%d texts typed into the agent browser", n)
 	}
-}
-
-func TestFillOriginMismatchTypesNothing(t *testing.T) {
-	for _, origin := range []string{"https://evil.example", "https://shop.example.evil.example", "http://shop.example", "https://shop.example:8443", "null", ""} {
-		e, f := fillSetup(t, origin)
-		e.wantErr(agentPeer, "fill", fillArgs(f), "origin_mismatch")
-		if n := len(f.typedTexts()); n != 0 {
-			t.Fatalf("origin %q: %d texts typed", origin, n)
-		}
-		e.wantErr(agentPeer, "totp_fill", map[string]any{"item": "Shop", "cdp_url": f.url(), "target_id": "T1", "selector": "#otp"}, "origin_mismatch")
-		if n := len(f.typedTexts()); n != 0 {
-			t.Fatalf("origin %q: totp typed", origin)
-		}
+	if s := toJSON(res); strings.Contains(s, "pw-SENTINEL") || strings.Contains(s, "bob") || strings.Contains(s, "SESSION-SENTINEL") {
+		t.Fatalf("login result leaked a value: %s", s)
 	}
-}
-
-func TestFillStopsWhenPageNavigatesAway(t *testing.T) {
-	e, f := fillSetup(t, "https://shop.example")
-	f.originAfter = 2 // initial check + first field pass; then the page "navigates"
-	f.originLater = "https://evil.example"
-	e.wantErr(agentPeer, "fill", fillArgs(f), "origin_mismatch")
-	if n := len(f.typedTexts()); n > 1 {
-		t.Fatalf("typed %d fields after navigation", n)
+	waitFor(t, "vault browser closed", e.site.wasClosed)
+	// Cookies read for the allowed origin only, and only those that apply to it are injected into the agent browser.
+	if strings.Join(e.site.urls, ",") != "https://api.shop.example/,https://shop.example/" {
+		t.Fatalf("getCookies urls: %v", e.site.urls)
 	}
-	for _, tt := range f.typedTexts() {
-		if tt.text == "pw-SENTINEL-1234" {
-			t.Fatal("password typed off-origin")
-		}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+	for _, c := range f.setCookies {
+		names = append(names, c["name"].(string))
+	}
+	if len(names) != 2 || names[0] != "sid" || names[1] != "wide" || res["cookies_applied"].(float64) != 2 {
+		t.Fatalf("injected %v (%v)", names, res)
 	}
 }
 
-func TestFillRefusals(t *testing.T) {
-	e, f := fillSetup(t, "https://shop.example")
-	// Non-loopback / disallowed port.
+func TestLoginOldNamesAreAliases(t *testing.T) {
+	e, f := fillSetup(t, "null")
+	// totp_fill before any login: nothing to acknowledge, nothing typed.
+	e.wantErr(agentPeer, "totp_fill", map[string]any{"item": "Shop", "cdp_url": f.url(), "target_id": "T1", "selector": "#otp"}, "bad_request")
+	args := fillArgs(f)
+	args["fields"] = []any{map[string]any{"field": "username", "selector": "input[name=email]"}, map[string]any{"field": "password", "selector": "#pw"}}
+	res := e.must(agentPeer, "fill", args)
+	if res["logged_in"] != true || res["submitted"] != true || len(res["filled"].([]any)) != 2 {
+		t.Fatalf("%v", res)
+	}
+	if n := len(f.typedTexts()); n != 0 {
+		t.Fatalf("%d texts typed into the agent browser", n)
+	}
+	r := e.must(agentPeer, "totp_fill", map[string]any{"item": "Shop", "cdp_url": f.url(), "target_id": "T1", "selector": "#otp"})
+	if r["filled"] != true || r["handled_by"] != "login" || len(e.site.typedAll()) != 2 {
+		t.Fatalf("%v %+v", r, e.site.typedAll())
+	}
+	e.wantErr(linkPeer, "login", fillArgs(f), "unauthorized_peer")
+}
+
+func TestLoginStartURLMustBeAnAllowedOrigin(t *testing.T) {
+	e, f := fillSetup(t, "null")
+	for _, u := range []string{"https://evil.example/login", "https://shop.example.evil.example/", "http://shop.example/login",
+		"https://shop.example:8443/", "https://user:pw@shop.example/", "ftp://shop.example/", "javascript:alert(1)", "https://api.shop.example.evil/"} {
+		r := e.call(agentPeer, "login", loginArgs(f, map[string]any{"start_url": u}))
+		if r.OK {
+			t.Fatalf("start_url %q accepted", u)
+		}
+	}
+	if e.site.dials != 0 || len(e.site.typedAll()) != 0 {
+		t.Fatalf("a browser was started or text typed for a refused start_url (dials=%d)", e.site.dials)
+	}
+	e.wantErr(agentPeer, "login", loginArgs(f, map[string]any{"start_url": "https://evil.example/login"}), "origin_mismatch")
+	// allowed_hosts count as allowed origins; the item saved login URL is the default.
+	e.must(agentPeer, "login", loginArgs(f, map[string]any{"start_url": "https://api.shop.example/sso"}))
+	if e.site.navURL != "https://api.shop.example/sso" {
+		t.Fatalf("nav %q", e.site.navURL)
+	}
+	e.must(agentPeer, "login", fillArgs(f))
+	if e.site.navURL != "https://shop.example/login" {
+		t.Fatalf("nav %q", e.site.navURL)
+	}
+}
+
+func TestLoginRefusesRedirectOffOrigin(t *testing.T) {
+	e, f := fillSetup(t, "null")
+	e.site.redirect = "https://evil.example"
+	e.wantErr(agentPeer, "login", fillArgs(f), "origin_mismatch")
+	if n := len(e.site.typedAll()); n != 0 {
+		t.Fatalf("typed %d texts on a redirected page", n)
+	}
+}
+
+func TestLoginRefusesFieldThatIsNotTheActiveElement(t *testing.T) {
+	e, f := fillSetup(t, "null")
+	e.site.inactive = true
+	e.wantErr(agentPeer, "login", fillArgs(f), "unsafe_field")
+	if n := len(e.site.typedAll()); n != 0 {
+		t.Fatalf("typed %d texts into a field that was not the active element", n)
+	}
+	if n := len(f.setCookies); n != 0 {
+		t.Fatalf("cookies applied after a refusal: %d", n)
+	}
+}
+
+func TestLoginRefusesFieldInAnIframe(t *testing.T) {
+	e, f := fillSetup(t, "null")
+	e.site.inIframe = true
+	e.wantErr(agentPeer, "login", fillArgs(f), "unsafe_field")
+	if n := len(e.site.typedAll()); n != 0 {
+		t.Fatalf("typed %d texts into an iframe field", n)
+	}
+}
+
+func TestLoginTwoStepFormWithTOTP(t *testing.T) {
+	e, f := fillSetup(t, "null")
+	totpNow = func() time.Time { return time.Unix(59, 0).Add(-20 * time.Second) } // 11 s into the step
+	defer func() { totpNow = time.Now }()
+	spec, err := parseTOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _ := spec.code(totpNow())
+	e.site.twoStep, e.site.needOTP, e.site.otpCode = true, true, code
+	res := e.must(agentPeer, "login", fillArgs(f))
+	if res["logged_in"] != true || res["second_factor"] != true {
+		t.Fatalf("%v", res)
+	}
+	typed := e.site.typedAll()
+	want := []siteTyped{{"usr", "bob"}, {"pw", "pw-SENTINEL-1234"}, {"otp", code}}
+	if len(typed) != 3 || typed[0] != want[0] || typed[1] != want[1] || typed[2] != want[2] {
+		t.Fatalf("%+v", typed)
+	}
+	if strings.Contains(toJSON(res), code) {
+		t.Fatal("the code was returned")
+	}
+	if n := len(f.typedTexts()); n != 0 {
+		t.Fatalf("%d texts typed into the agent browser", n)
+	}
+}
+
+func TestLoginFailureAppliesNothing(t *testing.T) {
+	e, f := fillSetup(t, "null")
+	e.site.pw = "another-password" // the site rejects the saved one
+	e.wantErr(agentPeer, "login", fillArgs(f), "login_failed")
+	if len(f.setCookies) != 0 {
+		t.Fatal("cookies applied after a failed login")
+	}
+	// A site that wants a code the item does not have.
+	e.site.pw = "pw-SENTINEL-1234"
+	e.site.needOTP = true
+	p := loginPayload()
+	delete(p, "totp_secret")
+	e.must(linkPeer, "pv_put", e.putArgs(idLogin, "login", 2, p))
+	e.wantErr(agentPeer, "login", fillArgs(f), "second_factor_required")
+	if len(f.setCookies) != 0 {
+		t.Fatal("cookies applied without finishing the second factor")
+	}
+}
+
+func TestLoginRefusesWhenAgentBrowserCannotBeVerified(t *testing.T) {
+	e, f := fillSetup(t, "null")
+	e.d.CDPOwnerCheck = func(string, int) (string, error) {
+		return "", errf("cdp_not_agent_browser", "not the agent browser")
+	}
+	e.wantErr(agentPeer, "login", fillArgs(f), "cdp_not_agent_browser")
+	if e.site.dials != 0 || len(e.site.typedAll()) != 0 || len(f.setCookies) != 0 {
+		t.Fatalf("browser started or session applied (dials=%d)", e.site.dials)
+	}
+}
+
+func TestLoginRefusals(t *testing.T) {
+	e, f := fillSetup(t, "null")
 	bad := fillArgs(f)
 	bad["cdp_url"] = "http://10.0.0.5:9222"
-	e.wantErr(agentPeer, "fill", bad, "no_target")
+	e.wantErr(agentPeer, "login", bad, "no_target")
 	bad["cdp_url"] = "http://127.0.0.1:1"
-	e.wantErr(agentPeer, "fill", bad, "no_target")
-	bad2 := fillArgs(f)
-	bad2["target_id"] = "nope"
-	e.wantErr(agentPeer, "fill", bad2, "no_target")
-	// Unknown label, unknown field, missing selector match.
+	e.wantErr(agentPeer, "login", bad, "no_target")
+	bad = fillArgs(f)
+	bad["target_id"] = "bad id!"
+	e.wantErr(agentPeer, "login", bad, "no_target")
 	nf := fillArgs(f)
 	nf["item"] = "Nope"
-	e.wantErr(agentPeer, "fill", nf, "not_found")
-	uf := fillArgs(f)
-	uf["fields"] = []any{map[string]any{"field": "ssn", "selector": "#pw"}}
-	e.wantErr(agentPeer, "fill", uf, "field_not_found")
-	miss := fillArgs(f)
-	miss["fields"] = []any{map[string]any{"field": "username", "selector": "#missing"}, map[string]any{"field": "password", "selector": "#pw"}}
-	res := e.must(agentPeer, "fill", miss)
-	fl := res["filled"].([]any)
-	if fl[0].(map[string]any)["ok"] != false || fl[0].(map[string]any)["code"] != "field_not_found" || fl[1].(map[string]any)["ok"] != true {
-		t.Fatalf("%v", res)
+	e.wantErr(agentPeer, "login", nf, "not_found")
+	// The agent tab is on a foreign origin: the session is not injected there.
+	f.mu.Lock()
+	f.origin = "https://evil.example"
+	f.mu.Unlock()
+	e.wantErr(agentPeer, "login", fillArgs(f), "origin_mismatch")
+	if len(f.setCookies) != 0 {
+		t.Fatal("cookies applied to a page on another origin")
 	}
-	if res["submitted"] != false {
-		t.Fatal("submitted despite a failed field")
-	}
-	// Peers outside the agent set.
-	e.wantErr(linkPeer, "fill", fillArgs(f), "unauthorized_peer")
+	// No vault browser installed.
+	e.d.BrowserDial = nil
+	e.d.Cfg.BrowserSocket = filepath.Join(t.TempDir(), "none.sock")
+	f.mu.Lock()
+	f.origin = "null"
+	f.mu.Unlock()
+	e.wantErr(agentPeer, "login", fillArgs(f), "no_browser")
 }
 
-func TestTOTPFillTypesCodeNeverReturnsIt(t *testing.T) {
+func TestSessionApplyRefusesWhenAgentBrowserCannotBeVerified(t *testing.T) {
 	e, f := fillSetup(t, "https://shop.example")
-	totpNow = func() time.Time { return time.Unix(59, 0).Add(-20 * time.Second) } // 11 s into step
-	defer func() { totpNow = time.Now }()
-	res := e.must(agentPeer, "totp_fill", map[string]any{"item": "Shop", "cdp_url": f.url(), "target_id": "T1", "selector": "#otp"})
-	if res["filled"] != true {
-		t.Fatalf("%v", res)
+	captureShop(t, e, f, []map[string]any{{"name": "sid", "value": "v", "domain": "shop.example", "path": "/", "expires": float64(time.Now().Add(100 * time.Hour).Unix())}})
+	f.mu.Lock()
+	f.origin = "null"
+	f.mu.Unlock()
+	e.d.CDPOwnerCheck = func(string, int) (string, error) {
+		return "", errf("cdp_not_agent_browser", "not the agent browser")
 	}
-	typed := f.typedTexts()
-	if len(typed) != 1 || len(typed[0].text) != 6 {
-		t.Fatalf("%+v", typed)
+	e.wantErr(agentPeer, "session_apply", map[string]any{"cdp_url": f.url(), "target_id": "T1", "origin": "https://shop.example"}, "cdp_not_agent_browser")
+	if len(f.setCookies) != 0 {
+		t.Fatal("session applied to an unverified browser")
 	}
-	if strings.Contains(toJSON(res), typed[0].text) {
-		t.Fatal("code returned")
+}
+
+func TestReadAllowedCookiesDropsOtherHosts(t *testing.T) {
+	site := newFakeSite(t, "u", "p")
+	c1, c2 := net.Pipe()
+	go site.serve(c2)
+	c := newCDPConn(newPipeTransport(c1))
+	defer c.close()
+	s := &cdpSession{c: c, sid: "S1"}
+	got, err := readAllowedCookies(context.Background(), s, map[string]bool{"https://shop.example": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, k := range got {
+		names = append(names, k.Name)
+	}
+	if strings.Join(names, ",") != "sid,wide" {
+		t.Fatalf("%v", names)
 	}
 }
 
@@ -347,76 +494,7 @@ func TestHTTPResponseCapAndTimeout(t *testing.T) {
 	e.wantErr(agentPeer, "http", map[string]any{"url": srv.URL + "/x", "body": strings.Repeat("x", 1<<20+1), "method": "POST"}, "too_large")
 }
 
-// ---- exec_env ----
-
-func execSetup(t *testing.T) (*tenv, map[string]any) {
-	e := newEnv(t)
-	e.grant()
-	e.must(linkPeer, "pv_put", e.putArgs(idLogin, "login", 1, loginPayload()))
-	e.must(linkPeer, "pv_put", e.putArgs(idEnv, "env", 1, envPayload()))
-	sum := sha256.Sum256([]byte("curl\x00https://x"))
-	return e, map[string]any{"labels": []any{"Shop API", "Shop"}, "argv_sha256": hex.EncodeToString(sum[:])}
-}
-
-func issue(e *tenv, args map[string]any) string {
-	r := e.must(linkPeer, "approval_issue", map[string]any{"labels": args["labels"], "argv_sha256": args["argv_sha256"], "ttl_s": 60})
-	return r["approval_token"].(string)
-}
-
-func TestExecEnvRequiresApproval(t *testing.T) {
-	e, args := execSetup(t)
-	// No token: refused, nothing returned.
-	r := e.call(agentPeer, "exec_env", args)
-	if r.OK || r.Error.Code != "approval_required" || strings.Contains(toJSON(r), "SENTINEL") {
-		t.Fatalf("%+v", r)
-	}
-	// A made-up token.
-	args["approval_token"] = enc(randBytes(32))
-	e.wantErr(agentPeer, "exec_env", args, "approval_invalid")
-	// The agent cannot mint a token for itself.
-	e.wantErr(agentPeer, "approval_issue", map[string]any{"labels": []any{"Shop"}, "argv_sha256": args["argv_sha256"]}, "unauthorized_peer")
-
-	// Good token: values returned once, and ONLY then.
-	tok := issue(e, args)
-	args["approval_token"] = tok
-	res := e.must(agentPeer, "exec_env", args)
-	env := res["env"].(map[string]any)
-	if env["SHOP_API_KEY"] != "sk-SENTINEL-ENVKEY-0123456789abcdef" || env["SYNUS_SECRET_SHOP_USERNAME"] != "bob" || env["SYNUS_SECRET_SHOP_PASSWORD"] != "pw-SENTINEL-1234" {
-		t.Fatalf("%v", env)
-	}
-	if res["refs"].(map[string]any)["SHOP_API_KEY"] != "Shop API.value" {
-		t.Fatalf("%v", res["refs"])
-	}
-	// Reuse is refused.
-	e.wantErr(agentPeer, "exec_env", args, "approval_invalid")
-}
-
-func TestExecEnvBindings(t *testing.T) {
-	e, args := execSetup(t)
-	// Wrong argv hash.
-	tok := issue(e, args)
-	wrong := map[string]any{"labels": args["labels"], "argv_sha256": strings.Repeat("a", 64), "approval_token": tok}
-	e.wantErr(agentPeer, "exec_env", wrong, "approval_invalid")
-	// ...and the token is burnt by the failed attempt.
-	args["approval_token"] = tok
-	e.wantErr(agentPeer, "exec_env", args, "approval_invalid")
-	// Different labels than approved.
-	tok2 := issue(e, args)
-	other := map[string]any{"labels": []any{"Shop API"}, "argv_sha256": args["argv_sha256"], "approval_token": tok2}
-	e.wantErr(agentPeer, "exec_env", other, "approval_invalid")
-	// Label order and case do not matter.
-	tok3 := issue(e, args)
-	reordered := map[string]any{"labels": []any{"shop", "SHOP API"}, "argv_sha256": args["argv_sha256"], "approval_token": tok3}
-	e.must(agentPeer, "exec_env", reordered)
-	// Expired.
-	tok4 := issue(e, args)
-	e.d.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
-	args["approval_token"] = tok4
-	e.wantErr(agentPeer, "exec_env", args, "approval_invalid")
-	e.d.Now = time.Now
-	// Link and root peers may not call it at all.
-	e.wantErr(linkPeer, "exec_env", args, "unauthorized_peer")
-}
+// ---- exec_run (the old exec_env tests live in exec_run_test.go) ----
 
 // ---- save_login / inbox ----
 
@@ -520,21 +598,26 @@ func TestEnvJSONMigrationDeletesFile(t *testing.T) {
 	if s := toJSON(l); !strings.Contains(s, "GitHub Main") || strings.Contains(s, "hunter2") || strings.Contains(s, "octo") {
 		t.Fatalf("%s", s)
 	}
-	sum := strings.Repeat("b", 64)
-	tok := e.must(linkPeer, "approval_issue", map[string]any{"labels": []any{"GitHub Main"}, "argv_sha256": sum})["approval_token"]
-	env := e.must(agentPeer, "exec_env", map[string]any{"labels": []any{"GitHub Main"}, "argv_sha256": sum, "approval_token": tok})["env"].(map[string]any)
-	if env["SYNUS_SECRET_GITHUB_MAIN_PASSWORD"] != "hunter2-LEGACY" || env["SYNUS_SECRET_GITHUB_MAIN_USERNAME"] != "octo" {
-		t.Fatalf("%v", env)
+	// Usable through exec_run (run through the daemon, redacted), never returned as a value.
+	e.d.ExecDial = InProcessExecDial
+	argv, cwd := execHelperArgv(), execCwd()
+	tok := issueFor(e, []any{"GitHub Main"}, argv, cwd)
+	r := e.must(agentPeer, "exec_run", map[string]any{"labels": []any{"GitHub Main"}, "argv": argv, "cwd": cwd, "approval_token": tok})
+	if js := toJSON(r); strings.Contains(js, "hunter2") || strings.Contains(js, "octo") ||
+		!strings.Contains(js, "«vault:GitHub Main.password»") {
+		t.Fatalf("%s", js)
 	}
-	// Missing file is not an error. put_env / delete_env keep working through the daemon.
+	// Missing file is not an error. put_env / delete_env work for the link, never for the agent.
 	if n, err := e.d.MigrateEnvJSON(p); err != nil || n != 0 {
 		t.Fatal(n, err)
 	}
-	e.must(agentPeer, "put_env", map[string]any{"id": "e2", "label": "Other", "site_url": "other.example", "username": "u", "password": "p"})
+	e.wantErr(agentPeer, "put_env", map[string]any{"id": "e2", "label": "Other", "site_url": "other.example", "username": "u", "password": "p"}, "unauthorized_peer")
+	e.must(linkPeer, "put_env", map[string]any{"id": "e2", "label": "Other", "site_url": "other.example", "username": "u", "password": "p"})
 	if n := len(e.must(agentPeer, "list", map[string]any{})["items"].([]any)); n != 2 {
 		t.Fatalf("%d", n)
 	}
-	e.must(agentPeer, "delete_env", map[string]any{"id": "e2"})
+	e.wantErr(agentPeer, "delete_env", map[string]any{"id": "e2"}, "unauthorized_peer")
+	e.must(linkPeer, "delete_env", map[string]any{"id": "e2"})
 	if n := len(e.must(agentPeer, "list", map[string]any{})["items"].([]any)); n != 1 {
 		t.Fatalf("%d", n)
 	}
@@ -662,11 +745,11 @@ func TestRecoveryFlow(t *testing.T) {
 		return enc(s)
 	}
 	// Weak PIN.
-	r := e.must(linkPeer, "pv_recover", map[string]any{"action": "set_pin", "sealed_request": seal(map[string]string{"pin": "1234"})})
+	r := e.must(linkPeer, "pv_recover", e.signedSetPin("rs1", seal(map[string]string{"pin": "1234"}), time.Now().Unix()))
 	if r["code"] != "pin_weak" {
 		t.Fatalf("%v", r)
 	}
-	e.must(linkPeer, "pv_recover", map[string]any{"action": "set_pin", "sealed_request": seal(map[string]string{"pin": "1234567890"})})
+	e.must(linkPeer, "pv_recover", e.signedSetPin("rs2", seal(map[string]string{"pin": "1234567890"}), time.Now().Unix()))
 
 	ephPub, ephSk, _ := box.GenerateKey(rand.Reader)
 	uvk := randBytes(32)

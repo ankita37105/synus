@@ -35,6 +35,8 @@
 	import NodeLocalModal from '$lib/components/connectors/NodeLocalModal.svelte';
 	import ConnectorActivity from '$lib/components/connectors/ConnectorActivity.svelte';
 	import PrivateModeModal from '$lib/components/connectors/PrivateModeModal.svelte';
+	import { vault } from '$lib/vault/vault.svelte';
+	import { findConnectorDek } from '$lib/vault/connector';
 
 	let loading = $state(true);
 	let loadError = $state('');
@@ -169,7 +171,12 @@
 		}
 		try {
 			if (action === 'lock') await connectorsApi.lock(c.id);
-			else await connectorsApi.privateDisable(c.id);
+			else {
+				await connectorsApi.privateDisable(c.id);
+				// the DEK in the Private Vault is no longer needed (best effort; a locked vault keeps it, harmless)
+				const dek = vault.isOpen ? findConnectorDek(vault.items, c.id) : null;
+				if (dek) await vault.remove(dek).catch(() => {});
+			}
 			toast.ok(action === 'lock' ? `${c.label} locked.` : `${c.label} is back to normal mode.`);
 			await load();
 		} catch (e) {
@@ -304,7 +311,7 @@
 {/if}
 
 <ConnectModal entry={connectEntry} onclose={() => (connectEntry = null)} ondone={finished} />
-<NodeLocalModal entry={nodeEntry} onclose={() => (nodeEntry = null)} />
+<NodeLocalModal entry={nodeEntry} onclose={() => (nodeEntry = null)} ondone={(e) => finished(e)} />
 <CustomMcpModal open={customOpen} onclose={() => (customOpen = false)} ondone={customDone} />
 <GoogleScopesModal
 	open={googleOpen}

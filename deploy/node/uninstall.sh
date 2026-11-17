@@ -33,13 +33,16 @@ CRON_DECISIONS="/var/lib/synus-cron-decisions"
 VAULT_USER="synus-vault"
 VAULT_GROUP="synus-agent-vault"
 VAULT_STATE="/var/lib/synus-vault"
+VAULT_BROWSER_USER="synus-vault-browser"
+VAULT_BROWSER_STATE="/var/lib/synus-vault-browser"
+VAULT_BROWSER_DIR="/opt/synus-vault-browser"
 INBOX="/var/lib/synus-inbox"
 OUTBOX="/var/lib/synus-outbox"
 ETC_DIR="/etc/synus"
 INSTALL_LOG="/var/log/synus-install.log"
 SWAPFILE="/swapfile.synus"
 # Stopped first, in this order; any other /etc/systemd/system/synus-* unit (e.g. the broker's) after.
-UNITS="synus-link.service synus-agent.service synus-apply.path synus-apply.service
+UNITS="synus-link.service synus-agent.service synus-vault-exec.socket synus-vault-exec@.service synus-vault-browser.socket synus-vault-browser@.service synus-apply.path synus-apply.service
   synus-agent-restart.path synus-agent-restart.service synus-agent-stop.path synus-agent-stop.service
   synus-link-swap.path synus-link-swap.service"
 
@@ -186,6 +189,9 @@ main() {
     as_user "$VAULT_USER" sh -c 'find "$1" -type f ! -type l -exec shred -u {} + 2>/dev/null; true' _ "$VAULT_STATE"
   fi
   rm -rf "$VAULT_STATE" /run/synus /etc/tmpfiles.d/synus-vault.conf
+  # The vault's own browser: its profiles (cookies of logged-in sites) and the root-owned Chromium copy.
+  pkill -u "$VAULT_BROWSER_USER" >/dev/null 2>&1 || true
+  rm -rf "$VAULT_BROWSER_STATE" "$VAULT_BROWSER_DIR" "${VAULT_BROWSER_DIR}.new"
   rm -rf "$LINK_STATE" "$SPOOL" "$CRON_DECISIONS" "$INBOX" "$OUTBOX" "$ETC_DIR"   # rm -rf never follows symlinks (also drops proxy.env)
   # The root broker's queue, grants and used-approval records (files it wrote in /etc/synus-managed stay).
   rm -rf /var/spool/synus-broker /var/lib/synus-broker
@@ -203,6 +209,9 @@ main() {
   fi
   if id -u "$VAULT_USER" >/dev/null 2>&1; then
     userdel "$VAULT_USER" >/dev/null 2>&1 || true
+  fi
+  if id -u "$VAULT_BROWSER_USER" >/dev/null 2>&1; then
+    userdel "$VAULT_BROWSER_USER" >/dev/null 2>&1 || true
   fi
   if getent group "$VAULT_GROUP" >/dev/null; then groupdel "$VAULT_GROUP" >/dev/null 2>&1 || true; fi
 

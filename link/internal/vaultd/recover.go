@@ -49,18 +49,23 @@ func opPVRecover(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, _ *
 		RecoveryID    string `json:"recovery_id"`
 		SealedRequest string `json:"sealed_request"`
 		NodeWrap      string `json:"node_wrap"`
+		Ts            int64  `json:"ts"`
+		Sig           string `json:"sig"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
 	d.S.mu.Lock()
 	defer d.S.mu.Unlock()
-	r, _, err := d.currentRoster()
+	r, trust, err := d.currentRoster()
 	if err != nil {
 		return nil, err
 	}
 	if r == nil {
 		return nil, errf("roster_required", "no roster has been accepted yet")
+	}
+	if trust.Unconfirmed && trustConfirmRequired {
+		return nil, errf("trust_unconfirmed", "run synus-vaultd trust-confirm locally first")
 	}
 	st, err := d.S.loadRecovery()
 	if err != nil {
@@ -86,6 +91,14 @@ func opPVRecover(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, _ *
 			return errf("bad_request", "request is not valid JSON")
 		}
 		return nil
+	}
+	if a.Action == "set_pin" {
+		if err := d.verifyRecoverFrame(trust, st, a.Action, a.RecoveryID, a.SealedRequest, a.Ts, a.Sig); err != nil {
+			return nil, err
+		}
+		if err := save(); err != nil { // remember the replay marker even if the PIN turns out wrong
+			return nil, err
+		}
 	}
 	switch a.Action {
 	case "set_pin":
@@ -217,4 +230,48 @@ func (d *Daemon) openNodeWrap(rq *recoveryReq) ([]byte, error) {
 		return nil, errors.New("node wrap could not be opened")
 	}
 	return uvk, nil
+}
+
+// verifyRecoverFrame authenticates a set_pin frame: the hub is untrusted and can seal any PIN to this
+// node's public key, so set_pin must carry an Ed25519 signature by the pinned sign_pub over
+// "pv1|recover|set_pin|"+recovery_id+"|"+hex(sha256(sealed_request))+"|"+ts. Frames older or newer than
+// 10 minutes, or whose (action, recovery_id) was already accepted, are refused. A set_pin that replaces an
+// existing PIN needs nothing more: the vault signature already proves the user is at an unlocked vault.
+// start cannot be signed (recovery runs on a device that has lost the UVK); it is authenticated by the PIN
+// inside its sealed request, which only a signed set_pin can install, plus the 24 h delay and cancel mail.
+// poll only answers to the eph_pub stored by a start; cancel can only abort. Records the replay marker in
+// st (caller saves).
+func (d *Daemon) verifyRecoverFrame(t *Trust, st *recoveryState, action, recID, sealedReq string, ts int64, sigB64 string) error {
+	if !validID(recID) {
+		return errf("bad_request", "recovery_id is invalid")
+	}
+	if sigB64 == "" {
+		return errf("sig_required", "recovery frames must be signed by the vault signing key")
+	}
+	now := d.now()
+	if !tsFresh(now, ts) {
+		return errf("sig_stale", "signature timestamp is outside the allowed window")
+	}
+	sealed, err := dec(sealedReq)
+	sig, err2 := dec(sigB64)
+	if err != nil || err2 != nil {
+		return errf("bad_request", "sealed_request or sig is not valid base64")
+	}
+	if !verifySig(t.SignPub, recoverMessage(action, recID, sealed, ts), sig) {
+		return errf("sig_invalid", "recovery signature does not verify")
+	}
+	if st.Seen == nil {
+		st.Seen = map[string]int64{}
+	}
+	for k, v := range st.Seen { // forget markers that can no longer be replayed
+		if !tsFresh(now, v) {
+			delete(st.Seen, k)
+		}
+	}
+	key := action + "|" + recID
+	if _, dup := st.Seen[key]; dup {
+		return errf("replay", "this recovery frame was already used")
+	}
+	st.Seen[key] = ts
+	return nil
 }

@@ -43,6 +43,12 @@ type Trust struct {
 	Roster    string `json:"roster"`
 	RosterSig string `json:"roster_sig"`
 	RosterTS  int64  `json:"roster_ts"`
+	// Unconfirmed: the signing key was accepted on first use but nobody has compared its fingerprint locally
+	// yet (synus-vaultd trust-confirm). Grants, session sync and recovery are refused until then. Absent on
+	// pre-existing installs, which stay trusted.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
+	// SignedGrants: this node has accepted a browser-signed grant; from then on unsigned pv.put is refused.
+	SignedGrants bool `json:"signed_grants,omitempty"`
 }
 
 // itemRec is the plaintext of items/<id>.rec.
@@ -351,27 +357,9 @@ func (s *Store) itemHeader(id string) (recHeader, error) {
 
 func (s *Store) deleteItem(id string) error { return shred(s.itemPath(id)) }
 
-// shred overwrites a file with zeros then unlinks it. A missing file is not an error.
-func shred(path string) error {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if fi.Mode().IsRegular() {
-		if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
-			_, _ = f.Write(make([]byte, fi.Size()))
-			_ = f.Sync()
-			_ = f.Close()
-		}
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
+// shred overwrites a file with zeros then unlinks it (O_NOFOLLOW, fstat on the opened
+// descriptor, unlinkat on the parent directory). A missing file is not an error.
+func shred(path string) error { return secureShred(path, false) }
 
 // ---- pending (save_login before the user imports it) ----
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"strings"
@@ -29,6 +30,18 @@ type Config struct {
 	SocketGroup string `json:"socket_group,omitempty"`
 	// EnvJSON is a legacy secrets/env.json to import at start when the daemon can read it.
 	EnvJSON string `json:"env_json,omitempty"`
+	// VaultFP is the fingerprint of the user's vault signing key, passed by install.sh (--vault-fp). When set, the first
+	// roster is accepted (and auto-confirmed) only if it is signed by that key (PVAULT-NODE 6.1).
+	VaultFP string `json:"vault_fp,omitempty"`
+	// ExecSocket is where approved commands are started (default /run/synus/vault-exec.sock).
+	ExecSocket string `json:"exec_socket,omitempty"`
+	// BrowserSocket is where the vault's own browser is started (default /run/synus/vault-browser.sock): systemd
+	// socket activation runs `synus-vaultd browser-child` as synus-vault-browser per connection (PVAULT-NODE 3.8).
+	BrowserSocket string `json:"browser_socket,omitempty"`
+	// CDPOwnerStrict makes the agent-browser check also require proof that the listener's executable is a browser.
+	// That needs /proc/<pid>/fd of another account (CAP_SYS_PTRACE), which the default unit does not grant: by default the
+	// kernel's own record of the listening socket's owner uid (/proc/net/tcp) must equal agent_uid.
+	CDPOwnerStrict bool `json:"cdp_owner_strict,omitempty"`
 }
 
 // Defaults.
@@ -62,6 +75,12 @@ func (c *Config) defaults() {
 	}
 	if c.SocketGroup == "" {
 		c.SocketGroup = DefaultSocketGroup
+	}
+	if c.ExecSocket == "" {
+		c.ExecSocket = DefaultExecSocket
+	}
+	if c.BrowserSocket == "" {
+		c.BrowserSocket = DefaultBrowserSocket
 	}
 	if len(c.CDPPorts) == 0 {
 		c.CDPPorts = []int{9222}
@@ -103,9 +122,18 @@ type Daemon struct {
 	Now func() time.Time
 
 	// Test seams (production leaves them nil / false).
-	AllowPrivate bool        // http op: skip the private-address guard
-	TLSConfig    *tls.Config // http op: extra roots for tests
-	boot         string
+	AllowPrivate bool // http op: skip the private-address guard
+	// ExecDial connects to the exec-child socket (systemd socket activation starts `synus-vaultd exec-child` as
+	// the agent user per connection). nil = dial Cfg.ExecSocket. Tests use InProcessExecDial.
+	ExecDial func(ctx context.Context) (net.Conn, error)
+	// ExecTimeout caps one approved command (default 5 min).
+	ExecTimeout time.Duration
+	// BrowserDial connects to a fresh vault browser (nil = dial Cfg.BrowserSocket). Tests run a fake CDP behind it.
+	BrowserDial func(ctx context.Context) (net.Conn, error)
+	// CDPOwnerCheck verifies who listens on the agent's debugging port (nil = the /proc check on Linux, refusal elsewhere).
+	CDPOwnerCheck func(host string, port int) (string, error)
+	TLSConfig     *tls.Config // http op: extra roots for tests
+	boot          string
 	// Done is closed after a successful wipe so the process can exit.
 	Done     chan struct{}
 	doneOnce sync.Once
@@ -114,11 +142,13 @@ type Daemon struct {
 	approvals map[[32]byte]*approval
 	rate      map[int]*rateWin
 	fillRate  map[int]*rateWin
+	recentLog map[string]time.Time // item id -> last successful login (legacy totp_fill alias); guarded by mu
 }
 
 type approval struct {
 	labels  string // canonical: sorted lower labels joined with \x00
 	argv    string
+	bind    string // ExecBind.Digest: executable path+hash, cwd, file-argument hashes
 	expires time.Time
 }
 
@@ -168,8 +198,8 @@ func (d *Daemon) now() time.Time {
 
 // Op sets by peer class (PVAULT-NODE 3).
 var (
-	agentOps = setOf("status", "list", "fill", "totp_fill", "http", "exec_env", "save_login",
-		"session_capture", "session_apply", "session_status", "put_env", "delete_env")
+	agentOps = setOf("status", "list", "login", "fill", "totp_fill", "http", "exec_run", "save_login",
+		"session_capture", "session_apply", "session_status")
 	linkOps = setOf("status", "list", "pv_put", "pv_delete", "pv_roster", "pv_session_sync", "pv_recover",
 		"pv_state", "pv_sites", "pv_session_forget", "pv_health", "pull_outbox", "ack_outbox", "identity", "approval_issue", "wipe", "put_env", "delete_env")
 	rootOps = setOf("status", "identity", "wipe", "trust_reset", "import_env", "put_env", "delete_env")
@@ -225,13 +255,13 @@ func (d *Daemon) Handle(ctx context.Context, p Peer, req Request) Response {
 		}
 		okAll := w.allow(now, 60)
 		okFill := true
-		if okAll && (req.Op == "fill" || req.Op == "totp_fill") {
+		if okAll && (req.Op == "login" || req.Op == "fill" || req.Op == "totp_fill") {
 			fw := d.fillRate[p.UID]
 			if fw == nil {
 				fw = &rateWin{}
 				d.fillRate[p.UID] = fw
 			}
-			okFill = fw.allow(now, 10)
+			okFill = fw.allow(now, loginRatePerMin)
 		}
 		d.mu.Unlock()
 		if !okAll || !okFill {
@@ -286,10 +316,11 @@ func init() {
 		"status":            opStatus,
 		"identity":          opIdentity,
 		"list":              opList,
-		"fill":              opFill,
-		"totp_fill":         opTOTPFill,
+		"login":             opLogin,
+		"fill":              opFillAlias, // old agents: now a login in the vault's own browser
+		"totp_fill":         opTOTPFillAlias,
 		"http":              opHTTP,
-		"exec_env":          opExecEnv,
+		"exec_run":          opExecRun,
 		"approval_issue":    opApprovalIssue,
 		"save_login":        opSaveLogin,
 		"session_capture":   opSessionCapture,

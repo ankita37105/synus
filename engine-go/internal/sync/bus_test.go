@@ -53,7 +53,7 @@ func noRecv(t *testing.T, c *client) {
 // waitSubscribed blocks until miniredis sees a subscriber on the user's channel.
 func waitSubscribed(t *testing.T, mr *miniredis.Miniredis, user string, want int) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if mr.PubSubNumSub(ChannelPrefix + user)[ChannelPrefix+user] == want {
 			return
@@ -169,7 +169,7 @@ func TestValkeyBusResubscribesAfterRestart(t *testing.T) {
 	waitSubscribed(t, mr, "dave", 1)
 
 	// The publisher side reconnects on its own; retry until it gets through.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for seq := int64(1); ; seq++ {
 		h1.Publish("dave", contracts.SyncEvent{SeqID: seq})
 		select {

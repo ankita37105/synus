@@ -12,6 +12,7 @@ import (
 
 // editYAML loads path (comments preserved), lets fn mutate the root mapping, and writes it back.
 func editYAML(path string, fn func(root *yaml.Node) error) error {
+	defer fsutil.LockPath(path)()
 	var doc yaml.Node
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

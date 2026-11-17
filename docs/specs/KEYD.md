@@ -20,6 +20,8 @@ A DB dump, or a bug in the hub's web-facing process, must not yield the master k
 | `M2` (current master) | `SYNUS_MASTER_KEY` if set (same decode as `resolveMasterKey`: std/raw base64 or verbatim, >=32 bytes), else `/data/keyd/master.key` (32 random bytes, generated on first start with `O_EXCL`, mode 0600, owner keyd) | wraps per-user DEKs (v2) |
 | `M1` (legacy master) | exactly what the hub used before: `SYNUS_MASTER_KEY`, or if unset `HMAC-SHA256(SYNUS_TOKEN_SECRET,"synus-hub/master-key/v1")` | only to OPEN v1 blobs; keyd reads `SYNUS_TOKEN_SECRET` for this once at start (hub passes it in the child env) |
 
+**Key-custody hardening.** (a) *Shared mode*: with Valkey / several replicas (`SYNUS_KEYD_SHARED=1`) and no `SYNUS_MASTER_KEY`, keyd refuses to start; it never derives the KEK from `SYNUS_TOKEN_SECRET` (the hub holds that secret). Non-shared deployments are unchanged. (b) *Directory trust*: the hub uid owns `/data`, so it could swap `/data/keyd` for its own directory or a symlink. The root phase (`prepareSplit`) `Lstat`s the path, refuses symlinks and non-directories, opens it `O_DIRECTORY|O_NOFOLLOW`, and checks the owner on the open fd: root-owned (first creation: created root `0700`, then chowned to keyd) or keyd-owned is accepted (chown/chmod `0710` go through the fd, children via `Lchown`); owned by anyone else (the hub uid) is refused with a clear error and the hub falls back to `same_uid`. An operator migrating a `same_uid` deployment whose directory is hub-owned sets `SYNUS_KEYD_ADOPT_HUB_OWNED=1` once to hand it to keyd. (c) *Key file*: keyd opens `master.key` with `O_NOFOLLOW` and requires a regular file owned by its own euid, mode `0600`, a single hard link; otherwise it fails (`KeyFileError`) instead of falling back.
+
 No new required env var. When `SYNUS_MASTER_KEY` is set, `M1 == M2`. After the lazy migration finishes (admin panel shows "v1 blobs remaining: 0") `M1` is no longer needed. Hub process stops reading `SYNUS_MASTER_KEY` for blob crypto and `os.Unsetenv`s it after spawning keyd.
 
 KEK: `KEK = HKDF-SHA256(M2, salt=empty, info="synus-keyd/kek/v2", L=32)`.
@@ -75,10 +77,21 @@ Anything else is `purpose_denied`. `token` additionally requires: connector row 
 keyd decrypts the connector bundle, refreshes with the provider when the access token has < 120 s left (single-flight per connector; keyd writes the new bundle back itself through its own narrow DB handle, which may only update `connectors.blob`/`status` and insert into `connector_use_log` and `user_deks`), returns `{access_token, expires_at}`. If the provider rotated the refresh token, keyd stores the new bundle (CAS). On provider failure `provider_error` + connector status `expired` via the same narrow handle.
 
 ### 4.3 Rate limits (per user, keyd-side, in memory)
-`token`: 120 / min per (user, connector), 600 / min per user; `unwrap hubkey`: 60 / min per user; `wrap`: 120 / min; `lease.put`: 10 / min per connector; global per-uid 50 ops / s. Exceeded: `rate_limited` with `retry_after_ms`.
+`token`: 120 / min per (user, connector), 600 / min per user; `unwrap hubkey`: 60 / min per user; `wrap`: 120 / min; `lease.put`: 10 / min per connector; per user 20 ops / s, then a global ceiling of 200 ops / s (the per-user bucket is checked first so one flooding user cannot consume the global budget). Exceeded: `rate_limited` with `retry_after_ms`.
 
 ### 4.4 Audit
 Every `token` (success or fail), `lease.*`, `unwrap hubkey` and `dek.rotate` writes one row to `connector_use_log` (never blocks the reply for > 50 ms; buffered channel 1024, drop counter exposed in `stats`). The UI shows "Gmail used by server vps-3 for send_email at 14:02".
+
+### 4.5 Leases across hub replicas (migration 020)
+Each replica has its own keyd engine, so a lease granted on replica A must be visible on B. The shared piece is a **lease registry** (`keyd.LeaseRegistry`, implemented by the Postgres store on table `keyd_leases` from `020_keyd_leases.sql`, and by the SQLite store on a lazily created table of the same name): one row per `(user_id, connector_id)` with `expires_at`, `source`, `updated_at`. **It never holds key material**: the lease DEK stays in the RAM of the replica that received `lease.put`.
+
+Effects:
+- `lease.status` is answered from the registry, so every replica agrees on locked/unlocked and on the expiry.
+- `lease.drop` / `zk.disable` delete the row; every replica rechecks the row before using a cached key and forgets it at once if the row is gone or expired (fail closed: if the registry cannot be read, the key is not used).
+- A replica that sees an active row but holds no key (lease taken on another replica) answers `lease.get` / sealing with `lease_missing` ("active on another replica; unlock again"); the next browser or node `lease.put` (renewals run every few minutes) lands on whichever replica serves it and fills that replica's RAM. This is the deliberate trade-off of the zero-knowledge model: sharing the key through the DB or Valkey would be key storage, which `lease.put` is specified not to do.
+- `stats.leases` counts registry rows that have not expired.
+
+A DB without the registry (tests with a bare `keyd.DB`) keeps leases purely in memory. Valkey is not used for leases.
 
 ## 5. Migration 015 (`015_keyd.sql`)
 

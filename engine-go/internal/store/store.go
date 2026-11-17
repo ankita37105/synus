@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -86,14 +87,15 @@ type Store struct {
 
 	control *sql.DB
 
-	mu     sync.Mutex
+	mu     sync.RWMutex
 	vaults map[string]*vaultDB // userID -> open vault handle
 }
 
 // vaultDB is a per-user vault handle plus whether its sqlite-vec vector index
 // was successfully created (if not, HybridSearch uses the FTS5 half only).
 type vaultDB struct {
-	db  *sql.DB
+	db  *sql.DB // single writer connection
+	ro  *sql.DB // read-only pool; WAL lets readers run beside the writer
 	vec bool
 }
 
@@ -183,11 +185,52 @@ func validateUserID(userID string) error {
 	return nil
 }
 
+// openReadPool opens a pool of read-only connections to an existing WAL
+// database, so readers never queue behind the single writer connection.
+func openReadPool(path string) (*sql.DB, error) {
+	db, err := sql.Open(driverName, path+"?_busy_timeout=5000&_foreign_keys=ON&_query_only=1")
+	if err != nil {
+		return nil, err
+	}
+	n := runtime.NumCPU() * 2
+	if n < 4 {
+		n = 4
+	}
+	if n > 16 {
+		n = 16
+	}
+	db.SetMaxOpenConns(n)
+	db.SetMaxIdleConns(n)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// close closes the read pool and the writer connection.
+func (v *vaultDB) close() error {
+	var first error
+	if v.ro != nil {
+		first = v.ro.Close()
+	}
+	if err := v.db.Close(); err != nil && first == nil {
+		first = err
+	}
+	return first
+}
+
 // vault returns the cached, schema-applied vault handle for userID, opening it
 // on first use.
 func (s *Store) vault(userID string) (*vaultDB, error) {
 	if err := validateUserID(userID); err != nil {
 		return nil, err
+	}
+	s.mu.RLock()
+	cached, ok := s.vaults[userID]
+	s.mu.RUnlock()
+	if ok {
+		return cached, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -207,7 +250,12 @@ func (s *Store) vault(userID string) (*vaultDB, error) {
 	if !vecOK {
 		log.Printf("store: vault %s opened without sqlite-vec; vector search disabled (FTS5 only)", userID)
 	}
-	v := &vaultDB{db: db, vec: vecOK}
+	ro, err := openReadPool(path)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: open vault read pool %s: %w", userID, err)
+	}
+	v := &vaultDB{db: db, ro: ro, vec: vecOK}
 	s.vaults[userID] = v
 	return v, nil
 }
@@ -269,7 +317,7 @@ func (s *Store) Close() error {
 	defer s.mu.Unlock()
 	var firstErr error
 	for id, v := range s.vaults {
-		if err := v.db.Close(); err != nil && firstErr == nil {
+		if err := v.close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		delete(s.vaults, id)

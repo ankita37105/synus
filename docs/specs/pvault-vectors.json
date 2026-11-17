@@ -20,6 +20,13 @@
     "node_seed": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
     "origin_in": "https://Shop.Example:443/login?x=1",
     "roster_ts": 1760000000,
+    "grant_node_id": "n_1",
+    "grant_sealed_ik_hex": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "recover_id": "CCCCCCCCCCCCCCCCCCCCCC",
+    "recover_ts": 1760000000,
+    "recover_sealed_request_hex": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+    "trust_node_id": "n_1",
+    "trust_ts": 1760000000,
     "item_plaintext": "{\"v\":1,\"name\":\"K\",\"value\":\"V\",\"notes\":\"\"}"
   },
   "expected": {
@@ -39,6 +46,12 @@
     "node_pub": "Ek5MoKWu0MgH7L2Ivl46pMD1FJmCOHWfuQps_8iBhV0",
     "node_fp": "K4WC-MUJX-QJJX-UQAV-ZURJ-6INY-HDRK-3RRZ",
     "roster_canonical": "{\"inbox_pub\":\"B1MmOymd6lcPdCEwOIGveVmP75N441Zk28ETsByGkg0\",\"nodes\":[{\"fp\":\"K4WC-MUJX-QJJX-UQAV-ZURJ-6INY-HDRK-3RRZ\",\"id\":\"n_1\",\"pub_b64\":\"Ek5MoKWu0MgH7L2Ivl46pMD1FJmCOHWfuQps_8iBhV0\"}],\"ts\":1760000000,\"user_id\":\"u_test\",\"v\":1}",
-    "roster_sig": "oxkDqKsrm0rW0PQkZpmyZ2ixwnRcwZQZfn44fnWN60afqZ0mwAonNly8g8hmSQrgoOetQ_SnFqRpMWozhadFDw"
+    "roster_sig": "oxkDqKsrm0rW0PQkZpmyZ2ixwnRcwZQZfn44fnWN60afqZ0mwAonNly8g8hmSQrgoOetQ_SnFqRpMWozhadFDw",
+    "grant_message": "pv1|grant|u_test|AAAAAAAAAAAAAAAAAAAAAA|login|3|n_1|ca7106c73ab5e666eb25da38c8d3a2374f6c95718f4d9f6a66bde148d27f6092|5132b13c671076a02d4442e3f15ccd368fb79adf75cdb17b7182fd888bc3f988",
+    "grant_sig": "QP5zTmAG-PvkCHp-dX6yacoWaIpQ1dSa2ciri63vTS0u5M2UDV_NnB4H_SPtWYowQ_9S-TmH_mvziqJYWRiyAQ",
+    "recover_set_pin_message": "pv1|recover|set_pin|CCCCCCCCCCCCCCCCCCCCCC|f5fb471f79b6b4b5e42f34306a7f74186a133a3dcd7103d32eec7acea0518fd4|1760000000",
+    "recover_set_pin_sig": "2GtQNqd1jVN9YMWhk_Xj0A2d5xO2pjZiryoQk4nVEJmtlVSspnwL213CXCppsIKM2t2M79RD255_evjMDAmnBg",
+    "trust_message": "pv1|trust|n_1|K4WC-MUJX-QJJX-UQAV-ZURJ-6INY-HDRK-3RRZ|1760000000",
+    "trust_sig": "DTYsNEWrdWfDI1xzwY3z9pnRfcOaGjqbLJFhwtYlkGVtPzKhvR54HQ4FSiYKfUKxNGfGLbpm_W0Br7dnOceLDg"
   }
 }

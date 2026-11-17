@@ -40,7 +40,7 @@ func (s *Store) EventsSince(ctx context.Context, userID string, sinceSeq int64) 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := v.db.QueryContext(ctx,
+	rows, err := v.ro.QueryContext(ctx,
 		`SELECT seq_id, thread_id, kind, payload, created_at
 		 FROM sync_events
 		 WHERE seq_id > ?
@@ -76,7 +76,7 @@ func (s *Store) HeadSeq(ctx context.Context, userID string) (int64, error) {
 		return 0, err
 	}
 	var n int64
-	if err := v.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq_id), 0) FROM sync_events`).Scan(&n); err != nil {
+	if err := v.ro.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq_id), 0) FROM sync_events`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: head seq: %w", err)
 	}
 	return n, nil

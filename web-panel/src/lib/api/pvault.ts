@@ -202,7 +202,11 @@ export const pvault = {
 
 	// NOT in PVAULT-API.md: delivering the recovery PIN (sealed to the node vault key) has no endpoint yet; the call is
 	// isolated here so it can be pointed at the real route (callers treat 404/405 as "not available on this hub").
-	recoveryPin: (node_id: string, sealed_request: string) => request<void>('/api/pvault/recovery/pin', { method: 'POST', body: { node_id, sealed_request } }),
+	recoveryPin: (node_id: string, frame: { sealed_request: string; recovery_id: string; ts: number; sig: string }) =>
+		request<void>('/api/pvault/recovery/pin', { method: 'POST', body: { node_id, ...frame } }),
+
+	/** Confirm a server's pending vault signing key with a browser signature (PVAULT-NODE 6.1). */
+	trustNode: (node_id: string, ts: number, sig: string) => request<{ ok: boolean }>('/api/pvault/trust', { method: 'POST', body: { node_id, ts, sig } }),
 
 	// node grants, roster, inbox
 	putGrants: (grants: { item_id: string; node_id: string; sealed_ik: string; version: number }[]) =>
@@ -227,16 +231,16 @@ export const pvault = {
 // ---------- account security ----------
 export const accountSecurity = {
 	get: () => request<AccountSecurity>('/api/account/security'),
-	emailSet: (email: string) => request<{ sent: boolean; expires_in: number }>('/api/account/email/set', { method: 'POST', body: { email } }),
+	emailSet: (email: string, password: string) => request<{ sent: boolean; expires_in: number }>('/api/account/email/set', { method: 'POST', body: { email, password } }),
 	emailVerify: (code: string) => request<{ email: string; verified: boolean }>('/api/account/email/verify', { method: 'POST', body: { code } }),
-	totpBegin: () => request<{ secret: string; otpauth_uri: string }>('/api/account/2fa/totp/begin', { method: 'POST', body: {} }),
+	totpBegin: (password: string) => request<{ secret: string; otpauth_uri: string }>('/api/account/2fa/totp/begin', { method: 'POST', body: { password } }),
 	totpConfirm: (code: string) => request<{ backup_codes: string[] }>('/api/account/2fa/totp/confirm', { method: 'POST', body: { code } }),
 	totpDisable: (body: { code?: string; backup_code?: string; password: string }) => request<void>('/api/account/2fa/totp/disable', { method: 'POST', body }),
 	backupCodesRegenerate: (code: string) => request<{ backup_codes: string[] }>('/api/account/2fa/backup-codes', { method: 'POST', body: { code } }),
 	backupCodesRemaining: () => request<{ remaining: number }>('/api/account/2fa/backup-codes'),
-	passkeyBegin: (name: string) => request<{ options: unknown }>('/api/account/passkeys/register/begin', { method: 'POST', body: { name } }),
+	passkeyBegin: (name: string, password: string) => request<{ options: unknown }>('/api/account/passkeys/register/begin', { method: 'POST', body: { name, password } }),
 	passkeyComplete: (body: { name: string; credential: unknown; prf_enabled: boolean }) =>
 		request<{ id: string; name: string; prf: boolean }>('/api/account/passkeys/register/complete', { method: 'POST', body }),
 	passkeys: () => request<{ passkeys: AccountPasskey[] }>('/api/account/passkeys').then((r) => r.passkeys ?? []),
-	deletePasskey: (id: string) => request<void>(`/api/account/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE' })
+	deletePasskey: (id: string, password: string) => request<void>(`/api/account/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE', body: { password } })
 };

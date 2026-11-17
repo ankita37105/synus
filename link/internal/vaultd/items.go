@@ -246,6 +246,9 @@ func opStatus(_ context.Context, d *Daemon, _ Peer, _ json.RawMessage, _ *auditI
 	if t != nil {
 		res["user_id"] = t.UserID
 		res["roster_ts"] = t.RosterTS
+		res["sign_pub_fp"] = signPubFP(t)
+		res["trust_unconfirmed"] = t.Unconfirmed && trustConfirmRequired
+		res["signed_grants"] = t.SignedGrants
 	}
 	return res, nil
 }

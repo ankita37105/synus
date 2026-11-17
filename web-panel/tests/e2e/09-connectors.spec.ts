@@ -241,7 +241,7 @@ test.describe('connectors', () => {
 		await ctx.close();
 	});
 
-	test('a connector that runs on your server: needs a server, lists env vars, links to the Env vault', async ({ browser }) => {
+	test('a connector that runs on your server: needs a server, asks for its env values, installs it', async ({ browser }) => {
 		const { ctx, page } = await signup(browser, 'nodelocal@example.com');
 		await page.goto('/settings/connectors');
 		await hooks(page);
@@ -250,9 +250,9 @@ test.describe('connectors', () => {
 
 		// no server yet: explained, and nothing can be started
 		await page.getByRole('button', { name: 'Set up Grafana' }).first().click();
-		let dialog = page.getByRole('dialog', { name: /Grafana runs on your server/ });
+		let dialog = page.getByRole('dialog', { name: /Set up Grafana on your server/ });
 		await expect(dialog.getByTestId('node-local-noserver')).toContainText('Connect a server first');
-		await expect(dialog.getByRole('button', { name: 'Ask my agent to set it up' })).toBeDisabled();
+		await expect(dialog.getByRole('button', { name: 'Install on server' })).toBeDisabled();
 		await expect(dialog.getByTestId('node-local-env')).toContainText('GRAFANA_URL');
 		await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
 
@@ -261,15 +261,13 @@ test.describe('connectors', () => {
 		await page.reload();
 		await page.getByLabel('Search connectors').fill('grafana');
 		await page.getByRole('button', { name: 'Set up Grafana' }).first().click();
-		dialog = page.getByRole('dialog', { name: /Grafana runs on your server/ });
+		dialog = page.getByRole('dialog', { name: /Set up Grafana on your server/ });
 		await expect(dialog.getByLabel('Server')).toContainText('Fast VPS');
 		await expect(dialog.getByTestId('node-local-env')).toContainText('GRAFANA_SERVICE_ACCOUNT_TOKEN');
-		await expect(dialog.getByRole('link', { name: 'Env vault' })).toHaveAttribute('href', '/settings/env');
-
-		// hands a ready-made request to the composer (never sent automatically)
-		await dialog.getByRole('button', { name: 'Ask my agent to set it up' }).click();
-		await expect(page).toHaveURL(/\/chat$/);
-		await expect(page.getByLabel('Message')).toHaveValue(/Set up the Grafana MCP server on this server/);
+		await dialog.getByLabel('GRAFANA_URL').fill('https://grafana.example.com');
+		await dialog.getByLabel('GRAFANA_SERVICE_ACCOUNT_TOKEN').fill('glsa_test');
+		await dialog.getByRole('button', { name: 'Install on server' }).click();
+		await expect(page.getByText('Grafana connected.')).toBeVisible();
 		await ctx.close();
 	});
 

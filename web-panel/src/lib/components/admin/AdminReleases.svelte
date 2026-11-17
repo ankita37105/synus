@@ -2,11 +2,12 @@
 	// Releases: which agent/link bundle the hub serves to servers, with rollback and pin.
 	// The hub keeps the last 3 releases. Servers move to the served release when idle.
 	import { onMount } from 'svelte';
-	import { api, errMessage, releasesApi, type AdminRelease, type SynusNode } from '$lib/api';
+	import { api, errMessage, releasesApi, type AdminRelease, type ReleaseRollout, type SynusNode } from '$lib/api';
 	import { toast } from '$lib/state/toast.svelte';
 	import Badge from '../Badge.svelte';
 	import Button from '../Button.svelte';
 	import ConfirmModal from '../ConfirmModal.svelte';
+	import Input from '../Input.svelte';
 	import Spinner from '../Spinner.svelte';
 
 	let list = $state<AdminRelease[] | null>(null);
@@ -15,6 +16,10 @@
 	let busy = $state(false);
 	let rollingBack = $state(false);
 	let pinning = $state<AdminRelease | null>(null);
+	let rollout = $state<ReleaseRollout | null>(null);
+	let soakMinutes = $state('15');
+	let canaryIds = $state<string[]>([]);
+	let soakError = $state('');
 
 	async function load() {
 		try {
@@ -22,6 +27,13 @@
 			loadError = '';
 		} catch (e) {
 			loadError = errMessage(e);
+		}
+		try {
+			rollout = await releasesApi.rollout();
+			soakMinutes = String(Math.max(1, Math.round(rollout.soak_seconds / 60)));
+			canaryIds = [...rollout.canary_nodes];
+		} catch {
+			rollout = null; // an older hub: the page works without staged rollout
 		}
 		try {
 			nodes = await api.nodes();
@@ -62,6 +74,23 @@
 		await run(() => releasesApi.pin(r.id), `Pinned ${r.agent_version}. Servers will update when idle.`);
 		pinning = null;
 	}
+	const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name ?? id;
+	const paused = $derived(rollout?.enabled && rollout.phase === 'paused');
+	const staging = $derived(rollout?.enabled && rollout.phase === 'canary');
+	function toggleCanary(id: string) {
+		canaryIds = canaryIds.includes(id) ? canaryIds.filter((x) => x !== id) : [...canaryIds, id];
+	}
+	async function saveRollout() {
+		const m = Number(soakMinutes);
+		if (!Number.isInteger(m) || m < 1 || m > 10080) {
+			soakError = 'Enter a whole number of minutes from 1 to 10080.';
+			return;
+		}
+		soakError = '';
+		await run(() => releasesApi.setRollout({ soak_minutes: m, canary_nodes: canaryIds }), 'Rollout settings saved.');
+	}
+	const resume = () => run(() => releasesApi.resume(), 'Resumed. The canary servers will try the update again.');
+	const skip = () => run(() => releasesApi.skip(), 'Skipped. Every server will update when idle.');
 	const unpin = () => run(() => releasesApi.unpin(), 'Unpinned. Servers follow the latest release.');
 </script>
 
@@ -77,6 +106,47 @@
 		{#if pinned}<Button variant="ghost" size="sm" disabled={busy} onclick={unpin}>Unpin</Button>{/if}
 		{#if !previous}<span class="text-sm text-muted">There is no earlier release to roll back to.</span>{/if}
 	</div>
+	{#if rollout?.enabled}
+		<section class="mb-4 rounded-lg border border-border p-4" aria-label="Staged rollout" data-testid="rollout">
+			{#if paused}
+				<p class="text-label text-danger" role="status">Paused — canary failed</p>
+				<p class="mt-0.5 text-sm text-muted">
+					{rollout?.paused_reason || 'A canary server failed the update.'} No other server updates until you resume or skip.
+				</p>
+				<div class="mt-3 flex flex-wrap gap-2">
+					<Button variant="secondary" size="sm" disabled={busy} onclick={resume}>Resume</Button>
+					<Button variant="ghost" size="sm" disabled={busy} onclick={skip}>Skip canary</Button>
+				</div>
+			{:else if staging}
+				<p class="text-label">Canary stage</p>
+				<p class="mt-0.5 text-sm text-muted">
+					{#if rollout && rollout.canaries.length}
+						Canary: {rollout.canaries.map(nodeName).join(', ')}. Everyone else updates once each canary has been healthy on the new version for {Math.round((rollout?.soak_seconds ?? 900) / 60)} minutes.
+					{:else}
+						Waiting for a canary server to connect.
+					{/if}
+				</p>
+				<div class="mt-3"><Button variant="ghost" size="sm" disabled={busy} onclick={skip}>Skip canary</Button></div>
+			{:else}
+				<p class="text-label">Staged rollout</p>
+				<p class="mt-0.5 text-sm text-muted">The next release goes to the canary servers first, then to everyone.</p>
+			{/if}
+			<div class="mt-4 grid gap-3 sm:max-w-xs">
+				<Input label="Soak time (minutes)" type="number" bind:value={soakMinutes} error={soakError} hint="Each canary must stay healthy this long before everyone updates." />
+			</div>
+			<fieldset class="mt-3">
+				<legend class="text-sm font-medium">Canary servers</legend>
+				<p class="text-xs text-muted">None chosen: the hub uses the first healthy connected server.</p>
+				{#each nodes as n (n.id)}
+					<label class="mt-1.5 flex items-center gap-2 text-sm">
+						<input type="checkbox" class="h-4 w-4 accent-[var(--accent)]" checked={canaryIds.includes(n.id)} onchange={() => toggleCanary(n.id)} />
+						{n.name}
+					</label>
+				{/each}
+			</fieldset>
+			<div class="mt-3"><Button variant="secondary" size="sm" disabled={busy} onclick={saveRollout}>Save rollout settings</Button></div>
+		</section>
+	{/if}
 	<ul class="divide-y divide-border border-y border-border" aria-label="Releases">
 		{#each list as r (r.id)}
 			<li class="flex items-start gap-3 py-3.5" data-testid="release-row" data-id={r.id}>
@@ -87,6 +157,8 @@
 						{#if r.latest}<Badge>Latest</Badge>{/if}
 						{#if r.active}<Badge tone="ok">Current</Badge>{/if}
 						{#if r.active && !r.latest}<Badge tone="warn">Pinned</Badge>{/if}
+						{#if rollout?.enabled && rollout.release_id === r.id && rollout.phase === 'paused'}<Badge tone="err">Paused — canary failed</Badge>{/if}
+						{#if rollout?.enabled && rollout.release_id === r.id && rollout.phase === 'canary'}<Badge tone="accent">Canary</Badge>{/if}
 					</p>
 					<p class="mt-0.5 text-sm text-muted">
 						Added {when(r.added_at)} · {countFor(r)} {countFor(r) === 1 ? 'server' : 'servers'} on this agent version

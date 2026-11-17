@@ -184,6 +184,8 @@ type recoveryState struct {
 	PinSalt      string                  `json:"pin_salt,omitempty"`
 	AttemptsLeft int                     `json:"attempts_left"`
 	Requests     map[string]*recoveryReq `json:"requests"`
+	// Seen remembers accepted signed set_pin/start frames ("action|recovery_id" -> ts) to refuse replays.
+	Seen map[string]int64 `json:"seen,omitempty"`
 }
 
 type recoveryReq struct {

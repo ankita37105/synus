@@ -90,6 +90,7 @@ func (s *Source) resolve(volume string, latest Release) Release {
 		s.logOnce("pin", fmt.Sprintf("updates: pinned release %s: %v", p.ID, err))
 		return latest
 	}
+	r.Pinned = true
 	return r
 }
 

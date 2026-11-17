@@ -46,3 +46,9 @@ func (l *limiter) allow(key string, limit int, per time.Duration) (ok bool, retr
 	w.n++
 	return true, 0
 }
+
+// Operation ceilings (KEYD.md 4.3): per user, then across all users.
+const (
+	perUserOpsPerSec = 20
+	globalOpsPerSec  = 200
+)

@@ -19,12 +19,39 @@ import (
 // cdpConn is a minimal Chrome DevTools Protocol client for one page target. It never logs
 // message bodies (Input.insertText and Network.setCookies carry secret values).
 type cdpConn struct {
-	ws      *websocket.Conn
+	tr      cdpTransport
 	mu      sync.Mutex
 	nextID  int64
 	waiters map[int64]chan cdpResp
 	closed  chan struct{}
 	err     error
+}
+
+// cdpTransport moves whole CDP messages: a websocket to a page (the agent's browser) or a NUL-framed pipe
+// (the vault's own browser, --remote-debugging-pipe).
+type cdpTransport interface {
+	send(ctx context.Context, msg []byte) error
+	recv() ([]byte, error)
+	close()
+}
+
+type wsTransport struct{ ws *websocket.Conn }
+
+func (t wsTransport) send(ctx context.Context, msg []byte) error {
+	return t.ws.Write(ctx, websocket.MessageText, msg)
+}
+
+func (t wsTransport) recv() ([]byte, error) {
+	_, data, err := t.ws.Read(context.Background())
+	return data, err
+}
+
+func (t wsTransport) close() { _ = t.ws.Close(websocket.StatusNormalClosure, "") }
+
+// cdpCaller is what page automation needs: one command, one decoded result. *cdpConn (one page websocket)
+// and *cdpSession (a flattened session on a browser pipe) both implement it.
+type cdpCaller interface {
+	call(ctx context.Context, method string, params any, out any) error
 }
 
 type cdpResp struct {
@@ -117,9 +144,13 @@ func dialTarget(ctx context.Context, cdpURL, targetID string, ports []int) (*cdp
 		return nil, errf("cdp_error", "could not attach to the target")
 	}
 	ws.SetReadLimit(32 << 20)
-	c := &cdpConn{ws: ws, waiters: map[int64]chan cdpResp{}, closed: make(chan struct{})}
+	return newCDPConn(wsTransport{ws}), nil
+}
+
+func newCDPConn(tr cdpTransport) *cdpConn {
+	c := &cdpConn{tr: tr, waiters: map[int64]chan cdpResp{}, closed: make(chan struct{})}
 	go c.readLoop()
-	return c, nil
+	return c
 }
 
 func validTargetID(s string) bool {
@@ -138,7 +169,7 @@ func validTargetID(s string) bool {
 func (c *cdpConn) readLoop() {
 	defer close(c.closed)
 	for {
-		_, data, err := c.ws.Read(context.Background())
+		data, err := c.tr.recv()
 		if err != nil {
 			c.mu.Lock()
 			c.err = err
@@ -166,6 +197,11 @@ func (c *cdpConn) readLoop() {
 // call sends one command and decodes its result into out (may be nil). Errors carry the CDP
 // error message but never the params.
 func (c *cdpConn) call(ctx context.Context, method string, params any, out any) error {
+	return c.callSession(ctx, "", method, params, out)
+}
+
+// callSession is call addressed to a flattened target session (sessionId "" = the connection's own target).
+func (c *cdpConn) callSession(ctx context.Context, sessionID, method string, params any, out any) error {
 	c.mu.Lock()
 	if c.err != nil {
 		c.mu.Unlock()
@@ -176,11 +212,15 @@ func (c *cdpConn) call(ctx context.Context, method string, params any, out any) 
 	ch := make(chan cdpResp, 1)
 	c.waiters[id] = ch
 	c.mu.Unlock()
-	msg, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+	env := map[string]any{"id": id, "method": method, "params": params}
+	if sessionID != "" {
+		env["sessionId"] = sessionID
+	}
+	msg, err := json.Marshal(env)
 	if err != nil {
 		return errf("internal", "encode failed")
 	}
-	if err := c.ws.Write(ctx, websocket.MessageText, msg); err != nil {
+	if err := c.tr.send(ctx, msg); err != nil {
 		zero(msg)
 		return errf("cdp_error", "write to the browser failed")
 	}
@@ -207,10 +247,24 @@ func (c *cdpConn) call(ctx context.Context, method string, params any, out any) 
 	}
 }
 
-func (c *cdpConn) close() { _ = c.ws.Close(websocket.StatusNormalClosure, "") }
+func (c *cdpConn) close() { c.tr.close() }
+
+// cdpSession addresses one attached target of a browser-level connection.
+type cdpSession struct {
+	c   *cdpConn
+	sid string
+}
+
+func (s *cdpSession) call(ctx context.Context, method string, params any, out any) error {
+	return s.c.callSession(ctx, s.sid, method, params, out)
+}
 
 // evalString evaluates a side-effect-free expression and returns its string value.
 func (c *cdpConn) evalString(ctx context.Context, expr string) (string, error) {
+	return evalStringOn(ctx, c, expr)
+}
+
+func evalStringOn(ctx context.Context, c cdpCaller, expr string) (string, error) {
 	var res struct {
 		Result struct {
 			Type  string          `json:"type"`

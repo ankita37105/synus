@@ -2,6 +2,7 @@
 import { ApiError, friendlyMessage, request, type RequestOpts } from './client';
 import type {
 	AdminRelease,
+	ReleaseRollout,
 	UserSettings,
 	AdminStats,
 	AdminUser,
@@ -553,7 +554,12 @@ export const releasesApi = {
 	rollback: async () => (await request<{ release: AdminRelease }>('/api/admin/releases/rollback', { method: 'POST' })).release,
 	pin: async (id: string) =>
 		(await request<{ release: AdminRelease }>('/api/admin/releases/pin', { method: 'POST', body: { id } })).release,
-	unpin: () => request<{ ok: boolean }>('/api/admin/releases/pin', { method: 'DELETE' })
+	unpin: () => request<{ ok: boolean }>('/api/admin/releases/pin', { method: 'DELETE' }),
+	rollout: async () => (await request<{ rollout: ReleaseRollout }>('/api/admin/releases/rollout')).rollout,
+	setRollout: async (b: { soak_minutes: number; canary_nodes: string[] }) =>
+		(await request<{ rollout: ReleaseRollout }>('/api/admin/releases/rollout', { method: 'PUT', body: b })).rollout,
+	resume: async () => (await request<{ rollout: ReleaseRollout }>('/api/admin/releases/rollout/resume', { method: 'POST' })).rollout,
+	skip: async () => (await request<{ rollout: ReleaseRollout }>('/api/admin/releases/rollout/skip', { method: 'POST' })).rollout
 };
 
 /** Per-user settings. */
@@ -581,6 +587,9 @@ export const connectorsApi = {
 		return { connector: 'connector' in r ? r.connector : (r as Connector) };
 	},
 	remove: (id: string) => request<void>(`/api/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+	/** PATCH /api/connectors/{id}: read-only mode (MCP connectors) exposes only the tools that change nothing. */
+	setReadOnly: (id: string, readOnly: boolean) =>
+		request<Connector>(`/api/connectors/${encodeURIComponent(id)}`, { method: 'PATCH', body: { read_only: readOnly } }),
 	test: (id: string) =>
 		request<ConnectorTestResult>(`/api/connectors/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} }),
 	/** Credential-use log ("Gmail used by server vps-3 for send_email"); connectorId narrows it to one connector. */
@@ -601,8 +610,8 @@ export const connectorsApi = {
 		const r = await request<CatalogEntry[] | { connectors?: CatalogEntry[]; catalog?: CatalogEntry[] }>('/api/connectors/catalog');
 		return Array.isArray(r) ? r : (r.catalog ?? r.connectors ?? []);
 	},
-	/** remote_key: pass the key; remote_oauth: answer carries auth_url. `params` fills <placeholders> of url_template entries. */
-	connectCatalog: (id: string, b: { secret?: string; params?: Record<string, string> } = {}) =>
+	/** node_local: pass node_id (the server it runs on) and env values; the hub installs it there. remote_key: pass the key; remote_oauth: answer carries auth_url. `params` fills <placeholders> of url_template entries. */
+	connectCatalog: (id: string, b: { secret?: string; params?: Record<string, string>; node_id?: string; env?: Record<string, string> } = {}) =>
 		request<{ auth_url?: string; connector?: Connector }>(
 			`/api/connectors/catalog/${encodeURIComponent(id)}/connect`,
 			{ method: 'POST', body: b }

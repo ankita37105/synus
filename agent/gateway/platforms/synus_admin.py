@@ -511,6 +511,91 @@ async def _cron_outputs_get(request: web.Request) -> web.Response:
                               "now": time.time()})
 
 
+# --------------------------------------------------------------------------- local MCP servers
+
+_MCP_NAME_RE = re.compile(r"^synus-[a-z0-9][a-z0-9_.-]{0,80}$")
+_BAD_LINE_RE = re.compile("[" + chr(13) + chr(10) + chr(0) + "]")
+_MCP_ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def _mcp_env_var(name: str, key: str) -> str:
+    return "SYNUS_MCP_" + re.sub(r"[^A-Za-z0-9]", "_", name[len("synus-"):]).upper() + "_" + key.upper()
+
+
+def _reload_mcp_servers() -> bool:
+    """Bring live MCP servers in step with config.yaml; False when the reconcile could not run."""
+    try:
+        from tools import mcp_tool_discovery as discovery
+        discovery.reconcile_mcp_servers_with_config()
+        return True
+    except Exception:
+        logger.exception("synus admin: MCP reload failed")
+        return False
+
+
+def mcp_put(name: str, command: str, args: list, env: dict) -> dict:
+    """Add or replace a hub-managed stdio MCP server. Secrets go to ~/.hermes/.env; config.yaml
+    only carries ${VAR} references."""
+    from hermes_cli.config import read_user_config_raw, save_config, save_env_value
+    cfg = read_user_config_raw()
+    servers = cfg.get("mcp_servers")
+    if not isinstance(servers, dict):
+        servers = {}
+    entry_env = {}
+    for key, value in env.items():
+        var = _mcp_env_var(name, key)
+        save_env_value(var, value)
+        entry_env[key] = "${" + var + "}"
+    entry: dict[str, Any] = {"command": command, "args": list(args), "enabled": True}
+    if entry_env:
+        entry["env"] = entry_env
+    servers[name] = entry
+    cfg["mcp_servers"] = servers
+    save_config(cfg)
+    return {"name": name, "reloaded": _reload_mcp_servers()}
+
+
+def mcp_delete(name: str) -> dict:
+    from hermes_cli.config import read_user_config_raw, remove_env_value, save_config
+    cfg = read_user_config_raw()
+    servers = cfg.get("mcp_servers")
+    entry = servers.get(name) if isinstance(servers, dict) else None
+    if entry is None:
+        return {"name": name, "removed": False, "reloaded": True}
+    for key in (entry.get("env") or {}) if isinstance(entry, dict) else ():
+        with contextlib.suppress(Exception):
+            remove_env_value(_mcp_env_var(name, str(key)))
+    del servers[name]
+    cfg["mcp_servers"] = servers
+    save_config(cfg)
+    return {"name": name, "removed": True, "reloaded": _reload_mcp_servers()}
+
+
+async def _mcp_put(request: web.Request) -> web.Response:
+    name = request.match_info["name"]
+    if not _MCP_NAME_RE.match(name):
+        return _err("invalid server name", 400, "invalid_name")
+    body = await _json_body(request)
+    command, args, env = body.get("command"), body.get("args") or [], body.get("env") or {}
+    if not isinstance(command, str) or not command.strip() or len(command) > 512 or _BAD_LINE_RE.search(command):
+        return _err("command is required", 400, "invalid_command")
+    if (not isinstance(args, list) or len(args) > 64
+            or any(not isinstance(a, str) or len(a) > 1024 or "\x00" in a for a in args)):
+        return _err("args must be a list of strings", 400, "invalid_args")
+    if (not isinstance(env, dict) or len(env) > 32
+            or any(not isinstance(k, str) or not _MCP_ENV_RE.match(k) or not isinstance(v, str)
+                   or len(v) > 8192 or _BAD_LINE_RE.search(v) for k, v in env.items())):
+        return _err("env must map names to single-line strings", 400, "invalid_env")
+    return web.json_response(await asyncio.to_thread(mcp_put, name, command.strip(), args, env))
+
+
+async def _mcp_delete(request: web.Request) -> web.Response:
+    name = request.match_info["name"]
+    if not _MCP_NAME_RE.match(name):  # only hub-managed (synus-*) entries can be removed here
+        return _err("invalid server name", 400, "invalid_name")
+    return web.json_response(await asyncio.to_thread(mcp_delete, name))
+
+
 # --------------------------------------------------------------------------- registration
 
 def routes(adapter: Any) -> list[tuple]:
@@ -526,4 +611,6 @@ def routes(adapter: Any) -> list[tuple]:
         ("DELETE", "/synus/skills/{name:.+}", a(_skills_delete)),
         ("GET", "/synus/platforms", a(_platforms_get)),
         ("GET", "/synus/cron/outputs", a(_cron_outputs_get)),
+        ("PUT", "/synus/mcp/{name}", a(_mcp_put)),
+        ("DELETE", "/synus/mcp/{name}", a(_mcp_delete)),
     ]

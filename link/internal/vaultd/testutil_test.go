@@ -43,16 +43,19 @@ type tenv struct {
 	inboxPub [32]byte
 	inboxSk  [32]byte
 	rosterTS int64
+	site     *fakeSite // the scripted vault browser behind d.BrowserDial (fillSetup)
 }
 
 func newEnv(t *testing.T) *tenv {
 	t.Helper()
 	pinMem = 8 // fast argon2 in tests
+	trustConfirmRequired = false // tests that exercise the confirm gate switch it on
 	st, err := OpenStore(tempStoreDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := NewWithStore(Config{AgentUID: agentUID, LinkUID: linkUID, CDPPorts: []int{9222}}, st)
+	d.CDPOwnerCheck = func(string, int) (string, error) { return "uid", nil } // tests have no /proc listener to inspect
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	ip, isk, _ := box.GenerateKey(rand.Reader)
 	return &tenv{t: t, d: d, user: "u_test", signPub: pub, signPriv: priv, inboxPub: *ip, inboxSk: *isk}

@@ -23,6 +23,8 @@ export interface VaultItem<P extends Record<string, unknown> = Payload> {
 	version: number;
 	payload: P;
 	wrapped_ik: string;
+	/** ciphertext of this version (grants sign over its hash) */
+	ct?: string;
 	label: string;
 	created_at: number;
 	updated_at: number;
@@ -51,6 +53,7 @@ export function decryptItem(w: PvItemWire, userId: string, uvk: Uint8Array): Vau
 			version: w.version,
 			payload,
 			wrapped_ik: w.wrapped_ik,
+			ct: w.ct,
 			label: itemLabel(w.type, payload),
 			created_at: w.created_at ?? 0,
 			updated_at: w.updated_at ?? 0
@@ -144,6 +147,7 @@ export async function saveItem(o: SaveOpts): Promise<{ item: VaultItem; ik: Uint
 			version: stored,
 			payload: payload as unknown as Payload,
 			wrapped_ik: wrapped,
+			ct,
 			label,
 			created_at: w.created_at ?? o.existing?.created_at ?? Math.floor(Date.now() / 1000),
 			updated_at: w.updated_at ?? Math.floor(Date.now() / 1000)

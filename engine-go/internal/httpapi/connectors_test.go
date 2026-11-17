@@ -205,6 +205,11 @@ func (ce *connEnv) connectGoogle(tok string) string {
 	if len(l) == 0 {
 		ce.t.Fatalf("no connector after callback: %s", raw)
 	}
+	for i := len(l) - 1; i >= 0; i-- {
+		if c := l[i].(map[string]any); c["type"] == "google" {
+			return c["id"].(string)
+		}
+	}
 	return l[len(l)-1].(map[string]any)["id"].(string)
 }
 
@@ -447,7 +452,7 @@ func TestConnectorsCatalogRoutes(t *testing.T) {
 	if code, _ := ce.req("POST", "/api/connectors/catalog/tmpl/connect", a, map[string]any{"secret": "k"}); code != 400 {
 		t.Fatalf("missing param: %d", code)
 	}
-	if code, raw := ce.req("POST", "/api/connectors/catalog/local/connect", a, nil); code != 501 || !strings.Contains(raw, "node_local_not_supported") {
+	if code, raw := ce.req("POST", "/api/connectors/catalog/local/connect", a, nil); code != 400 || !strings.Contains(raw, "node_required") {
 		t.Fatalf("node_local: %d %s", code, raw)
 	}
 	if code, _ := ce.req("POST", "/api/connectors/catalog/nope/connect", a, nil); code != 404 {
@@ -530,5 +535,44 @@ func TestConnectorStartIsRateLimited(t *testing.T) {
 	// Another user has their own budget.
 	if code, raw, _, _ := ce.start("/api/connectors/google/start", ce.user("b@example.com"), map[string]any{"scopes": []string{"gmail.readonly"}}); code != 200 {
 		t.Fatalf("other user: %d %s", code, raw)
+	}
+}
+
+func TestConnectorsPatchReadOnly(t *testing.T) {
+	ce := newConnEnv(t, true, true)
+	a, b := ce.user("a@example.com"), ce.user("b@example.com")
+	if code, _ := ce.req("PATCH", "/api/connectors/x", "", map[string]any{"read_only": true}); code != 401 {
+		t.Fatalf("unauth: %d", code)
+	}
+	code, raw := ce.req("POST", "/api/connectors/mcp", a, map[string]any{"label": "Notion", "url": ce.mcp.URL + "/mcp", "auth": "bearer", "secret": cnMCPSecret})
+	if code != 201 {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	id := jsonOf(t, raw)["id"].(string)
+	code, raw = ce.req("PATCH", "/api/connectors/"+id, a, map[string]any{"read_only": true})
+	if code != 200 || !strings.Contains(raw, `"read_only"`) || strings.Contains(raw, cnMCPSecret) {
+		t.Fatalf("on: %d %s", code, raw)
+	}
+	_, raw = ce.req("GET", "/api/connectors", a, nil)
+	if !strings.Contains(raw, `"scopes":["read_only"]`) {
+		t.Fatalf("list after on: %s", raw)
+	}
+	// Still usable after the toggle (blob intact).
+	if code, raw = ce.req("POST", "/api/connectors/"+id+"/test", a, nil); code != 200 {
+		t.Fatalf("test after toggle: %d %s", code, raw)
+	}
+	code, raw = ce.req("PATCH", "/api/connectors/"+id, a, map[string]any{"read_only": false})
+	if code != 200 || strings.Contains(raw, "read_only") {
+		t.Fatalf("off: %d %s", code, raw)
+	}
+	if code, _ := ce.req("PATCH", "/api/connectors/"+id, a, map[string]any{}); code != 400 {
+		t.Fatalf("missing field: %d", code)
+	}
+	if code, _ := ce.req("PATCH", "/api/connectors/"+id, b, map[string]any{"read_only": true}); code != 404 {
+		t.Fatalf("other user: %d", code)
+	}
+	gid := ce.connectGoogle(a)
+	if code, raw := ce.req("PATCH", "/api/connectors/"+gid, a, map[string]any{"read_only": true}); code != 400 || !strings.Contains(raw, "read_only_unsupported") {
+		t.Fatalf("google: %d %s", code, raw)
 	}
 }

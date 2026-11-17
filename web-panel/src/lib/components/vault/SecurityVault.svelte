@@ -2,7 +2,7 @@
 	// Vault protection settings: unlock methods, trusted devices, recovery servers, auto-lock.
 	import { onMount } from 'svelte';
 	import { accountSecurity, pvault, type PvDevice, type PvKeywrap } from '$lib/api/pvault';
-	import { errMessage } from '$lib/api/client';
+	import { ApiError, errMessage } from '$lib/api/client';
 	import { toast } from '$lib/state/toast.svelte';
 	import { ago } from '$lib/util/time';
 	import { IDLE_CHOICES, vault } from '$lib/vault/vault.svelte';
@@ -36,6 +36,8 @@
 	let confirmRecovery = $state(false);
 	let passkeyName = $state('Passkey');
 	let passkeyBusy = $state(false);
+	let passkeyPassword = $state('');
+	let removePassword = $state('');
 	let passkeyMsg = $state('');
 	let removingPasskey = $state<PvKeywrap | null>(null);
 	let revoking = $state<PvDevice | null>(null);
@@ -105,7 +107,7 @@
 		passkeyBusy = true;
 		passkeyMsg = '';
 		try {
-			const r = await vault.addPasskey(passkeyName.trim() || 'Passkey');
+			const r = await vault.addPasskey(passkeyName.trim() || 'Passkey', passkeyPassword);
 			passkeyMsg = r.vaultUnlock ? 'Passkey added.' : 'Added for sign-in checks only: this device cannot use it to unlock the vault.';
 			await load();
 		} catch (e) {
@@ -118,9 +120,20 @@
 		const w = removingPasskey;
 		if (!w) return;
 		try {
-			if (vault.hub?.strict && passkeys.length <= 1) await pvault.setStrict(false);
-			await pvault.deleteKeywrap(w.id);
-			await accountSecurity.deletePasskey(String(w.params.cred_id)).catch(() => {});
+			// The first delete attempt checks the password before anything changes;
+			// 409 passkey_in_use means the vault wrap (or strict mode) must go first.
+			const del = () => accountSecurity.deletePasskey(String(w.params.cred_id), removePassword);
+			try {
+				await del();
+			} catch (e) {
+				if (!(e instanceof ApiError) || e.status !== 409) throw e;
+				if (vault.hub?.strict && passkeys.length <= 1) await pvault.setStrict(false);
+				await pvault.deleteKeywrap(w.id);
+				await del().catch((e2) => {
+					if (e2 instanceof ApiError && e2.status === 403) throw e2;
+				});
+			}
+			removePassword = '';
 			toast.ok('Passkey removed.');
 			removingPasskey = null;
 			await load();
@@ -197,6 +210,7 @@
 		{#if passkeysSupported()}
 			<div class="mb-8 flex max-w-xl flex-wrap items-end gap-3">
 				<Input class="min-w-[12rem] flex-1" label="Add a passkey" bind:value={passkeyName} />
+				<Input class="min-w-[12rem] flex-1" label="Account password" type="password" bind:value={passkeyPassword} autocomplete="current-password" />
 				<Button loading={passkeyBusy} onclick={addPasskey}>Add passkey</Button>
 			</div>
 			{#if passkeyMsg}<p class="-mt-5 mb-6 text-sm text-muted" role="status">{passkeyMsg}</p>{/if}
@@ -268,15 +282,16 @@
 	onconfirm={regenerate}
 	onclose={() => (confirmRecovery = false)}
 />
-<ConfirmModal
-	open={!!removingPasskey}
-	title="Remove this passkey?"
-	body="It can no longer open your vault or confirm sign-ins. Make sure you still have your passphrase or recovery code."
-	confirmLabel="Remove"
-	danger
-	onconfirm={removePasskey}
-	onclose={() => (removingPasskey = null)}
-/>
+<Modal open={!!removingPasskey} title="Remove this passkey?" width="max-w-md" onclose={() => (removingPasskey = null)}>
+	<div class="space-y-3">
+		<p class="text-sm text-muted">It can no longer open your vault or confirm sign-ins. Make sure you still have your passphrase or recovery code.</p>
+		<Input label="Account password" type="password" bind:value={removePassword} autocomplete="current-password" />
+	</div>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (removingPasskey = null)}>Cancel</Button>
+		<Button variant="danger" onclick={removePasskey}>Remove</Button>
+	{/snippet}
+</Modal>
 <ConfirmModal
 	open={!!revoking}
 	title="Revoke {revoking?.name ?? 'this device'}?"

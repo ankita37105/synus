@@ -121,7 +121,7 @@ func (b *ValkeyBus) startLocked() {
 // manage owns the dedicated subscriber connection and its reconnects.
 func (b *ValkeyBus) manage(ctx context.Context) {
 	defer close(b.done)
-	backoff := time.Second
+	backoff := 100 * time.Millisecond
 	for ctx.Err() == nil {
 		connected := time.Now()
 		err := b.runConn(ctx)

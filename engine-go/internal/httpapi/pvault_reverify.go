@@ -15,7 +15,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/synus/hub/internal/accountsec"
@@ -29,6 +31,98 @@ import (
 // was granted by the factor-free step-up proof: such a session may fetch only
 // the passphrase and recovery wraps.
 const pvStepupMarker = "stepup"
+
+// ---- per-account second-factor lockout ----
+//
+// The 10/10min limiter alone still allows ~1400 guesses a day at a 6-digit TOTP.
+// Failed authenticator/backup-code attempts are therefore also counted per user;
+// after rvLockAfter failures the account is locked for rvLockBase, doubling with
+// every further failure up to rvLockMax. A success resets the counter.
+//
+// The counter is in memory only (there is no store column for it): a hub restart
+// clears it, and each hub replica counts separately.
+const (
+	rvLockAfter = 5
+	rvLockBase  = 15 * time.Minute
+	rvLockMax   = 24 * time.Hour
+)
+
+type factorLockout struct {
+	mu  sync.Mutex
+	now func() time.Time
+	m   map[string]*factorFails
+}
+
+type factorFails struct {
+	n     int
+	until time.Time
+}
+
+func newFactorLockout() *factorLockout {
+	return &factorLockout{now: time.Now, m: map[string]*factorFails{}}
+}
+
+// rvLockouts holds one lockout table per pvRuntime.
+var rvLockouts sync.Map // *pvRuntime -> *factorLockout
+
+func (rt *pvRuntime) lockout() *factorLockout {
+	if v, ok := rvLockouts.Load(rt); ok {
+		return v.(*factorLockout)
+	}
+	v, _ := rvLockouts.LoadOrStore(rt, newFactorLockout())
+	return v.(*factorLockout)
+}
+
+// locked reports how long the user must still wait (0 when not locked).
+func (l *factorLockout) locked(uid string) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if f := l.m[uid]; f != nil {
+		if d := f.until.Sub(l.now()); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func (l *factorLockout) fail(uid string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := l.m[uid]
+	if f == nil {
+		f = &factorFails{}
+		l.m[uid] = f
+	}
+	f.n++
+	if f.n >= rvLockAfter {
+		d := rvLockBase
+		for i := rvLockAfter; i < f.n && d < rvLockMax; i++ {
+			d *= 2
+		}
+		if d > rvLockMax {
+			d = rvLockMax
+		}
+		f.until = l.now().Add(d)
+	}
+}
+
+func (l *factorLockout) reset(uid string) {
+	l.mu.Lock()
+	delete(l.m, uid)
+	l.mu.Unlock()
+}
+
+func pvAccountLocked(w http.ResponseWriter, wait time.Duration) {
+	secs := int(wait.Round(time.Second).Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeJSON(w, http.StatusTooManyRequests, map[string]any{
+		"error": map[string]any{"code": "account_locked", "message": "too many wrong authenticator codes; try again later", "retry_after": secs},
+		"retry_after": secs,
+	})
+}
 
 func sha256Bytes(s string) []byte {
 	h := sha256.Sum256([]byte(s))
@@ -176,6 +270,13 @@ func (rt *pvRuntime) handleReverifyVerify(w http.ResponseWriter, r *http.Request
 		pvInternal(w, "check account factors", err)
 		return
 	}
+	lk := rt.lockout()
+	if f.totp {
+		if wait := lk.locked(c.uid); wait > 0 {
+			pvAccountLocked(w, wait)
+			return
+		}
+	}
 	stepup := false
 	switch {
 	case f.email || f.totp:
@@ -197,9 +298,18 @@ func (rt *pvRuntime) handleReverifyVerify(w http.ResponseWriter, r *http.Request
 				return
 			}
 			if err := as.VerifySecondFactor(ctx, c.uid, in.TOTPCode, in.BackupCode); err != nil {
+				if errors.Is(err, accountsec.ErrCodeInvalid) || errors.Is(err, accountsec.ErrTOTPReplay) || errors.Is(err, accountsec.ErrCodeLocked) {
+					lk.fail(c.uid)
+					if wait := lk.locked(c.uid); wait > 0 {
+						log.Printf("audit: pvault reverify second factor locked user=%s for=%s", c.uid, wait.Round(time.Second))
+						pvAccountLocked(w, wait)
+						return
+					}
+				}
 				rt.codeError(w, err)
 				return
 			}
+			lk.reset(c.uid)
 		}
 		if emailOTP != "" {
 			if err := as.ConsumeCode(ctx, emailOTP); err != nil {
@@ -485,6 +595,9 @@ func (rt *pvRuntime) handleRecoveryPin(w http.ResponseWriter, r *http.Request, c
 	var in struct {
 		NodeID        string `json:"node_id"`
 		SealedRequest string `json:"sealed_request"`
+		RecoveryID    string `json:"recovery_id"`
+		Ts            int64  `json:"ts"`
+		Sig           string `json:"sig"`
 	}
 	if !pvDecode(w, r, &in, 16<<10) {
 		return
@@ -506,7 +619,9 @@ func (rt *pvRuntime) handleRecoveryPin(w http.ResponseWriter, r *http.Request, c
 		pvRateLimited(w, time.Hour)
 		return
 	}
-	err = rt.s.deps.Link.PVRecover(r.Context(), c.uid, in.NodeID, wire.PVRecoverData{Action: "set_pin", SealedRequest: in.SealedRequest})
+	err = rt.s.deps.Link.PVRecover(r.Context(), c.uid, in.NodeID, wire.PVRecoverData{
+		Action: "set_pin", SealedRequest: in.SealedRequest, RecoveryID: in.RecoveryID, Ts: in.Ts, Sig: in.Sig, // signed by the browser; the node verifies
+	})
 	var ne *linkhub.NodeError
 	switch {
 	case err == nil:
@@ -522,5 +637,50 @@ func (rt *pvRuntime) handleRecoveryPin(w http.ResponseWriter, r *http.Request, c
 		writeErrCode(w, http.StatusBadGateway, "node_refused", "that server refused the PIN ("+ne.Code+")")
 	default:
 		pvInternal(w, "forward the PIN", err)
+	}
+}
+
+// handleTrust relays the browser's signed confirmation of a node's pending signing key (pv.trust,
+// PVAULT-NODE 6.1). The hub cannot forge it, but it also cannot tell whether the key was swapped before
+// the first roster: that is what install-time --vault-fp is for.
+func (rt *pvRuntime) handleTrust(w http.ResponseWriter, r *http.Request, c *pvCtx) {
+	var in struct {
+		NodeID string `json:"node_id"`
+		Ts     int64  `json:"ts"`
+		Sig    string `json:"sig"`
+	}
+	if !pvDecode(w, r, &in, 4<<10) {
+		return
+	}
+	if sig, err := pvault.DecodeB64(in.Sig); err != nil || len(sig) != 64 {
+		pvBad(w, "sig must be a 64-byte signature (URL-safe base64)")
+		return
+	}
+	if _, err := rt.s.deps.Store.GetNode(r.Context(), c.uid, in.NodeID); err != nil {
+		writeErrCode(w, http.StatusNotFound, "node_not_found", "no such server")
+		return
+	}
+	if rt.s.deps.Link == nil {
+		writeErrCode(w, http.StatusServiceUnavailable, "unavailable", "server links are not available")
+		return
+	}
+	if !rt.recPin.Allow("pvtrust:" + c.uid) {
+		pvRateLimited(w, time.Hour)
+		return
+	}
+	err := rt.s.deps.Link.PVTrust(r.Context(), c.uid, in.NodeID, wire.PVTrustData{Ts: in.Ts, Sig: in.Sig})
+	var ne *linkhub.NodeError
+	switch {
+	case err == nil:
+		log.Printf("audit: pvault trust_confirmed user=%s node=%s", c.uid, in.NodeID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case errors.Is(err, linkhub.ErrOffline), errors.Is(err, linkhub.ErrTimeout):
+		writeErrCode(w, http.StatusConflict, "node_offline", "that server is not reachable right now")
+	case errors.Is(err, linkhub.ErrNotSupported):
+		writeErrCode(w, http.StatusConflict, "node_unsupported", "that server's link is too old for this")
+	case errors.As(err, &ne):
+		writeErrCode(w, http.StatusBadGateway, "node_refused", "that server refused the confirmation ("+ne.Code+")")
+	default:
+		pvInternal(w, "forward the confirmation", err)
 	}
 }

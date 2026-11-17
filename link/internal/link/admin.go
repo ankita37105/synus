@@ -61,6 +61,8 @@ var agentAPIRoutes = []agentAPIRoute{
 	{"DELETE", "/synus/skills/{id}"},
 	{"GET", "/synus/platforms"},
 	{"GET", "/synus/cron/outputs"},
+	{"PUT", "/synus/mcp/{id}"},
+	{"DELETE", "/synus/mcp/{id}"},
 }
 
 func agentSegmentOK(s string) bool {

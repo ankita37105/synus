@@ -7,9 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"sort"
 	"strings"
+	"time"
 
 	"github.com/synus/link/internal/delegate"
 	"github.com/synus/link/internal/vaultd"
@@ -27,7 +26,7 @@ var ErrDenied = errors.New("the user denied running this command with the secret
 // Approver obtains a single-use approval token for running argv with the labelled secrets: the user
 // approves the exact command on a chat card (synus-link, delegation socket op secret_run), and the link
 // then asks vaultd to issue the token. Nothing is read from the vault without that approval.
-type Approver func(ctx context.Context, labels []string, argvSHA256 string, argv []string) (token string, err error)
+type Approver func(ctx context.Context, labels []string, argvSHA256 string, argv []string, cwd string) (token string, err error)
 
 // Approve is the process-wide approver (tests replace it).
 var Approve Approver = DefaultApprover
@@ -35,18 +34,18 @@ var Approve Approver = DefaultApprover
 // DefaultApprover uses SYNUS_SECRETS_APPROVAL_TOKEN when the link placed one in the environment for this
 // exact command, else asks synus-link for an approval card over the delegation socket and blocks until the
 // user answers.
-func DefaultApprover(ctx context.Context, labels []string, argvSHA256 string, argv []string) (string, error) {
+func DefaultApprover(ctx context.Context, labels []string, argvSHA256 string, argv []string, cwd string) (string, error) {
 	if t := strings.TrimSpace(os.Getenv("SYNUS_SECRETS_APPROVAL_TOKEN")); t != "" {
 		return t, nil
 	}
-	return linkApprover(ctx, delegate.FindSocket(os.Getenv), os.Getenv("SYNUS_TASK_ID"), labels, argvSHA256, argv)
+	return linkApprover(ctx, delegate.FindSocket(os.Getenv), os.Getenv("SYNUS_TASK_ID"), labels, argvSHA256, argv, cwd)
 }
 
 // linkApprover is the socket half of DefaultApprover (the socket path is injectable for tests).
-func linkApprover(ctx context.Context, sock, taskID string, labels []string, argvSHA256 string, argv []string) (string, error) {
+func linkApprover(ctx context.Context, sock, taskID string, labels []string, argvSHA256 string, argv []string, cwd string) (string, error) {
 	fmt.Fprintln(os.Stderr, "waiting for the user to approve this command in chat...")
 	resp, err := delegate.Call(ctx, sock, delegate.Request{Op: delegate.OpSecretRun, TaskID: taskID,
-		Labels: labels, ArgvSHA256: argvSHA256, Command: argv})
+		Labels: labels, ArgvSHA256: argvSHA256, Command: argv, Cwd: cwd})
 	if err != nil {
 		return "", errors.New("this command needs the user's approval, but synus-link could not be reached: " + err.Error())
 	}
@@ -123,26 +122,35 @@ func parseRunArgs(rest []string) (labels, cmd []string, err error) {
 	return labels, cmd, nil
 }
 
-// vaultRun asks vaultd for the secrets of labels (after approval) and runs cmd with them in
-// its environment. The child's stdout and stderr are filtered: every value (and common
-// encodings) is replaced with «vault:label.field».
+// vaultRun asks vaultd to run cmd with the labelled secrets in its environment (after the user approved this
+// exact command) and prints the command's output. The secret values never reach this process: vaultd starts
+// the command itself as the agent user, redacts every value (and common encodings) from stdout and stderr, and
+// returns only that output and the exit code.
 func vaultRun(ctx context.Context, rest []string, stdout, stderr io.Writer) int {
 	labels, cmd, err := parseRunArgs(rest)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(stderr, "error: cannot tell the working directory:", err)
+		return 1
+	}
 	argv := ArgvSHA256(cmd)
 	c := vaultd.DefaultClient()
-	args := map[string]any{"labels": labels, "argv_sha256": argv}
+	c.Timeout = 6 * time.Minute // vaultd caps a command at 5
+	args := map[string]any{"labels": labels, "argv": cmd, "cwd": cwd, "env": passEnv()}
 	var res struct {
-		Env  map[string]string `json:"env"`
-		Refs map[string]string `json:"refs"`
+		ExitCode  int    `json:"exit_code"`
+		Stdout    string `json:"stdout"`
+		Stderr    string `json:"stderr"`
+		Truncated bool   `json:"truncated"`
 	}
-	err = c.Do(ctx, "exec_env", args, &res)
+	err = c.Do(ctx, "exec_run", args, &res)
 	var ve *vaultd.Error
 	if errors.As(err, &ve) && ve.Code == "approval_required" {
-		tok, aerr := Approve(ctx, labels, argv, cmd)
+		tok, aerr := Approve(ctx, labels, argv, cmd, cwd)
 		if errors.Is(aerr, ErrDenied) {
 			fmt.Fprintln(stderr, "denied: the user did not approve running this command with the secret")
 			return ExitDenied
@@ -156,7 +164,7 @@ func vaultRun(ctx context.Context, rest []string, stdout, stderr io.Writer) int 
 			return ExitApproval
 		}
 		args["approval_token"] = tok
-		err = c.Do(ctx, "exec_env", args, &res)
+		err = c.Do(ctx, "exec_run", args, &res)
 	}
 	if err != nil {
 		if errors.As(err, &ve) && (ve.Code == "approval_invalid") {
@@ -166,41 +174,24 @@ func vaultRun(ctx context.Context, rest []string, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
 	}
-	red := vaultd.NewRedactor()
-	names := make([]string, 0, len(res.Env))
-	for k := range res.Env {
-		names = append(names, k)
+	_, _ = io.WriteString(stdout, res.Stdout)
+	_, _ = io.WriteString(stderr, res.Stderr)
+	if res.Truncated {
+		fmt.Fprintln(stderr, "note: the output was cut at 2 MiB")
 	}
-	sort.Strings(names)
-	extra := make([]string, 0, len(names))
-	for _, k := range names {
-		v := res.Env[k]
-		extra = append(extra, k+"="+v)
-		marker := res.Refs[k]
-		if marker == "" {
-			marker = k
+	return res.ExitCode
+}
+
+// passEnv is the part of this process's environment vaultd will accept for the command (it applies its own
+// allowlist; this just avoids sending the rest).
+func passEnv() map[string]string {
+	out := map[string]string{}
+	for _, k := range []string{"HOME", "LANG", "LANGUAGE", "TERM", "TZ", "USER", "LOGNAME", "TMPDIR", "SHELL"} {
+		if v, ok := os.LookupEnv(k); ok {
+			out[k] = v
 		}
-		red.Add(marker, v)
 	}
-	ow, ew := &redactWriter{w: stdout, r: red}, &redactWriter{w: stderr, r: red}
-	child := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
-	child.Env = append(os.Environ(), extra...)
-	child.Stdin, child.Stdout, child.Stderr = os.Stdin, ow, ew
-	runErr := child.Run()
-	ow.Flush()
-	ew.Flush()
-	for i := range extra {
-		extra[i] = ""
-	}
-	if runErr != nil {
-		var ee *exec.ExitError
-		if errors.As(runErr, &ee) {
-			return ee.ExitCode()
-		}
-		fmt.Fprintln(stderr, "error:", runErr.Error())
-		return 127
-	}
-	return 0
+	return out
 }
 
 // redactWriter filters a stream line by line. A line longer than maxLine is flushed in

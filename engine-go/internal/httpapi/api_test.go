@@ -172,6 +172,17 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+func TestVersionEndpointIsPublic(t *testing.T) {
+	oldV, oldC, oldB := Version, Commit, BuildTime
+	defer func() { Version, Commit, BuildTime = oldV, oldC, oldB }()
+	Version, Commit, BuildTime = "build-abc123", "", "2026-01-02T03:04:05Z"
+	rec := newHarness().do("GET", "/api/version", "", nil)
+	m := decode(t, rec)
+	if rec.Code != 200 || m["version"] != "build-abc123" || m["commit"] != "" || m["built_at"] != "2026-01-02T03:04:05Z" || len(m) != 3 {
+		t.Fatalf("version = %d %v", rec.Code, m)
+	}
+}
+
 func TestInvalidJSONUsesContractShape(t *testing.T) {
 	hs := newHarness()
 	req := httptest.NewRequest("POST", "/api/register", bytes.NewBufferString(`{nope`))

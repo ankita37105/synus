@@ -69,6 +69,8 @@ func (l LinkRelease) Platform(arch string) *File {
 type Release struct {
 	Manifest Manifest
 	Dir      string // directory the manifest (and its files) came from
+	// Pinned is set when an admin pinned or rolled back to this release; it skips the canary stage.
+	Pinned bool
 }
 
 // Artifact is a resolved file: path on disk, version and sha256.

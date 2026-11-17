@@ -406,8 +406,17 @@ export function validatePayload(type: ItemType, p: Record<string, unknown>): voi
 		const o = String(p.origin ?? '');
 		if (normOrigin(o) !== o) throw new VaultError('bad_url', 'The website address is not normalised.');
 	}
+	if (type === 'connector_dek') {
+		if (typeof p.connector_id !== 'string' || !p.connector_id) throw new VaultError('bad_connector', 'The connector key needs a connector id.');
+		if (!isConnectorDek(p.dek)) throw new VaultError('bad_dek', 'The connector key must be base64 of 32 bytes.');
+	}
 	if (type === 'env' || type === 'login')
 		for (const h of (p.allowed_hosts as string[] | undefined) ?? []) if (normHost(h) !== h) throw new VaultError('bad_host', `“${h}” is not a valid host.`);
+}
+
+/** A connector DEK in a vault item is URL-safe unpadded base64 (PVAULT-CRYPTO 0) of exactly 32 bytes; nodes reject anything else. */
+export function isConnectorDek(v: unknown): v is string {
+	return typeof v === 'string' && /^[A-Za-z0-9_-]{43}$/.test(v);
 }
 
 export function sealPayload(ik: Uint8Array, userId: string, itemId: string, type: ItemType, version: number, payload: Record<string, unknown>): string {
@@ -537,3 +546,44 @@ export async function vaultFingerprint(pubB64: string): Promise<string> {
 export const normFp = (fp: string) => fp.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
 
 export { isId };
+
+// ---------- signed hub-relayed frames (PVAULT-CRYPTO 6.2 / PVAULT-NODE 2.1, 6) ----------
+// The hub can seal anything to a node's public key, so grants and recovery frames carry an Ed25519
+// signature by the vault signing key (the key pinned in the roster).
+
+const sha256hex = (b: Uint8Array) => {
+	const d = sodiumNow().crypto_hash_sha256(b);
+	let o = '';
+	for (const x of d) o += x.toString(16).padStart(2, '0');
+	return o;
+};
+
+/** "pv1|grant|"+user+"|"+item_id+"|"+type+"|"+version+"|"+node_id+"|"+hex(sha256(ct))+"|"+hex(sha256(sealed_ik)). ct and sealed_ik are the raw bytes. */
+export function grantMessage(userId: string, itemId: string, type: string, version: number, nodeId: string, ct: Uint8Array, sealedIk: Uint8Array): string {
+	return `pv1|grant|${userId}|${itemId}|${type}|${version}|${nodeId}|${sha256hex(ct)}|${sha256hex(sealedIk)}`;
+}
+
+/** sealed_ik as sent to the hub for a signed grant: sealed box (80 bytes) followed by the 64-byte signature. */
+export function signGrantSealedIk(signSecret: Uint8Array, userId: string, itemId: string, type: string, version: number, nodeId: string, ctB64: string, sealedIkB64: string): string {
+	const sealed = b64d(sealedIkB64);
+	const sig = sodiumNow().crypto_sign_detached(utf8(grantMessage(userId, itemId, type, version, nodeId, b64d(ctB64), sealed)), signSecret);
+	return b64e(concat(sealed, sig));
+}
+
+/** "pv1|recover|"+action+"|"+recovery_id+"|"+hex(sha256(sealed_request))+"|"+ts */
+export function recoverMessage(action: 'set_pin' | 'start', recoveryId: string, sealedRequest: Uint8Array, ts: number): string {
+	return `pv1|recover|${action}|${recoveryId}|${sha256hex(sealedRequest)}|${ts}`;
+}
+
+/** Signature for a recovery set_pin / start frame. The node refuses unsigned, stale (>10 min) or replayed frames. */
+export function signRecoverFrame(signSecret: Uint8Array, action: 'set_pin' | 'start', recoveryId: string, sealedRequestB64: string, ts = Math.floor(Date.now() / 1000)): { ts: number; sig: string } {
+	return { ts, sig: b64e(sodiumNow().crypto_sign_detached(utf8(recoverMessage(action, recoveryId, b64d(sealedRequestB64), ts)), signSecret)) };
+}
+
+/** Seal a recovery request to the node vault key and sign it (set_pin: {pin}; start: {pin,eph_pub,device_spki,recovery_id}). */
+export function buildRecoveryFrame(signSecret: Uint8Array, action: 'set_pin' | 'start', recoveryId: string, request: Record<string, unknown>, nodeVaultPubB64: string, ts?: number): { recovery_id: string; sealed_request: string; ts: number; sig: string } {
+	const pub = b64d(nodeVaultPubB64);
+	if (pub.length !== 32) throw new VaultError('bad_key', 'Invalid server vault key.');
+	const sealed = b64e(sodiumNow().crypto_box_seal(utf8(JSON.stringify(request)), pub));
+	return { recovery_id: recoveryId, sealed_request: sealed, ...signRecoverFrame(signSecret, action, recoveryId, sealed, ts) };
+}

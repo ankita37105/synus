@@ -406,6 +406,35 @@ func (h *Hub) PVRecover(ctx context.Context, userID, nodeID string, d wire.PVRec
 	return nil
 }
 
+// PVTrust sends the browser-signed trust confirmation (pv.trust) and waits for the ack.
+func (h *Hub) PVTrust(ctx context.Context, userID, nodeID string, d wire.PVTrustData) error {
+	capable, online, err := h.PVSupports(ctx, userID, nodeID)
+	if err != nil {
+		return err
+	}
+	if !capable {
+		return ErrNotSupported
+	}
+	if !online {
+		return ErrOffline
+	}
+	ack, err := h.Request(ctx, nodeID, wire.FramePVTrust, d, pvAckTimeout)
+	if err != nil {
+		return err
+	}
+	if !ack.OK {
+		var head struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(ack.Raw, &head)
+		if head.Code == "" {
+			head.Code = "node_error"
+		}
+		return &NodeError{Code: head.Code, Message: clip(ack.Error, maxAckError)}
+	}
+	return nil
+}
+
 // pvRedeliver reconciles a (re)connected node with the hub after pv.state:
 // roster first (puts need it), then every grant the node lacks or holds at an
 // older version, then deletes for records the node still holds without a grant.

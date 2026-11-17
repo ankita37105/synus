@@ -427,6 +427,9 @@ func TestAdminAuthz(t *testing.T) {
 		if m["users"].(float64) != 3 || m["tasks_today"].(float64) != 0 {
 			t.Errorf("stats = %v", m)
 		}
+		if _, ok := m["email_codes"].(bool); !ok {
+			t.Errorf("stats lacks email_codes flag: %v", m)
+		}
 		if nodes := m["nodes"].(map[string]any); nodes["total"].(float64) != 0 || nodes["online"].(float64) != 0 {
 			t.Errorf("stats nodes = %v", nodes)
 		}

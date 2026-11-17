@@ -21,17 +21,39 @@ func EnvPrefix(label string) string {
 	return "SYNUS_SECRET_" + strings.ToUpper(strings.Trim(nonAlnum.ReplaceAllString(label, "_"), "_"))
 }
 
+// opApprovalIssue (link uid only) mints the single-use token for ONE exact command: the labels, the sha256 of
+// argv, and the ExecBind digest (resolved executable path + its content hash, cwd, hashes of file arguments),
+// all computed here from the command itself.
 func opApprovalIssue(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, _ *auditInfo) (any, error) {
 	var a struct {
 		Labels     []string `json:"labels"`
+		Argv       []string `json:"argv"`
+		Cwd        string   `json:"cwd"`
 		ArgvSHA256 string   `json:"argv_sha256"`
 		TTL        int      `json:"ttl_s"`
+		// Expect is what the link showed the user. vaultd refuses to issue when the executable or a file
+		// argument it can read no longer matches (the agent swapped it after the card was answered).
+		Expect *ExecBind `json:"expect,omitempty"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	if len(a.Labels) == 0 || len(a.Labels) > 16 || !hex64Re.MatchString(strings.ToLower(a.ArgvSHA256)) {
-		return nil, errf("bad_request", "labels and argv_sha256 are required")
+	if len(a.Labels) == 0 || len(a.Labels) > 16 {
+		return nil, errf("bad_request", "labels, argv and cwd are required")
+	}
+	if err := checkArgv(a.Argv); err != nil {
+		return nil, err
+	}
+	argv := ArgvSHA256(a.Argv)
+	if a.ArgvSHA256 != "" && !strings.EqualFold(a.ArgvSHA256, argv) {
+		return nil, errf("bad_request", "argv_sha256 does not match argv")
+	}
+	bind, err := InspectExec(a.Argv, a.Cwd, d.Cfg.AgentUID)
+	if err != nil {
+		return nil, err
+	}
+	if err := bind.Matches(a.Expect); err != nil {
+		return nil, err
 	}
 	ttl := a.TTL
 	if ttl <= 0 {
@@ -52,13 +74,28 @@ func opApprovalIssue(_ context.Context, d *Daemon, _ Peer, args json.RawMessage,
 	if len(d.approvals) >= 256 {
 		return nil, errf("rate_limited", "too many open approvals")
 	}
-	d.approvals[tokenKey(tok)] = &approval{labels: canonLabels(a.Labels), argv: strings.ToLower(a.ArgvSHA256),
+	d.approvals[tokenKey(tok)] = &approval{labels: canonLabels(a.Labels), argv: argv, bind: bind.Digest,
 		expires: now.Add(time.Duration(ttl) * time.Second)}
 	return map[string]any{"approval_token": tok}, nil
 }
 
+// checkArgv bounds a command line.
+func checkArgv(argv []string) error {
+	if len(argv) == 0 || len(argv) > 128 {
+		return errf("bad_request", "a command of 1 to 128 words is required")
+	}
+	total := 0
+	for _, s := range argv {
+		total += len(s)
+		if len(s) > 8192 || total > 64<<10 || strings.ContainsRune(s, 0) {
+			return errf("bad_request", "the command is too long or has a NUL byte")
+		}
+	}
+	return nil
+}
+
 // consumeApproval validates and burns a token. Any lookup of a known token consumes it.
-func (d *Daemon) consumeApproval(tok string, labels []string, argv string) error {
+func (d *Daemon) consumeApproval(tok string, labels []string, argv, bind string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	k := tokenKey(tok)
@@ -74,39 +111,20 @@ func (d *Daemon) consumeApproval(tok string, labels []string, argv string) error
 		subtle.ConstantTimeCompare([]byte(ap.argv), []byte(strings.ToLower(argv))) != 1 {
 		return errf("approval_invalid", "approval does not cover this command")
 	}
+	if subtle.ConstantTimeCompare([]byte(ap.bind), []byte(bind)) != 1 {
+		return errf("approval_invalid", "the executable, its script, or the working directory changed since the user approved")
+	}
 	return nil
 }
 
-func opExecEnv(_ context.Context, d *Daemon, p Peer, args json.RawMessage, aud *auditInfo) (any, error) {
-	var a struct {
-		Labels     []string `json:"labels"`
-		Token      string   `json:"approval_token"`
-		ArgvSHA256 string   `json:"argv_sha256"`
-	}
-	if err := decodeArgs(args, &a); err != nil {
-		return nil, err
-	}
-	if p.UID != d.Cfg.AgentUID {
-		return nil, errf("unauthorized_peer", "exec_env is only for the synus-secrets CLI")
-	}
-	// Caller attestation (PVAULT-NODE 3.3): SO_PEERCRED uid above plus the single-use approval token below.
-	// There is deliberately no /proc/<pid>/exe check: reading another user's exe link needs CAP_SYS_PTRACE.
-	if len(a.Labels) == 0 || len(a.Labels) > 16 || !hex64Re.MatchString(strings.ToLower(a.ArgvSHA256)) {
-		return nil, errf("bad_request", "labels and argv_sha256 are required")
-	}
-	aud.label = strings.Join(a.Labels, ",")
-	if a.Token == "" {
-		return nil, errf("approval_required", "the user must approve this command first")
-	}
-	if err := d.consumeApproval(a.Token, a.Labels, a.ArgvSHA256); err != nil {
-		return nil, err
-	}
-	env := map[string]string{}
-	refs := map[string]string{}
-	for _, l := range a.Labels {
+// collectEnv builds the environment variables (and redaction markers) for the labelled items. The values never
+// leave the daemon: only exec_run uses them, to start the approved child.
+func (d *Daemon) collectEnv(labels []string) (env, refs map[string]string, err error) {
+	env, refs = map[string]string{}, map[string]string{}
+	for _, l := range labels {
 		it, err := d.pickItem(l, "login", "env")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		lab := it.label()
 		switch it.Type {
@@ -130,7 +148,7 @@ func opExecEnv(_ context.Context, d *Daemon, p Peer, args json.RawMessage, aud *
 			}
 		}
 	}
-	return map[string]any{"env": env, "refs": refs}, nil
+	return env, refs, nil
 }
 
 func itoa(n int) string {

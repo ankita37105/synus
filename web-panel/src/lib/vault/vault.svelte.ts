@@ -6,6 +6,7 @@ import { app } from '$lib/state/app.svelte';
 import { toast } from '$lib/state/toast.svelte';
 import {
 	createPasskeyWrap,
+	buildRecoveryFrame,
 	deriveKeys,
 	zeroKeys,
 	createPassphraseWrap,
@@ -30,6 +31,7 @@ import { runHandshake } from './handshake';
 import { evalPrf, assertPasskey, registerPasskey } from './passkey';
 import { loadSodium, sodiumNow } from './sodium';
 import { clearRing, getRing, hasRing, setRing } from './session';
+import { signTrust } from './trust';
 import { loadItems, removeItem, saveItem, type BrokenItem, type SaveOpts, type VaultItem } from './items';
 import { processInbox, inboxToast } from './inbox';
 import { describeNodeKeys, pinnedNodes, syncShares, type NodeVaultInfo } from './share';
@@ -554,13 +556,22 @@ class VaultStore {
 		await pvault.addKeywrap({ id, kind: 'node', params: { node_id: nodeId, fp }, wrapped_uvk: sealUvkToNode(uvk, info.reportedPub) });
 	}
 
+	/** Tell a pinned server its vault may trust my signing key (signed by it; the server checks the signature). */
+	async trustServer(nodeId: string): Promise<void> {
+		const info = this.nodeInfo.find((n) => n.nodeId === nodeId);
+		if (!info || info.state !== 'pinned') throw new VaultError('not_pinned', 'Verify this server first.');
+		const { ts, sig } = signTrust(getRing().keys.signSecret, nodeId, info.fp);
+		await pvault.trustNode(nodeId, ts, sig);
+	}
+
 	/** Deliver the recovery PIN to the server (sealed to its vault key; the hub cannot read it). false = this hub has no route for it yet. */
 	async sendRecoveryPin(nodeId: string, pin: string): Promise<boolean> {
 		const info = this.nodeInfo.find((n) => n.nodeId === nodeId);
 		if (!info || info.state !== 'pinned') throw new VaultError('not_pinned', 'Verify this server first.');
-		const sealed = b64e(sodiumNow().crypto_box_seal(utf8(JSON.stringify({ pin })), b64d(info.reportedPub)));
+		// signed by the vault signing key: the node refuses a PIN the hub sealed on its own (PVAULT-NODE 6)
+		const frame = buildRecoveryFrame(getRing().keys.signSecret, 'set_pin', b64e(sodiumNow().randombytes_buf(16)), { pin }, info.reportedPub);
 		try {
-			await pvault.recoveryPin(nodeId, sealed);
+			await pvault.recoveryPin(nodeId, frame);
 			return true;
 		} catch (e) {
 			if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return false;
@@ -570,10 +581,10 @@ class VaultStore {
 
 	// ---------- passkeys + recovery ----------
 
-	async addPasskey(name: string): Promise<{ vaultUnlock: boolean }> {
+	async addPasskey(name: string, password: string): Promise<{ vaultUnlock: boolean }> {
 		const { uvk, userId: uid } = getRing();
 		const salt = crypto.getRandomValues(new Uint8Array(32));
-		const { options } = await accountSecurity.passkeyBegin(name);
+		const { options } = await accountSecurity.passkeyBegin(name, password);
 		const reg = await registerPasskey(options, salt);
 		const done = await accountSecurity.passkeyComplete({ name, credential: reg.credential, prf_enabled: reg.prfEnabled });
 		if (!reg.prfEnabled || !done.prf) return { vaultUnlock: false };

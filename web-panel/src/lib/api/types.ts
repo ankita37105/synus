@@ -386,6 +386,8 @@ export interface AdminStats {
 	suspended_users: number;
 	nodes: { online: number; total: number };
 	tasks_today: number;
+	/** false when the hub has no mailer (SYNUS_SMTP_URL unset) */
+	email_codes?: boolean;
 }
 
 export interface AdminUser {
@@ -432,6 +434,8 @@ export interface Connector {
 	tool_count?: number;
 	/** set when it was added from the catalog */
 	catalog_id?: string;
+	/** type node_mcp: the server the connector runs on */
+	node_id?: string;
 	/** zero-knowledge ("private") mode: sealed under a key only the user holds */
 	private?: boolean;
 	/** unix seconds the RAM lease ends; absent or 0 = locked */
@@ -716,6 +720,23 @@ export interface AdminRelease {
 	latest?: boolean;
 	/** The release the hub is serving to servers now. A pinned release is active but not latest. */
 	active?: boolean;
+}
+
+/** Staged rollout of the current release: canary servers first, then everyone. */
+export interface ReleaseRollout {
+	enabled: boolean;
+	release_id: string;
+	phase: 'canary' | 'open' | 'paused';
+	paused_reason?: string;
+	paused_at?: number;
+	/** Minutes every canary must stay healthy on the new version. */
+	soak_seconds: number;
+	/** Servers the admin flagged as canaries. */
+	canary_nodes: string[];
+	/** The canaries in use now (flagged, or picked by the hub). */
+	canaries: string[];
+	/** Canary id to the unix time it became healthy on the new version. */
+	healthy: Record<string, number>;
 }
 
 // ---- per-user settings: GET/PATCH /api/me/settings ----

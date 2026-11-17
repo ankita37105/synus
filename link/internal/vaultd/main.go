@@ -15,8 +15,10 @@ import (
 
 const usageText = `usage:
   synus-vaultd run [--config /etc/synus/vaultd.json]
+  synus-vaultd browser-child               (started by systemd: the vault's own headless browser, see PVAULT-NODE 3.8)
   synus-vaultd migrate-env [--file PATH]   (root: import a legacy secrets/env.json, then overwrite and unlink it)
   synus-vaultd trust-reset                 (root: forget the pinned signing key so a new roster can be accepted)
+  synus-vaultd trust-confirm FINGERPRINT   (root: accept the first-use signing key after comparing it with the browser)
   synus-vaultd status
   synus-vaultd wipe                        (root: remove every record and key)
   synus-vaultd version`
@@ -31,6 +33,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "run":
 		return runDaemon(args[1:], stderr)
+	case "exec-child":
+		return runExecChild(stderr) // started by synus-vault-exec@.service (socket activation) as the agent user
+	case "browser-child":
+		return runBrowserChild(stderr) // started by synus-vault-browser@.service (socket activation) as synus-vault-browser
 	case "migrate-env":
 		return cmdMigrate(args[1:], stdout, stderr)
 	case "trust-reset", "wipe", "status":
@@ -42,6 +48,18 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 		b, _ := json.MarshalIndent(out, "", "  ")
 		fmt.Fprintln(stdout, string(b))
+		return 0
+	case "trust-confirm":
+		if len(args) != 2 {
+			fmt.Fprintln(stderr, "usage: synus-vaultd trust-confirm FINGERPRINT (shown in Settings > Private Vault and by `synus-vaultd status` as sign_pub_fp)")
+			return 2
+		}
+		var out map[string]any
+		if err := DefaultClient().Do(context.Background(), "trust_confirm", map[string]any{"fp": args[1]}, &out); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "signing key confirmed")
 		return 0
 	case "version", "--version":
 		fmt.Fprintln(stdout, "synus-vaultd", Version)

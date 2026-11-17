@@ -224,6 +224,7 @@ func (h *Handler) ResumeRuns() {
 		saved = append(saved, &c)
 	}
 	s.mu.Unlock()
+	defer h.startTaskProviderSweep() // after re-attaching: resumed tasks count as running
 	if h.Agent == nil {
 		return
 	}

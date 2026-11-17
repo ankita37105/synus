@@ -1581,7 +1581,14 @@ route('GET', '/api/connectors/catalog', true, () => json(200, { version: 1, cata
 route('POST', '/api/connectors/catalog/([^/]+)/connect', true, ({ uid, body, m }) => {
 	const entry = MOCK_CATALOG.find((x) => x.id === m[1]);
 	if (!entry) return fail(404, 'not_found', 'Unknown connector.');
-	if (entry.kind === 'node_local') return fail(400, 'not_remote', 'This connector runs on your server, not through Synus.');
+	if (entry.kind === 'node_local') {
+		const nodeId = String(body.node_id ?? '');
+		if (!nodeId) return fail(400, 'node_required', 'Choose the server this connector should run on.');
+		if (S.connectors.some((c) => c.user_id === uid && c.catalog_id === entry.id && c.node_id === nodeId))
+			return fail(409, 'already_connected', `${entry.name} is already connected to that server.`);
+		const row = addConnector(uid, { type: 'node_mcp', label: entry.name, scopes: [], catalog_id: entry.id, node_id: nodeId });
+		return json(201, { connector: pubConnector(row) });
+	}
 	if (S.connectors.some((c) => c.user_id === uid && c.catalog_id === entry.id))
 		return fail(409, 'already_connected', `${entry.name} is already connected.`);
 	const params = (body.params && typeof body.params === 'object' ? body.params : {}) as Record<string, unknown>;
@@ -1646,6 +1653,16 @@ route('POST', '/api/connectors/([^/]+)/test', true, ({ uid, m }) => {
 	if (!c) return fail(404, 'not_found', 'Connector not found.');
 	if (c.status !== 'connected') return json(200, { ok: false, error: 'Sign in again to use this connector.' });
 	return json(200, { ok: true, tools: c.tools ?? [] });
+});
+route('PATCH', '/api/connectors/([^/]+)', true, ({ uid, body, m }) => {
+	const c = S.connectors.find((x) => x.id === m[1] && x.user_id === uid);
+	if (!c) return fail(404, 'connector_not_found', 'Connector not found.');
+	if (c.type !== 'mcp') return fail(400, 'read_only_unsupported', 'Read-only mode is only available for MCP connectors.');
+	const on = !!(body as { read_only?: boolean } | undefined)?.read_only;
+	c.scopes = (c.scopes ?? []).filter((s) => s !== 'read_only');
+	if (on) c.scopes.push('read_only');
+	save();
+	return json(200, pubConnector(c));
 });
 route('DELETE', '/api/connectors/([^/]+)', true, ({ uid, m }) => {
 	const i = S.connectors.findIndex((x) => x.id === m[1] && x.user_id === uid);
@@ -1881,6 +1898,30 @@ route('DELETE', '/api/admin/announcements/([^/]+)', true, ({ uid, m }) => {
 		if (!isAdmin(uid)) return forbidden();
 		activeId = rel[0]!.id;
 		return json(200, { ok: true });
+	});
+	// Staged rollout: canary first, pause on failure (resume / skip).
+	const ro = { enabled: true, release_id: rel[0]!.id, phase: 'canary', soak_seconds: 900, canary_nodes: [] as string[], canaries: [] as string[], healthy: {} as Record<string, number> } as Record<string, any>;
+	route('GET', '/api/admin/releases/rollout', true, ({ uid }) => (isAdmin(uid) ? json(200, { rollout: ro }) : forbidden()));
+	route('PUT', '/api/admin/releases/rollout', true, ({ uid, body }) => {
+		if (!isAdmin(uid)) return forbidden();
+		const b = (body ?? {}) as { soak_minutes?: number; canary_nodes?: string[] };
+		if (b.soak_minutes && b.soak_minutes > 0) ro.soak_seconds = Math.floor(b.soak_minutes) * 60;
+		ro.canary_nodes = b.canary_nodes ?? [];
+		return json(200, { rollout: ro });
+	});
+	route('POST', '/api/admin/releases/rollout/resume', true, ({ uid }) => {
+		if (!isAdmin(uid)) return forbidden();
+		if (ro.phase !== 'paused') return fail(409, 'nothing_to_do', 'the release is not waiting on a canary');
+		ro.phase = 'canary';
+		ro.paused_reason = '';
+		return json(200, { rollout: ro });
+	});
+	route('POST', '/api/admin/releases/rollout/skip', true, ({ uid }) => {
+		if (!isAdmin(uid)) return forbidden();
+		if (ro.phase === 'open') return fail(409, 'nothing_to_do', 'the release is not waiting on a canary');
+		ro.phase = 'open';
+		ro.paused_reason = '';
+		return json(200, { rollout: ro });
 	});
 }
 

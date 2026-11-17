@@ -3,17 +3,16 @@ package vaultd
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"net"
+	"strconv"
 	"time"
 )
 
-var totpNow = time.Now
+// The old fill / totp_fill typed secrets into the AGENT's Chrome over CDP, where the agent (which controls that
+// browser) could read them back. That code path is gone: both op names now run `login` in the vault's own
+// browser (ops_vlogin.go) so older agents keep working without a secret ever reaching the agent's browser.
 
-type fillField struct {
-	Field    string `json:"field"`
-	Selector string `json:"selector"`
-	Clear    bool   `json:"clear"`
-}
+var totpNow = time.Now
 
 // itemOriginSet returns the normalised origins of an item.
 func itemOriginSet(it *openItem) map[string]bool {
@@ -33,9 +32,38 @@ func (d *Daemon) pickItem(sel string, types ...string) (*openItem, error) {
 	return d.resolve(sel, types...)
 }
 
-// attach connects to the target and checks the page origin against want (exact match).
+// cdpOwner checks who listens on the agent's debugging port (see cdpowner.go).
+func (d *Daemon) cdpOwner(host string, port int) (string, error) {
+	if d.CDPOwnerCheck != nil {
+		return d.CDPOwnerCheck(host, port)
+	}
+	return realCDPOwnerCheck(host, port, d.Cfg.AgentUID, d.Cfg.CDPOwnerStrict)
+}
+
+// attach connects to a page of the AGENT's browser. It refuses unless the debugging port is owned by the agent's
+// own Chrome: another listener (or a fake CDP server the agent bound after killing Chrome) gets nothing.
 func (d *Daemon) attach(ctx context.Context, cdpURL, targetID string) (*cdpConn, error) {
+	if err := d.verifyAgentCDP(cdpURL); err != nil {
+		return nil, err
+	}
 	return dialTarget(ctx, cdpURL, targetID, d.Cfg.CDPPorts)
+}
+
+func (d *Daemon) verifyAgentCDP(cdpURL string) error {
+	hostport, err := parseCDPURL(cdpURL, d.Cfg.CDPPorts)
+	if err != nil {
+		return err
+	}
+	host, portStr, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return errf("no_target", "cdp_url is invalid")
+	}
+	port, perr := strconv.Atoi(portStr)
+	if perr != nil {
+		return errf("no_target", "cdp_url is invalid")
+	}
+	_, err = d.cdpOwner(host, port)
+	return err
 }
 
 // requireOrigin reads the live origin and refuses unless it equals one of want.
@@ -50,248 +78,61 @@ func requireOrigin(ctx context.Context, c *cdpConn, want map[string]bool) (strin
 	return cur, nil
 }
 
-// focusSelector resolves selector in the top document and focuses it. found=false when no
-// element matches (or the selector is not valid CSS).
-func focusSelector(ctx context.Context, c *cdpConn, selector string, clear bool) (found bool, err error) {
-	node, err := querySelector(ctx, c, selector)
-	if err != nil || node == 0 {
-		return false, err
-	}
-	if err := c.call(ctx, "DOM.focus", map[string]any{"nodeId": node}, nil); err != nil {
-		return false, nil
-	}
-	if clear {
-		var rn struct {
-			Object struct {
-				ObjectID string `json:"objectId"`
-			} `json:"object"`
-		}
-		if err := c.call(ctx, "DOM.resolveNode", map[string]any{"nodeId": node}, &rn); err == nil && rn.Object.ObjectID != "" {
-			_ = c.call(ctx, "Runtime.callFunctionOn", map[string]any{"objectId": rn.Object.ObjectID,
-				"functionDeclaration": "function(){ if (this.select) this.select(); }"}, nil)
-		}
-	}
-	return true, nil
-}
-
-func querySelector(ctx context.Context, c *cdpConn, selector string) (int64, error) {
-	var doc struct {
-		Root struct {
-			NodeID int64 `json:"nodeId"`
-		} `json:"root"`
-	}
-	if err := c.call(ctx, "DOM.getDocument", map[string]any{"depth": 0}, &doc); err != nil {
-		return 0, err
-	}
-	var q struct {
-		NodeID int64 `json:"nodeId"`
-	}
-	if err := c.call(ctx, "DOM.querySelector", map[string]any{"nodeId": doc.Root.NodeID, "selector": selector}, &q); err != nil {
-		// An invalid selector is reported by CDP as an error: same outcome as no match.
-		if code, _ := codeOf(err); code == "cdp_error" && !strings.Contains(err.Error(), "closed") {
-			return 0, nil
-		}
-		return 0, err
-	}
-	return q.NodeID, nil
-}
-
-func opFill(ctx context.Context, d *Daemon, _ Peer, args json.RawMessage, aud *auditInfo) (any, error) {
+// opFillAlias serves old agents' `fill`: the field list and selectors are ignored, the vault logs in itself.
+func opFillAlias(ctx context.Context, d *Daemon, _ Peer, args json.RawMessage, aud *auditInfo) (any, error) {
 	var a struct {
-		Item     string      `json:"item"`
-		CDPURL   string      `json:"cdp_url"`
-		TargetID string      `json:"target_id"`
-		Fields   []fillField `json:"fields"`
-		Submit   *string     `json:"submit"`
+		Item     string `json:"item"`
+		CDPURL   string `json:"cdp_url"`
+		TargetID string `json:"target_id"`
+		Fields   []struct {
+			Field string `json:"field"`
+		} `json:"fields"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	if len(a.Fields) == 0 || len(a.Fields) > 8 {
-		return nil, errf("bad_request", "fields must list 1 to 8 entries")
-	}
-	it, err := d.pickItem(a.Item, "login")
+	res, err := d.loginCore(ctx, a.Item, "", a.CDPURL, a.TargetID, aud)
 	if err != nil {
-		return nil, err
-	}
-	aud.item, aud.label = it.ID, it.label()
-	values := make([]string, len(a.Fields))
-	for i, f := range a.Fields {
-		if _, e := cdpSelectorArg(f.Selector); e != nil {
-			return nil, errf("bad_request", "selector is invalid")
-		}
-		v, ok := it.field(f.Field)
-		if !ok {
-			return nil, errf("field_not_found", "item has no field %q", truncOp(f.Field))
-		}
-		values[i] = v
-	}
-	want := itemOriginSet(it)
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	c, err := d.attach(cctx, a.CDPURL, a.TargetID)
-	if err != nil {
-		return nil, err
-	}
-	defer c.close()
-	origin, err := requireOrigin(cctx, c, want)
-	aud.target = origin
-	if err != nil {
-		return nil, err
-	}
-	if err := d.checkSiteOwner(origin); err != nil {
 		return nil, err
 	}
 	type entry struct {
-		Field    string `json:"field"`
-		Selector string `json:"selector"`
-		OK       bool   `json:"ok"`
-		Code     string `json:"code,omitempty"`
+		Field string `json:"field"`
+		OK    bool   `json:"ok"`
 	}
-	out := make([]entry, 0, len(a.Fields))
-	allOK := true
-	for i, f := range a.Fields {
-		// The page may have navigated since the last check: nothing is typed off-origin.
-		if _, err := requireOrigin(cctx, c, want); err != nil {
-			return nil, err
-		}
-		found, ferr := focusSelector(cctx, c, f.Selector, f.Clear)
-		if ferr != nil {
-			return nil, ferr
-		}
-		if !found {
-			out = append(out, entry{Field: f.Field, Selector: f.Selector, OK: false, Code: "field_not_found"})
-			allOK = false
-			continue
-		}
-		terr := c.call(cctx, "Input.insertText", map[string]any{"text": values[i]}, nil)
-		if terr != nil {
-			out = append(out, entry{Field: f.Field, Selector: f.Selector, OK: false, Code: "cdp_error"})
-			allOK = false
-			continue
-		}
-		out = append(out, entry{Field: f.Field, Selector: f.Selector, OK: true})
+	filled := []entry{}
+	for _, f := range a.Fields {
+		filled = append(filled, entry{Field: f.Field, OK: true})
 	}
-	for i := range values {
-		values[i] = ""
+	if len(filled) == 0 {
+		filled = []entry{{"username", true}, {"password", true}}
 	}
-	submitted := false
-	if a.Submit != nil && *a.Submit != "" && allOK {
-		if _, err := requireOrigin(cctx, c, want); err != nil {
-			return nil, err
-		}
-		submitted, err = doSubmit(cctx, c, *a.Submit)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return map[string]any{"origin": origin, "filled": out, "submitted": submitted}, nil
+	return map[string]any{"origin": res.Origin, "filled": filled, "submitted": true, "logged_in": true,
+		"cookies_applied": res.Cookies, "note": "logged in by the vault's own browser; reload the page"}, nil
 }
 
-// doSubmit presses Enter ("key:Enter") or clicks the element matching the selector.
-func doSubmit(ctx context.Context, c *cdpConn, how string) (bool, error) {
-	if how == "key:Enter" {
-		for _, typ := range []string{"keyDown", "keyUp"} {
-			p := map[string]any{"type": typ, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
-			if typ == "keyDown" {
-				p["text"] = "\r"
-			}
-			if err := c.call(ctx, "Input.dispatchKeyEvent", p, nil); err != nil {
-				return false, err
-			}
-		}
-		return true, nil
-	}
-	if strings.HasPrefix(how, "key:") {
-		return false, errf("bad_request", "only key:Enter is supported")
-	}
-	node, err := querySelector(ctx, c, how)
-	if err != nil {
-		return false, err
-	}
-	if node == 0 {
-		return false, nil
-	}
-	var rn struct {
-		Object struct {
-			ObjectID string `json:"objectId"`
-		} `json:"object"`
-	}
-	if err := c.call(ctx, "DOM.resolveNode", map[string]any{"nodeId": node}, &rn); err != nil || rn.Object.ObjectID == "" {
-		return false, nil
-	}
-	if err := c.call(ctx, "Runtime.callFunctionOn", map[string]any{"objectId": rn.Object.ObjectID,
-		"functionDeclaration": "function(){ this.click(); }"}, nil); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func opTOTPFill(ctx context.Context, d *Daemon, _ Peer, args json.RawMessage, aud *auditInfo) (any, error) {
+// opTOTPFillAlias serves old agents' `totp_fill`. The login op already enters the code when the site asks for it, so
+// this only acknowledges a recent login of the same item and never types anything.
+func opTOTPFillAlias(ctx context.Context, d *Daemon, _ Peer, args json.RawMessage, aud *auditInfo) (any, error) {
 	var a struct {
-		Item     string  `json:"item"`
-		CDPURL   string  `json:"cdp_url"`
-		TargetID string  `json:"target_id"`
-		Selector string  `json:"selector"`
-		Submit   *string `json:"submit"`
+		Item string `json:"item"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
-	}
-	if _, e := cdpSelectorArg(a.Selector); e != nil {
-		return nil, errf("bad_request", "selector is invalid")
 	}
 	it, err := d.pickItem(a.Item, "login")
 	if err != nil {
 		return nil, err
 	}
 	aud.item, aud.label = it.ID, it.label()
-	sp := ps(it.P, "totp_secret")
-	if sp == "" {
-		return nil, errf("field_not_found", "item has no totp secret")
+	d.mu.Lock()
+	at, ok := d.recentLog[it.ID]
+	d.mu.Unlock()
+	if !ok || d.now().Sub(at) > 2*time.Minute {
+		return nil, errf("bad_request", "call login: the vault enters the one-time code itself")
 	}
-	spec, err := parseTOTP(sp)
-	if err != nil {
-		return nil, errf("field_not_found", "item totp secret is invalid")
+	origin := ""
+	if os := it.origins(); len(os) > 0 {
+		origin, _ = NormOrigin(os[0])
 	}
-	want := itemOriginSet(it)
-	cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
-	c, err := d.attach(cctx, a.CDPURL, a.TargetID)
-	if err != nil {
-		return nil, err
-	}
-	defer c.close()
-	origin, err := requireOrigin(cctx, c, want)
-	aud.target = origin
-	if err != nil {
-		return nil, err
-	}
-	if err := d.checkSiteOwner(origin); err != nil {
-		return nil, err
-	}
-	code, valid := spec.code(totpNow())
-	if valid < 2 { // about to roll over: wait for the next code
-		time.Sleep(time.Duration(valid)*time.Second + 200*time.Millisecond)
-		code, valid = spec.code(totpNow())
-	}
-	found, err := focusSelector(cctx, c, a.Selector, true)
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, errf("field_not_found", "selector did not match")
-	}
-	if _, err := requireOrigin(cctx, c, want); err != nil {
-		return nil, err
-	}
-	if err := c.call(cctx, "Input.insertText", map[string]any{"text": code}, nil); err != nil {
-		return nil, err
-	}
-	if a.Submit != nil && *a.Submit != "" {
-		if _, err := doSubmit(cctx, c, *a.Submit); err != nil {
-			return nil, err
-		}
-	}
-	return map[string]any{"origin": origin, "filled": true, "valid_for_s": valid}, nil
+	return map[string]any{"origin": origin, "filled": true, "valid_for_s": 0, "handled_by": "login"}, nil
 }

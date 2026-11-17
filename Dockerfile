@@ -70,8 +70,15 @@ ENV CGO_ENABLED=1 GOOS=linux
 ARG HUB_VERSION=
 # Coolify passes the deployed git commit as SOURCE_COMMIT; use it when no explicit version is given.
 ARG SOURCE_COMMIT=
-RUN go build -tags sqlite_fts5 -trimpath \
-    -ldflags="-s -w -X github.com/synus/hub/internal/httpapi.Version=$(v="${HUB_VERSION:-${SOURCE_COMMIT:-dev}}"; echo "${v}" | cut -c1-12)" \
+# Version: HUB_VERSION, else the first 12 chars of SOURCE_COMMIT, else (Coolify's "Include Source
+# Commit in Build" off, and .dockerignore drops .git) "build-<12 hex of a hash over the hub sources>".
+RUN set -eu; \
+    V="${HUB_VERSION:-}"; \
+    if [ -z "$V" ]; then V="$(printf '%s' "${SOURCE_COMMIT}" | cut -c1-12)"; fi; \
+    if [ -z "$V" ]; then V="build-$(find . -type f -not -path './internal/httpapi/webdist/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)"; fi; \
+    echo "hub version: ${V}"; \
+    go build -tags sqlite_fts5 -trimpath \
+    -ldflags "-s -w -X github.com/synus/hub/internal/httpapi.Version=${V} -X github.com/synus/hub/internal/httpapi.Commit=${SOURCE_COMMIT} -X github.com/synus/hub/internal/httpapi.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     -o /out/synus-hub ./cmd/synus-hub
 
 # ---------------------------------------------------------------------------

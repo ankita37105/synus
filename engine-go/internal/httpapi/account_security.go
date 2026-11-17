@@ -139,12 +139,16 @@ func (s *server) handleEmailSet(w http.ResponseWriter, r *http.Request) {
 	uid := userIDFrom(r.Context())
 	var in struct {
 		Email string `json:"email"`
+		Password string `json:"password"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
 	}
 	if !as.MailerEnabled() {
 		writeErrCode(w, http.StatusServiceUnavailable, "mailer_unavailable", "this hub cannot send email")
+		return
+	}
+	if !s.reauth(w, r, in.Password) {
 		return
 	}
 	email := strings.TrimSpace(in.Email)
@@ -178,11 +182,26 @@ func (s *server) handleEmailVerify(w http.ResponseWriter, r *http.Request) {
 	if s.asRateLimited(w, s.asRT().emailLimit, "acct-email:"+uid, time.Hour) {
 		return
 	}
+	oldEmail, _ := as.VerifiedEmail(r.Context(), uid)
 	email, err := as.VerifyEmail(r.Context(), uid, in.Code)
 	if err != nil {
 		s.asCodeError(w, err)
 		return
 	}
+	// Tell the previous verified address its sign-in email was replaced, so a
+	// hijacked session cannot swap it silently.
+	if oldEmail != "" && !strings.EqualFold(oldEmail, email) && as.MailerEnabled() {
+		go func(old, now string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := as.Mail.Send(ctx, old, "Your Synus verified email was changed",
+				"The verified email on your Synus account was changed to "+now+".\n\n"+
+					"If this was not you, sign in and change your password now, then sign out other sessions."); err != nil {
+				log.Printf("httpapi: email-change notice: %v", err)
+			}
+		}(oldEmail, email)
+	}
+	log.Printf("audit: account email_changed user=%s", uid)
 	writeJSON(w, http.StatusOK, map[string]any{"email": email, "verified": true})
 }
 
@@ -208,7 +227,16 @@ func (s *server) handleSecuritySummary(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleTOTPBegin(w http.ResponseWriter, r *http.Request) {
 	as := s.accountSec()
 	uid := userIDFrom(r.Context())
+	var in struct {
+		Password string `json:"password"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
 	if s.asRateLimited(w, s.asRT().totpLimit, "acct-totp:"+uid, 10*time.Minute) {
+		return
+	}
+	if !s.reauth(w, r, in.Password) {
 		return
 	}
 	secret, uri, err := as.TOTPBegin(r.Context(), uid, s.loginEmail(r.Context(), uid))
@@ -323,7 +351,8 @@ func (s *server) handlePasskeyBegin(w http.ResponseWriter, r *http.Request) {
 	as := s.accountSec()
 	uid := userIDFrom(r.Context())
 	var in struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
@@ -333,6 +362,9 @@ func (s *server) handlePasskeyBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.asRateLimited(w, s.asRT().passkeyLimit, "acct-passkey:"+uid, 10*time.Minute) {
+		return
+	}
+	if !s.reauth(w, r, in.Password) {
 		return
 	}
 	label := s.loginEmail(r.Context(), uid)
@@ -407,6 +439,15 @@ func (s *server) handleDeletePasskey(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, err := url.PathUnescape(id); err != nil || id == "" || len(id) > 1400 {
 		writeErrCode(w, http.StatusBadRequest, "invalid_request", "bad passkey id")
+		return
+	}
+	var in struct {
+		Password string `json:"password"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	if !s.reauth(w, r, in.Password) {
 		return
 	}
 	pks, err := as.Store.ASListPasskeys(r.Context(), uid)

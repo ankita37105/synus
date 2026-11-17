@@ -73,6 +73,7 @@ func TestAgentAPIAllowlist(t *testing.T) {
 		{"GET", "/synus/memory"}, {"PUT", "/synus/memory/MEMORY.md"}, {"GET", "/synus/doctor"},
 		{"POST", "/synus/skills/install"}, {"DELETE", "/synus/skills/web-research"},
 		{"GET", "/synus/platforms"}, {"GET", "/synus/cron/outputs"},
+		{"PUT", "/synus/mcp/synus-n8n-mcp-local"}, {"DELETE", "/synus/mcp/synus-n8n-mcp-local"},
 	}
 	for _, c := range ok {
 		if !agentAPIAllowed(c[0], c[1]) {
@@ -84,6 +85,7 @@ func TestAgentAPIAllowlist(t *testing.T) {
 		{"GET", "/health"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/chat"},
 		{"GET", "/api/sessions/../jobs"}, {"GET", "/api/sessions/a%2Fb"}, {"GET", "/api/jobs?x=1"},
 		{"DELETE", "/api/jobs"}, {"PUT", "/v1/skills"}, {"GET", "/synus/memory/a/b"},
+		{"GET", "/synus/mcp/synus-x"}, {"PUT", "/synus/mcp"}, {"PUT", "/synus/mcp/a/b"},
 		{"GET", "/v1/skills/"}, {"GET", "v1/skills"}, {"GET", "//v1/skills"}, {"POST", "/synus/config"},
 		{"GET", "/api/jobs/" + strings.Repeat("a", 129)},
 	}

@@ -98,3 +98,35 @@ func TestSQLite_KeydV1CountsAndHubSecretCAS(t *testing.T) {
 		t.Fatal("unknown node owned")
 	}
 }
+
+func TestSQLite_KeydLeaseRegistry(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	u, err := st.CreateUser(ctx, "kl@example.com", "N", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(5 * time.Minute)
+	if _, _, found, _ := st.GetLeaseMeta(ctx, u.ID, "c1"); found {
+		t.Fatal("phantom lease")
+	}
+	if err := st.PutLeaseMeta(ctx, u.ID, "c1", exp, "browser"); err != nil {
+		t.Fatal(err)
+	}
+	got, src, found, err := st.GetLeaseMeta(ctx, u.ID, "c1")
+	if err != nil || !found || src != "browser" || got.Sub(exp) > time.Millisecond || exp.Sub(got) > time.Millisecond {
+		t.Fatalf("get: %v %v %v %v", got, src, found, err)
+	}
+	if n, _ := st.CountLeaseMeta(ctx, time.Now()); n != 1 {
+		t.Fatalf("count %d", n)
+	}
+	if n, _ := st.CountLeaseMeta(ctx, exp.Add(time.Second)); n != 0 {
+		t.Fatalf("expired still counted: %d", n)
+	}
+	if err := st.DropLeaseMeta(ctx, u.ID, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, found, _ := st.GetLeaseMeta(ctx, u.ID, "c1"); found {
+		t.Fatal("lease survived drop")
+	}
+}

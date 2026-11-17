@@ -84,6 +84,8 @@ type Request struct {
 	Labels     []string `json:"labels,omitempty"`
 	ArgvSHA256 string   `json:"argv_sha256,omitempty"`
 	Command    []string `json:"command,omitempty"`
+	// Cwd is OpSecretRun: the absolute working directory the command will run in (it is part of the approval).
+	Cwd string `json:"cwd,omitempty"`
 }
 
 // Response is what link answers.
@@ -134,6 +136,11 @@ type SecretReply struct {
 // until the user answered (or ctx ends).
 type SecretBroker interface {
 	ApproveSecretRun(ctx context.Context, taskID string, labels []string, argvSHA256 string, argv []string) (SecretReply, error)
+}
+
+// SecretBrokerCwd is the SecretBroker that binds the approval to the working directory too; the server prefers it.
+type SecretBrokerCwd interface {
+	ApproveSecretRunIn(ctx context.Context, taskID string, labels []string, argvSHA256 string, argv []string, cwd string) (SecretReply, error)
 }
 
 // Broker is implemented by the link handler.
@@ -200,6 +207,9 @@ func (r *Request) Normalize() error {
 		}
 		if len(r.ArgvSHA256) != 64 {
 			return errors.New("argv_sha256 is required")
+		}
+		if len(r.Cwd) > 4096 || strings.ContainsRune(r.Cwd, 0) {
+			return errors.New("invalid cwd")
 		}
 		if r.TaskID != "" && !ValidID(r.TaskID) {
 			return errors.New("invalid task id")
@@ -360,7 +370,13 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 		}
 		sctx, sc := context.WithTimeout(rctx, 30*time.Minute)
 		defer sc()
-		rep, err := sb.ApproveSecretRun(sctx, req.TaskID, req.Labels, req.ArgvSHA256, req.Command)
+		var rep SecretReply
+		var err error
+		if sc2, ok := s.Broker.(SecretBrokerCwd); ok {
+			rep, err = sc2.ApproveSecretRunIn(sctx, req.TaskID, req.Labels, req.ArgvSHA256, req.Command, req.Cwd)
+		} else {
+			rep, err = sb.ApproveSecretRun(sctx, req.TaskID, req.Labels, req.ArgvSHA256, req.Command)
+		}
 		if err != nil {
 			s.write(c, Response{Error: err.Error(), Code: rep.Code, Status: rep.Status})
 			return

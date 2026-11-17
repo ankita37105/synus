@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSodium, sodiumNow } from '$lib/vault/sodium';
-import { b64d, b64e } from '$lib/vault/encoding';
-import { deriveKeys, newUvk, openPayload, parseRoster, sealInboxMessage, unwrapIk, verifyRoster, vaultFingerprint, type LoginPayload } from '$lib/vault/crypto';
+import { b64d, b64e, utf8 } from '$lib/vault/encoding';
+import { deriveKeys, grantMessage, newUvk, openPayload, parseRoster, sealInboxMessage, unwrapIk, verifyRoster, vaultFingerprint, type LoginPayload } from '$lib/vault/crypto';
 import { clearRing, setRing } from '$lib/vault/session';
 
 await loadSodium();
@@ -69,7 +69,7 @@ vi.mock('$lib/api/pvault', async () => {
 
 
 const { saveItem, loadItems, removeItem, ConflictError, uniqueLabel, labelTaken } = await import('$lib/vault/items');
-const { processInbox, inboxToast } = await import('$lib/vault/inbox');
+const { processInbox, inboxToast, isPendingReview, pendingOf, reviewDiff, acceptedPayload } = await import('$lib/vault/inbox');
 const { syncShares, syncRoster } = await import('$lib/vault/share');
 
 const U = 'u_test';
@@ -163,12 +163,33 @@ describe('inbox', () => {
 		expect(lg.scope).toEqual(['n_1']);
 		expect(items.find((i) => i.type === 'env')!.label).toBe('API_KEY');
 		expect(inboxToast(s)).toBe('1 login and 1 session and 1 key saved by your servers were added');
-		// same site + user again: updates the password instead of adding a duplicate
+		// same site + user with a different password: NEVER overwrites; a pending-review item (not shared) is created
 		hub.inbox = [{ id: 'r6', node_id: 'n_1', sealed: seal({ type: 'save_login', payload: { origin: 'https://shop.example', username: 'bob', password: 'p2' }, node_id: 'n_1', ts: 2 }) }];
-		await processInbox(items);
+		const rv = await processInbox(items);
+		expect(rv.review).toBe(1);
+		expect(inboxToast(rv)).toBe('1 change from your servers needs your review');
 		const again = (await loadItems()).items.filter((i) => i.type === 'login');
-		expect(again).toHaveLength(1);
-		expect((again[0]!.payload as LoginPayload).password).toBe('p2');
+		expect(again).toHaveLength(2);
+		const kept = again.find((i) => !isPendingReview(i))!;
+		const pend = again.find((i) => isPendingReview(i))!;
+		expect((kept.payload as LoginPayload).password).toBe('p1');
+		expect(pend.payload.scope).toEqual([]);
+		expect(pendingOf(pend)!.replaces).toBe(kept.id);
+		expect(reviewDiff(kept, pend)[0]!.to).toContain('new password');
+		// a second proposal replaces the pending one instead of piling up; the same password again is a no-op
+		hub.inbox = [{ id: 'r7', node_id: 'n_1', sealed: seal({ type: 'save_login', payload: { origin: 'https://shop.example', username: 'bob', password: 'p3' }, node_id: 'n_1', ts: 3 }) }];
+		await processInbox(again);
+		hub.inbox = [{ id: 'r8', node_id: 'n_1', sealed: seal({ type: 'save_login', payload: { origin: 'https://shop.example', username: 'bob', password: 'p1' }, node_id: 'n_1', ts: 4 }) }];
+		const same = await processInbox(again);
+		expect(same.review ?? 0).toBe(0);
+		const after = (await loadItems()).items.filter((i) => i.type === 'login');
+		expect(after).toHaveLength(2);
+		const pend2 = after.find((i) => isPendingReview(i))!;
+		expect((pend2.payload as LoginPayload).password).toBe('p3');
+		// accepting keeps the old password in history
+		const acc = acceptedPayload(kept, pend2) as unknown as LoginPayload & { previous_passwords: { password: string }[] };
+		expect(acc.password).toBe('p3');
+		expect(acc.previous_passwords[0]!.password).toBe('p1');
 		expect(inboxToast({ logins: 2, sessions: 0, env: 0, skipped: 0, items: [] })).toBe('2 logins saved by your servers were added');
 	});
 });
@@ -207,7 +228,12 @@ describe('roster + grants', () => {
 		expect(key(sel.item.id, 'n_2')).toBeUndefined();
 		// the node can open its sealed key and read the item with the documented AAD (stored version)
 		const g = key(all.item.id, 'n_1')!;
-		const ik = sodiumNow().crypto_box_seal_open(b64d(g.sealed_ik), a.kp.publicKey, a.kp.privateKey);
+		// sealed_ik is the 80-byte sealed box followed by an Ed25519 signature over the grant (node verifies it)
+		expect(b64d(g.sealed_ik).length).toBe(80 + 64);
+		const w0 = hub.items.get(all.item.id) as { ct: string; version: number };
+		const gm = grantMessage(U, all.item.id, 'login', w0.version, 'n_1', b64d(w0.ct), b64d(g.sealed_ik).subarray(0, 80));
+		expect(sodiumNow().crypto_sign_verify_detached(b64d(g.sealed_ik).subarray(80), utf8(gm), keys.signPub)).toBe(true);
+		const ik = sodiumNow().crypto_box_seal_open(b64d(g.sealed_ik).subarray(0, 80), a.kp.publicKey, a.kp.privateKey);
 		const w = hub.items.get(all.item.id) as { ct: string; version: number };
 		expect(g.version).toBe(w.version);
 		expect((openPayload(ik, U, all.item.id, 'login', w.version, w.ct) as unknown as LoginPayload).label).toBe('All');
@@ -228,7 +254,7 @@ describe('roster + grants', () => {
 		expect(newIk).not.toEqual(oldIk);
 		const g2 = key(sel.item.id, 'n_2')!;
 		expect(g2.version).toBe(after.version);
-		expect(sodiumNow().crypto_box_seal_open(b64d(g2.sealed_ik), b.kp.publicKey, b.kp.privateKey)).toEqual(newIk);
+		expect(sodiumNow().crypto_box_seal_open(b64d(g2.sealed_ik).subarray(0, 80), b.kp.publicKey, b.kp.privateKey)).toEqual(newIk);
 		// the revoked node's old key cannot open the new ciphertext
 		expect(() => openPayload(oldIk, U, sel.item.id, 'env', after.version, after.ct)).toThrow();
 	});

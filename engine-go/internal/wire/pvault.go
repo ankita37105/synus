@@ -17,6 +17,7 @@ const (
 	FramePVRecover       = "pv.recover"
 	FramePVSites         = "pv.sites"          // single-session site rules: {"sites":[PVSiteRule]}
 	FramePVSessionForget = "pv.session_forget" // {"origin_blind"}
+	FramePVTrust         = "pv.trust"          // PVTrustData: browser-signed confirmation of the node's pending signing key
 )
 
 // Node to hub.
@@ -85,6 +86,16 @@ type PVRecoverData struct {
 	RecoveryID    string `json:"recovery_id,omitempty"`
 	SealedRequest string `json:"sealed_request,omitempty"`
 	NodeWrap      string `json:"node_wrap,omitempty"`
+	// Ts and Sig authenticate set_pin: an Ed25519 signature by the user's vault signing key (PVAULT-NODE 6).
+	Ts  int64  `json:"ts,omitempty"`
+	Sig string `json:"sig,omitempty"`
+}
+
+// PVTrustData is the hub-to-node pv.trust body: Sig = Ed25519 by the vault signing key over
+// "pv1|trust|"+node_id+"|"+node_vault_fp+"|"+ts (PVAULT-NODE 6.1).
+type PVTrustData struct {
+	Ts  int64  `json:"ts"`
+	Sig string `json:"sig"`
 }
 
 // PVRecoverResult is the node-to-hub pv.recover_result body.

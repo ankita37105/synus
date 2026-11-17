@@ -1,9 +1,10 @@
 """SYNUS: ``browser_vault`` actions routed to the server's vault daemon (``synus-vaultd``).
 
-On a Synus server the daemon owns every secret and does the typing itself: this module finds the
-login fields on the page (non-secret inspection), then hands the daemon the CDP endpoint, the page's
-target id and the selectors. Nothing returned here carries a secret, and error text is fixed text
-(``agent.vault_backend``). The model-facing tool schema is unchanged; ``tools/browser_vault_tool.py``
+On a Synus server the daemon owns every secret and does the typing itself, in ITS OWN headless browser:
+``login`` asks it to log in to the site (optionally from a start URL) and it then hands the session cookies,
+for the saved origins only, to this agent's browser over its CDP endpoint. The password and the TOTP seed never
+reach the agent or its browser; the session cookies do (the agent needs them to act logged in). Nothing returned
+here carries a secret, and error text is fixed text (``agent.vault_backend``). ``tools/browser_vault_tool.py``
 calls ``handle()`` first when a broker is configured and falls back to its own Fernet flow otherwise.
 
 Also holds the saved-session hooks ``browser_exec`` calls (best effort, never raising).
@@ -14,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import secrets
 import threading
 import time
 from typing import Any, Optional
@@ -24,11 +24,6 @@ from agent.vault_backend import VaultBackendError, get_broker
 
 logger = logging.getLogger(__name__)
 
-_STAMP_SEL = '[data-hermes-vault-slot="{nonce}:{index}"]'
-_STAMP_CLEANUP_JS = ("(() => { const r = []; (function w(x){ r.push(x); for (const e of x.querySelectorAll('*')) "
-                     "if (e.shadowRoot) w(e.shadowRoot); })(document); "
-                     "r.forEach(x => x.querySelectorAll('[data-hermes-vault-slot]').forEach(n => "
-                     "n.removeAttribute('data-hermes-vault-slot'))); return 1; })()")
 
 
 def _out(**kw: Any) -> str:
@@ -77,40 +72,21 @@ def _target_id(supervisor) -> Optional[str]:
     return str(tid) if tid else None
 
 
-def _page_context(task_id: str, origins: list[str], kind: str) -> Optional[tuple[str, str, str]]:
-    """``(cdp_http_url, target_id, page_origin)`` for the tab the daemon should fill, or None.
-    Prefers an open tab on one of ``origins`` holding the ``kind`` form, else the current page."""
+def _agent_page(task_id: str, origins: list[str]) -> Optional[tuple[str, str, str]]:
+    """``(cdp_http_url, target_id, page_origin)`` of the agent's own tab that will receive the session. The tab may
+    be blank (page_origin ""): the vault injects cookies into a blank tab or one already on a saved origin."""
     from tools.browser_vault_tool import _current_page_origin, _ensure_supervisor, _focus_bound_origin
 
     for origin in origins:
-        _focus_bound_origin(task_id, origin, kind)
+        if _focus_bound_origin(task_id, origin, "login"):
+            break
     supervisor = _ensure_supervisor(task_id)
     if supervisor is None:
         return None
-    page_origin = _current_page_origin(task_id)
     tid = _target_id(supervisor)
-    if not page_origin or not tid:
+    if not tid:
         return None
-    return _cdp_http_url(str(supervisor.cdp_url)), tid, page_origin
-
-
-def _inspect(task_id: str, probe_nonce: str) -> list:
-    from agent.vault_login_classifier import LoginControl, build_inspection_js
-    from tools.browser_vault_tool import _eval_js, _parse_json_result
-
-    res = _eval_js(task_id, build_inspection_js(probe_nonce))
-    raw = _parse_json_result(res.get("result")) if res.get("success") else None
-    if isinstance(raw, str):
-        raw = _parse_json_result(raw)
-    return [LoginControl.from_dict(r) for r in (raw or []) if isinstance(r, dict)]
-
-
-def _cleanup_stamps(task_id: str) -> None:
-    from tools.browser_vault_tool import _eval_js
-    try:
-        _eval_js(task_id, _STAMP_CLEANUP_JS)
-    except Exception:  # health: allow BLE001 -- stamps are inert attributes; cleanup is best effort
-        pass
+    return _cdp_http_url(str(supervisor.cdp_url)), tid, (_current_page_origin(task_id) or "")
 
 
 def _find_item(broker, handle: str) -> Optional[dict]:
@@ -159,10 +135,8 @@ def broker_list(broker) -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
-def broker_fill(broker, handle: str, task_id: str) -> str:
-    from agent.vault_login_classifier import classify_login_control, select_password_fill
-    from tools.browser_vault_tool import _identifier_fill
-
+def broker_login(broker, handle: str, task_id: str, url: str = "") -> str:
+    """Log in with a saved login: the vault does it in its own browser and gives this agent's browser the session."""
     try:
         item = _find_item(broker, handle)
     except VaultBackendError as exc:
@@ -170,60 +144,69 @@ def broker_fill(broker, handle: str, task_id: str) -> str:
     if item is None:
         return _fail(f"No vault item with handle {handle!r}. Use browser_vault action=list.")
     if item.get("type") != "login":
-        return _fail("Only saved logins can be filled into a page. For an API key or env secret use "
+        return _fail("Only saved logins can be used to log in to a site. For an API key or env secret use "
                      "`synus-secrets run --label \"<label>\" -- <command>`.", "unsupported_kind")
     origins = [str(o) for o in (item.get("origins") or [])]
-    ctx = _page_context(task_id, origins, "login")
+    start_url = (url or "").strip()
+    if start_url and origins:
+        if _url_origin(start_url) not in origins and not _host_allowed(start_url, item):
+            return _fail(f"origin mismatch: saved login is for {', '.join(origins)}", "origin_mismatch")
+    ctx = _agent_page(task_id, origins)
     if ctx is None:
-        return _fail("Could not reach the browser page. Open the site's login page with browser_exec first.",
-                     "supervisor_required")
+        return _fail("Could not reach the browser page. Open any page with browser_exec first.", "supervisor_required")
     cdp_url, target_id, page_origin = ctx
-    if origins and page_origin not in origins:
-        return _fail(f"origin mismatch: saved login is for {', '.join(origins)}", "origin_mismatch")
-
-    nonce = secrets.token_hex(8)
-    classified = [c for c in (classify_login_control(ctl) for ctl in _inspect(task_id, nonce)) if c is not None]
-    if not classified:
-        _cleanup_stamps(task_id)
-        return _fail("No login form fields were found on the current page.")
-    fields_present = set(item.get("fields") or [])
-    pw = select_password_fill(classified, "x") if "password" in fields_present else []
-    ident = _identifier_fill(classified, pw, "x") if "username" in fields_present else []
-    fields = [{"field": "username", "selector": _STAMP_SEL.format(nonce=nonce, index=f["index"]), "clear": True} for f in ident]
-    fields += [{"field": "password", "selector": _STAMP_SEL.format(nonce=nonce, index=f["index"]), "clear": True} for f in pw]
-    if not fields:
-        _cleanup_stamps(task_id)
-        return _fail("No fillable field on this page matched the saved login.")
+    if page_origin and origins and page_origin not in origins:
+        # The session is only handed to a blank tab or one already on a saved origin.
+        return _fail(f"The current page is {page_origin}. Open a blank tab or the login page of {', '.join(origins)} "
+                     "first, then call login again.", "origin_mismatch")
     try:
-        res = broker.fill(str(item["item_id"]), cdp_url, target_id, fields)
+        res = broker.login(str(item["item_id"]), cdp_url, target_id, start_url or None)
     except VaultBackendError as exc:
         return _backend_failure(exc, origins)
-    finally:
-        _cleanup_stamps(task_id)
-    _note_filled(task_id, page_origin)
-    return fill_tool_result(res, page_origin, fields_present)
+    origin = str(res.get("origin") or page_origin or (origins[0] if origins else ""))
+    _note_filled(task_id, origin)
+    return login_tool_result(res, origin)
 
 
-def fill_tool_result(res: dict, page_origin: str, fields_present: set) -> str:
-    """The model-facing result of one ``fill``. The daemon answers ``{origin, filled:[{field, selector, ok,
-    code?}], submitted}`` (PVAULT-NODE 3); this keeps names and flags only and never a value."""
-    filled = [f for f in (res.get("filled") or []) if isinstance(f, dict)]
-    ok_names = [str(f.get("field")) for f in filled if f.get("ok")]
-    failed = [{"field": str(f.get("field")), "reason": str(f.get("code") or "failed")} for f in filled if not f.get("ok")]
-    out: dict[str, Any] = {"success": bool(ok_names) and not failed, "filled_fields": len(ok_names), "fields": ok_names,
-                           "backend": "synus", "kind": "login", "origin": str(res.get("origin") or page_origin),
-                           "submitted": bool(res.get("submitted"))}
-    if failed:
-        out["failed_fields"] = failed
-        out["partial"] = bool(ok_names)
-    out["next"] = ("Submit. If the site then asks for a verification code, call browser_vault action=enter_code "
-                   "with this handle" + (" (a code will be generated automatically)." if "totp" in fields_present else "."))
+def broker_fill(broker, handle: str, task_id: str) -> str:
+    """Old action name: a login."""
+    return broker_login(broker, handle, task_id)
+
+
+def _url_origin(url: str) -> str:
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.hostname:
+        return ""
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    default = {"https": 443, "http": 80}.get(parts.scheme.lower())
+    port = f":{parts.port}" if parts.port and parts.port != default else ""
+    return f"{parts.scheme.lower()}://{host.lower()}{port}"
+
+
+def _host_allowed(url: str, item: dict) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return bool(host) and host in {str(h).lower() for h in (item.get("allowed_hosts") or [])}
+
+
+def login_tool_result(res: dict, origin: str) -> str:
+    """The model-facing result of one ``login``. The daemon answers ``{origin, logged_in, cookies_applied,
+    second_factor}`` (PVAULT-NODE 3.8); this keeps names and flags only and never a value."""
+    ok = bool(res.get("logged_in"))
+    out: dict[str, Any] = {"success": ok, "backend": "synus", "kind": "login", "origin": str(res.get("origin") or origin),
+                           "logged_in": ok, "session_cookies": int(res.get("cookies_applied") or 0)}
+    if res.get("second_factor"):
+        out["two_factor"] = "entered by the vault"
+    if ok:
+        out["next"] = ("You are now logged in in your browser: the vault logged in in its own browser and gave your "
+                       "browser the session. You never see the password or the code. Reload or navigate to the site "
+                       "(goto_url) and continue; do not type credentials.")
     return _out(**out)
 
 
 def broker_enter_code(broker, handle: str, task_id: str) -> str:
-    from agent.vault_login_classifier import classify_otp_controls
-
+    """The vault enters a saved authenticator code itself while it logs in (login). It can no longer type one into
+    this agent's browser, so for a login with an authenticator key this only tells the model what to do; for any
+    other case it returns "" and the caller asks the user for their own code."""
     item = None
     if handle:
         try:
@@ -232,30 +215,10 @@ def broker_enter_code(broker, handle: str, task_id: str) -> str:
             return _backend_failure(exc)
     if item is None or "totp" not in (item.get("fields") or []):
         return ""  # caller falls back to asking the user for the code (their own code, not a vault secret)
-    origins = [str(o) for o in (item.get("origins") or [])]
-    ctx = _page_context(task_id, origins, "otp")
-    if ctx is None:
-        return _fail("Could not reach the browser page. Open the page with the code field first.", "supervisor_required")
-    cdp_url, target_id, page_origin = ctx
-    if origins and page_origin not in origins:
-        return _fail(f"origin mismatch: saved login is for {', '.join(origins)}", "origin_mismatch")
-    nonce = secrets.token_hex(8)
-    otp = classify_otp_controls(_inspect(task_id, nonce))
-    if not otp:
-        _cleanup_stamps(task_id)
-        return _fail("No one-time-code field on the current page. If the site wants a passkey, hardware key or an "
-                     "approval tap in an app, tell the user to complete it on their device and wait for the page "
-                     "to move on.", "no_code_field")
-    best = max(otp, key=lambda c: c.score)
-    try:
-        res = broker.totp_fill(str(item["item_id"]), cdp_url, target_id,
-                               _STAMP_SEL.format(nonce=nonce, index=best.control.index))
-    except VaultBackendError as exc:
-        return _backend_failure(exc, origins)
-    finally:
-        _cleanup_stamps(task_id)
-    return _out(success=bool(res.get("filled")), filled_fields=1 if res.get("filled") else 0, origin=page_origin,
-                source="synus", next="Submit the form (many sites auto-submit when the last digit lands).")
+    return _out(success=False, error_type="handled_by_login",
+                error=("The vault enters this login's one-time code itself while it logs in; it never types a code into "
+                       "your browser. Call browser_vault action=login with this handle. If the site still asks for a "
+                       "code afterwards, ask the user to complete it on their device."))
 
 
 def broker_save_login(broker, label: str, task_id: str) -> str:
@@ -289,12 +252,12 @@ def broker_save_login(broker, label: str, task_id: str) -> str:
     out: dict[str, Any] = {"success": True, "saved": True, "origin": origin, "handle": pending,
                            "message": "Saved. The user will be asked to confirm it in the Synus app."}
     if pending:
-        out["fill"] = json.loads(broker_fill(broker, pending, task_id))
-        out["next"] = "Submit the form once the fill succeeded."
+        out["login"] = json.loads(broker_login(broker, pending, task_id))
+        out["next"] = "If the login succeeded you are logged in in your browser; reload or navigate to the site."
     return json.dumps(out, ensure_ascii=False)
 
 
-def handle(action: str, handle_: str, label: str, task_id: Optional[str]) -> Optional[str]:
+def handle(action: str, handle_: str, label: str, task_id: Optional[str], url: str = "") -> Optional[str]:
     """Run ``action`` on the broker. None when this action is not broker-routed (caller continues as before)."""
     broker = get_broker()
     if broker is None:
@@ -304,8 +267,8 @@ def handle(action: str, handle_: str, label: str, task_id: Optional[str]) -> Opt
         return broker_list(broker)
     if action == "unlock":
         return _fail("This server's vault needs no unlock.", "unlock_unavailable")
-    if action == "fill":
-        return broker_fill(broker, handle_, tid)
+    if action in ("login", "fill"):  # "fill" is the old name
+        return broker_login(broker, handle_, tid, url)
     if action == "save_login":
         return broker_save_login(broker, label, tid)
     if action == "enter_code":
