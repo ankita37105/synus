@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -242,7 +243,11 @@ func startSupervisor(cfg Config) error {
 	cmd.Env = append(os.Environ(), envKeydSplit+"=1", envKeydIso+"=uid_split",
 		envKeydSocket+"="+keydSocketPath(cfg.DataDir), envKeydPeer+"="+fmt.Sprint(hubUID),
 		envKeydShared+"="+boolEnv(cfg.ValkeyURL != ""))
-	cmd.Stdout, cmd.Stderr = newLogWriter("keyd-supervisor: "), newLogWriter("keyd-supervisor: ")
+	// Hand the supervisor this process's own stderr fd, never a pipe: rootPhase re-execs right after
+	// this, which closes (O_CLOEXEC) the read end of any pipe and kills the goroutines that copy it.
+	// The supervisor's first log line then hit a broken pipe, SIGPIPE killed it silently and keyd
+	// (Pdeathsig) went with it, so /data/keyd/keyd.sock never appeared (seen live 2026-11-18).
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	// No Pdeathsig here: it is tied to the creating OS thread, which exec replaces.
 	// The supervisor watches its parent pid instead (runSupervisor).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -252,6 +257,8 @@ func startSupervisor(cfg Config) error {
 // runSupervisor is the root helper: keep keyd running as its own uid.
 func runSupervisor() int {
 	hardenProcess()
+	// Belt and braces: a log write to a closed stdout/stderr must never kill the supervisor (and keyd with it).
+	signal.Ignore(syscall.SIGPIPE)
 	ppid := os.Getppid()
 	go func() { // die with the hub: keyd then dies with us (Pdeathsig)
 		for {
