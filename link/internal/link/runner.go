@@ -28,6 +28,7 @@ type taskState struct {
 	stepTitle map[string]string
 	stepsDone int
 	sawDelta  bool
+	scrub     echoScrubber // strips tool results a model echoed into its reply from the delta stream
 	text      strings.Builder // streamed text (bounded); the final-message fallback and summary source
 	stopping  bool
 	lastSeq   int // last agent stream seq handled (set to -1 for a fresh run)
@@ -473,13 +474,19 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 	case "message.delta":
 		if text := ev.Str("delta"); text != "" {
 			t.mu.Lock()
-			t.sawDelta = true
-			t.addText(text)
+			text = t.scrub.feed(text)
+			if text != "" {
+				t.sawDelta = true
+				t.addText(text)
+			}
 			t.mu.Unlock()
+			if text == "" {
+				break
+			}
 			h.sendStream(event(t, KindDelta, map[string]any{"message_id": t.messageID, "text": text}))
 		}
 	case "message.interim":
-		if text := ev.Str("text"); text != "" && !ev.Bool("already_streamed") {
+		if text := scrubEchoedToolOutput(ev.Str("text")); text != "" && !ev.Bool("already_streamed") {
 			t.mu.Lock()
 			t.sawDelta = true
 			t.addText(text + "\n\n")
@@ -604,9 +611,14 @@ func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
 		status = "failed"
 	}
 	t.mu.Lock()
+	if tail := t.scrub.flush(); tail != "" {
+		t.sawDelta = true
+		t.addText(tail)
+	}
 	saw := t.sawDelta
 	streamed := t.text.String()
 	t.mu.Unlock()
+	output = scrubEchoedToolOutput(output)
 	// The summary goes out before the final task_update so the hub has it when the task ends.
 	switch status {
 	case "done":
