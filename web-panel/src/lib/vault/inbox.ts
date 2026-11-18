@@ -69,7 +69,10 @@ const hostOf = (origin: string) => {
 };
 
 /** Turn one opened message into an item (or an update of an existing one). */
-export async function applyMessage(m: InboxMessage, all: VaultItem[]): Promise<{ kind: 'logins' | 'sessions' | 'env' | 'review' | 'same'; item: VaultItem }> {
+/** At most this many brand-new agent logins are shared with every server automatically per inbox run; the rest wait, unshared, for review. */
+export const MAX_AGENT_LOGINS_PER_RUN = 20;
+
+export async function applyMessage(m: InboxMessage, all: VaultItem[], budget?: { agentLogins: number }): Promise<{ kind: 'logins' | 'sessions' | 'env' | 'review' | 'same'; item: VaultItem }> {
 	const p = m.payload;
 	if (m.type === 'save_login') {
 		const origin = normOrigin(String(p.origin ?? ''));
@@ -106,8 +109,14 @@ export async function applyMessage(m: InboxMessage, all: VaultItem[]): Promise<{
 			password,
 			allowed_hosts: [hostOf(origin)],
 			notes: `Saved by your server on ${new Date((m.ts || Date.now() / 1000) * 1000).toLocaleDateString()}`,
-			scope: m.node_id ? [m.node_id] : 'all'
+			// Marks an account the agent created, so the user can review or revoke it (shown as "Added by the agent").
+			source: 'agent',
+			...(m.node_id ? { source_node: m.node_id } : {}),
+			// A brand-new account (no item with this website + username) works on every server (VAULT-LOGIN-REQUEST 2),
+			// but only up to a cap per run: beyond it the login is kept unshared until the user reviews it.
+			scope: !budget || budget.agentLogins < MAX_AGENT_LOGINS_PER_RUN ? 'all' : []
 		};
+		if (budget) budget.agentLogins++;
 		const { item } = await saveItem({ type: 'login', payload, all });
 		return { kind: 'logins', item };
 	}
@@ -157,6 +166,7 @@ export async function processInbox(current: VaultItem[]): Promise<InboxSummary> 
 	const rows = await pvault.inbox();
 	const out: InboxSummary = { logins: 0, sessions: 0, env: 0, skipped: 0, items: [] };
 	const all = [...current];
+	const budget = { agentLogins: 0 };
 	for (const row of rows) {
 		let msg: InboxMessage;
 		try {
@@ -167,7 +177,7 @@ export async function processInbox(current: VaultItem[]): Promise<InboxSummary> 
 			continue;
 		}
 		try {
-			const r = await applyMessage(msg, all);
+			const r = await applyMessage(msg, all, budget);
 			const idx = all.findIndex((i) => i.id === r.item.id);
 			if (idx >= 0) all[idx] = r.item;
 			else all.push(r.item);

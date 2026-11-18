@@ -319,4 +319,34 @@ func TestQuickChatRunningOnAck(t *testing.T) {
 	if st := e.task(t1.ID).Status; st != contracts.TaskDone {
 		t.Fatalf("after a late ack: %s, want done", st)
 	}
+
+	// A not-OK ack fails the task; it never becomes running.
+	t2 := e.chat(n, "", "second")
+	if _, err := e.o.Launch(e.ctx, t2); err != nil {
+		t.Fatal(err)
+	}
+	e.link.mu.Lock()
+	done2 := e.link.dones[len(e.link.dones)-1]
+	e.link.mu.Unlock()
+	done2(linkhub.Ack{OK: false, Error: "boom"}, nil)
+	if st := e.task(t2.ID).Status; st != contracts.TaskFailed {
+		t.Fatalf("after a not-OK ack: %s, want failed", st)
+	}
+
+	// An ack arriving after the node already moved the task to waiting leaves it waiting.
+	t3 := e.chat(n, "", "third")
+	if _, err := e.o.Launch(e.ctx, t3); err != nil {
+		t.Fatal(err)
+	}
+	e.link.mu.Lock()
+	done3 := e.link.dones[len(e.link.dones)-1]
+	e.link.mu.Unlock()
+	waiting := contracts.TaskWaiting
+	if _, err := e.st.UpdateTask(e.ctx, e.user, t3.ID, contracts.TaskPatch{Status: &waiting}); err != nil {
+		t.Fatal(err)
+	}
+	done3(linkhub.Ack{OK: true}, nil)
+	if st := e.task(t3.ID).Status; st != contracts.TaskWaiting {
+		t.Fatalf("ack on a waiting task: %s, want waiting", st)
+	}
 }

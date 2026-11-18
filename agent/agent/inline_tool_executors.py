@@ -213,7 +213,8 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
                                  and _preview_is_default_vault_target(agent, task_id)):
         args = {**args, "target": "preview"}
     return registry.dispatch("browser_vault", args, task_id=ctx.effective_task_id,
-                             preview_callback=getattr(agent, "drive_preview_callback", None))
+                             preview_callback=getattr(agent, "drive_preview_callback", None),
+                             clarify_callback=getattr(agent, "clarify_callback", None))
 
 
 def _manage_connections(agent, args: dict, ctx: InlineToolContext) -> Any:

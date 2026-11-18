@@ -167,7 +167,7 @@ func opPVSessionForget(_ context.Context, d *Daemon, _ Peer, args json.RawMessag
 	}
 	d.S.mu.Lock()
 	defer d.S.mu.Unlock()
-	_ = shred(d.S.sessionPath(a.OriginBlind))
+	d.S.shredSessionsOfSite(a.OriginBlind)
 	d.queueHealthLocked()
 	return map[string]any{}, nil
 }
@@ -235,6 +235,19 @@ func (d *Daemon) healthLocked() healthSummary {
 	out := healthSummary{Items: []healthItem{}}
 	sites, _ := d.S.sessionSites()
 	sort.Strings(sites)
+	// The hub only knows origin_blind: several per-item records of one site collapse into one entry
+	// carrying the worst status (so an expired account is still noticed), the oldest capture on a tie.
+	rank := func(s string) int {
+		switch s {
+		case StatusFresh:
+			return 0
+		case StatusExpiring:
+			return 1
+		}
+		return 2
+	}
+	bySite := map[string]healthItem{}
+	var order []string
 	for _, s := range sites {
 		r, err := d.S.loadSession(s)
 		if err != nil {
@@ -243,7 +256,19 @@ func (d *Daemon) healthLocked() healthSummary {
 		var st storageState
 		_ = json.Unmarshal(r.StorageState, &st)
 		status, _ := sessionHealth(st, r.CapturedAt, d.now())
-		switch status {
+		site := siteOfKey(s)
+		hi := healthItem{OriginBlind: site, Status: status, CapturedAt: r.CapturedAt}
+		cur, ok := bySite[site]
+		if !ok {
+			order = append(order, site)
+		}
+		if !ok || rank(hi.Status) > rank(cur.Status) || (rank(hi.Status) == rank(cur.Status) && hi.CapturedAt < cur.CapturedAt) {
+			bySite[site] = hi
+		}
+	}
+	for _, site := range order {
+		hi := bySite[site]
+		switch hi.Status {
 		case StatusFresh:
 			out.Fresh++
 		case StatusExpiring:
@@ -251,7 +276,7 @@ func (d *Daemon) healthLocked() healthSummary {
 		default:
 			out.Expired++
 		}
-		out.Items = append(out.Items, healthItem{OriginBlind: s, Status: status, CapturedAt: r.CapturedAt})
+		out.Items = append(out.Items, hi)
 	}
 	return out
 }

@@ -101,6 +101,50 @@ def _find_item(broker, handle: str) -> Optional[dict]:
     return matches[0] if len(matches) == 1 else None
 
 
+def _username(it: dict) -> str:
+    return str(it.get("username") or "").strip()
+
+
+def _candidates_result(items: list[dict], why: str) -> str:
+    cands = [{"handle": str(it.get("item_id", "")), "label": str(it.get("label", "")), "username": _username(it)}
+             for it in items]
+    labels = ", ".join(repr(c["label"]) for c in cands)
+    return _out(success=False, error_type="ambiguous_login", candidates=cands,
+                error=(f"{why} Ask the user which account to use with a clarify (choices = the labels: {labels}), "
+                       "then call login again with handle = the chosen label or handle. Never guess."))
+
+
+def _select_login(broker, handle: str, url: str, username: str) -> tuple[Optional[dict], Optional[str]]:
+    """Pick the login item: exact id / unique label (``handle``), else the login whose origins contain ``url``'s
+    origin and whose username matches. ``(item, None)``, ``(None, result_json)`` for a ready failure/candidate
+    answer, or ``(None, None)`` when nothing matched (caller says "no such handle")."""
+    if (handle or "").strip():
+        item = _find_item(broker, handle)
+        if item is not None:
+            return item, None
+        same = [it for it in broker.list_items()
+                if str(it.get("label", "")).strip().lower() == handle.strip().lower() and it.get("type") == "login"]
+        if len(same) > 1:
+            return None, _candidates_result(same, f"Several saved logins are named {handle!r}.")
+        return None, None
+    origin = _url_origin(url or "")
+    if not origin:
+        return None, None
+    logins = [it for it in broker.list_items()
+              if it.get("type") == "login" and (origin in [str(o) for o in (it.get("origins") or [])] or _host_allowed(url, it))]
+    if username.strip():
+        want = username.strip().lower()
+        logins = [it for it in logins if _username(it).lower() == want]
+        if not logins:
+            return None, _fail(f"No saved login for {origin} with username {username!r}. Use browser_vault action=list, or "
+                               "request_login if the user has none.", "no_match")
+    if len(logins) == 1:
+        return logins[0], None
+    if len(logins) > 1:
+        return None, _candidates_result(logins, f"{len(logins)} saved logins match {origin}.")
+    return None, _fail(f"No saved login for {origin}. Use request_login to ask the user for one.", "no_match")
+
+
 # ---------------------------------------------------------------------------
 # Actions
 # ---------------------------------------------------------------------------
@@ -123,6 +167,8 @@ def broker_list(broker) -> str:
             entry["allowed_hosts"] = list(it["allowed_hosts"])
         if "totp" in fields:
             entry["two_factor"] = "automatic"
+        if it.get("type") == "login" and _username(it):
+            entry["username"] = _username(it)
         if it.get("node_pending"):
             entry["pending_user_confirmation"] = True
         if it.get("has_session"):
@@ -135,12 +181,14 @@ def broker_list(broker) -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
-def broker_login(broker, handle: str, task_id: str, url: str = "") -> str:
+def broker_login(broker, handle: str, task_id: str, url: str = "", username: str = "") -> str:
     """Log in with a saved login: the vault does it in its own browser and gives this agent's browser the session."""
     try:
-        item = _find_item(broker, handle)
+        item, ready = _select_login(broker, handle, url, username)
     except VaultBackendError as exc:
         return _backend_failure(exc)
+    if ready is not None:
+        return ready
     if item is None:
         return _fail(f"No vault item with handle {handle!r}. Use browser_vault action=list.")
     if item.get("type") != "login":
@@ -164,7 +212,7 @@ def broker_login(broker, handle: str, task_id: str, url: str = "") -> str:
     except VaultBackendError as exc:
         return _backend_failure(exc, origins)
     origin = str(res.get("origin") or page_origin or (origins[0] if origins else ""))
-    _note_filled(task_id, origin)
+    _note_filled(task_id, origin, str(item["item_id"]))
     return login_tool_result(res, origin)
 
 
@@ -221,11 +269,45 @@ def broker_enter_code(broker, handle: str, task_id: str) -> str:
                        "code afterwards, ask the user to complete it on their device."))
 
 
-def broker_save_login(broker, label: str, task_id: str) -> str:
+def _save_generated_login(broker, label: str, task_id: str, url: str, username: str, password: str) -> str:
+    """Signup path: the agent generated ``password`` itself, so there is nothing to ask the user. The password is
+    registered for redaction before anything else touches it."""
+    from agent.redact import register_vault_redaction_value
+    from tools.browser_vault_tool import _current_page_origin, _focus_bound_origin
+
+    register_vault_redaction_value(password)
+    identifier = username.strip()
+    if identifier:
+        register_vault_redaction_value(identifier)
+    if not identifier:
+        return _fail("save_login with a password needs the username (or email) you signed up with.", "username_required")
+    # An agent-supplied password is only saved for the site the agent's own browser page is on, so a prompt-injected
+    # save for an unrelated site is refused.
+    _focus_bound_origin(task_id, "", "login")
+    origin = _current_page_origin(task_id)
+    if not origin:
+        return _fail("Open the signup page in the browser first; the login is saved for the page's origin.", "origin_mismatch")
+    if url and _url_origin(url) != origin:
+        return _fail(f"The current page is {origin}, not {_url_origin(url) or url}. A generated password is saved only "
+                     "for the site the browser is on.", "origin_mismatch")
+    host = origin.split("://", 1)[-1]
+    try:
+        saved = broker.save_login(origin, identifier, password, label.strip() or host)
+    except VaultBackendError as exc:
+        return _backend_failure(exc)
+    pending = str(saved.get("pending_id") or "")
+    return _out(success=True, saved=True, origin=origin, handle=pending,
+                message="Saved to the vault; it will be available on the user's servers. Do not repeat the password anywhere.",
+                next="You are already signed in on the site; continue the task. Never echo the password.")
+
+
+def broker_save_login(broker, label: str, task_id: str, url: str = "", username: str = "", password: str = "") -> str:
     from agent.redact import register_vault_redaction_value
     from agent.vault_backends.unlock import can_prompt_here, get_save_login_prompt_callback
     from tools.browser_vault_tool import _current_page_origin, _focus_bound_origin
 
+    if password:
+        return _save_generated_login(broker, label, task_id, url, username, password)
     _focus_bound_origin(task_id, "", "login")
     origin = _current_page_origin(task_id)
     if not origin:
@@ -257,7 +339,81 @@ def broker_save_login(broker, label: str, task_id: str) -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
-def handle(action: str, handle_: str, label: str, task_id: Optional[str], url: str = "") -> Optional[str]:
+_LOGIN_POLL_INTERVAL_S = 2.0
+_LOGIN_POLL_TIMEOUT_S = 60.0
+
+
+def _ask_vault_login(clarify_callback, origin: str, suggested: str, purpose: str, current_origin: str = ""):
+    host = origin.split("://", 1)[-1]
+    where = f"I am on {current_origin.split('://', 1)[-1]} and need" if current_origin and current_origin != origin else "I need"
+    question = f"{where} a login for {host} to continue" + (f": {purpose.strip()[:200]}" if purpose.strip() else ".")
+    reply = clarify_callback([{
+        "qid": "q0", "question": question, "choices": None, "choices_offered": None, "multi_select": False,
+        "form": "vault_login", "origin": origin, "suggested_label": suggested[:80]}])
+    return reply if isinstance(reply, dict) else {}
+
+
+def _parse_login_answer(answer: str) -> Optional[dict]:
+    try:
+        data = json.loads(answer)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(data, dict) and str(data.get("vault_item_id") or "").strip():
+        return data
+    return None
+
+
+def broker_request_login(broker, url: str, label: str, purpose: str, clarify_callback, task_id: str = "") -> str:
+    """Ask the user (a clarify with ``form=vault_login``) to save a login for ``url``'s site in the vault, wait for
+    the item to reach this server, and return its handle. The password never passes through this process."""
+    origin = _url_origin(url or "")
+    if not origin:
+        return _fail("request_login needs url=<the website, e.g. https://proton.me>.", "invalid_url")
+    if clarify_callback is None:
+        return _fail("This session cannot ask the user a question right now. Tell the user to add the login for "
+                     f"{origin} in Settings > Vault.", "prompt_unavailable")
+    host = origin.split("://", 1)[-1]
+    try:
+        from tools.browser_vault_tool import _current_page_origin
+        current = (_current_page_origin(task_id) or "") if task_id else ""
+    except Exception:  # health: allow BLE001 -- no browser page yet: the question just omits it
+        current = ""
+    try:
+        reply = _ask_vault_login(clarify_callback, origin, label.strip() or host, purpose, current)
+    except Exception as exc:  # health: allow BLE001 -- surface failure: report, never crash the turn
+        return _fail(f"Could not ask the user for a login: {type(exc).__name__}.", "prompt_unavailable")
+    outcome = str(reply.get("outcome") or "")
+    raw = (reply.get("answers") or {}).get("q0")
+    if outcome and outcome != "submitted":
+        return _fail(str(reply.get("notice") or f"The user did not answer ({outcome}).")[:300], "no_answer")
+    text = "" if raw is None else str(raw).strip()
+    if not text or text.casefold() == "skip":
+        return _out(success=False, error_type="user_skipped",
+                    error=f"The user skipped providing a login for {host}. Tell them you cannot continue that step "
+                          "without it; do not ask again this turn.")
+    data = _parse_login_answer(text)
+    if data is None:
+        return _fail(f"The login request failed: {text[:200]}", "request_failed")
+    item_id = str(data["vault_item_id"]).strip()
+    saved_label = str(data.get("label") or label or host)
+    deadline = time.monotonic() + _LOGIN_POLL_TIMEOUT_S
+    while True:
+        try:
+            if any(str(it.get("item_id", "")) == item_id for it in broker.list_items()):
+                return _out(success=True, handle=item_id, label=saved_label, origin=origin,
+                            next="The login is on this server. Call browser_vault action=login with this handle.")
+        except VaultBackendError:
+            pass  # transient: keep polling until the deadline
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(_LOGIN_POLL_INTERVAL_S)
+    return _out(success=False, error_type="not_synced", handle=item_id, label=saved_label,
+                error=("The user saved the login, but it has not reached this server yet. Ask them to check that this "
+                       "server is trusted in Settings > Vault, then try login with this handle again later."))
+
+
+def handle(action: str, handle_: str, label: str, task_id: Optional[str], url: str = "", *, username: str = "",
+           password: str = "", purpose: str = "", clarify_callback=None) -> Optional[str]:
     """Run ``action`` on the broker. None when this action is not broker-routed (caller continues as before)."""
     broker = get_broker()
     if broker is None:
@@ -268,9 +424,11 @@ def handle(action: str, handle_: str, label: str, task_id: Optional[str], url: s
     if action == "unlock":
         return _fail("This server's vault needs no unlock.", "unlock_unavailable")
     if action in ("login", "fill"):  # "fill" is the old name
-        return broker_login(broker, handle_, tid, url)
+        return broker_login(broker, handle_, tid, url, username)
+    if action == "request_login":
+        return broker_request_login(broker, url, label, purpose, clarify_callback, tid)
     if action == "save_login":
-        return broker_save_login(broker, label, tid)
+        return broker_save_login(broker, label, tid, url, username, password)
     if action == "enter_code":
         res = broker_enter_code(broker, handle_, tid)
         return res or None
@@ -284,24 +442,36 @@ def handle(action: str, handle_: str, label: str, task_id: Optional[str], url: s
 _URL_ORIGIN_RE = re.compile(r"https?://[^\s'\"\\)]+", re.IGNORECASE)
 _state_lock = threading.Lock()
 _applied: dict[str, set[str]] = {}            # task -> origins already applied
-_pending_capture: dict[str, list] = {}        # task -> [origin, checks_left]
-_session_cache: dict[str, Any] = {"at": 0.0, "origins": set()}
+_pending_capture: dict[str, list] = {}        # task -> [origin, checks_left, item_id]
+_session_cache: dict[str, Any] = {"at": 0.0, "origins": {}}
 _SESSION_CACHE_TTL_S = 60.0
 _CAPTURE_CHECKS = 6
 
 
-def _note_filled(task_id: str, origin: str) -> None:
+def _note_filled(task_id: str, origin: str, item_id: str = "") -> None:
+    """Remember the login just used so the session captured after it is stored for THAT account."""
     with _state_lock:
-        _pending_capture[task_id] = [origin, _CAPTURE_CHECKS]
+        _pending_capture[task_id] = [origin, _CAPTURE_CHECKS, item_id]
 
 
-def _saved_session_origins(broker) -> set[str]:
+def _saved_session_origins(broker) -> dict[str, set[str]]:
+    """origin -> set of login item ids with a saved session ("" = a legacy, account-less session)."""
     now = time.monotonic()
     if now - _session_cache["at"] > _SESSION_CACHE_TTL_S:
         res = broker.session_status()
-        _session_cache["origins"] = {str(s.get("origin")) for s in (res.get("sessions") or []) if isinstance(s, dict)}
+        out: dict[str, set[str]] = {}
+        for s in res.get("sessions") or []:
+            if isinstance(s, dict):
+                out.setdefault(str(s.get("origin")), set()).add(str(s.get("item_id") or ""))
+        _session_cache["origins"] = out
         _session_cache["at"] = now
     return _session_cache["origins"]
+
+
+def _session_item_for(items: set[str]) -> Optional[str]:
+    """The account whose session may be applied on a bare mention of the site: only when exactly one
+    session exists for it. Several accounts: None (the agent must log in with a handle to pick one)."""
+    return next(iter(items)) if len(items) == 1 else None
 
 
 def _code_origins(code: str) -> list[str]:
@@ -337,6 +507,9 @@ def _apply_hook(broker, task_id: str, code: str, *, before: bool = False) -> Opt
             done = _applied.setdefault(task_id, set())
             if origin in done or origin not in wanted:
                 continue
+        item_for = _session_item_for(wanted[origin])
+        if item_for is None:
+            continue  # several accounts saved a session for this site: never guess which one
             if not before:
                 done.add(origin)
         if not before:
@@ -347,7 +520,7 @@ def _apply_hook(broker, task_id: str, code: str, *, before: bool = False) -> Opt
         if supervisor is None or not tid:
             continue
         try:
-            res = broker.session_apply(_cdp_http_url(str(supervisor.cdp_url)), tid, origin)
+            res = broker.session_apply(_cdp_http_url(str(supervisor.cdp_url)), tid, origin, item_for)
         except VaultBackendError as exc:
             if exc.code == "site_owned_elsewhere":
                 with _state_lock:
@@ -376,7 +549,8 @@ def _capture_hook(broker, task_id: str) -> None:
         entry = _pending_capture.get(task_id)
         if not entry:
             return
-        origin, left = entry
+        origin, left = entry[0], entry[1]
+        item_id = entry[2] if len(entry) > 2 else ""
         entry[1] = left - 1
         if entry[1] <= 0:
             _pending_capture.pop(task_id, None)
@@ -389,7 +563,7 @@ def _capture_hook(broker, task_id: str) -> None:
     tid = _target_id(supervisor) if supervisor is not None else None
     if supervisor is None or not tid:
         return
-    broker.session_capture(_cdp_http_url(str(supervisor.cdp_url)), tid, origin)
+    broker.session_capture(_cdp_http_url(str(supervisor.cdp_url)), tid, origin, item_id)
     with _state_lock:
         _pending_capture.pop(task_id, None)
 

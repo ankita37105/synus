@@ -9,6 +9,9 @@ from hermes_state_runtime import RuntimeStoreError
 from tools.approval import list_gateway_approvals, resolve_gateway_approval
 
 
+CLARIFY_EXTRA_FIELDS = ("form", "origin", "suggested_label")
+
+
 class PendingControls:
     def __init__(self, events):
         self.events = events
@@ -45,6 +48,11 @@ class PendingControls:
                       "question": _redact_approval_command(entry.question),
                       "choices": [_redact_approval_command(c) for c in entry.choices or []],
                       "multi_select": entry.multi_select}
+            # SYNUS: optional form fields (vault login card) ride on the same event and the re-attach listing.
+            for key in CLARIFY_EXTRA_FIELDS:
+                value = (getattr(entry, "extras", None) or {}).get(key)
+                if isinstance(value, str) and value:
+                    prompt[key] = value
             if timeout_s is not None:
                 prompt["timeout_s"] = timeout_s
             self.pending[entry.clarify_id] = (entry, prompt)

@@ -46,6 +46,10 @@ export interface ApprovalRow {
 	choices?: ApprovalChoice[];
 	/** clarify: suggested answers */
 	options?: string[];
+	/** clarify: ask for a vault login (form card) for this website */
+	form?: 'vault_login';
+	origin?: string;
+	suggested_label?: string;
 	privileged?: PrivilegedAction;
 	/** what the user decided: the choice taken, or the reply to a clarify question */
 	answer?: string;
@@ -330,7 +334,8 @@ class Live {
 						summary: p.question,
 						status: 'pending',
 						kind: 'clarify',
-						...(p.choices?.length ? { options: p.choices } : {})
+						...(p.choices?.length ? { options: p.choices } : {}),
+						...(p.form === 'vault_login' && p.origin ? { form: p.form, origin: p.origin, ...(p.suggested_label ? { suggested_label: p.suggested_label } : {}) } : {})
 					}
 				];
 				break;

@@ -69,7 +69,7 @@ vi.mock('$lib/api/pvault', async () => {
 
 
 const { saveItem, loadItems, removeItem, ConflictError, uniqueLabel, labelTaken } = await import('$lib/vault/items');
-const { processInbox, inboxToast, isPendingReview, pendingOf, reviewDiff, acceptedPayload } = await import('$lib/vault/inbox');
+const { MAX_AGENT_LOGINS_PER_RUN, processInbox, inboxToast, isPendingReview, pendingOf, reviewDiff, acceptedPayload } = await import('$lib/vault/inbox');
 const { syncShares, syncRoster } = await import('$lib/vault/share');
 
 const U = 'u_test';
@@ -160,7 +160,9 @@ describe('inbox', () => {
 		const { items } = await loadItems();
 		const lg = items.find((i) => i.type === 'login')!.payload as LoginPayload;
 		expect(lg.origins).toEqual(['https://shop.example']);
-		expect(lg.scope).toEqual(['n_1']);
+		expect(lg.scope).toEqual('all');
+		expect((lg as unknown as Record<string, unknown>).source).toBe('agent');
+		expect((lg as unknown as Record<string, unknown>).source_node).toBe('n_1');
 		expect(items.find((i) => i.type === 'env')!.label).toBe('API_KEY');
 		expect(inboxToast(s)).toBe('1 login and 1 session and 1 key saved by your servers were added');
 		// same site + user with a different password: NEVER overwrites; a pending-review item (not shared) is created
@@ -191,6 +193,19 @@ describe('inbox', () => {
 		expect(acc.password).toBe('p3');
 		expect(acc.previous_passwords[0]!.password).toBe('p1');
 		expect(inboxToast({ logins: 2, sessions: 0, env: 0, skipped: 0, items: [] })).toBe('2 logins saved by your servers were added');
+	});
+	it('shares at most 20 brand-new agent logins per run; the rest stay unshared', async () => {
+		const seal = (m: object) => sealInboxMessage(keys.inboxPub, m as never);
+		hub.inbox = Array.from({ length: MAX_AGENT_LOGINS_PER_RUN + 2 }, (_, n) => ({
+			id: `c${n}`,
+			node_id: 'n_1',
+			sealed: seal({ type: 'save_login', payload: { origin: `https://cap${n}.example`, username: 'u', password: 'pw' }, node_id: 'n_1', ts: 1 })
+		}));
+		const s = await processInbox([]);
+		expect(s.logins).toBe(MAX_AGENT_LOGINS_PER_RUN + 2);
+		const scopes = s.items.map((i) => (i.payload as LoginPayload).scope);
+		expect(scopes.filter((x) => x === 'all')).toHaveLength(MAX_AGENT_LOGINS_PER_RUN);
+		expect(scopes.filter((x) => Array.isArray(x) && x.length === 0)).toHaveLength(2);
 	});
 });
 

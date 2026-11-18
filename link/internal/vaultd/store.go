@@ -80,6 +80,7 @@ type sessionRec struct {
 	StorageState json.RawMessage `json:"storage_state"`
 	CapturedAt   int64           `json:"captured_at"`
 	FromNode     string          `json:"from_node,omitempty"`
+	ItemID       string          `json:"item_id,omitempty"` // the login item this session belongs to ("" = legacy per-site)
 }
 
 // OpenStore opens (creating on first use) the store at dir. In production dir is
@@ -424,6 +425,42 @@ func (s *Store) loadSession(site string) (*sessionRec, error) {
 		return nil, errors.New("record is corrupt")
 	}
 	return &r, nil
+}
+
+// sessionKey is the record key of a session: the origin hash alone (legacy, per site) or
+// "<site>.<item_id>" (one record per login item, so two accounts on one site never share a session).
+func sessionKey(site, itemID string) string {
+	if itemID == "" {
+		return site
+	}
+	return site + "." + itemID
+}
+
+// siteOfKey returns the origin hash part of a session key (what the hub sees as origin_blind).
+func siteOfKey(key string) string {
+	if len(key) > 43 {
+		return key[:43]
+	}
+	return key
+}
+
+// itemOfKey returns the item id of a per-item session key ("" for a legacy per-site key).
+func itemOfKey(key string) string {
+	if len(key) > 44 && key[43] == '.' {
+		return key[44:]
+	}
+	return ""
+}
+
+// shredSessionsOfSite deletes the legacy and every per-item session record of a site.
+func (s *Store) shredSessionsOfSite(site string) {
+	keys, _ := s.sessionSites()
+	for _, k := range keys {
+		if siteOfKey(k) == site {
+			_ = shred(s.sessionPath(k))
+		}
+	}
+	_ = shred(s.sessionPath(site))
 }
 
 func (s *Store) sessionSites() ([]string, error) { return recIDs(filepath.Join(s.dir, "sessions")) }

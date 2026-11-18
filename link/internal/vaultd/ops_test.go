@@ -595,7 +595,7 @@ func TestEnvJSONMigrationDeletesFile(t *testing.T) {
 	}
 	// Usable through list and exec_env, with no value in list.
 	l := e.must(agentPeer, "list", map[string]any{})
-	if s := toJSON(l); !strings.Contains(s, "GitHub Main") || strings.Contains(s, "hunter2") || strings.Contains(s, "octo") {
+	if s := toJSON(l); !strings.Contains(s, "GitHub Main") || strings.Contains(s, "hunter2") {
 		t.Fatalf("%s", s)
 	}
 	// Usable through exec_run (run through the daemon, redacted), never returned as a value.
@@ -837,5 +837,161 @@ func TestSessionSyncOriginField(t *testing.T) {
 	// Legacy bare storage_state without any origin still stores (origin unknown).
 	if r := send("https://legacy.example", seal(`{"cookies":[],"origins":[]}`)); !r.OK {
 		t.Fatalf("%+v", r.Error)
+	}
+}
+
+func TestListShowsLoginUsernameOnly(t *testing.T) {
+	e, _ := fillSetup(t, "https://shop.example")
+	e.must(linkPeer, "pv_put", e.putArgs(idEnv, "env", 1, envPayload()))
+	for _, it := range e.must(agentPeer, "list", map[string]any{})["items"].([]any) {
+		m := it.(map[string]any)
+		switch m["type"] {
+		case "login":
+			if m["username"] != "bob" {
+				t.Fatalf("login username: %v", m)
+			}
+		default:
+			if _, has := m["username"]; has {
+				t.Fatalf("non-login item has username: %v", m)
+			}
+		}
+		if js := toJSON(m); strings.Contains(js, "SENTINEL") || strings.Contains(js, "GEZDGNBV") {
+			t.Fatalf("list leaked a secret: %s", js)
+		}
+	}
+	// A login without a username lists an empty string.
+	p := loginPayload()
+	p["label"], p["username"] = "Anon", ""
+	e.must(linkPeer, "pv_put", e.putArgs("CCCCCCCCCCCCCCCCCCCCCC", "login", 1, p))
+	for _, it := range e.must(agentPeer, "list", map[string]any{"type": "login"})["items"].([]any) {
+		m := it.(map[string]any)
+		if m["label"] == "Anon" && m["username"] != "" {
+			t.Fatalf("%v", m)
+		}
+	}
+}
+
+func TestSessionPerItemNoCrossAccountLeak(t *testing.T) {
+	e, f := fillSetup(t, "https://shop.example")
+	const idB = "DDDDDDDDDDDDDDDDDDDDDD"
+	pb := loginPayload()
+	pb["label"], pb["username"] = "Shop B", "alice"
+	e.must(linkPeer, "pv_put", e.putArgs(idB, "login", 1, pb))
+	origin := "https://shop.example"
+	args := func(item string) map[string]any {
+		a := map[string]any{"cdp_url": f.url(), "target_id": "T1", "origin": origin}
+		if item != "" {
+			a["item"] = item
+		}
+		return a
+	}
+	setCookie := func(v string) {
+		f.mu.Lock()
+		f.cookies = []map[string]any{{"name": "sid", "value": v, "domain": "shop.example", "path": "/", "expires": -1, "secure": true, "sameSite": "Lax", "session": true}}
+		f.localStore = `[]`
+		f.origin = origin
+		f.mu.Unlock()
+	}
+	blank := func() {
+		f.mu.Lock()
+		f.origin, f.setCookies = "null", nil
+		f.mu.Unlock()
+	}
+	applied := func() string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return toJSON(f.setCookies)
+	}
+	setCookie("COOKIE-A")
+	e.must(agentPeer, "session_capture", args(idLogin))
+	setCookie("COOKIE-B")
+	e.must(agentPeer, "session_capture", args(idB))
+
+	blank()
+	e.must(agentPeer, "session_apply", args(idLogin))
+	if got := applied(); !strings.Contains(got, "COOKIE-A") || strings.Contains(got, "COOKIE-B") {
+		t.Fatalf("item A got %s", got)
+	}
+	blank()
+	e.must(agentPeer, "session_apply", args(idB))
+	if got := applied(); !strings.Contains(got, "COOKIE-B") || strings.Contains(got, "COOKIE-A") {
+		t.Fatalf("item B got %s", got)
+	}
+	// No legacy record and no item: nothing to apply; per-item records are not a site-wide fallback.
+	e.wantErr(agentPeer, "session_apply", args(""), "not_found")
+	// An item that never captured anything gets nothing (not B's session).
+	pc := loginPayload()
+	pc["label"], pc["username"] = "Shop C", "carol"
+	e.must(linkPeer, "pv_put", e.putArgs("EEEEEEEEEEEEEEEEEEEEEE", "login", 1, pc))
+	e.wantErr(agentPeer, "session_apply", args("EEEEEEEEEEEEEEEEEEEEEE"), "not_found")
+	// An item that does not list the origin is refused.
+	po := loginPayload()
+	po["label"], po["origins"] = "Other site", []any{"https://other.example"}
+	e.must(linkPeer, "pv_put", e.putArgs("FFFFFFFFFFFFFFFFFFFFFF", "login", 1, po))
+	e.wantErr(agentPeer, "session_capture", args("FFFFFFFFFFFFFFFFFFFFFF"), "origin_mismatch")
+
+	// Status shows both accounts; health collapses them to one origin_blind entry.
+	st := e.must(agentPeer, "session_status", map[string]any{})["sessions"].([]any)
+	if len(st) != 2 {
+		t.Fatalf("%v", st)
+	}
+	e.d.S.mu.Lock()
+	h := e.d.healthLocked()
+	e.d.S.mu.Unlock()
+	if len(h.Items) != 1 || h.Items[0].OriginBlind != siteHash(origin) || h.Fresh != 1 {
+		t.Fatalf("%+v", h)
+	}
+	// list marks only the items that have their own session (or a legacy one).
+	has := map[string]any{}
+	for _, it := range e.must(agentPeer, "list", map[string]any{})["items"].([]any) {
+		m := it.(map[string]any)
+		has[m["item_id"].(string)] = m["has_session"]
+	}
+	if has[idLogin] != true || has[idB] != true {
+		t.Fatalf("%v", has)
+	}
+
+	// A legacy per-site record exists now; item B (own record) and item C (none) must not read it.
+	blank()
+	setCookie("COOKIE-LEGACY")
+	e.must(agentPeer, "session_capture", args(""))
+	blank()
+	e.wantErr(agentPeer, "session_apply", args("EEEEEEEEEEEEEEEEEEEEEE"), "not_found")
+	if got := applied(); got != "null" {
+		t.Fatalf("item C received cookies: %s", got)
+	}
+	blank()
+	e.must(agentPeer, "session_apply", args(idB))
+	if got := applied(); !strings.Contains(got, "COOKIE-B") || strings.Contains(got, "LEGACY") || strings.Contains(got, "COOKIE-A") {
+		t.Fatalf("item B after legacy: %s", got)
+	}
+	// Without an item only the legacy record applies.
+	blank()
+	e.must(agentPeer, "session_apply", args(""))
+	if got := applied(); !strings.Contains(got, "COOKIE-LEGACY") || strings.Contains(got, "COOKIE-A") || strings.Contains(got, "COOKIE-B") {
+		t.Fatalf("legacy apply: %s", got)
+	}
+	// A record whose bound item does not match the requested one is refused (file swapped on disk).
+	keyA, keyB := sessionKey(siteHash(origin), idLogin), sessionKey(siteHash(origin), idB)
+	e.d.S.mu.Lock()
+	recA, _ := e.d.S.loadSession(keyA)
+	e.d.S.mu.Unlock()
+	e.d.S.mu.Lock()
+	_ = e.d.S.saveSession(keyB, recA)
+	e.d.S.mu.Unlock()
+	blank()
+	e.wantErr(agentPeer, "session_apply", args(idB), "not_found")
+	// Hub-bound state never carries a username.
+	st2 := toJSON(e.must(linkPeer, "pv_state", map[string]any{}))
+	hh := toJSON(e.must(linkPeer, "pv_health", map[string]any{}))
+	for _, js := range []string{st2, hh} {
+		if strings.Contains(js, "bob") || strings.Contains(js, "alice") || strings.Contains(js, "username") {
+			t.Fatalf("hub-bound output has a username: %s", js)
+		}
+	}
+	// Forgetting the site removes every record of it.
+	e.must(linkPeer, "pv_session_forget", map[string]any{"origin_blind": siteHash(origin)})
+	if st := e.must(agentPeer, "session_status", map[string]any{})["sessions"].([]any); len(st) != 0 {
+		t.Fatalf("%v", st)
 	}
 }

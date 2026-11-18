@@ -184,6 +184,16 @@ g_units() {
   ck "agent listens on loopback only" "agent reachable from the network" agent_loopback_only
   ck "link is connected to the hub (link-ok == sha256 of the binary)" "link not connected" wait_for 90 link_ok_matches
   ck "no failed synus units" "failed units present" sh -c '! systemctl --failed --no-legend --plain 2>/dev/null | grep -q "^synus"'
+  # Regressions: a root helper that hit the default start limit stayed dead until reboot; the outbox env was missing.
+  ck "synus-apply.service and synus-broker.service have StartLimitIntervalSec=0" "default start limit still applies (the helper can stay dead after a burst of triggers)" sh -c 'for u in synus-apply.service synus-broker.service; do [ "$(systemctl show -p StartLimitIntervalUSec --value $u)" = 0 ] || { echo "$u: StartLimitIntervalUSec=$(systemctl show -p StartLimitIntervalUSec --value $u)"; exit 1; }; done'
+  ck "synus-apply.service Environment contains SYNUS_OUTBOX" "apply unit cannot find the outbox" sh -c 'systemctl show -p Environment --value synus-apply.service | tr " " "\n" | grep -q "^SYNUS_OUTBOX="'
+  ck "link journal (since its last start) has no 'cannot give the socket to the agent group' warning" "the link could not chgrp link.sock to synus-spool" sh -c '
+    since="$(systemctl show -p ActiveEnterTimestamp --value synus-link.service)"; [ -n "$since" ] || { echo "no ActiveEnterTimestamp"; exit 1; }
+    ! journalctl -u synus-link.service --since "$since" --no-pager -o cat 2>/dev/null | grep -qi "cannot give the socket to the agent group"'
+  ck "link.sock is group synus-spool and the agent (synus) can open it for writing" "agent cannot reach the link socket" sh -c '
+    S=/run/synus-link/link.sock; [ -S "$S" ] || { echo "no socket at $S"; exit 1; }
+    [ "$(stat -c %G "$S")" = synus-spool ] || { echo "group is $(stat -c %G "$S")"; exit 1; }
+    runuser -u synus -- test -w "$S"'
 
   local common="NoNewPrivileges=yes PrivateTmp=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes"
   harden synus-link.service "$common ProtectSystem=strict ProtectHome=yes PrivateDevices=yes ProtectKernelLogs=yes ProtectClock=yes ProtectHostname=yes RestrictNamespaces=yes RestrictRealtime=yes RestrictSUIDSGID=yes LockPersonality=yes MemoryDenyWriteExecute=yes CapabilityBoundingSet= UMask=0077"
@@ -238,6 +248,32 @@ g_vault() {
     [ -n "$b" ] || { echo "no SYNUS_VAULT_BROWSER_BIN in the unit (no Chromium found at install time?)"; exit 1; }
     test "$(stat -c %U "$b")" = root && ! runuser -u synus -- test -w "$b" && ! runuser -u synus-vault-browser -- test -w "$b" && ! runuser -u synus -- test -w "$(dirname "$b")"'
 ck "no process of synus-vault-browser listens on a TCP port (pipe only)" "the vault browser exposes a TCP port" sh -c 'pids=$(pgrep -d "|" -u synus-vault-browser); [ -z "$pids" ] || ! ss -H -ltnp 2>/dev/null | grep -Eq "pid=($pids)[,)]"'
+  # Regression: the sandboxed unit once started fine but Chromium died inside it. Launch it under the unit's own [Service] properties.
+  local cb=/opt/synus-vault-browser/chromium/chrome-headless-shell
+  if [ -x "$cb" ]; then
+    ck "chrome-headless-shell runs under the synus-vault-browser@ sandbox (--dump-dom of a data: URL)" "the browser cannot start inside its own unit" vault_browser_smoke "$cb"
+  else
+    R_skip "chrome-headless-shell runs under the synus-vault-browser@ sandbox" "$cb not installed"
+  fi
+}
+# vault_browser_smoke BIN : transient unit with the template's [Service] properties (minus stdio, ExecStart*, Type).
+vault_browser_smoke() {
+  local bin="$1" line k out marker=vps-browser-ok in_svc=0 args=()
+  while IFS= read -r line; do
+    case "$line" in
+      "["*) [ "$line" = "[Service]" ] && in_svc=1 || in_svc=0; continue ;;
+      ''|'#'*|';'*) continue ;;
+    esac
+    [ "$in_svc" = 1 ] || continue
+    k="${line%%=*}"
+    case "$k" in StandardInput|StandardOutput|StandardError|ExecStart*|Type) continue ;; esac
+    case "$line" in *=*) ;; *) continue ;; esac
+    args+=(-p "${line//%i/vps-check}")
+  done < <(systemctl cat synus-vault-browser@.service 2>/dev/null)
+  [ "${#args[@]}" -gt 0 ] || { echo "no [Service] properties found in synus-vault-browser@.service"; return 1; }
+  out="$(timeout 90 systemd-run --wait --pipe --collect -q "${args[@]}" "$bin" --headless --disable-gpu \
+        --user-data-dir=/tmp/vps-check-profile --dump-dom "data:text/html,<p>$marker</p>" 2>&1)" || { echo "systemd-run failed: $(printf '%s' "$out" | tail -n 3)"; return 1; }
+  printf '%s' "$out" | grep -qF "$marker" || { echo "marker missing in output: $(printf '%s' "$out" | head -c 200)"; return 1; }
 }
 
 # ---- group: dirs (spool, inbox, outbox, state, broker queue) -------------------------------------
@@ -271,6 +307,19 @@ g_dirs() {
   ck "outbox file inherits group synus-link (setgid)" "setgid not inherited" sh -c "[ \"\$(stat -c %G '$f')\" = synus-link ]"
   ck "an unrelated account (nobody) cannot read the outbox" "outbox world-readable" not as nobody cat "$f"
   rm -f "$f"
+  # Regression: the link made task dirs the agent could not enter (EPERM on attachments).
+  local t="$I/.vps-task-$$"
+  ck "inbox hand-off: task dir (0755) + file (0644) made by the link are readable by the agent" "agent cannot read an attachment the way the link creates it" sh -c "
+    runuser -u synus-link -- sh -c 'umask 077; mkdir \"\$1\" && chmod 0755 \"\$1\" && echo hello > \"\$1/a.txt\" && chmod 0644 \"\$1/a.txt\"' _ '$t' &&
+    [ \"\$(runuser -u synus -- cat '$t/a.txt')\" = hello ] && runuser -u synus -- ls '$t' >/dev/null"
+  rm -rf "$t"
+  # Regression: files must be readable by the link once the agent put them in an outbox task dir (a plain create; the
+  # mv-from-home case depends on the file's own mode and is not driven here).
+  t="$O/.vps-task-$$"
+  ck "outbox hand-off: file the agent created in a task dir is readable by the link" "link cannot read the agent's outbox files" sh -c "
+    runuser -u synus -- sh -c 'umask 0007; mkdir \"\$1\" && echo hello > \"\$1/a.txt\"' _ '$t' &&
+    [ \"\$(runuser -u synus-link -- cat '$t/a.txt')\" = hello ] && runuser -u synus-link -- ls '$t' >/dev/null"
+  rm -rf "$t"
   ck "agent cannot list the link state" "link secrets visible to the agent" not as synus ls /var/lib/synus-link
   ck "agent cannot list the broker queue or broker state" "broker dirs visible to the agent" sh -c '! runuser -u synus -- ls /var/spool/synus-broker/requests 2>/dev/null && ! runuser -u synus -- ls /var/lib/synus-broker 2>/dev/null'
   ck "an unrelated account (nobody) cannot write the spool" "spool open to everyone" not as nobody touch /var/spool/synus/jobs/.vps-nobody

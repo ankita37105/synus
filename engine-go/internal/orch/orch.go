@@ -425,6 +425,9 @@ func (o *Orch) markStarted(t contracts.Task) {
 	running, queued := contracts.TaskRunning, contracts.TaskQueued
 	nt, err := o.st.UpdateTask(ctx, t.UserID, t.ID, contracts.TaskPatch{Status: &running, IfStatus: &queued})
 	if err != nil {
+		if !errors.Is(err, contracts.ErrInvalidTransition) {
+			log.Printf("orch: mark task %s running after ack: %v", t.ID, err)
+		}
 		return // already past queued (or gone): nothing to do
 	}
 	o.link.Emit(ctx, t.UserID, nt.ThreadID, wire.KindTaskUpdate, wire.TaskOf(nt))

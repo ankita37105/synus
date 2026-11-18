@@ -64,11 +64,32 @@ type nameValue struct {
 	Value string `json:"value"`
 }
 
+// sessionItem resolves the optional login item a session belongs to ("" = the legacy per-site record).
+// The item must be a login that lists the origin, so a session is never filed under an unrelated account.
+func (d *Daemon) sessionItem(sel, origin string, aud *auditInfo) (string, error) {
+	if strings.TrimSpace(sel) == "" {
+		return "", nil
+	}
+	it, err := d.pickItem(sel, "login")
+	if err != nil {
+		return "", err
+	}
+	if !loginAllowedOrigins(it)[origin] {
+		return "", errf("origin_mismatch", "that login item is not saved for this origin")
+	}
+	if !validID(it.ID) {
+		return "", errf("bad_request", "item id is not usable for a session")
+	}
+	aud.item, aud.label = it.ID, it.label()
+	return it.ID, nil
+}
+
 func opSessionCapture(ctx context.Context, d *Daemon, _ Peer, args json.RawMessage, aud *auditInfo) (any, error) {
 	var a struct {
 		CDPURL   string `json:"cdp_url"`
 		TargetID string `json:"target_id"`
 		Origin   string `json:"origin"`
+		Item     string `json:"item"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
@@ -78,6 +99,10 @@ func opSessionCapture(ctx context.Context, d *Daemon, _ Peer, args json.RawMessa
 		return nil, errf("bad_request", "origin is invalid")
 	}
 	aud.target = origin
+	itemID, err := d.sessionItem(a.Item, origin, aud)
+	if err != nil {
+		return nil, err
+	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	c, err := d.attach(cctx, a.CDPURL, a.TargetID)
@@ -133,6 +158,7 @@ func opSessionCapture(ctx context.Context, d *Daemon, _ Peer, args json.RawMessa
 	defer zero(stJSON)
 	captured := d.now().Unix()
 	site := siteHash(origin)
+	key := sessionKey(site, itemID)
 
 	d.S.mu.Lock()
 	defer d.S.mu.Unlock()
@@ -143,8 +169,8 @@ func opSessionCapture(ctx context.Context, d *Daemon, _ Peer, args json.RawMessa
 			selfID = s.ID
 		}
 	}
-	rec := &sessionRec{Origin: origin, StorageState: append(json.RawMessage(nil), stJSON...), CapturedAt: captured, FromNode: selfID}
-	if err := d.S.saveSession(site, rec); err != nil {
+	rec := &sessionRec{Origin: origin, StorageState: append(json.RawMessage(nil), stJSON...), CapturedAt: captured, FromNode: selfID, ItemID: itemID}
+	if err := d.S.saveSession(key, rec); err != nil {
 		if e, ok := err.(*Error); ok {
 			return nil, e
 		}
@@ -155,7 +181,11 @@ func opSessionCapture(ctx context.Context, d *Daemon, _ Peer, args json.RawMessa
 		_ = d.queueInbox(roster, site[:22], "session", map[string]any{"origin": origin,
 			"storage_state": json.RawMessage(stJSON), "captured_at": captured})
 		// Sibling payload: the origin travels inside the sealed bytes (the hub relays them opaquely).
-		syncPT, _ := json.Marshal(map[string]any{"origin": origin, "storage_state": json.RawMessage(stJSON)})
+		syncM := map[string]any{"origin": origin, "storage_state": json.RawMessage(stJSON)}
+			if itemID != "" {
+				syncM["item_id"] = itemID // sealed: only sibling servers learn which account it belongs to
+			}
+			syncPT, _ := json.Marshal(syncM)
 		defer zero(syncPT)
 		var to []map[string]string
 		for _, n := range roster.Nodes {
@@ -189,6 +219,7 @@ func opSessionApply(ctx context.Context, d *Daemon, _ Peer, args json.RawMessage
 		CDPURL   string `json:"cdp_url"`
 		TargetID string `json:"target_id"`
 		Origin   string `json:"origin"`
+		Item     string `json:"item"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
@@ -198,13 +229,22 @@ func opSessionApply(ctx context.Context, d *Daemon, _ Peer, args json.RawMessage
 		return nil, errf("bad_request", "origin is invalid")
 	}
 	aud.target = origin
+	itemID, err := d.sessionItem(a.Item, origin, aud)
+	if err != nil {
+		return nil, err
+	}
 	if err := d.checkSiteOwner(origin); err != nil {
 		return nil, err
 	}
 	d.S.mu.Lock()
-	rec, lerr := d.S.loadSession(siteHash(origin))
+	// With an item only that item's own record is read: never the legacy per-site file (it may belong to
+	// another account). Without an item, only the legacy per-site record.
+	rec, lerr := d.S.loadSession(sessionKey(siteHash(origin), itemID))
 	d.S.mu.Unlock()
 	if lerr != nil {
+		return nil, errf("not_found", "no saved session for that origin")
+	}
+	if rec.ItemID != itemID || (rec.Origin != "" && rec.Origin != origin) {
 		return nil, errf("not_found", "no saved session for that origin")
 	}
 	age := d.now().Unix() - rec.CapturedAt
@@ -291,7 +331,7 @@ func opSessionStatus(_ context.Context, d *Daemon, _ Peer, args json.RawMessage,
 	sites, _ := d.S.sessionSites()
 	out := []map[string]any{}
 	for _, s := range sites {
-		if only != "" && s != only {
+		if only != "" && siteOfKey(s) != only {
 			continue
 		}
 		r, err := d.S.loadSession(s)
@@ -305,12 +345,16 @@ func opSessionStatus(_ context.Context, d *Daemon, _ Peer, args json.RawMessage,
 		var sst storageState
 		_ = json.Unmarshal(r.StorageState, &sst)
 		status, exp := sessionHealth(sst, r.CapturedAt, d.now())
-		rule, hasRule := rules[s]
+		site := siteOfKey(s)
+		rule, hasRule := rules[site]
 		m := map[string]any{"origin": r.Origin, "captured_at": r.CapturedAt, "age_s": age, "status": status,
 			"expires_at": exp, "single_session": hasRule}
 		if hasRule {
 			m["owner"] = rule.OwnerName
-			_, m["owned_elsewhere"] = d.ownerRuleLocked(s)
+			_, m["owned_elsewhere"] = d.ownerRuleLocked(site)
+		}
+		if id := itemOfKey(s); id != "" {
+			m["item_id"] = id
 		}
 		out = append(out, m)
 	}

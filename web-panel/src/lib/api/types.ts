@@ -109,6 +109,10 @@ export interface ClarifyPayload {
 	question: string;
 	choices?: string[];
 	expires_at?: number;
+	/** 'vault_login': show the login form card instead of a free-text answer */
+	form?: 'vault_login';
+	origin?: string;
+	suggested_label?: string;
 }
 
 export interface NodeAuth {

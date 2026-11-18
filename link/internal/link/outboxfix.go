@@ -50,6 +50,9 @@ func FixOutboxGroup(root, task string) error {
 	if !ok {
 		return nil // no ownership info on this platform: nothing to fix
 	}
+	if !ownedByCurrentUser(di) {
+		return errors.New("fix_outbox: task outbox is not owned by the agent user")
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -77,25 +80,33 @@ func FixOutboxGroup(root, task string) error {
 
 func recopyInPlace(dir, name string, fi os.FileInfo) error {
 	src := filepath.Join(dir, name)
-	in, err := os.OpenFile(src, os.O_RDONLY|openNoFollowFlag, 0)
+	// O_NONBLOCK (unix) so a FIFO swapped in after the scan cannot hang the job.
+	in, err := os.OpenFile(src, os.O_RDONLY|openReadFlags, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	ist, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !ist.Mode().IsRegular() || !os.SameFile(fi, ist) {
+		return nil // swapped since the scan: skip
+	}
 	tmp, err := os.CreateTemp(dir, ".fix-*.partial")
 	if err != nil {
 		return err
 	}
 	_, err = io.Copy(tmp, in)
+	if err == nil {
+		// the apply unit runs with UMask=0077: set the mode explicitly (by fd, never by path) so
+		// the link's group can read it
+		err = tmp.Chmod(0o640)
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
-		// the apply unit runs with UMask=0077: set the mode explicitly so the link's group can read it
-		err = os.Chmod(tmp.Name(), 0o640)
-	}
-	if err == nil {
-		_ = os.Chtimes(tmp.Name(), fi.ModTime(), fi.ModTime())
 		err = os.Rename(tmp.Name(), src)
 	}
 	if err != nil {
@@ -117,6 +128,8 @@ func (s *SpoolStore) FixOutbox(ctx context.Context, taskID string) error {
 
 // requestOutboxFix asks the agent side, once per task, to re-copy files the link cannot read.
 // It runs in the background (st.mu is held by the scan); the next scan retries the upload.
+// st.fixed is guarded by st.mu: requestOutboxFix must be called with st.mu held (it is, from
+// scanOutbox).
 func (h *Handler) requestOutboxFix(st *fileState, taskID string) {
 	if st.fixed[taskID] {
 		return

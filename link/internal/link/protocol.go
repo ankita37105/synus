@@ -317,6 +317,10 @@ type ClarifyRequest struct {
 	Question  string   `json:"question"`
 	Choices   []string `json:"choices,omitempty"`
 	ExpiresAt int64    `json:"expires_at,omitempty"`
+	// Optional login-form card (docs/specs/VAULT-LOGIN-REQUEST.md): form is only "vault_login".
+	Form           string `json:"form,omitempty"`
+	Origin         string `json:"origin,omitempty"`
+	SuggestedLabel string `json:"suggested_label,omitempty"`
 }
 
 // FileEvent is the payload of a file event (the file was uploaded first).

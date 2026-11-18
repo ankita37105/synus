@@ -222,7 +222,7 @@ class _FakeBroker:
     def session_status(self, origin=None):
         return {"sessions": [{"origin": "https://shop.example", "captured_at": 1, "age_s": 5, "single_session": False}]}
 
-    def session_apply(self, cdp_url, target_id, origin):
+    def session_apply(self, cdp_url, target_id, origin, item=""):
         self.calls.append((cdp_url, target_id, origin))
         if self.apply_error:
             raise vb.VaultBackendError(self.apply_error)
@@ -271,3 +271,13 @@ def test_pre_hook_never_raises(hooks, monkeypatch):
     broker = _FakeBroker(apply_error="internal")
     monkeypatch.setattr(hooks, "get_broker", lambda: broker)
     assert hooks.session_pre_hook("t3", 'new_tab("https://shop.example")') is None
+
+
+def test_session_item_for_only_one_account():
+    """A saved session is applied on a bare mention of a site only when exactly one account has one."""
+    from tools.browser_vault_broker import _session_item_for
+
+    assert _session_item_for({"item_a"}) == "item_a"
+    assert _session_item_for({""}) == ""          # legacy account-less session
+    assert _session_item_for({"item_a", "item_b"}) is None
+    assert _session_item_for(set()) is None

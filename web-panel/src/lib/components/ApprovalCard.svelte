@@ -12,6 +12,8 @@
 	import Button from './Button.svelte';
 	import Dot from './Dot.svelte';
 	import Icon from './Icon.svelte';
+	import LoginRequestCard from './vault/LoginRequestCard.svelte';
+	import { isVaultLoginRequest } from '$lib/vault/login-request';
 
 	interface Props {
 		taskId: string;
@@ -31,6 +33,7 @@
 		return app.nodes.find((n) => n.id === t.node_id)?.name || fleet.labelOf(taskId);
 	});
 	const clarify = $derived(approval.kind === 'clarify');
+	const loginForm = $derived(isVaultLoginRequest(approval));
 	const privileged = $derived(approval.kind === 'privileged');
 	// side-effect connector tools (gmail_send ...) show exactly what will be done
 	const info = $derived(connectorToolInfo(approval.tool));
@@ -135,7 +138,11 @@
 			<span class="rounded-full border border-border px-2 py-px text-xs text-subtle">{info.connector}</span>
 		</p>
 	{/if}
-	<p class="whitespace-pre-wrap break-words {info ? 'mt-1 text-sm text-muted' : 'mt-2 text-base'} {compact ? 'text-sm' : ''}" data-testid="approval-summary">{approval.summary}</p>
+	{#if clarify && loginForm}
+		<p class="mt-2 whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm italic text-muted {compact ? '' : 'sm:text-base'}" data-testid="approval-summary"><span class="not-italic text-subtle">The agent says: </span>{approval.summary}</p>
+	{:else}
+		<p class="whitespace-pre-wrap break-words {info ? 'mt-1 text-sm text-muted' : 'mt-2 text-base'} {compact ? 'text-sm' : ''}" data-testid="approval-summary">{approval.summary}</p>
+	{/if}
 	{#if rows.length}
 		<dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-md border border-border bg-bg px-3 py-2.5 text-sm" data-testid="approval-details">
 			{#each rows as r (r.label)}
@@ -170,7 +177,9 @@
 			data-testid="approval-command"
 			aria-label="Command">{exact}</pre>
 	{/if}
-	{#if clarify}
+	{#if clarify && loginForm}
+		<LoginRequestCard {taskId} {approval} {compact} />
+	{:else if clarify}
 		{#if pending}
 			{#if approval.options?.length}
 				<div class="mt-3 flex flex-wrap gap-2" role="group" aria-label="Suggested answers">

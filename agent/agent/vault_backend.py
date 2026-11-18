@@ -156,10 +156,10 @@ class VaultBackend(ABC):
     def save_login(self, origin: str, username: str, password: str, label: str = "") -> dict[str, Any]:
         raise VaultUnsupported()
 
-    def session_capture(self, cdp_url: str, target_id: str, origin: str) -> dict[str, Any]:
+    def session_capture(self, cdp_url: str, target_id: str, origin: str, item: str = "") -> dict[str, Any]:
         raise VaultUnsupported()
 
-    def session_apply(self, cdp_url: str, target_id: str, origin: str) -> dict[str, Any]:
+    def session_apply(self, cdp_url: str, target_id: str, origin: str, item: str = "") -> dict[str, Any]:
         raise VaultUnsupported()
 
     def session_status(self, origin: Optional[str] = None) -> dict[str, Any]:
@@ -318,11 +318,18 @@ class SynusBrokerBackend(VaultBackend):
             args["label"] = label
         return self.call("save_login", args)
 
-    def session_capture(self, cdp_url, target_id, origin):
-        return self.call("session_capture", {"cdp_url": cdp_url, "target_id": target_id, "origin": origin})
+    def session_capture(self, cdp_url, target_id, origin, item=""):
+        # item = the login item the session belongs to (per-account sessions); "" = legacy per-site record
+        args = {"cdp_url": cdp_url, "target_id": target_id, "origin": origin}
+        if item:
+            args["item"] = item
+        return self.call("session_capture", args)
 
-    def session_apply(self, cdp_url, target_id, origin):
-        return self.call("session_apply", {"cdp_url": cdp_url, "target_id": target_id, "origin": origin})
+    def session_apply(self, cdp_url, target_id, origin, item=""):
+        args = {"cdp_url": cdp_url, "target_id": target_id, "origin": origin}
+        if item:
+            args["item"] = item
+        return self.call("session_apply", args)
 
     def session_status(self, origin=None):
         return self.call("session_status", {"origin": origin} if origin else {})

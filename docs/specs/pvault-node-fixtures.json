@@ -107,7 +107,8 @@
               "origins": [
                 "https://shop.example"
               ],
-              "type": "login"
+              "type": "login",
+              "username": "bob"
             },
             {
               "allowed_hosts": [
@@ -533,7 +534,8 @@
               "origins": [
                 "https://news.example"
               ],
-              "type": "login"
+              "type": "login",
+              "username": "carol"
             },
             {
               "allowed_hosts": [
@@ -553,7 +555,8 @@
               "origins": [
                 "https://shop.example"
               ],
-              "type": "login"
+              "type": "login",
+              "username": "bob"
             }
           ]
         }

@@ -267,6 +267,7 @@ func opPVDelete(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, aud 
 		for _, o := range it.origins() {
 			if n, err := NormOrigin(o); err == nil {
 				_ = shred(d.S.sessionPath(siteHash(n)))
+				_ = shred(d.S.sessionPath(sessionKey(siteHash(n), a.ItemID)))
 			}
 		}
 	}
@@ -428,9 +429,6 @@ func opPVSessionSync(_ context.Context, d *Daemon, _ Peer, args json.RawMessage,
 	if !known {
 		return nil, errf("roster_mismatch", "sender is not in the roster")
 	}
-	if cur, err := d.S.loadSession(a.OriginBlind); err == nil && cur.CapturedAt > a.CapturedAt {
-		return map[string]any{}, nil // local copy is newer
-	}
 	sealed, err := dec(a.Sealed)
 	if err != nil {
 		return nil, errf("bad_request", "sealed is not valid base64")
@@ -447,8 +445,19 @@ func opPVSessionSync(_ context.Context, d *Daemon, _ Peer, args json.RawMessage,
 	if origin != "" && siteHash(origin) != a.OriginBlind {
 		return nil, errf("payload_invalid", "session origin does not match origin_blind")
 	}
-	rec := &sessionRec{Origin: origin, StorageState: json.RawMessage(append([]byte(nil), state...)), CapturedAt: a.CapturedAt, FromNode: a.FromNode}
-	if err := d.S.saveSession(a.OriginBlind, rec); err != nil {
+	// A sealed item_id (new senders) files the session under that login item; the hub never sees it.
+	key := a.OriginBlind
+	var meta struct {
+		ItemID string `json:"item_id"`
+	}
+	if json.Unmarshal(pt, &meta) == nil && meta.ItemID != "" && validID(meta.ItemID) {
+		key = sessionKey(a.OriginBlind, meta.ItemID)
+	}
+	if cur, err := d.S.loadSession(key); err == nil && cur.CapturedAt > a.CapturedAt {
+		return map[string]any{}, nil // local copy is newer
+	}
+	rec := &sessionRec{Origin: origin, StorageState: json.RawMessage(append([]byte(nil), state...)), CapturedAt: a.CapturedAt, FromNode: a.FromNode, ItemID: itemOfKey(key)}
+	if err := d.S.saveSession(key, rec); err != nil {
 		var e *Error
 		if errors.As(err, &e) {
 			return nil, e

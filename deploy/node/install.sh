@@ -1122,6 +1122,8 @@ ProtectSystem=full"
 
   cat > /etc/systemd/system/synus-agent.service <<EOF
 [Unit]
+# Bursts or crash loops must never disable this unit for good (seen on a real VPS).
+StartLimitIntervalSec=0
 Description=Synus agent
 After=network-online.target synus-vaultd.service
 Wants=network-online.target
@@ -1167,6 +1169,8 @@ EOF
 
   cat > /etc/systemd/system/synus-link.service <<EOF
 [Unit]
+# Bursts or crash loops must never disable this unit for good (seen on a real VPS).
+StartLimitIntervalSec=0
 Description=Synus link (connects this server to Synus)
 After=network-online.target synus-agent.service synus-vaultd.service
 Wants=network-online.target
@@ -1293,6 +1297,8 @@ WantedBy=multi-user.target
 EOF
     cat > "/etc/systemd/system/synus-agent-${action}.service" <<EOF
 [Unit]
+# Bursts or crash loops must never disable this unit for good (seen on a real VPS).
+StartLimitIntervalSec=0
 Description=${verb} synus-agent (requested by synus-link)
 
 [Service]
@@ -1431,6 +1437,8 @@ WantedBy=multi-user.target
 EOF
   cat > /etc/systemd/system/synus-link-swap.service <<EOF
 [Unit]
+# Bursts or crash loops must never disable this unit for good (seen on a real VPS).
+StartLimitIntervalSec=0
 Description=Replace /usr/local/bin/synus-link with the verified new binary (requested by synus-link)
 
 [Service]
@@ -2152,6 +2160,8 @@ EOF
 
   cat > /etc/systemd/system/synus-vaultd.service <<EOF
 [Unit]
+# Bursts or crash loops must never disable this unit for good (seen on a real VPS).
+StartLimitIntervalSec=0
 Description=Synus Private Vault daemon
 After=local-fs.target
 ConditionPathExists=${ETC_DIR}/vaultd.json
@@ -2278,8 +2288,16 @@ find_agent_chromium() {
 # Never fails the install: on any problem it warns and prints nothing.
 VAULT_CHROMIUM_VERSION="158.0.8127.36"
 VAULT_CHROMIUM_SHA256="2d3a23017323c54fd457a678e4351f895c4076d8050e39d5aa6247f93448b73a"
+# cached_vault_chromium: prints the previously fetched browser when it is the pinned version (repairs must not re-download).
+cached_vault_chromium() {
+  local b="${VAULT_BROWSER_DIR}/chromium/chrome-headless-shell"
+  [ -f "$b" ] && [ -x "$b" ] && [ ! -L "$b" ] && [ ! -L "$VAULT_BROWSER_DIR" ] || return 1
+  [ -f "${VAULT_BROWSER_DIR}/.version" ] && [ "$(cat "${VAULT_BROWSER_DIR}/.version" 2>/dev/null)" = "$VAULT_CHROMIUM_VERSION" ] || return 1
+  printf '%s' "$b"
+}
 fetch_vault_chromium() {
   local zip out
+  if out="$(cached_vault_chromium)"; then printf '%s' "$out"; return 0; fi
   if [ "$ARCH" != amd64 ]; then
     if [ "$OS_ID" = debian ] && [ -n "$(pick_pkg chromium)" ]; then
       install_browser_deps soft >&2 || true
@@ -2305,7 +2323,10 @@ fetch_vault_chromium() {
     warn "the Chromium download did not match its pinned sha256: not installed" >&2
     return 1
   fi
-  no_symlink "$VAULT_BROWSER_DIR" "${VAULT_BROWSER_DIR}.new"
+  if [ -L "$VAULT_BROWSER_DIR" ] || [ -L "${VAULT_BROWSER_DIR}.new" ] || [ -L "${VAULT_BROWSER_DIR}.old" ]; then
+    warn "${VAULT_BROWSER_DIR} (or its .new/.old) is a symlink: not installing the vault browser" >&2
+    return 1
+  fi
   rm -rf "${VAULT_BROWSER_DIR}.new"
   install -d -m 0755 -o root -g root "${VAULT_BROWSER_DIR}.new"
   if ! unzip -q "$zip" -d "${VAULT_BROWSER_DIR}.new" >&2 ||
@@ -2316,10 +2337,23 @@ fetch_vault_chromium() {
   fi
   rm -f "$zip"
   mv "${VAULT_BROWSER_DIR}.new/chrome-headless-shell-linux64" "${VAULT_BROWSER_DIR}.new/chromium"
-  chown -R root:root "${VAULT_BROWSER_DIR}.new"
-  chmod -R go-w "${VAULT_BROWSER_DIR}.new"
-  rm -rf "$VAULT_BROWSER_DIR"
-  mv -f "${VAULT_BROWSER_DIR}.new" "$VAULT_BROWSER_DIR"
+  rm -rf "${VAULT_BROWSER_DIR}.old"
+  if ! {
+    chown -R root:root "${VAULT_BROWSER_DIR}.new" &&
+    chmod -R go-w "${VAULT_BROWSER_DIR}.new" &&
+    printf '%s
+' "$VAULT_CHROMIUM_VERSION" > "${VAULT_BROWSER_DIR}.new/.version" &&
+    chmod 0644 "${VAULT_BROWSER_DIR}.new/.version" &&
+    { [ ! -e "$VAULT_BROWSER_DIR" ] || mv "$VAULT_BROWSER_DIR" "${VAULT_BROWSER_DIR}.old"; } &&
+    { mv "${VAULT_BROWSER_DIR}.new" "$VAULT_BROWSER_DIR" || {
+        [ ! -e "${VAULT_BROWSER_DIR}.old" ] || mv "${VAULT_BROWSER_DIR}.old" "$VAULT_BROWSER_DIR"; false; }; }
+  }; then
+    rm -rf "${VAULT_BROWSER_DIR}.new"
+    if [ -e "${VAULT_BROWSER_DIR}.old" ] && [ ! -e "$VAULT_BROWSER_DIR" ]; then mv "${VAULT_BROWSER_DIR}.old" "$VAULT_BROWSER_DIR" || true; fi
+    warn "could not put the vault browser in place: vault logins stay off" >&2
+    return 1
+  fi
+  rm -rf "${VAULT_BROWSER_DIR}.old"
   out="${VAULT_BROWSER_DIR}/chromium/chrome-headless-shell"
   printf '%s' "$out"
 }
@@ -2328,7 +2362,8 @@ fetch_vault_chromium() {
 # Chromium's sandbox needs. Give this one binary a profile that allows them (what Ubuntu itself ships
 # for Chrome), instead of turning the browser sandbox off.
 allow_browser_userns() {
-  local bin="$1" f=/etc/apparmor.d/synus-vault-browser
+  local bin="$1" f=/etc/apparmor.d/synus-vault-browser existed=0
+  [ ! -e "$f" ] || existed=1
   [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] || return 0
   command -v apparmor_parser >/dev/null 2>&1 || return 0
   [ -d /etc/apparmor.d ] || return 0
@@ -2343,14 +2378,16 @@ profile synus-vault-browser ${bin} flags=(unconfined) {
 }
 EOF
   chmod 0644 "$f"
-  apparmor_parser -r "$f" >/dev/null 2>&1 || { rm -f "$f"; warn "could not load the AppArmor profile for the vault browser"; }
+  apparmor_parser -r "$f" >/dev/null 2>&1 || { [ "$existed" -eq 1 ] || rm -f "$f"; warn "could not load the AppArmor profile for the vault browser"; }
 }
 
 install_vault_browser() {
   STEP_CODE="vault_browser_failed"
   log "setting up the vault's own browser (${VAULT_BROWSER_USER})"
-  local bin="" src c
-  src="$(find_agent_chromium)"
+  local bin="" src="" c
+  # A browser this installer already fetched at the pinned version is reused as is (no 130 MB re-download on repair).
+  bin="$(cached_vault_chromium)" || bin=""
+  [ -n "$bin" ] || src="$(find_agent_chromium)"
   if [ -n "$src" ]; then
     # The agent can write its own copy, and this browser runs as another account: run a root-owned COPY, never the agent's files.
     no_symlink "$VAULT_BROWSER_DIR" "${VAULT_BROWSER_DIR}.new"

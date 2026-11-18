@@ -26,7 +26,7 @@ func TestRosterAcceptAndSealedIKOpen(t *testing.T) {
 		t.Fatalf("%v", l)
 	}
 	// list never carries values.
-	if b := toJSON(l); strings.Contains(b, "pw-SENTINEL") || strings.Contains(b, "bob") {
+	if b := toJSON(l); strings.Contains(b, "pw-SENTINEL") {
 		t.Fatalf("list leaked a value: %s", b)
 	}
 }

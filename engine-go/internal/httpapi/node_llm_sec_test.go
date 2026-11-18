@@ -164,7 +164,7 @@ func TestNodeLLM_TaskMustBeActive(t *testing.T) {
 	body := `{"messages":[{"role":"user","content":"x"}]}`
 	mk := func(id, status string) map[string]string {
 		if _, err := e.st.CreateTask(context.Background(), contracts.Task{ID: id, UserID: uid, ThreadID: "t", NodeID: n.id,
-			Status: status, StartedAt: time.Now(), ModelSecretID: "ka"}); err != nil {
+			Status: status, StartedAt: time.Now(), FinishedAt: time.Now().Add(-3 * time.Minute), ModelSecretID: "ka"}); err != nil {
 			t.Fatal(err)
 		}
 		return map[string]string{"X-Synus-Task-Id": id}

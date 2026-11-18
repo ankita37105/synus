@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -376,8 +377,40 @@ func (h *Handler) emitClarify(t *taskState, ev hermes.Event) {
 		return
 	}
 	req := ClarifyRequest{ClarifyID: id, Question: clarifySkipRe.ReplaceAllString(ev.Str("question"), ""), Choices: stringList(ev.Fields["choices"])}
+	req.Form, req.Origin, req.SuggestedLabel = clarifyForm(ev.Str("form"), ev.Str("origin"), ev.Str("suggested_label"))
 	h.sendOrQueue(TypeEvent, event(t, KindClarify, structMap(req)))
 	h.send(TypeEvent, h.taskEvent(t, "waiting", ""))
+}
+
+// clarifyForm validates the optional login-form fields of a clarify. An unknown form or an invalid
+// origin drops all three (the clarify stays a plain question).
+func clarifyForm(form, origin, label string) (string, string, string) {
+	if form != "vault_login" {
+		return "", "", ""
+	}
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || strings.Contains(origin, "#") {
+		return "", "", ""
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", "", ""
+	}
+	host := strings.ToLower(u.Hostname())
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if host != "localhost" && host != "127.0.0.1" {
+			return "", "", ""
+		}
+	default:
+		return "", "", ""
+	}
+	norm := u.Scheme + "://" + strings.ToLower(u.Host)
+	label = strings.TrimSpace(label)
+	if r := []rune(label); len(r) > 80 {
+		label = strings.TrimSpace(string(r[:80]))
+	}
+	return form, norm, label
 }
 
 // structMap turns a contract struct into the generic map event() extends with task_id.

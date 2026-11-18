@@ -106,7 +106,7 @@
 			<li class="py-3.5">
 				<div class="flex items-start gap-3">
 					<div class="min-w-0 flex-1">
-						<p class="truncate text-label">{i.label}</p>
+						<p class="truncate text-label">{i.label}{#if P(i).source === 'agent'} <span class="ml-1.5 rounded-full border border-border px-2 py-px align-middle text-xs font-normal text-subtle" data-testid="agent-badge" title="Created by one of your servers. Review it, or delete it to revoke access.">Added by the agent</span>{/if}</p>
 						{#if type === 'login'}
 							<p class="truncate text-sm text-subtle">{P(i).username || 'No username'} · {(P(i).origins as string[] | undefined)?.[0]?.replace('https://', '')}</p>
 						{:else if type === 'env'}

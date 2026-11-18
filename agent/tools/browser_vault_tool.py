@@ -667,7 +667,10 @@ BROWSER_VAULT_SCHEMA = {
         "is optional and must be on the saved site; any blank or saved-site tab works); fill (handle: on a plain "
         "install, the password for a login, card fields after the user confirms, address fields; refused unless the "
         "page origin matches the item; on a Synus server it is the same as login); save_login (nothing saved for this "
-        "site: the user enters it in a masked prompt, Hermes saves it and logs in); enter_code (a one-time/2FA code "
+        "site: the user enters it in a masked prompt, Hermes saves it and logs in; after YOU signed up somewhere, pass "
+        "username + password + url to store the new account); request_login (url, optional label/purpose: asks the user "
+        "in the chat for a login card, waits until it reaches this server, returns the handle for login; use it when list "
+        "shows no login for the site); enter_code (a one-time/2FA code "
         "after the password on a plain install: generated from a saved authenticator key or asked of the user; "
         "no_code_field means approve on their device; on a Synus server login already enters it); unlock (backend: "
         "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC "
@@ -677,12 +680,18 @@ BROWSER_VAULT_SCHEMA = {
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list", "login", "fill", "save_login", "enter_code", "unlock"]},
-            "handle": {"type": "string", "description": "login / fill / enter_code: a handle from list."},
-            "url": {"type": "string", "description": "login only (optional): the login page to start from; it must be "
-                                                     "on the saved site (default: the saved login page)."},
+            "action": {"type": "string", "enum": ["list", "login", "fill", "save_login", "request_login", "enter_code", "unlock"]},
+            "handle": {"type": "string", "description": "login / fill / enter_code: a handle from list (item id or exact label)."},
+            "username": {"type": "string", "description": "login / fill: with url, pick the saved login whose username matches "
+                                                          "(several accounts per site). save_login: the username/email you signed up with."},
+            "password": {"type": "string", "description": "save_login only, for a signup YOU just completed with a password you "
+                                                          "generated: saves it without prompting. Never ask the user for a password."},
+            "purpose": {"type": "string", "description": "request_login only: short reason shown to the user."},
+            "url": {"type": "string", "description": "login: the login page to start from (must be on the saved site; with "
+                                                     "username it also selects the account). request_login: the website "
+                                                     "(required). save_login with password: the site signed up on."},
             "backend": {"type": "string", "enum": ["onepassword", "bitwarden"], "description": "unlock only."},
-            "label": {"type": "string", "description": "save_login only: short site name (default: the host)."},
+            "label": {"type": "string", "description": "save_login / request_login: short name for the login (default: the host)."},
             "target": {"type": "string", "enum": ["browser", "preview"],
                        "description": "fill / save_login / enter_code: 'preview' = the Desktop in-app browser "
                                       "page beside the chat, 'browser' = the managed automation browser."},
@@ -707,21 +716,26 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
     return res["raw"] if "raw" in res else json.dumps(res)
 
 
-def _handle_vault_broker(action: str, handle: str, label: str, tid: Optional[str], args: dict[str, Any]) -> str:
+def _handle_vault_broker(action: str, handle: str, label: str, tid: Optional[str], args: dict[str, Any],
+                         clarify_callback=None) -> str:
     """SYNUS: route one action to ``synus-vaultd`` (tools/browser_vault_broker.py)."""
     from tools.browser_vault_broker import handle as broker_handle
 
+    extra = {"username": str(args.get("username") or ""), "password": str(args.get("password") or ""),
+             "purpose": str(args.get("purpose") or ""), "clarify_callback": clarify_callback}
     if action in ("list", "unlock"):
         return broker_handle(action, handle, label, tid) or ""
+    if action == "request_login":  # no page involved: a question to the user, then a vault poll
+        return broker_handle(action, handle, label, tid, str(args.get("url") or ""), **extra) or ""
     if action not in ("login", "fill", "save_login", "enter_code"):
         return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, login, save_login, "
-                                                       "enter_code or unlock."})
+                                                       "request_login, enter_code or unlock."})
     if (args.get("target") or "browser") != "browser":
         return json.dumps({"success": False, "error_type": "invalid_target",
                            "error": "The server vault works on the managed automation browser (target 'browser')."})
 
     def run() -> str:
-        routed = broker_handle(action, handle, label, tid, str(args.get("url") or ""))
+        routed = broker_handle(action, handle, label, tid, str(args.get("url") or ""), **extra)
         # enter_code on a login without an authenticator key: ask the user for their own code, as before.
         return routed if routed else browser_vault_enter_code(handle="", task_id=tid)
     return _fenced_page_op(tid, run)
@@ -734,7 +748,10 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
     # SYNUS: on a Synus server the vault daemon fills/saves; the schema and result shapes stay the same.
     from agent.vault_backend import get_broker
     if get_broker() is not None:
-        return _handle_vault_broker(action, handle, label, tid, args)
+        return _handle_vault_broker(action, handle, label, tid, args, kwargs.get("clarify_callback"))
+    if action == "request_login":
+        return json.dumps({"success": False, "error_type": "unsupported",
+                           "error": "request_login works on a Synus server only. Ask the user to add the login in the app."})
     if action == "list":
         return browser_vault_list()
     if action == "unlock":

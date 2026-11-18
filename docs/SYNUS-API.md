@@ -420,6 +420,8 @@ panel-managed agent settings. Go types: `engine-go/internal/wire/{wire,vps,file}
 ### New node -> hub frames and events
 - `schedule_run {request_id, schedule_id, name?, started_at?}`: a cron job started a run; the hub creates a task in the node's "Scheduled" thread and answers `schedule_run_ack`.
 - Event `clarify_request {task_id, clarify_id, question, choices?, expires_at?}`: answer with `POST /api/tasks/{id}/respond {approval_id:<clarify_id>, decision:"answer", text}`.
+  - Optional login-form fields (same event, relayed unchanged by the hub): `form` (only `"vault_login"`), `origin` (`https://host[:port]`, scheme and host only; `http://` only for localhost) and `suggested_label` (default item name, at most 80 characters). The link drops all three when `form` is unknown or `origin` is invalid, so the event stays a plain clarify. A client that does not know `form` shows the normal free-text clarify.
+  - Answer convention for a `vault_login` clarify: the web saves the login in the Private Vault first, then answers with `text` = `{"vault_item_id":"<item id>","label":"<label>"}` (JSON, never a password or 2FA secret), or the text `skip`.
 - Event `file {task_id, file}` (link `file` kind): a file the agent produced on the node (see Files).
 - `approval_request` adds `kind` (`command` default | `privileged`), `choices`, `privileged {verb, args, path?, detail?}`, `source` (`chat`|`schedule`), `expires_at`. Privileged = a root broker call (`apt_install`, `systemctl`, `nginx`, `certbot`, `ufw`, `write_file` under `/etc/synus-managed`); every call needs its own approval, choices are `once|deny` only. The `privileged` payload also carries `size` and `sha256` of the content to write; content over 4 KiB is refused.
 

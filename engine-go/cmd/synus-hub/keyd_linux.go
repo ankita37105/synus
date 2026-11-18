@@ -256,9 +256,9 @@ func startSupervisor(cfg Config) error {
 
 // runSupervisor is the root helper: keep keyd running as its own uid.
 func runSupervisor() int {
-	hardenProcess()
-	// Belt and braces: a log write to a closed stdout/stderr must never kill the supervisor (and keyd with it).
+	// First, before anything can log: a write to a closed stdout/stderr must never kill the supervisor (and keyd with it).
 	signal.Ignore(syscall.SIGPIPE)
+	hardenProcess()
 	ppid := os.Getppid()
 	go func() { // die with the hub: keyd then dies with us (Pdeathsig)
 		for {

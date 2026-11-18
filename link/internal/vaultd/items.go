@@ -288,7 +288,7 @@ func opList(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, _ *audit
 		}
 		hasSess := false
 		for _, o := range it.origins() {
-			if n, err := NormOrigin(o); err == nil && sites[siteHash(n)] {
+			if n, err := NormOrigin(o); err == nil && (sites[siteHash(n)] || sites[sessionKey(siteHash(n), it.ID)]) {
 				hasSess = true
 			}
 		}
@@ -300,9 +300,14 @@ func opList(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, _ *audit
 		if og == nil {
 			og = []string{}
 		}
-		items = append(items, map[string]any{"item_id": it.ID, "type": it.Type, "label": it.label(),
-			"fields": it.fieldNames(), "origins": og, "allowed_hosts": ah,
-			"node_pending": it.Pending, "has_session": hasSess})
+			entry := map[string]any{"item_id": it.ID, "type": it.Type, "label": it.label(),
+				"fields": it.fieldNames(), "origins": og, "allowed_hosts": ah,
+				"node_pending": it.Pending, "has_session": hasSess}
+			if it.Type == "login" {
+				// An account identifier, not a secret; password, TOTP and notes are never listed.
+				entry["username"] = ps(it.P, "username")
+			}
+			items = append(items, entry)
 	}
 	sort.Slice(items, func(i, j int) bool {
 		return strings.ToLower(items[i]["label"].(string)) < strings.ToLower(items[j]["label"].(string))

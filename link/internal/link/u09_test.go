@@ -660,3 +660,64 @@ func TestBufferedStreamFlushedInOrderOnReconnect(t *testing.T) {
 		t.Fatalf("queued while disconnected (merged delta, then terminal frames in order): %s", kinds)
 	}
 }
+
+func TestClarifyFormFields(t *testing.T) {
+	long := strings.Repeat("é", 100)
+	for _, tc := range []struct {
+		name, form, origin, label string
+		wantForm, wantOrigin      string
+		wantLabelLen              int
+	}{
+		{"valid", "vault_login", "https://Proton.me", "  Proton – work ", "vault_login", "https://proton.me", len([]rune("Proton – work"))},
+		{"slash and port", "vault_login", "https://a.example:8443/", "x", "vault_login", "https://a.example:8443", 1},
+		{"localhost http", "vault_login", "http://localhost:3000", "x", "vault_login", "http://localhost:3000", 1},
+		{"loopback http", "vault_login", "http://127.0.0.1", "x", "vault_login", "http://127.0.0.1", 1},
+		{"label cut", "vault_login", "https://a.com", long, "vault_login", "https://a.com", 80},
+		{"http remote", "vault_login", "http://a.com", "x", "", "", 0},
+		{"path", "vault_login", "https://a.com/login", "x", "", "", 0},
+		{"query", "vault_login", "https://a.com?x=1", "x", "", "", 0},
+		{"fragment", "vault_login", "https://a.com#f", "x", "", "", 0},
+		{"userinfo", "vault_login", "https://u:p@a.com", "x", "", "", 0},
+		{"scheme", "vault_login", "ftp://a.com", "x", "", "", 0},
+		{"no host", "vault_login", "https://", "x", "", "", 0},
+		{"bad form", "other", "https://a.com", "x", "", "", 0},
+		{"no form", "", "https://a.com", "x", "", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, o, l := clarifyForm(tc.form, tc.origin, tc.label)
+			if f != tc.wantForm || o != tc.wantOrigin || len([]rune(l)) != tc.wantLabelLen {
+				t.Fatalf("got %q %q %q", f, o, l)
+			}
+		})
+	}
+}
+
+func TestClarifyFormEmittedAndPending(t *testing.T) {
+	e, ra := newReplayEnv(t)
+	c := e.start(t)
+	e.hub.waitFor(t, "hello", func(f Frame) bool { return f.Type == TypeHello })
+	e.hub.send(t, c, TypeRun, runData("t1", "thr", userMsg("login")))
+	s := ra.waitStart(t, 1)
+	ra.emit(s.RunID, map[string]any{"event": "clarify.request", "prompt_id": "f1", "execution_generation": 1,
+		"question": "I need a proton.me login.", "form": "vault_login", "origin": "https://proton.me/", "suggested_label": " Proton "})
+	seen := e.hub.waitFor(t, "form clarify", func(f Frame) bool { return f.Type == TypeEvent && strings.Contains(string(f.Data), `"f1"`) })
+	ev := events(t, seen)
+	cl := ev[len(ev)-1].Payload
+	if cl["form"] != "vault_login" || cl["origin"] != "https://proton.me" || cl["suggested_label"] != "Proton" {
+		t.Fatalf("form payload: %v", cl)
+	}
+	ra.emit(s.RunID, map[string]any{"event": "clarify.request", "prompt_id": "f2", "execution_generation": 1,
+		"question": "bad", "form": "vault_login", "origin": "https://proton.me/x", "suggested_label": "P"})
+	seen = e.hub.waitFor(t, "bad clarify", func(f Frame) bool { return f.Type == TypeEvent && strings.Contains(string(f.Data), `"f2"`) })
+	ev = events(t, seen)
+	cl = ev[len(ev)-1].Payload
+	if _, ok := cl["form"]; ok {
+		t.Fatalf("invalid origin kept form: %v", cl)
+	}
+	if _, ok := cl["origin"]; ok {
+		t.Fatalf("invalid origin kept: %v", cl)
+	}
+	ra.emit(s.RunID, map[string]any{"event": "run.cancelled"})
+	ra.closeRun(s.RunID)
+	e.hub.waitFor(t, "stopped", taskDone("t1"))
+}

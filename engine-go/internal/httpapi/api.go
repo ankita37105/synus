@@ -123,6 +123,9 @@ type server struct {
 	deps     Deps
 	signer   *tokenSigner
 
+	// postFinish counts model calls made after a task finished (llm_scope.go grace window).
+	postFinish postFinishCalls
+
 	// loginLimiter throttles POST /api/login per client IP and per account to
 	// slow credential brute force.
 	// It also guards password re-entry (password change, account deletion).

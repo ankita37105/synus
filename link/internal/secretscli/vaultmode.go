@@ -68,10 +68,11 @@ func ArgvSHA256(argv []string) string { return vaultd.ArgvSHA256(argv) }
 func vaultList(out io.Writer, stderr io.Writer) int {
 	var res struct {
 		Items []struct {
-			Type   string   `json:"type"`
-			Label  string   `json:"label"`
-			Fields []string `json:"fields"`
-			Origin []string `json:"origins"`
+			Type     string   `json:"type"`
+			Label    string   `json:"label"`
+			Fields   []string `json:"fields"`
+			Origin   []string `json:"origins"`
+			Username string   `json:"username"`
 		} `json:"items"`
 	}
 	if err := vaultd.DefaultClient().Do(context.Background(), "list", map[string]any{}, &res); err != nil {

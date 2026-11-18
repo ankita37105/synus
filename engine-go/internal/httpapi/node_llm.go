@@ -388,7 +388,7 @@ func (s *server) resolveLLM(w http.ResponseWriter, r *http.Request, wireName str
 			llmErr(w, wireName, http.StatusForbidden, "task_not_on_node", "that task does not belong to this server")
 			return nil, false
 		}
-		if t.Status != contracts.TaskRunning && t.Status != contracts.TaskWaiting {
+		if !s.taskAllowsLLM(t, time.Now()) {
 			llmErr(w, wireName, http.StatusForbidden, "task_not_active", "that task is not running")
 			return nil, false
 		}

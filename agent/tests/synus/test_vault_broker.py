@@ -374,7 +374,7 @@ def test_tool_handler_routes_through_broker_and_keeps_schema(daemon, broker, pag
     filled = json.loads(bvt._handle_vault({"action": "fill", "handle": "i_shop"}, task_id="t1"))
     assert filled["success"]
     assert json.loads(bvt._handle_vault({"action": "fill", "handle": "i_shop", "target": "preview"}, task_id="t1"))["error_type"] == "invalid_target"
-    assert set(bvt.BROWSER_VAULT_SCHEMA["parameters"]["properties"]) == {"action", "handle", "url", "backend", "label", "target"}
+    assert set(bvt.BROWSER_VAULT_SCHEMA["parameters"]["properties"]) == {"action", "handle", "url", "backend", "label", "target", "username", "password", "purpose"}
     assert "login" in bvt.BROWSER_VAULT_SCHEMA["parameters"]["properties"]["action"]["enum"]
     assert "never see the password" in bvt.BROWSER_VAULT_SCHEMA["description"]
 

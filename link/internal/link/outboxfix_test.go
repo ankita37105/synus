@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // A file moved into the task outbox keeps its own group and mode; FixOutboxGroup re-creates it so
@@ -29,8 +30,22 @@ func TestFixOutboxGroup(t *testing.T) {
 	_ = os.WriteFile(outside, []byte("x"), 0o600)
 	_ = os.Symlink(outside, filepath.Join(dir, "link.txt"))
 
-	if err := FixOutboxGroup(root, task); err != nil {
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if di, err := os.Lstat(dir); err != nil || !ownedByCurrentUser(di) {
+		t.Fatal("dir we own should pass the owner check")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- FixOutboxGroup(root, task) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("FixOutboxGroup hung (FIFO not skipped)")
 	}
 	fi, err := os.Lstat(p)
 	if err != nil {

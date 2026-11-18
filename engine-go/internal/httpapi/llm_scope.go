@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
@@ -102,6 +103,68 @@ var llmLegacyOpen = func() bool {
 	return v == "1" || v == "true" || v == "yes"
 }
 
+const (
+	// postFinishWindow / postFinishMaxCalls bound the grace period in which a
+	// finished (done) task may still make a few model calls: the agent's
+	// auxiliary title generation runs right after the task ends.
+	postFinishWindow   = 2 * time.Minute
+	postFinishMaxCalls = 4
+)
+
+// postFinishCalls counts model calls per task after it finished. Entries expire
+// with the grace window and are swept on use, so the map cannot grow unbounded.
+type postFinishCalls struct {
+	mu sync.Mutex
+	m  map[string]postFinishEntry
+}
+
+type postFinishEntry struct {
+	n      int
+	expiry time.Time
+}
+
+// take consumes one post-finish call for the task; false when the budget is spent.
+func (p *postFinishCalls) take(id string, expiry, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m == nil {
+		p.m = map[string]postFinishEntry{}
+	}
+	for k, e := range p.m {
+		if !now.Before(e.expiry) {
+			delete(p.m, k)
+		}
+	}
+	e := p.m[id]
+	if e.n >= postFinishMaxCalls {
+		return false
+	}
+	e.n++
+	e.expiry = expiry
+	p.m[id] = e
+	return true
+}
+
+// taskAllowsLLM reports whether a task may make hub-LLM calls: always while
+// running or waiting; for a task that finished "done" (not failed/stopped) only
+// within postFinishWindow of finishing and for at most postFinishMaxCalls calls.
+func (s *server) taskAllowsLLM(t contracts.Task, now time.Time) bool {
+	switch t.Status {
+	case contracts.TaskRunning, contracts.TaskWaiting:
+		return true
+	case contracts.TaskDone:
+		if t.FinishedAt.IsZero() {
+			return false
+		}
+		expiry := t.FinishedAt.Add(postFinishWindow)
+		if !now.Before(expiry) {
+			return false
+		}
+		return s.postFinish.take(t.ID, expiry, now)
+	}
+	return false
+}
+
 // authScopedLLM authenticates a scoped token: signature, expiry, and that the
 // task is live on the claimed node. It returns the node.
 func (s *server) authScopedLLM(r *http.Request, tok string) (contracts.Node, llmClaims, int, string) {
@@ -113,7 +176,7 @@ func (s *server) authScopedLLM(r *http.Request, tok string) (contracts.Node, llm
 	if err != nil || t.NodeID != c.Node || t.UserID != c.User {
 		return contracts.Node{}, c, http.StatusUnauthorized, "invalid model token"
 	}
-	if t.Status != contracts.TaskRunning && t.Status != contracts.TaskWaiting {
+	if !s.taskAllowsLLM(t, time.Now()) {
 		return contracts.Node{}, c, http.StatusForbidden, "that task is not running"
 	}
 	n, err := s.deps.Store.GetNode(r.Context(), c.User, c.Node)

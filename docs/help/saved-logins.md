@@ -1,0 +1,82 @@
+# Saved logins (Private Vault)
+
+The Private Vault keeps your website logins safe. The agent uses them to sign in for you. Find your logins in **Settings → Vault**.
+
+Synus never sees your passwords. They are encrypted in your browser. Only your own servers can unlock them. The agent can see a login's name, website and username. It cannot read the password. It can use the login to sign in.
+
+## When the agent asks for a login
+
+Say the agent needs to sign in to a website and has no login saved. It shows a **login card** in the chat. The card asks for:
+
+- **Website** (already filled in, you cannot change it)
+- **Name** (for example "Proton - work")
+- **Username or email**
+- **Password**
+- **2FA secret** (optional)
+
+Then choose:
+
+- **Save to vault.** Your login is saved. The agent carries on.
+- **Skip.** Nothing is saved. The agent tells you it cannot finish that step.
+
+If the vault is locked, the card shows an **Unlock vault** button. Unlock first, then fill in the form.
+
+You only fill this in once. Next time the agent reuses the saved login.
+
+Your password is never sent in the chat message. Only the login's name is.
+
+## Use it on every server
+
+A login saved from the card works on all your trusted servers. You do not need to save it again for each one.
+
+## Several accounts for one website
+
+You can save more than one login for the same website. For example, five accounts on proton.me.
+
+To help the agent pick the right one:
+
+- Give each login a clear name, like "Proton - work" or "Proton - shop".
+- Make sure each one has its own username or email.
+- Tell the agent which one you want, for example "use the work account".
+
+If the agent cannot tell which to use, it asks you to choose.
+
+## When the agent signs up for you
+
+Sometimes the agent creates a new account for you. It makes a strong password and saves the new login to your vault right after signing up. You will see it in **Settings → Vault**. It works on all your trusted servers.
+
+You do not need to copy the password. You can still check or change the login in Settings.
+
+## CAPTCHAs
+
+The agent does not solve CAPTCHAs. It does not use tools that solve them either.
+
+If a site asks "verify you are human", the agent stops and asks you to finish the check. Complete it, then reply "done". The agent carries on.
+
+## Edit or delete a login
+
+1. Go to **Settings → Vault**.
+2. Pick the login.
+3. Change the name, website, username or password, or delete it.
+
+Deleting a login removes it from your servers too.
+
+## Troubleshooting
+
+**"Saved, but not on this server yet"**
+The login is saved but has not reached the server doing the work. Usually the server is not trusted yet.
+
+1. Go to **Settings → Vault**.
+2. Find the server and trust it.
+3. Ask the agent to try again.
+
+**The Save button is greyed out.**
+The vault is locked. Click **Unlock vault** on the card.
+
+**The agent keeps asking for a login I saved.**
+Check the website in the saved login. It must match the site the agent is using. Check that the server is trusted.
+
+**The agent picked the wrong account.**
+Rename your logins so they are easy to tell apart. Then tell the agent which one to use.
+
+Still stuck? See [Troubleshooting](troubleshooting.md) and [Server problems](servers-troubleshooting.md).
