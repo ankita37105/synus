@@ -124,10 +124,12 @@ func (h *Handler) prepareAttachments(ctx context.Context, d RunData, dir string)
 	}
 	dirMode, fileMode := os.FileMode(0o755), os.FileMode(0o644)
 	if root := strings.TrimSpace(os.Getenv(InboxEnv)); root != "" {
-		// Shared inbox: group-readable by the agent only. The inbox root is setgid synus; the task dir
-		// must keep the setgid bit (a plain os.Chmod 0750 clears it), or the files the link creates
-		// inside get the link's own group and the agent cannot read them (seen on a real VPS).
-		dirMode, fileMode = 0o750|os.ModeSetgid, 0o640
+		// Shared inbox. The root (/var/lib/synus-inbox) is 2750 synus-link:synus: only the link and
+		// the agent's group can enter it at all, so inside it the task dir and files are readable by
+		// "other". Relying on group inheritance does not work here: a plain chmod clears the setgid
+		// bit, and the link unit's RestrictSUIDSGID=true refuses to set it (EPERM), so the files kept
+		// the link's own group and the agent could not read them (both seen on a real VPS).
+		dirMode, fileMode = 0o755, 0o644
 	}
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return nil, fmt.Errorf("cannot create %s: %w", dir, err)

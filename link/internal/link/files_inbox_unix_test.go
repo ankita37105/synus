@@ -9,15 +9,15 @@ import (
 	"testing"
 )
 
-// With the shared inbox (SYNUS_INBOX set) the per-task dir must keep the setgid bit, so the files
-// the link writes there take the inbox's group (the agent's) instead of the link's own group.
-// A plain chmod 0750 used to clear it and the agent could not read attachments (real VPS, 2026-11-18).
-func TestPrepareAttachmentsKeepsInboxSetgid(t *testing.T) {
+// With the shared inbox (SYNUS_INBOX set) the agent reads attachments as "other" inside the
+// 2750 synus-link:synus root: the task dir must be 0755 and files 0644, and no setgid bit is set
+// (the link unit's RestrictSUIDSGID=true refuses it with EPERM). Real VPS bugs, 2026-11-18.
+func TestPrepareAttachmentsInboxReadableByAgent(t *testing.T) {
 	hub := newFakeFileHub(t)
 	hub.files["a1"] = []byte("PELICAN-42")
 	h, _, _ := fileHandler(t, hub)
 	root := t.TempDir()
-	if err := os.Chmod(root, 0o750|os.ModeSetgid); err != nil {
+	if err := os.Chmod(root, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(InboxEnv, root)
@@ -31,10 +31,10 @@ func TestPrepareAttachmentsKeepsInboxSetgid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&os.ModeSetgid == 0 {
-		t.Fatalf("task inbox dir lost setgid: %v", fi.Mode())
+	if fi.Mode().Perm() != 0o755 || fi.Mode()&(os.ModeSetgid|os.ModeSetuid) != 0 {
+		t.Fatalf("task inbox dir mode %v, want 0755 without setgid", fi.Mode())
 	}
-	if pi, _ := os.Stat(paths[0]); pi.Mode().Perm()&0o040 == 0 {
-		t.Fatalf("attachment not group-readable: %v", pi.Mode())
+	if pi, _ := os.Stat(paths[0]); pi.Mode().Perm() != 0o644 {
+		t.Fatalf("attachment mode %v, want 0644", pi.Mode())
 	}
 }

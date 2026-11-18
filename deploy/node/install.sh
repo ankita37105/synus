@@ -1231,6 +1231,7 @@ Description=Synus link job queue
 
 [Path]
 DirectoryNotEmpty=${SPOOL}/jobs
+TriggerLimitIntervalSec=0
 Unit=synus-apply.service
 
 [Install]
@@ -1239,6 +1240,9 @@ EOF
   cat > /etc/systemd/system/synus-apply.service <<EOF
 [Unit]
 Description=Apply queued Synus link jobs as ${SYNUS_USER}
+# The link queues several jobs in a burst (e.g. on every start); the default start limit (5 in 10s)
+# would fail this unit AND its .path for good, and every later chat fails. No start limit.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -2077,6 +2081,7 @@ Description=Synus privileged request queue (requests the user approved in chat)
 
 [Path]
 DirectoryNotEmpty=/var/spool/synus-broker/requests
+TriggerLimitIntervalSec=0
 Unit=synus-broker.service
 
 [Install]
@@ -2085,6 +2090,7 @@ SYNUS_BROKER_EOF
   cat > /etc/systemd/system/synus-broker.service <<'SYNUS_BROKER_EOF'
 [Unit]
 Description=Run approved Synus privileged requests (apt, allowlisted systemctl, nginx, certbot, ufw, /etc/synus-managed)
+StartLimitIntervalSec=0
 Documentation=file:/usr/local/sbin/synus-broker
 
 [Service]
