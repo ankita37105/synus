@@ -128,6 +128,7 @@ VERSION="latest"
 WITH_DOCKER=0
 ALLOW_APT=0
 WITH_BROWSER=0
+VAULT_BROWSER_INSTALL=1
 SWAP_MODE="auto"
 REREGISTER=0
 INSECURE_DEV=0
@@ -189,6 +190,7 @@ Options
   --with-docker       also install Docker (adds `synus` to the docker group = root-equivalent)
   --allow-apt         deprecated, ignored (system changes, including apt, ask for approval in chat)
   --with-browser      install the system libraries the agent's headless browser needs
+  --no-vault-browser  do not download Chromium for the vault's own browser (vault logins then stay off)
   --swap auto|off     auto (default): create a 2 GB swapfile when RAM < 2 GB
   --no-swap           same as --swap off
   --reregister        replace this server's registration (needs a new join token)
@@ -385,6 +387,7 @@ parse_args() {
       --with-docker)    WITH_DOCKER=1; shift ;;
       --allow-apt)      ALLOW_APT=1; warn "--allow-apt is deprecated and does nothing: installing packages now asks for approval in chat"; shift ;;
       --with-browser)   WITH_BROWSER=1; shift ;;
+      --no-vault-browser) VAULT_BROWSER_INSTALL=0; shift ;;
       --swap)           [ $# -ge 2 ] || usage_error "--swap needs auto or off"
                         case "$2" in auto|off) SWAP_MODE="$2" ;; *) usage_error "--swap must be auto or off" ;; esac
                         shift 2 ;;
@@ -741,8 +744,11 @@ install_browser_deps() {
     if [ -n "$p" ]; then pkgs+=("$p"); else warn "browser library ${n} is not available; skipping it"; fi
   done
   [ "${#pkgs[@]}" -gt 0 ] || return 0
-  with_heartbeat "installing browser libraries" apt_get install -y --no-install-recommends "${pkgs[@]}" ||
+  if ! with_heartbeat "installing browser libraries" apt_get install -y --no-install-recommends "${pkgs[@]}"; then
+    # "soft": the vault browser is optional; a failed apt must not fail (and report) the whole install
+    [ "${1:-}" = soft ] && { warn "apt-get install of the browser libraries failed; see ${INSTALL_LOG}"; return 1; }
     fail browser_deps_failed "apt-get install of the browser libraries failed; see ${INSTALL_LOG}"
+  fi
 }
 
 install_link_binary() {
@@ -2265,6 +2271,81 @@ find_agent_chromium() {
   printf '%s' "$best"
 }
 
+# fetch_vault_chromium: give the vault its own browser when the server has none. amd64: Google's
+# "Chrome for Testing" headless shell at a PINNED version, checked against a PINNED sha256 (both
+# below; bump them together). arm64: Debian's signed `chromium` package (Google publishes no arm64
+# build; on Ubuntu `chromium` is a snap, which cannot run in this sandbox). Prints the binary path.
+# Never fails the install: on any problem it warns and prints nothing.
+VAULT_CHROMIUM_VERSION="158.0.8127.36"
+VAULT_CHROMIUM_SHA256="2d3a23017323c54fd457a678e4351f895c4076d8050e39d5aa6247f93448b73a"
+fetch_vault_chromium() {
+  local zip out
+  if [ "$ARCH" != amd64 ]; then
+    if [ "$OS_ID" = debian ] && [ -n "$(pick_pkg chromium)" ]; then
+      install_browser_deps soft >&2 || true
+      with_heartbeat "installing chromium for the vault" apt_get install -y --no-install-recommends chromium >&2 &&
+        [ -x /usr/bin/chromium ] && { printf '%s' /usr/bin/chromium; return 0; }
+    fi
+    warn "no Chromium build for ${ARCH} on ${OS_ID}: vault logins stay off on this server" >&2
+    return 1
+  fi
+  install_browser_deps soft >&2 || { warn "browser libraries could not be installed: vault logins stay off" >&2; return 1; }
+  if ! command -v unzip >/dev/null 2>&1; then
+    apt_get install -y --no-install-recommends unzip >&2 || { warn "unzip is missing: vault logins stay off" >&2; return 1; }
+  fi
+  zip="$TMP/vault-chromium.zip"
+  log "downloading Chromium ${VAULT_CHROMIUM_VERSION} for the vault (about 130 MB)" >&2
+  if ! with_heartbeat "downloading Chromium" curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -m 900 -o "$zip" \
+    "https://storage.googleapis.com/chrome-for-testing-public/${VAULT_CHROMIUM_VERSION}/linux64/chrome-headless-shell-linux64.zip" >&2; then
+    warn "could not download Chromium: vault logins stay off until the installer is re-run" >&2
+    return 1
+  fi
+  if [ "$(sha256sum "$zip" | awk '{print $1}')" != "$VAULT_CHROMIUM_SHA256" ]; then
+    rm -f "$zip"
+    warn "the Chromium download did not match its pinned sha256: not installed" >&2
+    return 1
+  fi
+  no_symlink "$VAULT_BROWSER_DIR" "${VAULT_BROWSER_DIR}.new"
+  rm -rf "${VAULT_BROWSER_DIR}.new"
+  install -d -m 0755 -o root -g root "${VAULT_BROWSER_DIR}.new"
+  if ! unzip -q "$zip" -d "${VAULT_BROWSER_DIR}.new" >&2 ||
+    [ ! -f "${VAULT_BROWSER_DIR}.new/chrome-headless-shell-linux64/chrome-headless-shell" ]; then
+    rm -rf "${VAULT_BROWSER_DIR}.new" "$zip"
+    warn "could not unpack Chromium: vault logins stay off" >&2
+    return 1
+  fi
+  rm -f "$zip"
+  mv "${VAULT_BROWSER_DIR}.new/chrome-headless-shell-linux64" "${VAULT_BROWSER_DIR}.new/chromium"
+  chown -R root:root "${VAULT_BROWSER_DIR}.new"
+  chmod -R go-w "${VAULT_BROWSER_DIR}.new"
+  rm -rf "$VAULT_BROWSER_DIR"
+  mv -f "${VAULT_BROWSER_DIR}.new" "$VAULT_BROWSER_DIR"
+  out="${VAULT_BROWSER_DIR}/chromium/chrome-headless-shell"
+  printf '%s' "$out"
+}
+
+# allow_browser_userns: Ubuntu 23.10+ blocks unprivileged user namespaces through AppArmor, which
+# Chromium's sandbox needs. Give this one binary a profile that allows them (what Ubuntu itself ships
+# for Chrome), instead of turning the browser sandbox off.
+allow_browser_userns() {
+  local bin="$1" f=/etc/apparmor.d/synus-vault-browser
+  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] || return 0
+  command -v apparmor_parser >/dev/null 2>&1 || return 0
+  [ -d /etc/apparmor.d ] || return 0
+  cat > "$f" <<EOF
+# Managed by the Synus installer: lets the vault's own browser use its sandbox (user namespaces).
+abi <abi/4.0>,
+include <tunables/global>
+
+profile synus-vault-browser ${bin} flags=(unconfined) {
+  userns,
+  include if exists <local/synus-vault-browser>
+}
+EOF
+  chmod 0644 "$f"
+  apparmor_parser -r "$f" >/dev/null 2>&1 || { rm -f "$f"; warn "could not load the AppArmor profile for the vault browser"; }
+}
+
 install_vault_browser() {
   STEP_CODE="vault_browser_failed"
   log "setting up the vault's own browser (${VAULT_BROWSER_USER})"
@@ -2291,8 +2372,13 @@ install_vault_browser() {
       if [ -x "$c" ]; then bin="$c"; break; fi
     done
   fi
+  if [ -z "$bin" ] && [ "$VAULT_BROWSER_INSTALL" -eq 1 ]; then
+    bin="$(fetch_vault_chromium)" || bin=""
+  fi
   if [ -z "$bin" ]; then
     warn "no Chromium found (the agent has not installed one and there is no system package): the vault cannot log in to sites on this server until one is installed; then re-run the installer"
+  else
+    allow_browser_userns "$bin"
   fi
 
   install -d -m 0755 -o root -g root /etc/systemd/system
