@@ -77,6 +77,11 @@ func runSendFile(ctx context.Context, args []string, getenv func(string) string,
 		fmt.Fprintln(stderr, "error: cannot create the outbox:", err)
 		return ExitError
 	}
+	// A looser umask (0022) would leave the task dir 0750: the link could read but not move sent
+	// files aside. Keep it group-writable and setgid (best effort; the dir may belong to someone else).
+	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm()&0o070 != 0o070 {
+		_ = os.Chmod(dir, 0o770|(fi.Mode()&os.ModeSetgid))
+	}
 	failed := false
 	staged := 0
 	for _, p := range fs.Args() {
