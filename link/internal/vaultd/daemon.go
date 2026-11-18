@@ -83,7 +83,7 @@ func (c *Config) defaults() {
 		c.BrowserSocket = DefaultBrowserSocket
 	}
 	if len(c.CDPPorts) == 0 {
-		c.CDPPorts = []int{9222}
+		c.CDPPorts = []int{9222, 0} // 0 = any unprivileged port, owner-verified (cdp.go)
 	}
 }
 

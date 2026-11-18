@@ -100,7 +100,7 @@
 	{#if verifying}
 		<div class="space-y-4">
 			<p class="rounded-md border border-border-strong px-3 py-3 text-center font-mono text-base" style="letter-spacing:0.04em" data-testid="vault-fp">{verifying.fp}</p>
-			<p class="text-sm text-muted">On the server run <span class="font-mono" style="letter-spacing:0">synus-vaultd fingerprint</span> and type what it prints.</p>
+			<p class="text-sm text-muted">On the server run <span class="font-mono" style="letter-spacing:0">sudo synus-vaultd fingerprint</span> and type what it prints.</p>
 			<Input label="Fingerprint from the server" bind:value={typed} mono placeholder="XXXX-XXXX-…" error={typed && !match ? "That doesn't match. Do not continue if it still differs." : undefined} />
 		</div>
 	{/if}

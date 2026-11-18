@@ -20,6 +20,7 @@ const usageText = `usage:
   synus-vaultd trust-reset                 (root: forget the pinned signing key so a new roster can be accepted)
   synus-vaultd trust-confirm FINGERPRINT   (root: accept the first-use signing key after comparing it with the browser)
   synus-vaultd status
+  synus-vaultd fingerprint                 (this server's vault key fingerprint: compare it in Settings > Vault > Servers > Verify)
   synus-vaultd wipe                        (root: remove every record and key)
   synus-vaultd version`
 
@@ -60,6 +61,20 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintln(stdout, "signing key confirmed")
+		return 0
+	case "fingerprint":
+		// The Verify dialog in Settings > Vault > Servers tells the user to run this (it did not exist).
+		var out map[string]any
+		if err := DefaultClient().Do(context.Background(), "status", map[string]any{}, &out); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		fp, _ := out["vault_pub_fp"].(string)
+		if fp == "" {
+			fmt.Fprintln(stderr, "error: the vault daemon did not report a key fingerprint")
+			return 1
+		}
+		fmt.Fprintln(stdout, fp)
 		return 0
 	case "version", "--version":
 		fmt.Fprintln(stdout, "synus-vaultd", Version)

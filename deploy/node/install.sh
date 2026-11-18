@@ -132,6 +132,7 @@ VAULT_BROWSER_INSTALL=1
 SWAP_MODE="auto"
 REREGISTER=0
 INSECURE_DEV=0
+AUTO_UPDATE_OFF=0
 VAULT_FP=""  # expected fingerprint of the user's vault signing key (--vault-fp), written to vaultd.json
 TMP=""
 NODE_TOKEN=""
@@ -195,6 +196,7 @@ Options
   --no-swap           same as --swap off
   --reregister        replace this server's registration (needs a new join token)
   --insecure-dev      allow an http://localhost hub (testing only)
+  --no-auto-update    do not apply installer updates automatically after the hub is redeployed (/etc/synus/auto-update = off)
   --vault-fp FP       fingerprint of your Private Vault signing key (the app adds it): the vault daemon then trusts only that key
   -h, --help          show this help
 
@@ -397,6 +399,7 @@ parse_args() {
       --reregister)     REREGISTER=1; shift ;;
       --no-sudo-apt)    shift ;;  # old flag, ignored
       --insecure-dev)   INSECURE_DEV=1; shift ;;
+      --no-auto-update) AUTO_UPDATE_OFF=1; shift ;;
       --vault-fp)       [ $# -ge 2 ] || usage_error "--vault-fp needs a value"
                         case "$2" in ""|*[!A-Za-z2-7-]*) usage_error "--vault-fp is not a fingerprint" ;; esac
                         VAULT_FP="$2"; shift 2 ;;
@@ -931,7 +934,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=
 STATE=/var/lib/synus-link
 HOME_DIR=/home/synus
 AGENT_HOME=/home/synus/.synus
-UNITS="synus-agent synus-link synus-vaultd synus-vault-exec.socket synus-vault-browser.socket synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-host-uninstall.path synus-link-swap.path"
+UNITS="synus-agent synus-link synus-vaultd synus-vault-exec.socket synus-vault-browser.socket synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-host-uninstall.path synus-link-swap.path synus-host-update.path"
 usage() {
   cat <<'EOF'
 usage: synus <command>
@@ -1452,6 +1455,141 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 EOF
+  # Automatic host (installer) updates. After a hub redeploy synus-link learns the sha256 of the hub's new
+  # install.sh and writes ${LINK_STATE}/ctl/host-update-request ({"sha256":"<64 hex>"}). This root unit
+  # downloads install.sh from the hub itself and runs it ONLY when its sha256 equals the requested one, so the
+  # unprivileged link can trigger an update but never choose what root runs. Opt out: --no-auto-update
+  # (/etc/synus/auto-update = off). Result: ctl/host-update-result {"sha256","status","at","exit"}.
+  # Auto-update switch: --no-auto-update writes off; otherwise on, only when the file is missing (never flips an off).
+  mkdir -p /etc/synus
+  if [ "$AUTO_UPDATE_OFF" -eq 1 ]; then
+    printf 'off\n' > /etc/synus/auto-update
+  elif [ ! -e /etc/synus/auto-update ]; then
+    printf 'on\n' > /etc/synus/auto-update
+  fi
+  chown root:root /etc/synus/auto-update
+  chmod 0644 /etc/synus/auto-update
+  cat > "$TMP/synus-host-update" <<'HUPD'
+#!/bin/bash
+# synus-host-update: root helper of synus-host-update.service (started by synus-host-update.path).
+set -uo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+STATE="${SYNUS_HUPD_STATE:-/var/lib/synus-link}"
+CTL="$STATE/ctl"
+REQ="$CTL/host-update-request"
+RESULT="$CTL/host-update-result"
+FLAG=/etc/synus/auto-update
+LOCK=/run/synus-host-update.lock
+INSTALL_LOG=/var/log/synus-install.log
+LINK_USER=synus-link
+want=""
+work=""
+log() { echo "synus-host-update: $*"; { echo "$(date -u +%FT%TZ) synus-host-update: $*" >> "$INSTALL_LOG"; } 2>/dev/null || true; }
+cleanup() { [ -z "$work" ] || rm -rf "$work"; }
+trap cleanup EXIT
+
+result() { # result <status> <exit>
+  local tmp
+  [ -d "$CTL" ] && [ ! -L "$CTL" ] || return 0
+  tmp="$(mktemp "$CTL/.host-update-result.XXXXXX")" || return 0
+  printf '{"sha256":"%s","status":"%s","at":%s,"exit":%s}\n' "$want" "$1" "$(date +%s)" "$2" > "$tmp"
+  chown "$LINK_USER:$LINK_USER" "$tmp" 2>/dev/null || true
+  chmod 0600 "$tmp"
+  mv -f "$tmp" "$RESULT"
+}
+refuse() { log "refused: $*"; result refused 0; exit 0; }
+
+if [ -f "$FLAG" ] && [ ! -L "$FLAG" ] && [ "$(head -c 50 "$FLAG" | tr -d ' \r\n\t')" = "off" ]; then
+  rm -f "$REQ"
+  log "automatic host updates are off ($FLAG); ignoring the request"
+  exit 0
+fi
+
+# The request is written by the unprivileged link: regular file, not a symlink, owned by it, tiny.
+[ -f "$REQ" ] && [ ! -L "$REQ" ] || exit 0   # also fires when the request is removed
+size="$(stat -c %s "$REQ" 2>/dev/null || echo 99999)"
+owner="$(stat -c %U "$REQ" 2>/dev/null || echo '?')"
+if [ "$owner" != "$LINK_USER" ] || [ "$size" -gt 4096 ]; then
+  rm -f "$REQ"
+  refuse "request is not owned by $LINK_USER or is larger than 4 KB"
+fi
+raw="$(head -c 4096 "$REQ" | tr -d ' \r\n\t')"
+rm -f "$REQ"
+if [[ "$raw" =~ ^\{\"sha256\":\"([0-9a-fA-F]{64})\"\}$ ]]; then
+  want="$(printf '%s' "${BASH_REMATCH[1]}" | tr 'A-F' 'a-f')"
+else
+  refuse 'malformed request (expected {"sha256":"<64 hex>"})'
+fi
+
+exec 9>"$LOCK"
+if ! flock -n 9; then refuse "another host update or install is running"; fi
+
+hub_url=""
+if [ -f "$STATE/state.json" ] && [ ! -L "$STATE/state.json" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    hub_url="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("hub_url",""))' "$STATE/state.json" 2>/dev/null || true)"
+  elif command -v jq >/dev/null 2>&1; then
+    hub_url="$(jq -r '.hub_url // ""' "$STATE/state.json" 2>/dev/null || true)"
+  fi
+fi
+hub_url="${hub_url%/}"
+[[ "$hub_url" =~ ^https://[A-Za-z0-9._:-]+(/[A-Za-z0-9._~/-]*)?$ ]] || refuse "hub_url in state.json is missing or not a plain https:// URL"
+
+work="$(mktemp -d /run/synus-host-update.XXXXXX)" || { log "cannot create a temp dir"; result failed 1; exit 1; }
+chmod 0700 "$work"
+if ! curl --proto '=https' -fsSL -m 120 -o "$work/install.sh" "$hub_url/install.sh"; then
+  log "could not download $hub_url/install.sh"
+  result failed 1
+  exit 1
+fi
+got="$(sha256sum "$work/install.sh" | awk '{print $1}')"
+if [ "$got" != "$want" ]; then
+  log "sha256 mismatch (requested $want, hub served $got); not running it"
+  result mismatch 0
+  exit 1
+fi
+
+log "running the installer from $hub_url (sha256 $want)"
+rc=0
+SYNUS_AUTO_UPDATE=1 timeout 45m env -u SYNUS_JOIN_TOKEN bash "$work/install.sh" --hub "$hub_url" >> "$INSTALL_LOG" 2>&1 || rc=$?
+if [ "$rc" -eq 0 ]; then
+  log "host update finished"
+  result ok 0
+  exit 0
+fi
+log "installer exited with $rc"
+result failed "$rc"
+exit 1
+HUPD
+  bash -n "$TMP/synus-host-update" || fail units_failed "internal error: synus-host-update has a syntax error"
+  install -m 0755 -o root -g root "$TMP/synus-host-update" /usr/local/sbin/synus-host-update
+  cat > /etc/systemd/system/synus-host-update.path <<EOF
+[Unit]
+Description=Synus host (installer) update request
+
+[Path]
+PathModified=${LINK_STATE}/ctl/host-update-request
+Unit=synus-host-update.service
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat > /etc/systemd/system/synus-host-update.service <<EOF
+[Unit]
+# Bursts must never disable this unit for good.
+StartLimitIntervalSec=0
+Description=Apply the hub's installer update to this server (requested by synus-link, sha256-pinned)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/synus-host-update
+TimeoutStartSec=50min
+Nice=10
+IOSchedulingClass=idle
+EOF
+  chmod 644 /etc/systemd/system/synus-host-update.path /etc/systemd/system/synus-host-update.service
   chmod 644 /etc/systemd/system/synus-agent.service /etc/systemd/system/synus-link.service \
     /etc/systemd/system/synus-apply.path /etc/systemd/system/synus-apply.service \
     /etc/systemd/system/synus-agent-restart.path /etc/systemd/system/synus-agent-restart.service \
@@ -2152,7 +2290,7 @@ EOF
   chmod 0775 "$VAULT_SOCK_DIR"
 
   install -d -m 0755 -o root -g root "$ETC_DIR"
-  printf '{"agent_uid":%s,"link_uid":%s,"cdp_ports":[9222],"socket_group":"%s"%s}\n' \
+  printf '{"agent_uid":%s,"link_uid":%s,"cdp_ports":[9222,0],"socket_group":"%s"%s}\n' \
     "$(id -u "$SYNUS_USER")" "$(id -u "$LINK_USER")" "$VAULT_GROUP" "${VAULT_FP:+,\"vault_fp\":\"$VAULT_FP\"}" > "${ETC_DIR}/vaultd.json.new"
   chown root:root "${ETC_DIR}/vaultd.json.new"
   chmod 0644 "${ETC_DIR}/vaultd.json.new"
@@ -2521,7 +2659,7 @@ start_vaultd() {
 start_services() {
   STEP_CODE="start_failed"
   systemctl daemon-reload
-  systemctl enable --now synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-host-uninstall.path synus-link-swap.path >/dev/null
+  systemctl enable --now synus-apply.path synus-agent-restart.path synus-agent-stop.path synus-host-uninstall.path synus-link-swap.path synus-host-update.path >/dev/null
   systemctl enable synus-agent.service synus-link.service >/dev/null
   start_vaultd
 
@@ -2592,6 +2730,11 @@ main() {
   trap on_exit EXIT
   trap 'on_err "$?" "$LINENO" "$BASH_COMMAND"' ERR
   parse_args "$@"
+  # One host update or install at a time. synus-host-update holds this lock and starts us with SYNUS_AUTO_UPDATE=1.
+  if [ "${SYNUS_AUTO_UPDATE:-0}" != 1 ]; then
+    exec 9>/run/synus-host-update.lock
+    flock -n 9 2>/dev/null || fail preflight_failed "another Synus install or host update is running; try again in a few minutes"
+  fi
   preflight
   setup_swap
   setup_accounts

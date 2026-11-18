@@ -88,3 +88,19 @@ def test_fresh_install_is_unchanged_by_the_merge(tmp_path):
     assert _load(cfg)["approvals"]["cron_mode"] == "queue_to_chat"
     cfg2, out2 = _run(tmp_path)
     assert "already has the current defaults" in out2
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+def test_existing_config_gains_agent_keys_and_tool_defer_but_keeps_user_choices(tmp_path):
+    """Servers installed before a template change still get new agent.* keys (clarify_timeout) and the
+    deferred-tool list (seen on a real VPS: neither reached an existing config.yaml)."""
+    cfg, out = _run(tmp_path, "agent:\n  max_turns: 42\napprovals:\n  mode: smart\n")
+    data = _load(cfg)
+    assert data["agent"]["max_turns"] == 42                 # user value kept
+    assert data["agent"]["clarify_timeout"] == 1800         # new key added
+    assert "kanban_create" in data["tools"]["tool_search"]["defer"]
+    assert "agent.clarify_timeout" in out and "tools.tool_search.defer" in out
+    # a user's own defer list is never replaced
+    (tmp_path / "b").mkdir()
+    cfg2, _ = _run(tmp_path / "b", "tools:\n  tool_search:\n    defer: [computer_use]\n")
+    assert _load(cfg2)["tools"]["tool_search"]["defer"] == ["computer_use"]

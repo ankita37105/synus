@@ -44,7 +44,7 @@ SWAPFILE="/swapfile.synus"
 # Stopped first, in this order; any other /etc/systemd/system/synus-* unit (e.g. the broker's) after.
 UNITS="synus-link.service synus-agent.service synus-vault-exec.socket synus-vault-exec@.service synus-vault-browser.socket synus-vault-browser@.service synus-apply.path synus-apply.service
   synus-agent-restart.path synus-agent-restart.service synus-agent-stop.path synus-agent-stop.service
-  synus-link-swap.path synus-link-swap.service"
+  synus-link-swap.path synus-link-swap.service synus-host-update.path synus-host-update.service"
 
 log() { printf '[synus-uninstall] %s\n' "$*"; }
 die() { printf '[synus-uninstall] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -161,6 +161,8 @@ main() {
     /usr/local/bin/synus-secrets /usr/local/bin/synus-delegate /usr/local/bin/synus-send-file /usr/local/bin/synus-priv /usr/local/bin/synus-vaultd \
     /usr/local/bin/synus /usr/local/bin/synus-app
   rm -rf /usr/local/bin/synus-link.swap.*
+  rm -f /usr/local/sbin/synus-host-update /etc/synus/auto-update /run/synus-host-update.lock
+  rm -rf /run/synus-host-update.??????
   # Root helpers (synus-link-swap, the broker's, and this uninstaller itself; bash has already read it).
   local f
   for f in /usr/local/sbin/synus-*; do

@@ -310,6 +310,26 @@ if pt is not None:
         api.append("clarify")
         added.append("platform_toolsets.api_server clarify")
 
+# agent.*: add keys the template has and this config lacks (e.g. clarify_timeout); never change a value
+# the user or an earlier version set.
+t_agent = tmpl.get("agent") or {}
+ag = section(cfg, "agent")
+if ag is not None:
+    for key, value in t_agent.items():
+        if key not in ag:
+            ag[key] = value
+            added.append("agent." + key)
+
+# tools.tool_search.defer: rarely used tools stay out of every model call (prompt size). Only set when the
+# config has no list of its own, so a user's choice to make a tool eager is kept.
+t_defer = ((tmpl.get("tools") or {}).get("tool_search") or {}).get("defer")
+if isinstance(t_defer, list):
+    tools = section(cfg, "tools")
+    ts = section(tools, "tool_search") if tools is not None else None
+    if ts is not None and ts.get("defer") is None:
+        ts["defer"] = list(t_defer)
+        added.append("tools.tool_search.defer")
+
 if added:
     dump(cfg)
     print("install_overlay: config.yaml gained:", ", ".join(added))

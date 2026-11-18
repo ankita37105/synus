@@ -85,7 +85,11 @@ func parseCDPURL(raw string, ports []int) (string, error) {
 	}
 	ok := false
 	for _, p := range ports {
-		if p == port {
+		// 0 = any unprivileged port. The agent's Chromium (Hermes browser_launcher) starts with
+		// --remote-debugging-port=0, so its port is random; a fixed list made every vault login fail with
+		// "no_target" on real servers. Every connection still goes through attach → verifyAgentCDP, which
+		// refuses unless the listener is the agent's own browser process (cdpowner.go).
+		if p == port || (p == 0 && port >= 1024 && port <= 65535) {
 			ok = true
 		}
 	}

@@ -159,6 +159,9 @@ agent:
   max_turns: 500
   # Idle timeout for gateway/api runs in seconds; only fires when nothing is happening.
   gateway_timeout: 1800
+  # How long a question card (clarify, vault login card) waits for the user. The upstream default is 90 s,
+  # far too short for someone to open the app, unlock the vault and type a login.
+  clarify_timeout: 1800
 
 # ----------------------------------------------------------------------------
 # Toolsets per platform. api_server = runs from the Synus app. The upstream api-server toolset leaves out

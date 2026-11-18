@@ -287,9 +287,13 @@ func cmdRun(paths config.Paths, args []string) error {
 	}
 	h.SetFiles(link.FileConfig{HubURL: hubURL.String(), NodeToken: st.NodeToken, HTTP: hc, OutboxRoot: outboxRoot(paths.Home)})
 	sampler := &sysinfo.Sampler{}
+	hu := &link.HostUpdater{Log: log, HubURL: hubURL.String(), NodeToken: st.NodeToken, HTTP: hc,
+		CtlDir: paths.CtlDir(), StateFile: filepath.Join(paths.LinkDir(), "host-update.json"), TasksRunning: h.TasksRunning}
+	go hu.Run(ctx)
 	c := &link.Client{
 		URL: config.WSURL(hubURL), Token: st.NodeToken, Log: log, H: h, Sample: sampler.Sample, HTTP: hc,
 		OnConnected: func() {
+			hu.Kick()
 			if err := update.WriteLinkOK(paths.LinkOKFile()); err != nil {
 				log.Debug("could not write link-ok", "error", err)
 			}
