@@ -292,3 +292,31 @@ func contains(l []string, s string) bool {
 	}
 	return false
 }
+
+// A quick chat (no project) is still "queued" when its run frame goes out. Its server's ack must move
+// it to running at once: the agent's first model call through the hub LLM proxy arrives right after
+// the run is admitted, and the proxy refuses tasks that are not running (403 seen on a real VPS).
+func TestQuickChatRunningOnAck(t *testing.T) {
+	e := newEnv(t)
+	n := e.node("a", nodeOpt{})
+	t1 := e.chat(n, "", "hello")
+	if _, err := e.o.Launch(e.ctx, t1); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.task(t1.ID).Status; st != contracts.TaskQueued {
+		t.Fatalf("before the ack: %s, want queued", st)
+	}
+	e.link.mu.Lock()
+	done := e.link.dones[len(e.link.dones)-1]
+	e.link.mu.Unlock()
+	done(linkhub.Ack{OK: true}, nil)
+	if st := e.task(t1.ID).Status; st != contracts.TaskRunning {
+		t.Fatalf("after the ack: %s, want running", st)
+	}
+	// A late ack never moves a finished task back.
+	e.finish(t1.ID, contracts.TaskDone)
+	done(linkhub.Ack{OK: true}, nil)
+	if st := e.task(t1.ID).Status; st != contracts.TaskDone {
+		t.Fatalf("after a late ack: %s, want done", st)
+	}
+}

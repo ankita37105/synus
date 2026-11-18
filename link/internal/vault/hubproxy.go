@@ -67,7 +67,15 @@ func (v *Vault) putHubProxy(id, baseURL, llmToken, model string) error {
 		mapSet(entry, "extra_headers", hdr)
 		providers := providersMap(root, true)
 		mapSet(providers, ProviderName(id), entry)
-		ensureDefault(root, providers, ProviderName(id), model)
+		// A per-task route ("tk_<task>") carries a token that dies with its task: never make it the
+		// agent's default model, or every later run without its own route (gateway, cron, a run whose
+		// route was not applied) calls the hub with a finished task's token and gets 403.
+		if !IsTaskRouteID(id) {
+			ensureDefault(root, providers, ProviderName(id), model)
+		} else if mb := modelBlock(root, false); mb != nil &&
+			strings.TrimPrefix(scalarValue(mapGet(mb, "provider")), "custom:") == ProviderName(id) {
+			mapSet(mb, "provider", strNode(""))
+		}
 		return nil
 	})
 	if err != nil {
@@ -75,3 +83,10 @@ func (v *Vault) putHubProxy(id, baseURL, llmToken, model string) error {
 	}
 	return nil
 }
+
+// TaskRouteIDPrefix marks the link's per-task hub model routes (link: taskProviderID).
+const TaskRouteIDPrefix = "tk_"
+
+// IsTaskRouteID reports whether id names a per-task hub model route: a model entry whose scoped
+// token lives only as long as its task. Such ids are never website logins in synus-vaultd.
+func IsTaskRouteID(id string) bool { return strings.HasPrefix(id, TaskRouteIDPrefix) }

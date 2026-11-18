@@ -269,6 +269,8 @@ func (o *Orch) dispatch(ctx context.Context, t contracts.Task) error {
 			o.Fail(taskCopy.UserID, taskCopy, "the server disconnected before starting the task")
 		case !ack.OK:
 			o.Fail(taskCopy.UserID, taskCopy, "the server could not start the task: "+ack.Error)
+		default:
+			o.markStarted(taskCopy)
 		}
 	})
 	if err != nil {
@@ -410,6 +412,22 @@ func (o *Orch) Fail(userID string, t contracts.Task, msg string) {
 	if nt, ok := o.markFailed(ctx, userID, cur, msg); ok {
 		o.afterTerminal(nt, true)
 	}
+}
+
+// markStarted moves a quick chat from queued to running as soon as its server acks the run frame.
+// The agent makes its first model call right after the run is admitted, and the hub LLM proxy only
+// serves running/waiting tasks; waiting for the link's separate "running" event lost that race
+// (403 "that task is not running"). Conditional on still being queued, so a task the node already
+// moved on (running, waiting, finished) is left alone.
+func (o *Orch) markStarted(t contracts.Task) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	running, queued := contracts.TaskRunning, contracts.TaskQueued
+	nt, err := o.st.UpdateTask(ctx, t.UserID, t.ID, contracts.TaskPatch{Status: &running, IfStatus: &queued})
+	if err != nil {
+		return // already past queued (or gone): nothing to do
+	}
+	o.link.Emit(ctx, t.UserID, nt.ThreadID, wire.KindTaskUpdate, wire.TaskOf(nt))
 }
 
 // StopQueued stops a project task that never started (still waiting for the

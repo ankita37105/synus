@@ -130,9 +130,18 @@ func (v *Vault) Delete(id string) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
-	if vaultd.Running() {
+	// A per-task hub route is a model entry, never a website login, so synus-vaultd holds nothing for
+	// it. Skipping the call also matters because Delete often runs as the agent user (spool jobs),
+	// which vaultd does not allow to call delete_env: that refusal used to abort the whole delete and
+	// left dead task routes (and their tokens) in config.yaml.
+	if vaultd.Running() && !IsTaskRouteID(id) {
 		if err := deleteEnvVaultd(id); err != nil {
-			return err
+			var ve *vaultd.Error
+			if !errors.As(err, &ve) || ve.Code != "unauthorized_peer" {
+				return err
+			}
+			// This uid may not touch vaultd logins: the link removes those itself. Still clean up
+			// the agent-side traces below.
 		}
 	}
 	v.mu.Lock()

@@ -354,3 +354,35 @@ func TestPutModelHubProxyRefusesNodeToken(t *testing.T) {
 		t.Errorf("a refused token must not reach config.yaml:\n%s", cfg)
 	}
 }
+
+// A per-task hub route must never become the agent's default model: its token dies with the task,
+// and a later run falling back to the default would call the hub with a finished task's token (403
+// "that task is not running", seen on a real VPS 2026-11-18). Deleting it must also work.
+func TestTaskRouteNeverDefault(t *testing.T) {
+	v := &Vault{Home: t.TempDir()}
+	base := HubProxyURL("https://hub.example.com")
+	id := TaskRouteIDPrefix + "0123456789abcdef"
+	if err := v.PutModel(id, "x", ModelMeta{Provider: HubProviderKind, BaseURL: base, DefaultModel: "m1"}, "snl_s_task-token"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := os.ReadFile(v.ConfigFile())
+	if !strings.Contains(string(cfg), ProviderName(id)+":") {
+		t.Fatalf("task route not written:\n%s", cfg)
+	}
+	if strings.Contains(string(cfg), "custom:"+ProviderName(id)) {
+		t.Errorf("task route became the default model:\n%s", cfg)
+	}
+	if err := v.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ = os.ReadFile(v.ConfigFile()); strings.Contains(string(cfg), ProviderName(id)) {
+		t.Errorf("task route not removed:\n%s", cfg)
+	}
+	// A normal hub key still becomes the default when there is none.
+	if err := v.PutModel("hubk", "x", ModelMeta{Provider: HubProviderKind, BaseURL: base, DefaultModel: "m1"}, "snl_token-1"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ = os.ReadFile(v.ConfigFile()); !strings.Contains(string(cfg), "custom:"+ProviderName("hubk")) {
+		t.Errorf("hub key did not become the default:\n%s", cfg)
+	}
+}

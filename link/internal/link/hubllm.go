@@ -274,7 +274,7 @@ func (h *Handler) removeLegacyHubProviders() {
 // taskProviders records the per-task entries written by this process (hubProviderKey -> struct{}).
 var taskProviders sync.Map
 
-func taskProviderID(taskID string) string { return "tk_" + taskID }
+func taskProviderID(taskID string) string { return vault.TaskRouteIDPrefix + taskID }
 
 // taskProvider returns the provider id a run must use: the per-task entry when
 // the hub issued a scoped token for a hub-routed key, else "" (use the secret's
