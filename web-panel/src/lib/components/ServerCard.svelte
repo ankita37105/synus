@@ -62,8 +62,16 @@
 	);
 	const pin = $derived(pins.stateOf(node));
 	// Secrets can only be added to a server whose key the user has verified.
+	// A model key stored on Synus ("hub") is never sealed to a server: every server uses it through the
+	// hub LLM proxy, so it is never "missing" here.
 	const missing = $derived(
-		online && pin === 'pinned' ? app.secrets.filter((s) => !s.nodes.includes(node.id)) : []
+		online && pin === 'pinned'
+			? app.secrets.filter(
+					(s) =>
+						!s.nodes.includes(node.id) &&
+						!(s.kind === 'model' && (s.meta as { storage?: string }).storage === 'hub')
+				)
+			: []
 	);
 	let updating = $state(false);
 

@@ -1213,6 +1213,9 @@ MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged
+# @privileged includes @chown; the link needs chown(2) to hand its delegation socket (link.sock) to the
+# ${SPOOL_GROUP} group so the agent can reach it. Without CAP_CHOWN it can only pick a group it is in.
+SystemCallFilter=@chown
 SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
 AmbientCapabilities=

@@ -84,7 +84,8 @@ link_ok_matches() { # the connected link writes the sha256 of its own executable
   [ -s "$f" ] || { echo "$f missing or empty (link not connected to the hub?)"; return 1; }
   [ "$(head -c 200 "$f" | tr -d ' \r\n')" = "$(link_sha)" ] || { echo "link-ok does not hold the sha256 of /usr/local/bin/synus-link"; return 1; }
 }
-fingerprint() { as synus-link /usr/local/bin/synus-link pubkey --fingerprint 2>/dev/null | tr -d '\r' | tail -n1; }
+# The node key lives in the link state dir; without SYNUS_LINK_STATE the CLI looks in $HOME/.synus/link and finds nothing.
+fingerprint() { as synus-link env HOME=/var/lib/synus-link SYNUS_LINK_STATE=/var/lib/synus-link /usr/local/bin/synus-link pubkey --fingerprint 2>/dev/null | tr -d '\r' | tail -n1; }
 node_token_hash() { jq -r '.node_token // empty' /var/lib/synus-link/state.json 2>/dev/null | sha256sum | cut -c1-16; }
 hub_from_state() { jq -r '.hub_url // empty' /var/lib/synus-link/state.json 2>/dev/null | sed 's#/*$##'; }
 
@@ -171,7 +172,7 @@ g_units() {
   done
   ck "synus-vault-exec.socket enabled and active (approved commands)" "socket unit not listening" sh -c "systemctl is-enabled synus-vault-exec.socket | grep -qx enabled && systemctl is-active synus-vault-exec.socket | grep -qx active"
   ck "vault-exec.sock is root:synus-vault 0660 and synus is not in that group" "the agent could reach the exec socket" sh -c 'test "$(stat -c "%U:%G %a" /run/synus/vault-exec.sock)" = "root:synus-vault 660" && ! id -nG synus | tr " " "\n" | grep -qx synus-vault'
-  ck "synus-vault-exec@ runs as synus, with RuntimeMaxSec=300 and NoNewPrivileges" "exec unit too loose" sh -c 'systemctl show synus-vault-exec@x.service -p User -p RuntimeMaxUSec -p NoNewPrivileges | tr "\n" " " | grep -q "User=synus .*RuntimeMaxUSec=5min.*NoNewPrivileges=yes\|NoNewPrivileges=yes.*User=synus"'
+  ck "synus-vault-exec@ runs as synus, with RuntimeMaxSec=300 and NoNewPrivileges" "exec unit too loose" sh -c 'u=synus-vault-exec@x.service; [ "$(systemctl show -p User --value $u)" = synus ] && [ "$(systemctl show -p RuntimeMaxUSec --value $u)" = 5min ] && [ "$(systemctl show -p NoNewPrivileges --value $u)" = yes ]'
   ck "synus-vault-browser.socket enabled and active (the vault's own browser)" "socket unit not listening" sh -c "systemctl is-enabled synus-vault-browser.socket | grep -qx enabled && systemctl is-active synus-vault-browser.socket | grep -qx active"
   ck "vault-browser.sock is root:synus-vault 0660 and neither synus nor synus-vault-browser is in that group" "the agent or the browser could reach the browser socket" sh -c 'test "$(stat -c "%U:%G %a" /run/synus/vault-browser.sock)" = "root:synus-vault 660" && ! id -nG synus | tr " " "\n" | grep -qx synus-vault && ! id -nG synus-vault-browser | tr " " "\n" | grep -qx synus-vault'
   ck "synus-vault-browser@ runs as synus-vault-browser, RuntimeMaxSec=3min, no capabilities" "browser unit too loose" sh -c 'systemctl show synus-vault-browser@x.service -p User -p RuntimeMaxUSec -p NoNewPrivileges -p CapabilityBoundingSet | tr "\n" " " | grep -q "User=synus-vault-browser" && systemctl show synus-vault-browser@x.service -p RuntimeMaxUSec -p NoNewPrivileges -p CapabilityBoundingSet | tr "\n" " " | grep -q "RuntimeMaxUSec=3min" && [ "$(systemctl show -p NoNewPrivileges --value synus-vault-browser@x.service)" = yes ] && [ -z "$(systemctl show -p CapabilityBoundingSet --value synus-vault-browser@x.service | tr -d " ")" ]'
@@ -278,14 +279,19 @@ g_dirs() {
 
 # ---- group: update + rollback (synus-link self-swap, plus the agent restart trigger) -------------
 swap_to() { # swap_to FILE TIMEOUT TAG -> sets SWAP_STATUS (ok | rolled_back | timeout)
-  local src="$1" t="$2" tag="$3" sha i=0 f=/var/lib/synus-link/ctl/swap-link-result
+  local src="$1" t="$2" tag="$3" sha i=0 f=/var/lib/synus-link/ctl/swap-link-result since j
   sha="$(sha256sum "$src" | cut -d' ' -f1)"
+  since="$(date +%s)"
   as synus-link rm -f "$f"
   install -m 0600 -o synus-link -g synus-link "$src" /var/lib/synus-link/tmp/synus-link.new
   printf '{"version":"vps-check-%s","sha256":"%s"}\n' "$tag" "$sha" | as synus-link tee /var/lib/synus-link/ctl/swap-link-request >/dev/null
   SWAP_STATUS=timeout
   while [ "$i" -lt "$t" ]; do
     if [ -s "$f" ]; then SWAP_STATUS="$(sed -n 's/.*"status": *"\([^"]*\)".*/\1/p' "$f" | head -n1)"; return 0; fi
+    # The restarted link consumes the result file (update.ReconcileSwap) and can win the race: read its log line too.
+    j="$(journalctl -u synus-link --since "@$since" -o cat --no-pager 2>/dev/null)"
+    if printf '%s' "$j" | grep -q "msg=\"synus-link updated\" version=vps-check-$tag\$"; then SWAP_STATUS=ok; return 0; fi
+    if printf '%s' "$j" | grep -q "rolled back\" version=vps-check-$tag\$"; then SWAP_STATUS=rolled_back; return 0; fi
     sleep 2; i=$((i + 2))
   done
   return 0
@@ -345,7 +351,9 @@ all_core_active() { [ "$(systemctl is-active synus-link.service synus-vaultd.ser
 g_reboot_pre() {
   boot_token > /var/tmp/vps-check-bootid
   fingerprint > /var/tmp/vps-check-fp
-  R_info "recorded boot id and node fingerprint; rebooting"
+  # A PASS (not only INFO): run_group counts a group with no PASS/FAIL/SKIP line as a transport failure.
+  if [ -s /var/tmp/vps-check-bootid ] && [ -s /var/tmp/vps-check-fp ]; then R_pass "recorded boot id and node fingerprint before the reboot"
+  else R_fail "recorded boot id and node fingerprint before the reboot" "could not write /var/tmp/vps-check-*"; fi
 }
 mono() { sd_prop "$1" ActiveEnterTimestampMonotonic; }
 g_reboot_post() {
@@ -424,7 +432,7 @@ g_repair() {
   fi
   PFX="repair: " ; ck "installer re-run on the old install exits 0 (no join token needed)" "re-run failed" reinstall "$cur"; PFX=""
   PFX="after repair: "
-  ck "registration kept: node key fingerprint unchanged" "fingerprint changed ($fp0 -> $(fingerprint))" sh -c "[ -n '$fp0' ] && [ \"\$(runuser -u synus-link -- /usr/local/bin/synus-link pubkey --fingerprint | tr -d '\r' | tail -n1)\" = '$fp0' ]"
+  ck "registration kept: node key fingerprint unchanged" "fingerprint changed ($fp0 -> $(fingerprint))" sh -c "[ -n '$fp0' ] && [ \"\$(runuser -u synus-link -- env HOME=/var/lib/synus-link SYNUS_LINK_STATE=/var/lib/synus-link /usr/local/bin/synus-link pubkey --fingerprint | tr -d '\r' | tail -n1)\" = '$fp0' ]"
   tok1="$(node_token_hash)"
   [ -n "$tok0" ] && [ "$tok0" = "$tok1" ] && R_pass "after repair: node token kept (no re-registration)" || R_fail "after repair: node token kept (no re-registration)" "token hash $tok0 -> $tok1"
   g_units; g_vault; g_dirs
