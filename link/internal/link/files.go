@@ -40,10 +40,11 @@ type fileSig struct {
 }
 
 type fileState struct {
-	cfg  FileConfig
-	mu   sync.Mutex         // serializes outbox scans (watcher and synus-send-file)
-	seen map[string]fileSig // last scan's signature, to wait for a file to stop changing
-	done map[string]fileSig // files already handled that could not be moved aside
+	cfg   FileConfig
+	mu    sync.Mutex         // serializes outbox scans (watcher and synus-send-file)
+	seen  map[string]fileSig // last scan's signature, to wait for a file to stop changing
+	done  map[string]fileSig // files already handled that could not be moved aside
+	fixed map[string]bool    // task outboxes a fix_outbox job was already requested for
 }
 
 var fileStates sync.Map // *Handler -> *fileState
@@ -59,7 +60,7 @@ func (h *Handler) SetFiles(c FileConfig) {
 	if c.Poll <= 0 {
 		c.Poll = 1500 * time.Millisecond
 	}
-	fileStates.Store(h, &fileState{cfg: c, seen: map[string]fileSig{}, done: map[string]fileSig{}})
+	fileStates.Store(h, &fileState{cfg: c, seen: map[string]fileSig{}, done: map[string]fileSig{}, fixed: map[string]bool{}})
 }
 
 func (h *Handler) files() *fileState {
@@ -282,6 +283,9 @@ func (h *Handler) scanOutbox(ctx context.Context, st *fileState, taskID string, 
 				break
 			}
 			h.Log.Warn("outbox upload failed", "task", taskID, "file", name, "error", err)
+			if errors.Is(err, os.ErrPermission) {
+				h.requestOutboxFix(st, taskID) // moved in with the agent's own group: re-copy it (outboxfix.go)
+			}
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			continue
 		}

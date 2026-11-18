@@ -162,6 +162,14 @@ func applyJob(ctx context.Context, home, spoolDir string, j spool.Job) error {
 		return ds.SweepTaskProviders(ctx, a.Keep)
 	case spool.OpRemoveVersion:
 		return osenv.RemoveVersion(j.Version)
+	case spool.OpFixOutbox:
+		var a struct {
+			Task string `json:"task"`
+		}
+		if err := json.Unmarshal(j.Args, &a); err != nil {
+			return errors.New("invalid fix_outbox payload")
+		}
+		return FixOutboxGroup(os.Getenv("SYNUS_OUTBOX"), a.Task)
 	}
 	return fmt.Errorf("unknown apply op %q", j.Op)
 }

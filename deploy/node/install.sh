@@ -1249,6 +1249,7 @@ WorkingDirectory=${SYNUS_HOME_DIR}
 Environment=HOME=${SYNUS_HOME_DIR}
 Environment=SYNUS_HOME=${SYNUS_HOME}
 Environment=HERMES_HOME=${SYNUS_HOME}
+Environment=SYNUS_OUTBOX=${OUTBOX}
 Environment=SYNUS_WORKDIR=${SYNUS_WORKDIR}
 Environment=PATH=/usr/local/bin:/usr/bin:/bin:${SYNUS_HOME_DIR}/.local/bin
 EnvironmentFile=-${PROXY_ENV}

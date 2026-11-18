@@ -138,7 +138,7 @@ func addTaskLine(sb *strings.Builder, taskID string) {
 	if sb.Len() > 0 {
 		sb.WriteString("\n")
 	}
-	fmt.Fprintf(sb, "Your task id is %s (use `synus-delegate --task %s ...` to hand independent sub-tasks to other servers). To send the user a file, save it in %s/%s/ (or run `SYNUS_TASK_ID=%s synus-send-file <path>`). You have no sudo: for a system change run `synus-priv <verb> ...` (e.g. `synus-priv apt.install <pkg>`); the user approves each call in chat.", taskID, taskID, outboxHint(), taskID, taskID)
+	fmt.Fprintf(sb, "Your task id is %s (use `synus-delegate --task %s ...` to hand independent sub-tasks to other servers). To send the user a file, run `SYNUS_TASK_ID=%s synus-send-file <path>` (or write or cp it into %s/%s/; never mv a file there). You have no sudo: for a system change run `synus-priv <verb> ...` (e.g. `synus-priv apt.install <pkg>`); the user approves each call in chat.", taskID, taskID, taskID, outboxHint(), taskID)
 }
 
 var secretLike = []*regexp.Regexp{

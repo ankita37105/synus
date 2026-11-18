@@ -49,6 +49,9 @@ const (
 	OpEnsureProject = "ensure_project"
 	// OpSweepTaskProviders removes per-task hub provider entries (tk_<task>) of tasks not in Args {keep:[task ids]}.
 	OpSweepTaskProviders = "sweep_task_providers"
+	// OpFixOutbox re-copies files the agent moved into its task outbox (Args {task}), so they take the
+	// outbox's setgid group and the link can read them (a mv keeps the agent's own group).
+	OpFixOutbox = "fix_outbox"
 	// Agent admin (U12): config.yaml keys and platform bot tokens.
 	OpAgentConfig   = "agent_config"   // Args {op:get|set, values}; Result.Data = reply
 	OpPlatformToken = "platform_token" // Args {secret_id, env, value, remove?}
