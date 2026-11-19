@@ -320,6 +320,16 @@ if ag is not None:
             ag[key] = value
             added.append("agent." + key)
 
+# delegation.*: add keys the template has and this config lacks (gateway_mode: inline, so subagent results
+# come back inside the turn over the API server); never change a value already set.
+t_del = tmpl.get("delegation") or {}
+dl = section(cfg, "delegation")
+if dl is not None:
+    for key, value in t_del.items():
+        if key not in dl:
+            dl[key] = value
+            added.append("delegation." + key)
+
 # tools.tool_search.defer: rarely used tools stay out of every model call (prompt size). Only set when the
 # config has no list of its own, so a user's choice to make a tool eager is kept.
 t_defer = ((tmpl.get("tools") or {}).get("tool_search") or {}).get("defer")
@@ -329,6 +339,11 @@ if isinstance(t_defer, list):
     if ts is not None and ts.get("defer") is None:
         ts["defer"] = list(t_defer)
         added.append("tools.tool_search.defer")
+    # older templates deferred delegate_task, which forces every delegation onto the detached path (results
+    # never reach the user over the API server). It must be eager: drop it from an existing list.
+    if ts is not None and isinstance(ts.get("defer"), list) and "delegate_task" in ts["defer"]:
+        ts["defer"] = [t for t in ts["defer"] if t != "delegate_task"]
+        added.append("tools.tool_search.defer -delegate_task")
 
 if added:
     dump(cfg)

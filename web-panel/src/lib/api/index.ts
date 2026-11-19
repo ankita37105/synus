@@ -143,7 +143,11 @@ export const api = {
 		}),
 	// The login/register response also carries a `token` for scripts; the browser ignores it (cookie auth).
 	logout: () => request<void>('/api/logout', { method: 'POST', anonymous: true }),
-	me: () => request<{ user: User; onboarding: Onboarding }>('/api/me'),
+	// the hub sends is_admin next to user (account.go), not inside it: fold it in
+	me: async () => {
+		const r = await request<{ user: User; onboarding: Onboarding; is_admin?: boolean }>('/api/me');
+		return r?.user ? { ...r, user: { ...r.user, is_admin: !!(r.user.is_admin || r.is_admin) } } : r;
+	},
 	getAgent: async () => normAgent(await request('/api/agent')),
 	putAgent: async (b: { name: string; avatar: Avatar }) =>
 		normAgent(await request('/api/agent', { method: 'PUT', body: b })),

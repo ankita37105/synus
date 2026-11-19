@@ -219,7 +219,8 @@ tools:
       - kanban_unblock
       - text_to_speech
       - vision_analyze
-      - delegate_task
+      # delegate_task stays eager: subagent results join the turn only when the model sees the joined
+      # delegate_task at build time (tools.delegate_tool.session_joins_delegation); deferred = always detached.
       - browser_cdp
       - browser_dialog
 
@@ -229,6 +230,9 @@ tools:
 delegation:
   max_iterations: 250
   subagent_auto_approve: false
+  # Synus talks to the agent over the API server: under "auto" that detaches delegations and the
+  # results are only stored (no wake turn), so the user never gets the answer. Join them in the turn.
+  gateway_mode: inline
 
 # ----------------------------------------------------------------------------
 # MCP servers: see overlay/mcp/recommended.md (verified packages, risks, more servers).

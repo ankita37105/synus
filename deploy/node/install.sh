@@ -73,6 +73,8 @@
 # sh -c snippets below are single-quoted on purpose: they expand $1 / $@ in the child, not here.
 # shellcheck disable=SC2016
 set -eEuo pipefail
+# The synus-host-update unit runs this with no $HOME; tools it calls (uv, git, synus-link) need one.
+export HOME="${HOME:-/root}"
 
 # The hub substitutes this placeholder when serving the script.
 HUB_URL_DEFAULT="__SYNUS_HUB_URL__"
@@ -830,13 +832,13 @@ fetch_bundle() {
   [ "$REREGISTER" -eq 1 ] && tok="$JOIN_TOKEN"
   log "downloading agent bundle (${VERSION})"
   local code
-  code="$(hub_fetch_code "${HUB_URL}/api/node/bundle?version=${VERSION}" "$TMP/bundle.tar.gz" "$tok")"
+  code="$(hub_fetch_code "${HUB_URL}/api/node/bundle?version=${VERSION//+/%2B}" "$TMP/bundle.tar.gz" "$tok")"
   if { [ "$code" = 401 ] || [ "$code" = 403 ]; } && [ -n "$NODE_TOKEN" ] && [ -n "$JOIN_TOKEN" ] && [ "$REREGISTER" -ne 1 ]; then
     # The hub no longer knows this server's stored node token (node deleted in the app, or hub reset) and a
     # fresh join token was supplied: that is a re-registration, not an error.
     log "the hub rejected this server's saved node token; using the new join token to re-register"
     REREGISTER=1
-    code="$(hub_fetch_code "${HUB_URL}/api/node/bundle?version=${VERSION}" "$TMP/bundle.tar.gz" "$JOIN_TOKEN")"
+    code="$(hub_fetch_code "${HUB_URL}/api/node/bundle?version=${VERSION//+/%2B}" "$TMP/bundle.tar.gz" "$JOIN_TOKEN")"
   fi
   if [ "$code" = 404 ] && [ "$AGENT_FROM_RELEASE" -eq 1 ]; then
     fail download_failed "the hub no longer serves agent ${VERSION} (a new release was published during the install; run the installer again)"

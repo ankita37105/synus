@@ -17,7 +17,9 @@ api_execution: ContextVar[dict | None] = ContextVar('api_execution', default=Non
 _SETTINGS_PREFIX = 'gateway.api.settings.v1.'
 # Request-owned sinks an API observer may register for its admission's execution.
 _OBSERVER_KEYS = ('stream_delta_callback', 'tool_start_callback', 'tool_complete_callback',
-                  'reasoning_callback', 'status_callback', 'interim_assistant_callback')
+                  'reasoning_callback', 'status_callback', 'interim_assistant_callback',
+                  'subagent_event_callback')
+_SUBAGENT_SINK = 'subagent_event_callback'  # SYNUS: runs SSE / subagent book (api_server_subagents)
 _TOOL_SINKS = {'tool_start_callback', 'tool_complete_callback'}
 _SETTING_KEYS = ('ephemeral_system_prompt', 'requested_model', 'requested_provider',
                  'model_options', 'route', 'session_model', 'confirmed_runtime_lock',
@@ -504,8 +506,15 @@ def wire_api_observers(agent, owner, want_interim):
     def tool_progress_callback(event_type, *args, **kwargs):
         if event_type in ('tool.started', 'tool.completed'):
             publish_api_tool_progress(authority, session_id, generation, event_type, *args, **kwargs)
+        elif event_type.startswith('subagent.'):
+            # SYNUS: delegated children report through the root's tool_progress_callback (this
+            # wrapper on a gateway-routed API run); without this branch only the gateway's own
+            # progress sink saw them and /v1/runs/{id}/events never carried subagent.*.
+            publish(_SUBAGENT_SINK, event_type, *args, **kwargs)
         if progress is not None:
             return progress(event_type, *args, **kwargs)
+    # Lets tools/delegate_tool_pause.emit_extra reach run observers (they filter what they forward).
+    tool_progress_callback.accepts_subagent_extras = True
     agent.reasoning_callback = lambda text: publish('reasoning_callback', text)
     agent.status_callback = status_callback
     agent.tool_progress_callback = tool_progress_callback

@@ -77,6 +77,11 @@ func realMain(argv []string) int {
 		// Needs no node state: only the local socket.
 		return delegate.Main(args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr)
 	}
+	if args[0] == "version" || args[0] == "--version" {
+		// no paths needed: works under systemd units that set no $HOME (the installer calls this)
+		fmt.Println("synus-link", config.Version)
+		return 0
+	}
 	paths, err := config.FromEnv()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)

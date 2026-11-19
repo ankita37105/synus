@@ -31,6 +31,7 @@ upstream test suite).
 | `gateway/platforms/api_server.py` (runtime text) | `_redact_api_error_text` (every error body, `run.failed`, SSE error) and `_invalid_request` pass through `synus_brand.user_text()` |
 | `hermes_cli/gateway.py` (`gateway run` banner), `gateway/run_startup.py` (first startup log line) | "Hermes Gateway Starting..." banner and "Starting Hermes Gateway..." journal line come from `synus_brand.print_gateway_banner()` / `gateway_start_message()` |
 | `gateway/platforms/api_server_bot_chat.py` | one CLI hint through `synus_brand.cli_text()` |
+| `gateway/session_api_turn.py`, `gateway/platforms/api_server_runs.py` | `subagent.*` events from delegated children now reach the run SSE stream and `/subagents` book on gateway-routed API runs: `wire_api_observers`' progress wrapper forwards them to a new `subagent_event_callback` observer sink (registered by `_execute_run`), and sets `accepts_subagent_extras` (SYNUS markers in both files). Test: `tests/gateway/test_api_run_subagent_events.py` |
 | `tools/registry.py` | `_bound_error_text` (all tool error text the model sees and may echo) passes through `synus_brand.user_text()` |
 | `gateway/run_turn.py`, `gateway/wake.py` | the virtual model name sent to an API server (proxy mode, wake) follows the brand |
 | `agent/anthropic_adapter.py`, `agent/auxiliary_client.py`, `agent/client_lifecycle.py` | provider app-attribution headers (`HTTP-Referer`, `X-Title`) and `User-Agent` |

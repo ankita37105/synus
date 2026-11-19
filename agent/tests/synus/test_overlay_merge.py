@@ -104,3 +104,20 @@ def test_existing_config_gains_agent_keys_and_tool_defer_but_keeps_user_choices(
     (tmp_path / "b").mkdir()
     cfg2, _ = _run(tmp_path / "b", "tools:\n  tool_search:\n    defer: [computer_use]\n")
     assert _load(cfg2)["tools"]["tool_search"]["defer"] == ["computer_use"]
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+def test_existing_config_joins_delegations_in_the_turn(tmp_path):
+    """Seen on a real VPS: delegate_task in the defer list (older template) made every delegation detach over the
+    API server, so subagent results never reached the user. Updates must undefer it and add gateway_mode."""
+    cfg, out = _run(tmp_path, "delegation:\n  max_iterations: 99\ntools:\n  tool_search:\n"
+                              "    defer: [kanban_create, delegate_task]\n")
+    data = _load(cfg)
+    assert data["delegation"]["max_iterations"] == 99            # user value kept
+    assert data["delegation"]["gateway_mode"] == "inline"        # new key added
+    assert data["tools"]["tool_search"]["defer"] == ["kanban_create"]
+    assert "delegation.gateway_mode" in out and "-delegate_task" in out
+    # a value the user chose is never changed
+    (tmp_path / "b").mkdir()
+    cfg2, _ = _run(tmp_path / "b", "delegation:\n  gateway_mode: background\n")
+    assert _load(cfg2)["delegation"]["gateway_mode"] == "background"
