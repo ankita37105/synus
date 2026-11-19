@@ -102,9 +102,39 @@ type Artifact struct {
 // ErrTooLarge is returned when a download exceeds its cap.
 var ErrTooLarge = errors.New("download exceeds the size limit")
 
+// DownloadRetryDelays spaces the retries of a download that hit a transient failure (network
+// error, 5xx, 429): right after a hub redeploy the proxy answers 503 for a few seconds, and a
+// link that reconnects at once must not report that as a failed update (it paused rollouts).
+var DownloadRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+
+// errTransient marks a download failure worth retrying.
+type errTransient struct{ err error }
+
+func (e errTransient) Error() string { return e.err.Error() }
+func (e errTransient) Unwrap() error { return e.err }
+
 // Download GETs rawURL into destPath (0600), sending the node token when non-empty,
-// refusing more than maxBytes, and returns the X-Synus-* headers.
+// refusing more than maxBytes, and returns the X-Synus-* headers. Transient failures are
+// retried (DownloadRetryDelays) until ctx ends.
 func Download(ctx context.Context, hc *http.Client, rawURL, nodeToken, destPath string, maxBytes int64) (*Artifact, error) {
+	for i := 0; ; i++ {
+		a, err := downloadOnce(ctx, hc, rawURL, nodeToken, destPath, maxBytes)
+		var te errTransient
+		if err == nil || !errors.As(err, &te) || i >= len(DownloadRetryDelays) {
+			if errors.As(err, &te) {
+				err = te.err
+			}
+			return a, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, te.err
+		case <-time.After(DownloadRetryDelays[i]):
+		}
+	}
+}
+
+func downloadOnce(ctx context.Context, hc *http.Client, rawURL, nodeToken, destPath string, maxBytes int64) (*Artifact, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
@@ -117,12 +147,19 @@ func Download(ctx context.Context, hc *http.Client, rawURL, nodeToken, destPath 
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("download: %w", err)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("download: %w", err)
+		}
+		return nil, errTransient{fmt.Errorf("download: %w", err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("download: hub returned %d: %s", resp.StatusCode, ErrorMessage(b))
+		err := fmt.Errorf("download: hub returned %d: %s", resp.StatusCode, ErrorMessage(b))
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return nil, errTransient{err}
+		}
+		return nil, err
 	}
 	if resp.ContentLength > maxBytes {
 		return nil, ErrTooLarge

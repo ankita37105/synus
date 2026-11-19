@@ -157,14 +157,18 @@ type ackDetail struct {
 type Scheduler struct {
 	cfg Config
 
-	mu      sync.Mutex
-	busy    Busy
-	auto    AutoUpdate
-	known   map[string]nodeInfo // last hello of each node
-	active  map[string]*job     // nodeID -> running update (one slot per node)
-	queue   []*job
-	failed  map[failKey]bool
-	results map[string]map[string]Result // nodeID -> component -> last result
+	mu     sync.Mutex
+	busy   Busy
+	auto   AutoUpdate
+	known  map[string]nodeInfo // last hello of each node
+	active map[string]*job     // nodeID -> running update (one slot per node)
+	queue  []*job
+	failed map[failKey]bool
+	// transient counts download_failed nacks per node/component/version: nothing changed on the
+	// node, so the job is retried (a hub redeploy makes the proxy answer 503 for a few seconds) up
+	// to maxTransientRetries times before the version counts as failed.
+	transient map[failKey]int
+	results   map[string]map[string]Result // nodeID -> component -> last result
 
 	// Staged rollout (rollout.go); rollout is nil until SetRolloutStore.
 	rstore  RolloutStore
@@ -590,6 +594,9 @@ func (s *Scheduler) start(j *job) {
 		if !validCode(res.Code) {
 			res.Code = ""
 		}
+		if o == outcomeFailed && err == nil && res.Code == CodeDownloadFailed && s.retryTransient(j) {
+			res.Lost, o = true, outcomeLost // retried on the next check; not a failure of this release
+		}
 		if !VersionPattern.MatchString(res.Running) {
 			res.Running = ""
 		}
@@ -646,6 +653,23 @@ func message(r Result, timeout time.Duration) string {
 		keeps = r.Running
 	}
 	return what + " failed" + why + "; nothing was changed and the server keeps " + keeps
+}
+
+// CodeDownloadFailed is the nack code of a node that could not fetch the artifact (nothing changed).
+const CodeDownloadFailed = "download_failed"
+
+const maxTransientRetries = 3
+
+// retryTransient reports whether a download_failed nack for j may be retried.
+func (s *Scheduler) retryTransient(j *job) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.transient == nil {
+		s.transient = map[failKey]int{}
+	}
+	k := failKey{j.nodeID, j.component, j.version}
+	s.transient[k]++
+	return s.transient[k] <= maxTransientRetries
 }
 
 // finish frees the node's slot, records failures and starts the next job.

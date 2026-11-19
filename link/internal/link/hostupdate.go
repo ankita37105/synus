@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/synus/link/internal/hubapi"
 	"hash/fnv"
 	"io"
 	"log/slog"
@@ -291,7 +292,22 @@ func (u *HostUpdater) fetchSHA(ctx context.Context) (string, error) {
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	resp, err := hc.Do(req)
+	// right after a hub redeploy the proxy answers 503 for a few seconds: retry transient failures
+	var resp *http.Response
+	for i := 0; ; i++ {
+		resp, err = hc.Do(req)
+		transient := err != nil || resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests
+		if !transient || i >= len(hubapi.DownloadRetryDelays) || ctx.Err() != nil {
+			break
+		}
+		if resp != nil {
+			resp.Body.Close()
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(hubapi.DownloadRetryDelays[i]):
+		}
+	}
 	if err != nil {
 		return "", err
 	}
