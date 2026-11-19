@@ -1,7 +1,6 @@
 <script module lang="ts">
-	// agent panel bookkeeping that outlives a chat switch: tasks already auto-opened, and the
+	// agent panel bookkeeping that outlives a chat switch: the
 	// "needs you" questions already announced ("taskId/agentId/approvalId")
-	const autoOpened = new Set<string>();
 	const notified = new Set<string>();
 </script>
 
@@ -33,6 +32,7 @@
 	import { autoPreview } from '$lib/util/preview';
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import AgentsPanel from '$lib/components/agents/AgentsPanel.svelte';
+	import AgentDetail from '$lib/components/agents/AgentDetail.svelte';
 	import type { SubAgent } from '$lib/api/types';
 
 	const id = $derived(page.params.id ?? '');
@@ -125,6 +125,8 @@
 			: null
 	);
 	const panelShown = $derived(agentsPanel.open && !!panelTaskId);
+	// 1:1 view with one subagent (opened from the sidebar roster) replaces the conversation
+	const talking = $derived(agentsPanel.main && !!panelTaskId);
 	const agentsFull = $derived(panelShown && agentsPanel.full);
 	// PreviewPanel wins the side slot (and the phone screen) when both are asked for
 	const agentsSide = $derived(panelShown && !agentsFull && desktop && !previewOpen);
@@ -191,12 +193,13 @@
 		const threadId = id;
 		untrack(() => {
 			if (panelThread && panelThread !== threadId && agentsPanel.open && !urlFull) agentsPanel.close();
+			if (panelThread && panelThread !== threadId && agentsPanel.main && agentsPanel.taskId && live.tasks[agentsPanel.taskId]?.thread_id !== threadId && agents.threads[agentsPanel.taskId] !== threadId) agentsPanel.leave();
 			panelThread = threadId;
 		});
 	});
 	// (re)load the server's view whenever the panel opens on a task
 	$effect(() => {
-		const t = panelShown ? panelTaskId : null;
+		const t = panelShown || talking ? panelTaskId : null;
 		if (t) untrack(() => void agents.load(t));
 	});
 	function closeAgents() {
@@ -209,22 +212,8 @@
 	}
 	const agentTotal = $derived(agentTasks[0] ? agents.summary(agentTasks[0]).total : 0);
 
-	// auto-open: the first time a running task here reaches 3+ agents, on desktop only. Checked a
-	// moment later so a sync replay of an older run (agents first, then "failed") does not open it.
-	$effect(() => {
-		const counts = agentTasks.map((t) => [t, agents.summary(t).total] as const);
-		untrack(() => {
-			for (const [t, n] of counts) {
-				if (n < 3 || autoOpened.has(t)) continue;
-				autoOpened.add(t);
-				setTimeout(() => {
-					const task = live.tasks[t];
-					const active = task && (task.status === 'running' || task.status === 'queued' || task.status === 'waiting');
-					if (desktop && active && !agentsPanel.open && task.thread_id === id) agentsPanel.show(t);
-				}, 400);
-			}
-		});
-	});
+	// No auto-open: every agent already shows in the left sidebar roster, nested under its main
+	// agent, so the chat keeps its full width. The header "Agents" button still opens the panel.
 
 	// needs-you notice: a toast once per waiting agent (and a browser notification while the tab is
 	// hidden, only when permission was already granted elsewhere), plus the inline bar below
@@ -364,6 +353,13 @@
 <div class="flex h-full">
 <div class="flex h-full min-w-0 flex-1 flex-col">
 	<TaskAnnouncer {tasks} />
+	{#if talking && panelTaskId && agentsPanel.selectedId}
+		<div class="flex min-h-0 flex-1 flex-col" data-testid="agent-talk">
+			{#key agentsPanel.selectedId}
+				<AgentDetail taskId={panelTaskId} agentId={agentsPanel.selectedId} backLabel={`Back to ${app.agentName}`} onback={() => agentsPanel.leave()} />
+			{/key}
+		</div>
+	{:else}
 	<header class="flex h-10 shrink-0 items-center justify-between gap-3 px-5 md:h-12 md:px-6">
 		<h1 class="min-w-0 truncate text-label text-muted">{thread?.title || 'Chat'}</h1>
 		<span class="inline-flex shrink-0 items-center gap-3 text-sm text-subtle">
@@ -460,6 +456,7 @@
 			/>
 		</div>
 	</div>
+	{/if}
 </div>
 	{#if previewOpen && preview.file && !agentsFull}
 		<PreviewPanel file={preview.file} onclose={() => preview.close()} />

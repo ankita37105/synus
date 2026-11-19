@@ -54,9 +54,9 @@ describe('TaskBlock agents', () => {
 		expect($('[data-testid="agents-chip"]')?.textContent).toContain('6 agents');
 		const grid = $('[data-testid="task-agents"]');
 		expect(grid).not.toBeNull();
-		expect(grid!.textContent).toContain('Goal 1');
-		expect(grid!.textContent).toContain(`Goal ${INLINE_AGENTS}`);
-		expect(grid!.textContent).not.toContain(`Goal ${INLINE_AGENTS + 1}`);
+		expect(grid!.textContent).toContain('Agent 1');
+		expect(grid!.textContent).toContain(`Agent ${INLINE_AGENTS}`);
+		expect(grid!.textContent).not.toContain(`Agent ${INLINE_AGENTS + 1}`);
 		expect($('[data-testid="agents-show-all"]')?.textContent).toContain('Show all 6 agents');
 		expect($$('[data-testid="subagent-card"]')).toHaveLength(0);
 		expect(api.agents).toHaveBeenCalledTimes(1);

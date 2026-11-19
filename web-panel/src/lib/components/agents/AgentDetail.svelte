@@ -23,8 +23,11 @@
 		taskId: string;
 		agentId: string;
 		onback: () => void;
+		/** back button text; the 1:1 view (sidebar) goes back to the main agent */
+		backLabel?: string;
 	}
-	let { taskId, agentId, onback }: Props = $props();
+	let { taskId, agentId, onback, backLabel = 'All agents' }: Props = $props();
+	const wide = $derived(backLabel !== 'All agents');
 
 	type Tab = 'steps' | 'output' | 'log' | 'files';
 	const TABS: { id: Tab; label: string }[] = [
@@ -136,9 +139,9 @@
 	const fmtTime = (t: number | null) => (t ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '–');
 </script>
 
-<section class="flex h-full min-h-0 flex-col" aria-labelledby="{uid}-title" data-testid="agent-detail" data-agent-id={agentId}>
+<section class="flex h-full min-h-0 flex-col {wide ? 'mx-auto w-full max-w-col' : ''}" aria-labelledby="{uid}-title" data-testid="agent-detail" data-agent-id={agentId}>
 	<div class="flex items-center gap-2 border-b border-border px-4 py-2.5">
-		<Button variant="ghost" size="sm" onclick={onback} label="Back to all agents"><Icon name="chevron-right" size={14} class="rotate-180" /> All agents</Button>
+		<Button variant="ghost" size="sm" onclick={onback} label={backLabel}><Icon name="chevron-right" size={14} class="rotate-180" /> {backLabel}</Button>
 	</div>
 
 	{#if !agent || !st}

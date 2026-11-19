@@ -17,6 +17,7 @@
 	import AgentAvatar from './AgentAvatar.svelte';
 	import ThreadListItem from './ThreadListItem.svelte';
 	import ConfirmModal from './ConfirmModal.svelte';
+	import SidebarAgents from './SidebarAgents.svelte';
 	import type { SectionId } from './settings/registry';
 
 	interface Props {
@@ -163,6 +164,8 @@
 			</a>
 		{/each}
 	</nav>
+
+	<SidebarAgents {onnavigate} />
 
 	<div class="mt-5 flex min-h-0 flex-1 flex-col">
 		<h2 class="eyebrow px-6 pb-1.5">Chats</h2>

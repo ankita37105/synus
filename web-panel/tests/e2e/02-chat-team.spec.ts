@@ -17,7 +17,7 @@ test('subagent task shows steps, 2 subagents, an approval; approve -> done', asy
 	await expect(page.getByText('Reading your request and planning the work').first()).toBeVisible({ timeout: 30_000 });
 
 	// exactly two subagents in team mode
-	const subs = page.getByTestId('task-agents').getByTestId('agent-card');
+	const subs = page.getByTestId('task-agents').getByTestId('agent-pill');
 	await expect(subs).toHaveCount(2, { timeout: 30_000 });
 	await expect(subs.nth(0)).toContainText('Game engine');
 	await expect(subs.nth(1)).toContainText('Mobile UI');

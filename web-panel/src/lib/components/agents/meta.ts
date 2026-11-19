@@ -157,3 +157,23 @@ export function sweepModal(uid: string): void {
 	const root = marker?.closest('body > *');
 	if (root && root.parentElement === document.body) root.remove();
 }
+
+/** one short, plain sentence for the sidebar roster: what this agent is doing right now */
+export function plainStatus(a: SubAgent): string {
+	switch (a.status) {
+		case 'running':
+			return a.current_step || 'Working on it…';
+		case 'waiting':
+			return 'Needs your answer';
+		case 'paused':
+			return 'Paused';
+		case 'queued':
+			return 'Waiting to start';
+		case 'done':
+			return oneLine(a.summary, 80) || 'Finished';
+		case 'failed':
+			return a.error ? `Hit a problem: ${oneLine(a.error, 60)}` : 'Hit a problem';
+		case 'stopped':
+			return 'Stopped';
+	}
+}

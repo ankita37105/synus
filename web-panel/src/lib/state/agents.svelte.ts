@@ -254,6 +254,18 @@ class AgentsState {
 		return (this.byTask[taskId] ?? []).filter((a) => a.status === 'waiting');
 	}
 
+	/** every task that has agents, with its chat: newest first */
+	allTasks(): { taskId: string; threadId: string }[] {
+		const out: { taskId: string; threadId: string }[] = [];
+		for (const id of Object.keys(this.byTask)) {
+			if (!(this.byTask[id]?.length ?? 0)) continue;
+			const threadId = live.tasks[id]?.thread_id || this.threads[id];
+			if (threadId) out.push({ taskId: id, threadId });
+		}
+		const at = (id: string) => ms(live.tasks[id]?.started_at) || Math.min(...(this.byTask[id] ?? []).map((a) => a.started_at ?? Infinity));
+		return out.sort((a, b) => at(b.taskId) - at(a.taskId));
+	}
+
 	tasksWithAgents(threadId: string): string[] {
 		const ids = Object.keys(this.byTask).filter(
 			(id) => (this.byTask[id]?.length ?? 0) > 0 && (live.tasks[id]?.thread_id || this.threads[id]) === threadId
@@ -630,12 +642,39 @@ class AgentsPanelState {
 	/** full-screen view, mirrors ?agents=1 */
 	full = $state(false);
 	filter = $state<AgentFilter>('all');
+	/** 1:1 view: the selected agent fills the main column (opened from the sidebar roster) */
+	main = $state(false);
+	/** "taskId/agentId:status" the user has looked at, so the sidebar can mark news with a dot */
+	seen = $state<Record<string, true>>({});
 
 	show(taskId: string, agentId: string | null = null): void {
 		if (this.taskId !== taskId) this.filter = 'all';
 		this.taskId = taskId;
 		this.selectedId = agentId;
 		this.open = true;
+		this.main = false;
+	}
+	/** open one agent as a 1:1 conversation in the main column */
+	talk(taskId: string, agentId: string): void {
+		this.taskId = taskId;
+		this.selectedId = agentId;
+		this.open = false;
+		this.full = false;
+		this.main = true;
+	}
+	/** back to the main conversation */
+	leave(): void {
+		this.main = false;
+		this.selectedId = null;
+	}
+	markSeen(a: SubAgent): void {
+		const k = `${a.task_id}/${a.id}:${a.status}`;
+		if (!this.seen[k]) this.seen = { ...this.seen, [k]: true };
+	}
+	/** finished, failed or asking, and the user has not looked since */
+	isNews(a: SubAgent): boolean {
+		if (a.status !== 'done' && a.status !== 'failed' && a.status !== 'waiting') return false;
+		return !this.seen[`${a.task_id}/${a.id}:${a.status}`];
 	}
 	select(agentId: string | null): void {
 		this.selectedId = agentId;
@@ -643,11 +682,14 @@ class AgentsPanelState {
 	close(): void {
 		this.open = false;
 		this.full = false;
-		this.selectedId = null;
+		if (!this.main) this.selectedId = null;
 	}
 	setFull(on: boolean): void {
 		this.full = on;
-		if (on) this.open = true;
+		if (on) {
+			this.open = true;
+			this.main = false;
+		}
 	}
 }
 

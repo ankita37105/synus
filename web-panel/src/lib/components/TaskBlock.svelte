@@ -17,7 +17,8 @@
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import SubAgentCard from './SubAgentCard.svelte';
 	import AgentsChip from './agents/AgentsChip.svelte';
-	import AgentCard from './agents/AgentCard.svelte';
+	import AgentFace from './agents/AgentFace.svelte';
+	import { plainStatus } from './agents/meta';
 	import TaskBlock from './TaskBlock.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import Icon from './Icon.svelte';
@@ -54,7 +55,6 @@
 		loadedAgents.add(taskId);
 		void agents.load(taskId);
 	});
-	const panelHere = $derived(agentsPanel.open && agentsPanel.taskId === taskId);
 	const approvals = $derived(live.approvals[taskId] ?? []);
 	const active = $derived(task?.status === 'running' || task?.status === 'queued');
 	// "Auto · claude-opus-5-5" when the hub chose the model (older hubs send no flag: nothing shows)
@@ -177,17 +177,26 @@
 		</div>
 
 		{#if inlineAgents.length}
-			<div class="space-y-2" data-testid="task-agents">
-				<!-- columns follow the chat column's width (it shrinks when the agents panel is open) -->
-				<div class="grid gap-2" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr))">
-					{#each inlineAgents as a (a.id)}
-						<AgentCard
-							agent={a}
-							selected={panelHere && agentsPanel.selectedId === a.id}
-							onselect={() => agentsPanel.show(taskId, a.id)}
-						/>
-					{/each}
-				</div>
+			<!-- compact: one small face per helper; the full roster lives in the left sidebar -->
+			<div class="flex flex-wrap items-center gap-1.5" data-testid="task-agents">
+				{#each inlineAgents as a (a.id)}
+					{@const on = agentsPanel.main && agentsPanel.selectedId === a.id}
+					<button
+						type="button"
+						class="pressable inline-flex max-w-[15rem] items-center gap-2 rounded-full border py-1 pl-1 pr-3 text-left {on ? 'border-accent bg-surface' : a.status === 'waiting' ? 'border-[color:var(--st-waiting)] hover:bg-surface' : 'border-border hover:bg-surface'}"
+						data-testid="agent-pill"
+						data-agent-id={a.id}
+						data-status={a.status}
+						title={a.goal || a.name}
+						onclick={() => agentsPanel.talk(taskId, a.id)}
+					>
+						<AgentFace id={a.id} name={a.name} status={a.status} size={22} />
+						<span class="min-w-0">
+							<span class="block truncate text-xs font-medium text-fg">{a.name}</span>
+							<span class="block truncate text-[11px] leading-tight {a.status === 'waiting' ? 'text-waiting' : 'text-subtle'}">{plainStatus(a)}</span>
+						</span>
+					</button>
+				{/each}
 				{#if allAgents.length > inlineAgents.length}
 					<button
 						type="button"
