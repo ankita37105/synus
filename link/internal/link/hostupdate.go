@@ -367,7 +367,8 @@ func (u *HostUpdater) decide(ctx context.Context, granted bool, want string) (sh
 	case sha == st.Refused:
 		u.log().Debug("host-update: auto-update refused for this version", "sha256", short(sha))
 		return sha, CodeHostRefused, false
-	case now.Unix() < st.NextAfter:
+	case sha == st.LastTry && now.Unix() < st.NextAfter:
+		// the backoff belongs to the installer that failed; a newer one (a fix) is tried right away
 		u.log().Info("host-update: waiting for backoff", "sha256", short(sha), "tries", st.Tries,
 			"retry_in_s", st.NextAfter-now.Unix())
 		return sha, CodeHostBackoff, false
@@ -388,6 +389,9 @@ func (u *HostUpdater) decide(ctx context.Context, granted bool, want string) (sh
 	if err := fsutil.WriteFileAtomic(u.requestFile(), b, 0o600); err != nil {
 		u.log().Warn("host-update: cannot write request", "error", err)
 		return sha, CodeHostNoInstall, false
+	}
+	if sha != st.LastTry {
+		st.Tries, st.NextAfter = 0, 0 // a new installer starts a fresh backoff ladder
 	}
 	st.LastTry, st.InFlight, st.SentAt = sha, true, now.Unix()
 	u.save(st)

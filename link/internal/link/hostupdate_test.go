@@ -328,3 +328,25 @@ func TestHandleHostUpdateFrames(t *testing.T) {
 		t.Fatalf("grant ack: %v", a)
 	}
 }
+
+// Seen on a real VPS: a fixed installer was refused with "waiting for backoff" left over from the broken
+// one, and the hub counted that as a failure of the new installer. A new installer is tried right away.
+func TestHostUpdateNewInstallerSkipsOldBackoff(t *testing.T) {
+	e := newHU(t)
+	ctx := context.Background()
+	e.u.Step(ctx)
+	*e.body = "script-v2"
+	e.u.Step(ctx)
+	e.result(hsha("script-v2"), "failed")
+	e.u.Step(ctx)
+	*e.now = e.now.Add(5 * time.Minute)
+	*e.body = "script-v3"
+	e.u.Step(ctx)
+	if !e.hasReq() {
+		t.Fatal("new installer waited for the old installer's backoff")
+	}
+	st, _ := e.u.load()
+	if st.LastTry != hsha("script-v3") || st.Tries != 0 {
+		t.Fatalf("new installer should start a fresh ladder: %+v", st)
+	}
+}

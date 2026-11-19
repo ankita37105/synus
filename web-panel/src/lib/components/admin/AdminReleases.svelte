@@ -201,7 +201,9 @@
 			</div>
 			<fieldset class="mt-3">
 				<legend class="text-sm font-medium">Canary servers</legend>
-				<p class="text-xs text-muted">None chosen: the hub uses the first healthy connected server.</p>
+				<p class="text-xs text-muted">
+					{canaryIds.length ? 'New releases go to these servers first.' : 'None chosen: new releases wait here until you pick at least one.'}
+				</p>
 				{#each nodes as n (n.id)}
 					<label class="mt-1.5 flex items-center gap-2 text-sm">
 						<input type="checkbox" class="h-4 w-4 accent-[var(--accent)]" checked={canaryIds.includes(n.id)} onchange={() => toggleCanary(n.id)} />
