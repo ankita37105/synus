@@ -480,7 +480,7 @@ type conn struct {
 	dmu    sync.Mutex // guards pend and dtimer (delta coalescing, events.go)
 	pend   map[string]*pendingDelta
 	dtimer *time.Timer
-	fmu    sync.Mutex // serializes flushDeltas so emitted order matches arrival order
+	fmu    sync.Mutex            // serializes flushDeltas so emitted order matches arrival order
 	tcache map[string]cachedTask // task lookups for delta ingest (guarded by dmu)
 }
 
@@ -784,6 +784,8 @@ type HelloInfo struct {
 	Protocol     int
 	Caps         []string
 	UpdateFailed map[string]string
+	// HostSHA is the sha256 of the installer the node last applied ("" = unknown or old link).
+	HostSHA string
 }
 
 // HelloHook is called in the background after each stored hello.

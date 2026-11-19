@@ -9,7 +9,8 @@
 #   synus-link-linux-amd64
 #   synus-link-linux-arm64
 #   install.sh
-# and gets manifest.json written next to them, in the shape the hub reads (engine-go/internal/updates):
+# and gets manifest.json written next to them (plus manifest.json.sig when SYNUS_RELEASE_SIGNING_KEY
+# is set: see sign_manifest.sh), in the shape the hub reads (engine-go/internal/updates):
 #
 #   {"agent": {"version", "file", "sha256"},
 #    "link":  {"version", "linux-amd64": {"file", "sha256"}, "linux-arm64": {"file", "sha256"}}}
@@ -77,3 +78,16 @@ cat > "$DIR/manifest.json" <<EOF
 EOF
 
 echo "wrote $DIR/manifest.json (agent $VERSION, link $LINK_VERSION)"
+
+# Optional release signing (docs/RELEASE-SIGNING.md): with SYNUS_RELEASE_SIGNING_KEY set,
+# write manifest.json.sig. Anything that edits manifest.json afterwards must re-sign it
+# (sign_manifest.sh MANIFEST). Without the key the release stays unsigned, as before; a
+# stale signature from an earlier run is removed since it no longer matches.
+if [ -n "${SYNUS_RELEASE_SIGNING_KEY:-}" ]; then
+  SIGNER=${SYNUS_SIGN_MANIFEST:-$(dirname -- "$0")/sign_manifest.sh}
+  [ -f "$SIGNER" ] || die "SYNUS_RELEASE_SIGNING_KEY is set but $SIGNER is missing (set SYNUS_SIGN_MANIFEST)"
+  sh "$SIGNER" "$DIR/manifest.json" || die "signing failed"
+else
+  rm -f "$DIR/manifest.json.sig"
+  echo "manifest is unsigned (SYNUS_RELEASE_SIGNING_KEY not set)"
+fi

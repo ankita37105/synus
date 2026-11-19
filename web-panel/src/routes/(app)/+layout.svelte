@@ -6,6 +6,7 @@
 	import Sidebar from '$lib/components/Sidebar.svelte';
 	import AnnouncementBanner from '$lib/components/AnnouncementBanner.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import Logo from '$lib/components/Logo.svelte';
 	import SettingsOverlay from '$lib/components/settings/SettingsOverlay.svelte';
 	import { settingsLinkClick, settingsShortcut } from '$lib/state/settings.svelte';
 
@@ -93,10 +94,7 @@
 				bind:this={menuBtn}
 				onclick={() => (drawer = true)}><Icon name="menu" size={18} /></button
 			>
-			<a href="/chat" class="flex items-center gap-2" aria-label="Synus">
-				<span class="h-2 w-2 rounded-full bg-accent"></span>
-				<span class="text-[15px] font-semibold tracking-tight">Synus</span>
-			</a>
+			<a href="/chat" class="flex items-center" aria-label="Synus"><Logo size={18} /></a>
 			<a href="/chat" class="pressable flex h-10 w-10 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg" aria-label="New chat"><Icon name="compose" size={17} /></a>
 		</header>
 		<main id="main" tabindex="-1" bind:this={mainEl} class="min-h-0 flex-1 overflow-y-auto outline-none">

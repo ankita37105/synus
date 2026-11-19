@@ -54,7 +54,6 @@ test.describe('accessibility', () => {
 		const group = page.getByRole('radiogroup', { name: 'Mode' });
 		const fast = group.getByRole('radio', { name: 'Fast' });
 		const deep = group.getByRole('radio', { name: 'Deep' });
-		const team = group.getByRole('radio', { name: 'Team' });
 		await expect(fast).toHaveAttribute('tabindex', '0');
 		await expect(deep).toHaveAttribute('tabindex', '-1');
 		await fast.focus();
@@ -63,9 +62,10 @@ test.describe('accessibility', () => {
 		await expect(deep).toHaveAttribute('aria-checked', 'true');
 		await expect(deep).toHaveAttribute('tabindex', '0');
 		await expect(fast).toHaveAttribute('tabindex', '-1');
+		await page.keyboard.press('Home');
+		await expect(fast).toBeFocused();
 		await page.keyboard.press('End');
-		await expect(team).toBeFocused();
-		await expect(team).toHaveAttribute('aria-checked', 'true');
+		await expect(deep).toBeFocused();
 		await page.keyboard.press('ArrowRight'); // wraps
 		await expect(fast).toBeFocused();
 
@@ -134,7 +134,7 @@ test.describe('accessibility', () => {
 		await page.goto('/chat');
 
 		// the text label is hidden below 640px: the name must still be there
-		for (const name of ['Fast', 'Deep', 'Team']) await expect(page.getByRole('radio', { name })).toBeVisible();
+		for (const name of ['Fast', 'Deep']) await expect(page.getByRole('radio', { name })).toBeVisible();
 
 		// drawer
 		const menuButton = page.getByRole('button', { name: 'Open menu' });

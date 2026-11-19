@@ -13,6 +13,7 @@
 	import type { Thread } from '$lib/api/types';
 	import Icon, { type IconName } from './Icon.svelte';
 	import Avatar from './Avatar.svelte';
+	import Logo from './Logo.svelte';
 	import AgentAvatar from './AgentAvatar.svelte';
 	import ThreadListItem from './ThreadListItem.svelte';
 	import ConfirmModal from './ConfirmModal.svelte';
@@ -70,6 +71,31 @@
 		return out;
 	});
 
+	// Day/project groups fold. "Today" starts open, older days start folded; the user's choice is
+	// remembered per label. The group holding the open chat is always shown.
+	const FOLD_KEY = 'synus.sidebar.folds';
+	let folds = $state<Record<string, boolean>>(
+		(() => {
+			try {
+				return JSON.parse(localStorage.getItem(FOLD_KEY) ?? '{}');
+			} catch {
+				return {};
+			}
+		})()
+	);
+	function isOpen(key: string, defaultOpen: boolean, items: Thread[]): boolean {
+		if (items.some((t) => t.id === page.params.id)) return true;
+		return folds[key] ?? defaultOpen;
+	}
+	function toggleFold(key: string, defaultOpen: boolean, items: Thread[]) {
+		folds = { ...folds, [key]: !isOpen(key, defaultOpen, items) };
+		try {
+			localStorage.setItem(FOLD_KEY, JSON.stringify(folds));
+		} catch {
+			/* ignore */
+		}
+	}
+
 	let toDelete = $state<Thread | null>(null);
 	async function remove() {
 		const t = toDelete;
@@ -101,9 +127,8 @@
 
 <div class="flex h-full w-full flex-col bg-sidebar">
 	<div class="flex h-14 shrink-0 items-center justify-between px-4">
-		<a href="/chat" class="flex items-center gap-2.5" onclick={onnavigate} aria-label="Synus home">
-			<span class="h-2.5 w-2.5 rounded-full bg-accent"></span>
-			<span class="text-[17px] font-semibold tracking-tight">Synus</span>
+		<a href="/chat" class="flex items-center" onclick={onnavigate} aria-label="Synus home">
+			<Logo size={22} />
 		</a>
 	</div>
 
@@ -143,30 +168,49 @@
 		<h2 class="eyebrow px-6 pb-1.5">Chats</h2>
 		<div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
 			{#each projectGroups as g (g.id)}
-				<h3 class="flex items-center gap-1.5 px-3 pb-1 pt-3 text-xs font-normal text-subtle first:pt-0" data-testid="thread-group-project">
-					<Icon name="folder" size={11} /> <span class="truncate">{g.name}</span>
+				{@const key = 'p:' + g.id}
+				{@const open = isOpen(key, true, g.items)}
+				<h3 class="pt-3 first:pt-0" data-testid="thread-group-project">
+					<button type="button" class="pressable flex w-full items-center gap-1.5 rounded-md px-3 py-1 text-left text-xs font-normal text-subtle hover:text-fg" aria-expanded={open} onclick={() => toggleFold(key, true, g.items)}>
+						<Icon name="chevron-right" size={11} class="shrink-0 transition-transform {open ? 'rotate-90' : ''}" />
+						<Icon name="folder" size={11} /> <span class="flex-1 truncate">{g.name}</span>
+						{#if !open}<span class="text-[11px]">{g.items.length}</span>{/if}
+					</button>
 				</h3>
-				{#each g.items as t (t.id)}
-					<ThreadListItem
-						thread={t}
-						active={page.params.id === t.id}
-						state={stateOf(t.id)}
-						onnavigate={onnavigate}
-						ondelete={() => (toDelete = t)}
-					/>
-				{/each}
+				{#if open}
+					{#each g.items as t (t.id)}
+						<ThreadListItem
+							thread={t}
+							active={page.params.id === t.id}
+							state={stateOf(t.id)}
+							onnavigate={onnavigate}
+							ondelete={() => (toDelete = t)}
+						/>
+					{/each}
+				{/if}
 			{/each}
 			{#each groups as g (g.label)}
-				<h3 class="px-3 pb-1 pt-3 text-xs font-normal text-subtle first:pt-0">{g.label}</h3>
-				{#each g.items as t (t.id)}
-					<ThreadListItem
-						thread={t}
-						active={page.params.id === t.id}
-						state={stateOf(t.id)}
-						onnavigate={onnavigate}
-						ondelete={() => (toDelete = t)}
-					/>
-				{/each}
+				{@const key = 'd:' + g.label}
+				{@const def = g.label === 'Today'}
+				{@const open = isOpen(key, def, g.items)}
+				<h3 class="pt-3 first:pt-0" data-testid="thread-group">
+					<button type="button" class="pressable flex w-full items-center gap-1.5 rounded-md px-3 py-1 text-left text-xs font-normal text-subtle hover:text-fg" aria-expanded={open} onclick={() => toggleFold(key, def, g.items)}>
+						<Icon name="chevron-right" size={11} class="shrink-0 transition-transform {open ? 'rotate-90' : ''}" />
+						<span class="flex-1">{g.label}</span>
+						{#if !open}<span class="text-[11px]">{g.items.length}</span>{/if}
+					</button>
+				</h3>
+				{#if open}
+					{#each g.items as t (t.id)}
+						<ThreadListItem
+							thread={t}
+							active={page.params.id === t.id}
+							state={stateOf(t.id)}
+							onnavigate={onnavigate}
+							ondelete={() => (toDelete = t)}
+						/>
+					{/each}
+				{/if}
 			{/each}
 			{#if app.threads.length === 0}
 				<p class="px-3 py-2 text-sm text-subtle">Your conversations will appear here.</p>

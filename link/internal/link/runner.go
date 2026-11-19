@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -28,7 +28,7 @@ type taskState struct {
 	stepTitle map[string]string
 	stepsDone int
 	sawDelta  bool
-	scrub     echoScrubber // strips tool results a model echoed into its reply from the delta stream
+	scrub     echoScrubber    // strips tool results a model echoed into its reply from the delta stream
 	text      strings.Builder // streamed text (bounded); the final-message fallback and summary source
 	stopping  bool
 	lastSeq   int // last agent stream seq handled (set to -1 for a fresh run)
@@ -115,7 +115,7 @@ func (h *Handler) handleRun(f Frame) {
 		rr.Provider = vault.ProviderRef(taskProviderID(d.TaskID))
 	}
 	if err == nil {
-		rr.ModelOptions = h.poolFallbackOptions(d) // this run's own fallback chain (sealed pool members)
+		rr.ModelOptions = withModeOptions(d.Mode, h.poolFallbackOptions(d)) // this run's own fallback chain (sealed pool members) + Deep reasoning effort
 	}
 	if err == nil {
 		rr.Input = rulesNote(h.RulesFile) + rr.Input
@@ -197,6 +197,7 @@ func (h *Handler) dropTask(id string) {
 	delete(h.tasks, id)
 	h.mu.Unlock()
 	if t != nil {
+		forgetAgents(t) // agents.go
 		t.mu.Lock()
 		cancel := t.cancel
 		t.mu.Unlock()
@@ -360,7 +361,11 @@ func (h *Handler) emitApproval(t *taskState, ev hermes.Event) {
 		Summary: firstNonEmpty(ev.Str("description"), ev.Str("command"), "The agent needs your approval"),
 		Command: ev.Str("command"), Choices: choices,
 	}
-	h.sendOrQueue(TypeEvent, event(t, KindApproval, structMap(req)))
+	p := structMap(req)
+	if aid := approvalAgentID(ev); aid != "" {
+		p["agent_id"] = aid // raised inside a subagent (agents.go)
+	}
+	h.sendOrQueue(TypeEvent, event(t, KindApproval, p))
 	h.send(TypeEvent, h.taskEvent(t, "waiting", ""))
 }
 
@@ -379,7 +384,11 @@ func (h *Handler) emitClarify(t *taskState, ev hermes.Event) {
 	}
 	req := ClarifyRequest{ClarifyID: id, Question: clarifySkipRe.ReplaceAllString(ev.Str("question"), ""), Choices: stringList(ev.Fields["choices"])}
 	req.Form, req.Origin, req.SuggestedLabel = clarifyForm(ev.Str("form"), ev.Str("origin"), ev.Str("suggested_label"))
-	h.sendOrQueue(TypeEvent, event(t, KindClarify, structMap(req)))
+	p := structMap(req)
+	if aid := approvalAgentID(ev); aid != "" {
+		p["agent_id"] = aid // raised inside a subagent (agents.go)
+	}
+	h.sendOrQueue(TypeEvent, event(t, KindClarify, p))
 	h.send(TypeEvent, h.taskEvent(t, "waiting", ""))
 }
 
@@ -470,6 +479,7 @@ func (h *Handler) syncPending(t *taskState, status map[string]any) {
 
 // mapEvent translates one agent SSE event to link event frames; true when the run ended.
 func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
+	defer h.mapAgentEvent(t, ev) // agents.go: agent panel events, after the legacy ones below
 	switch ev.Name {
 	case "message.delta":
 		if text := ev.Str("delta"); text != "" {
@@ -610,6 +620,7 @@ func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
 	if status == "" {
 		status = "failed"
 	}
+	h.closeAgents(t) // agents.go: open subagents end as stopped before the task does
 	t.mu.Lock()
 	if tail := t.scrub.flush(); tail != "" {
 		t.sawDelta = true

@@ -108,19 +108,40 @@ The hub model proxy (for keys set to **Use on Synus**) needs no variable.
 4. Open `https://synus.example.com` in a browser and sign up. The first account becomes the admin.
 5. Check the installer is served: `curl -I https://synus.example.com/install.sh`. It should answer 200.
 
-## Step 6: Updates (no release step)
+## Step 6: Updates
 
-There is no signing and no publish step. **Pushing to `main` is the release.** For the trust model, see [SECURITY.md](SECURITY.md) sections 1 and 4.15.
+**Pushing to `main` is the release.** There is no separate publish step. Release signing is optional and not yet wired end to end ([RELEASE-SIGNING.md](RELEASE-SIGNING.md)). For the trust model, see [SECURITY.md](SECURITY.md) sections 1 and 4.15. The full pipeline and the "ship a new Hermes" runbook are in [AGENT-UPDATES.md](AGENT-UPDATES.md).
 
 1. Push to `main`. Coolify rebuilds the hub image. The image builds:
-   - the agent bundle `synus-agent-<version>.tar.gz`, from `agent/` (`agent/scripts/synus/build_bundle.sh`);
+   - the agent bundle `synus-agent-<version>.tar.gz` from `agent/` (`agent/scripts/synus/build_bundle.sh`);
    - the synus-link binaries for linux amd64 and arm64, from `link/`;
    - `/app/releases/manifest.json` and `install.sh` (`scripts/release/write_manifest.sh`).
-2. The agent version is `<agent/SYNUS_VERSION>+<first 12 hex of the agent/ content hash>`, and the synus-link version is `<link version>+<first 12 hex of the link/ content hash>` (the image build, `Dockerfile`). A push that changes only the web app or the hub gives no new version, so no server updates or restarts. Bump `agent/SYNUS_VERSION` (format `vX.Y.Z-synus.N`) when you want a new version name.
-3. When a server connects, the hub compares its versions with the manifest and sends an update if it is behind. The server downloads the file, checks the sha256 the hub announced, installs it side by side, runs a health check, and rolls back if the check fails. At most 5 servers update at once. A server does not retry a version that failed. synus-link refuses to swap itself or the agent while a task runs on that server and reports `busy`; that is not a failed update.
-   The hub tells its update scheduler which servers are busy (a running, waiting or just-dispatched task counts), and retries the deferred updates every 30 seconds. **Not built yet:** a per-account switch to turn automatic updates off. They are on for every server.
+2. Versions:
+   - The agent version is `<agent/SYNUS_VERSION>+<12-hex id>`. The id hashes only the files that ship in the bundle (`build_bundle.sh --id`).
+   - The synus-link version is `<link version>+<12 hex of link/>`.
+   - A push that changes only tests, docs, CI, the web app or the hub gives no new version, so no server updates or restarts.
+   - Bump `agent/SYNUS_VERSION` (format `vX.Y.Z-synus.N`) when you want a new version name.
+3. **Staged rollout:**
+   - Admin → Releases and Admin → Fleet updates show the rollout. It goes canary → waves of 10% / 50% / 100% → open, with a 60-minute soak by default per stage.
+   - **Flag at least one of your own servers as a canary** (Admin → Fleet updates). Until you do, a new release waits at the canary stage and no server updates. The other ways out are `auto_pick_canary` or **Skip**.
+   - Failures pause the rollout. **Resume** retries the paused stage, and **Skip** opens the release to every server.
+4. **What a server does:**
+   - It downloads the file, checks the announced sha256 and installs side by side.
+   - It runs health checks plus one smoke turn, and rolls back if they fail.
+   - At most 5 servers update at once, and the hub waits up to 75 minutes per update.
+   - A server does not retry a version that failed.
+   - synus-link refuses to swap while a task runs and reports `busy`, which is not a failure. The hub retries deferred updates every 30 seconds.
+   - Users can turn automatic updates off per account (Settings → Servers, `auto_update_servers`).
+5. **Installer updates:**
+   - New links let the hub decide when `install.sh` re-runs. The hub uses the same 5 slots, the same rollout and the same pin rules.
+   - Old links still re-run it as soon as its sha changes.
+   - `/install.sh` serves the pinned release's installer while a pin is active, and the installer installs the exact versions of the active release.
 
-**Rollback.** The hub archives each release it serves in `/data/bundles/history/<id>/` (under `SYNUS_BUNDLE_DIR`) and keeps the last 3 (`engine-go/internal/updates/history.go`). An admin can roll back with `POST /api/admin/releases/rollback`, or pin an older archived release with `POST /api/admin/releases/pin` (body `{"id": "<release id>"}`). `DELETE /api/admin/releases/pin` returns to the latest release. A pin ends by itself when a newer release is published. These are API calls (see SYNUS-API.md, Release admin); the panel has no button for them yet. The override folder (`/data/bundles`, below) also still works.
+**Rollback.**
+- The hub archives each release it serves in `/data/bundles/history/<id>/` (under `SYNUS_BUNDLE_DIR`) and keeps the last 3 (`engine-go/internal/updates/history.go`).
+- In Admin → Releases, use **Roll back to previous**, **Pin** an archived release, or **Unpin** to return to the latest. The same actions are available in the API: `POST /api/admin/releases/rollback`, `POST /api/admin/releases/pin` `{"id": "<release id>"}`, and `DELETE /api/admin/releases/pin`.
+- A pin ends by itself when a newer release is published.
+- The override folder (`/data/bundles`, below) also still works.
 
 **Local dry run (optional).** To see what the image will build, without Docker:
 
@@ -128,7 +149,7 @@ There is no signing and no publish step. **Pushing to `main` is the release.** F
 scripts/release/build_local.sh --out dist/release
 ```
 
-The output is the same set of files the image puts in `/app/releases`. Do not upload it anywhere.
+The output is the same set of files the image puts in `/app/releases`. Do not upload it anywhere. Ids match the image only on a clean checkout (and not with `core.autocrlf=true`).
 
 **Override (optional).** To publish a file without a redeploy, copy it into `/data/bundles`. Files there take precedence over the build. **Warning:** a file left there keeps overriding the build, so later pushes will not reach servers. Delete the override when you are done. A `manifest.json` there must describe the files next to it.
 
@@ -139,20 +160,20 @@ curl -fsS https://synus.example.com/install.sh | grep -c '__SYNUS_HUB_URL__'    
 curl -fsSI 'https://synus.example.com/api/node/link-binary?os=linux&arch=amd64' | grep -i '^x-synus-'
 ```
 
-The second command should show `X-Synus-Version` and `X-Synus-SHA256`.
+The second command should show `X-Synus-Version` and `X-Synus-SHA256`. Then open Admin → Releases and check the new version and the rollout phase.
 
 **How servers update**
 
-- **Agent:** automatic. You can also press **Update** on an online server in the web app to start one now.
-- **synus-link:** automatic. The hub sends the update, and synus-link swaps its own binary through a root-owned systemd unit and restarts. As a fallback, re-run the installer on the node. It keeps the registration:
+- **Agent:** automatic, through the rollout. You can also press **Update** on an online server in the web app to start one now.
+- **synus-link:** automatic. synus-link swaps its own binary through a root-owned systemd unit and restarts. As a fallback, re-run the installer on the node. It keeps the registration:
 
   ```sh
   curl -fsSL --proto '=https' https://synus.example.com/install.sh | sudo bash -s -- --hub https://synus.example.com
   ```
 
-- A failed update rolls back and reports a failure code. On the node: `journalctl -u synus-link -n 100`.
+- A failed update rolls back and reports a failure code. On the node, run `journalctl -u synus-link -n 100`. To rerun the post-update check by hand, run `sudo -u synus-link synus-link agent-smoke`.
 
-**No canary.** Every release reaches every connected server. Before you push: run the tests in `agent/` (`tests/synus`), `link/` and `engine-go/`, and the local dry run if you changed the build. Watch the first servers after each deploy.
+**Before you push:** run the tests in `agent/` (`tests/synus`), `link/` and `engine-go/`, and the local dry run if you changed the build. Watch the canary before the waves start.
 
 ## Step 7: Backups
 

@@ -41,6 +41,10 @@
 	<Input label="Password" type="password" name="password" autocomplete="new-password" bind:value={password} hint="At least 8 characters." required />
 	{#if error}<p class="text-sm text-danger" role="alert">{error}</p>{/if}
 	<Button type="submit" variant="primary" size="lg" class="w-full" loading={busy}>Sign up</Button>
+	<p class="text-xs text-subtle">
+		By signing up you agree to the <a href="/terms" class="underline underline-offset-2 hover:text-fg">Terms</a> and
+		<a href="/privacy" class="underline underline-offset-2 hover:text-fg">Privacy Policy</a>.
+	</p>
 </form>
 
 <p class="mt-6 text-sm text-muted">

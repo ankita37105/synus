@@ -29,6 +29,7 @@ except ImportError:
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
 from gateway.platforms.api_server_run_idempotency import TERMINAL_STATUSES
+from gateway.platforms import api_server_subagents as _api_subagents
 
 
 logger = logging.getLogger("gateway.platforms.api_server")
@@ -289,7 +290,8 @@ def _http_routes(self) -> list[tuple[str, str, Any]]:
         ("POST", "/v1/runs/{run_id}/clarify", self._handle_run_clarify),
         ("POST", "/v1/runs/{run_id}/steer", self._handle_steer_run),
         ("POST", "/v1/runs/{run_id}/resolve-unknown", self._handle_resolve_unknown_run),
-        ("POST", "/v1/runs/{run_id}/stop", self._handle_stop_run)]
+        ("POST", "/v1/runs/{run_id}/stop", self._handle_stop_run),
+        *_api_subagents.http_routes(self)]
 
 
 def _idempotency_capabilities(self, *, store_type) -> dict[str, Any]:
@@ -378,8 +380,8 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
                 loop.call_soon_threadsafe(q.put_nowait, event)
 
     def _callback(event_type: str, tool_name: str | None = None, preview: str | None = None, args=None, **kwargs):
-        # _thinking / subagent.tool / subagent_progress are deliberately dropped (UI noise);
-        # lifecycle boundaries must land so clients can observe delegate_task failures.
+        # _thinking / subagent_progress are deliberately dropped (UI noise); subagent lifecycle,
+        # tool, text (coalesced) and pause updates feed the agent panel (api_server_subagents).
         fields = _FIXED_EVENT_FIELDS.get(event_type)
         if fields is not None:
             event_fields = fields(tool_name, preview, kwargs)
@@ -387,18 +389,12 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
                 event_fields["preview"] = _tool_completed_preview(
                     kwargs.get("result"), redact_sensitive_text)
             _push(_run_event(run_id, event_type, **event_fields))
-        elif event_type in {"subagent.start", "subagent.complete"}:
-            event = _run_event(run_id, event_type)
-            if preview is not None:
-                event["preview"] = redact_sensitive_text(str(preview), force=True)
-            for key in _SUBAGENT_EVENT_KEYS:
-                value = kwargs.get(key)
-                if value is not None:
-                    # Free text may carry child tool output: force secret redaction on this public stream.
-                    redact = key in _SUBAGENT_TEXT_KEYS and isinstance(value, str)
-                    event[key] = redact_sensitive_text(value, force=True) if redact else value
-            _push(event)
+        else:
+            _api_subagents.forward_subagent_event(
+                run_id, event_type, tool_name, preview, kwargs, push=_push, redact=redact_sensitive_text)
 
+    # Opt in to subagent control events sent past the child relay (tools/delegate_tool_pause.emit_extra).
+    _callback.accepts_subagent_extras = True
     return _callback
 
 
@@ -1006,6 +1002,8 @@ def _make_approval_notify(self, run: _RunLaunch, *, _api_server) -> Callable[[di
     def _approval_notify(approval_data: dict[str, Any]) -> None:
         # Clients must never receive the raw flagged command (#48456): the shared builder redacts.
         event = _api_server._approval_request_event(run_id, approval_data)
+        if (subagent_id := _api_subagents.approval_subagent_id()) is not None:
+            event["subagent_id"] = subagent_id  # raised inside a delegated child (agent panel)
         self._set_run_status(run_id, "waiting_for_approval", last_event="approval.request", approval=event)
         with suppress(Exception):
             loop.call_soon_threadsafe(q.put_nowait, event)

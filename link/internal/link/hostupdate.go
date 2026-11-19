@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"math/rand"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/synus/link/internal/fsutil"
+	"github.com/synus/link/internal/update"
 )
 
 // Host updates: after the hub redeploys, install.sh changes. The link only decides WHEN
@@ -26,11 +28,40 @@ import (
 //
 //	ctl/host-update-request  {"sha256":"<hex>"}                (written here, 0600)
 //	ctl/host-update-result   {"sha256","status","at","exit"}   (written by root)
+//
+// Hub gate (cap "host_update_gate"): a hub that knows this cap sends a host_update frame
+// after every hello. {"allowed":false} means the hub decides when this server updates its
+// installer (staged rollout, pins, the owner's auto-update setting, update slots): the link
+// then never requests one on its own. {"allowed":true,"sha256":"<hex>"} is the hub handing
+// this server an update slot: the link requests that exact script, waits for the result and
+// acks it (codes below). The gate resets on every reconnect; a hub that never sends the
+// frame (older hub) keeps the old behavior: the link checks by itself, about 6 hours apart
+// and once per connect after a per-node delay of 1-31 minutes (so a fleet that reconnects
+// together after a hub redeploy does not reinstall at the same moment).
 const (
 	hostUpdateMaxScript = 2 << 20
 	hostUpdateEvery     = 6 * time.Hour
 	hostUpdatePoll      = 15 * time.Second
 	hostUpdateWait      = 50 * time.Minute
+	// hostGrantWait bounds one hub-granted update (the hub's slot lasts 60 minutes).
+	hostGrantWait = 55 * time.Minute
+	// hostConnectGrace lets a gating hub speak before the per-connect check can run.
+	hostConnectGrace  = time.Minute
+	hostConnectSpread = 30 * time.Minute
+)
+
+// Host update frame, capability and ack codes (mirror engine-go/internal/updates/hostgate.go).
+const (
+	TypeHostUpdate    = "host_update"
+	CapHostUpdateGate = "host_update_gate"
+
+	CodeHostMismatch  = "host_update_mismatch"    // the hub serves another script than it granted
+	CodeHostRefused   = "host_update_refused"     // auto-update is disabled on this server
+	CodeHostFailed    = "host_update_failed"      // the installer run did not succeed
+	CodeHostBackoff   = "host_update_backoff"     // a recent attempt failed; retried later
+	CodeHostPending   = "host_update_pending"     // an earlier request has not finished yet
+	CodeHostCheck     = "host_update_check"       // install.sh could not be fetched
+	CodeHostNoInstall = "host_update_unavailable" // no https hub or no state dir
 )
 
 var hostUpdateBackoff = []time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour}
@@ -51,6 +82,7 @@ type hostUpdateState struct {
 type HostUpdater struct {
 	Log       *slog.Logger
 	HubURL    string
+	NodeID    string // seeds the per-node connect delay
 	NodeToken string
 	HTTP      *http.Client
 	CtlDir    string
@@ -59,9 +91,20 @@ type HostUpdater struct {
 	TasksRunning func() bool
 	// Now is the clock (default time.Now).
 	Now func() time.Time
+	// PollEvery overrides hostUpdatePoll while a granted update waits (tests).
+	PollEvery time.Duration
+	// SigningEnabled reports whether release signing is configured on this node (nil: the
+	// release public keys of package update). install.sh is not covered by the signed
+	// manifest and runs as root, so while signing is on installer updates are refused:
+	// otherwise a compromised hub could bypass signing by serving its own install.sh.
+	SigningEnabled func() bool
 
-	mu   sync.Mutex
-	kick chan struct{}
+	mu      sync.Mutex
+	kick    chan struct{}
+	conn    chan struct{}
+	gated   bool       // the hub gates host updates on this connection
+	stepMu  sync.Mutex // one decision round (or result check) at a time
+	grantMu sync.Mutex // one granted update at a time
 }
 
 func (u *HostUpdater) now() time.Time {
@@ -78,44 +121,113 @@ func (u *HostUpdater) log() *slog.Logger {
 	return slog.Default()
 }
 
+func (u *HostUpdater) signingOn() bool {
+	if u.SigningEnabled != nil {
+		return u.SigningEnabled()
+	}
+	return (*update.ReleaseVerifier)(nil).Enabled()
+}
+
+func (u *HostUpdater) poll() time.Duration {
+	if u.PollEvery > 0 {
+		return u.PollEvery
+	}
+	return hostUpdatePoll
+}
+
 func (u *HostUpdater) requestFile() string { return filepath.Join(u.CtlDir, "host-update-request") }
 func (u *HostUpdater) resultFile() string  { return filepath.Join(u.CtlDir, "host-update-result") }
 
-func (u *HostUpdater) kickCh() chan struct{} {
+func (u *HostUpdater) chans() (kick, conn chan struct{}) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.kick == nil {
 		u.kick = make(chan struct{}, 1)
+		u.conn = make(chan struct{}, 1)
 	}
-	return u.kick
+	return u.kick, u.conn
 }
 
-// Kick asks for a check soon (call after every hub connect).
+// Kick asks for a check now.
 func (u *HostUpdater) Kick() {
+	kick, _ := u.chans()
 	select {
-	case u.kickCh() <- struct{}{}:
+	case kick <- struct{}{}:
 	default:
 	}
 }
 
-// Run checks on Kick and every ~6 hours (jittered), polling the result every 15 s while an
-// update is in flight. It returns when ctx ends.
+// Connected is called after every hub connect: it clears the hub gate (the hub repeats
+// it after the hello) and schedules a check ConnectDelay from now.
+func (u *HostUpdater) Connected() {
+	u.mu.Lock()
+	u.gated = false
+	u.mu.Unlock()
+	_, conn := u.chans()
+	select {
+	case conn <- struct{}{}:
+	default:
+	}
+}
+
+// SetGated records that the hub decides when this server updates its installer.
+func (u *HostUpdater) SetGated() {
+	u.mu.Lock()
+	u.gated = true
+	u.mu.Unlock()
+}
+
+// Gated reports whether the hub gates host updates on the current connection.
+func (u *HostUpdater) Gated() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.gated
+}
+
+// ConnectDelay is the wait between a connect and the next check: a 1 minute grace plus
+// 0-30 minutes derived from the node id (stable per node, spread across a fleet).
+func ConnectDelay(nodeID string) time.Duration {
+	if nodeID == "" {
+		return hostConnectGrace + time.Duration(rand.Int63n(int64(hostConnectSpread)))
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(nodeID))
+	return hostConnectGrace + time.Duration(h.Sum64()%uint64(hostConnectSpread))
+}
+
+func (u *HostUpdater) every() time.Duration {
+	return hostUpdateEvery + time.Duration(rand.Int63n(int64(hostUpdateEvery/10)))
+}
+
+// Run checks ConnectDelay after each connect, on Kick and every ~6 hours (jittered),
+// polling the result every 15 s while an update is in flight. It returns when ctx ends.
 func (u *HostUpdater) Run(ctx context.Context) {
-	kick := u.kickCh()
+	kick, conn := u.chans()
+	next := time.Now().Add(u.every())
+	if st, _ := u.load(); st != nil && st.InFlight {
+		next = time.Now()
+	}
 	for {
-		u.Step(ctx)
-		wait := hostUpdateEvery + time.Duration(rand.Int63n(int64(hostUpdateEvery/10)))
-		if st, _ := u.load(); st != nil && st.InFlight {
-			wait = hostUpdatePoll
-		}
-		t := time.NewTimer(wait)
+		t := time.NewTimer(time.Until(next))
 		select {
 		case <-ctx.Done():
 			t.Stop()
 			return
+		case <-conn:
+			t.Stop()
+			// A flapping connection must not push the check out forever: keep the earlier time.
+			if d := time.Now().Add(ConnectDelay(u.NodeID)); d.Before(next) {
+				next = d
+			}
+			continue
 		case <-kick:
 			t.Stop()
 		case <-t.C:
+		}
+		u.Step(ctx)
+		next = time.Now().Add(u.every())
+		if st, _ := u.load(); st != nil && st.InFlight {
+			next = time.Now().Add(hostUpdatePoll)
 		}
 	}
 }
@@ -144,6 +256,24 @@ func short(s string) string {
 		return s[:12]
 	}
 	return s
+}
+
+// AppliedSHA is the sha256 of the installer version this server runs ("" = unknown yet),
+// for hello.host_sha. A finished in-flight update is taken into account first.
+func (u *HostUpdater) AppliedSHA() string {
+	u.stepMu.Lock()
+	defer u.stepMu.Unlock()
+	st, err := u.load()
+	if err != nil || st == nil {
+		return ""
+	}
+	if st.InFlight {
+		u.checkResult(st, u.now())
+	}
+	if !sha256Hex.MatchString(st.Applied) {
+		return ""
+	}
+	return st.Applied
 }
 
 // fetchSHA downloads <hub>/install.sh (2 MB cap) and returns its sha256.
@@ -183,11 +313,25 @@ func (u *HostUpdater) fetchSHA(ctx context.Context) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Step runs one decision round. It never blocks on the update itself.
+// Step runs one decision round. It never blocks on the update itself. While the hub gates
+// host updates it only records the first baseline and checks an in-flight result.
 func (u *HostUpdater) Step(ctx context.Context) {
+	u.stepMu.Lock()
+	defer u.stepMu.Unlock()
+	u.decide(ctx, !u.Gated(), "")
+}
+
+// decide is one round. granted: a request may be written; want: the sha the hub granted
+// ("" = any). It returns the fetched sha and "" (up to date, baseline, or requested: see
+// requested) or an ack code. Callers hold stepMu.
+func (u *HostUpdater) decide(ctx context.Context, granted bool, want string) (sha, code string, requested bool) {
 	if !strings.HasPrefix(strings.ToLower(u.HubURL), "https://") {
 		u.log().Debug("host-update: skipped, hub url is not https")
-		return
+		return "", CodeHostNoInstall, false
+	}
+	if u.signingOn() {
+		u.log().Warn("host-update: skipped, release signing is on and install.sh is not signed; re-run the installer by hand")
+		return "", CodeHostNoInstall, false
 	}
 	now := u.now()
 	st, err := u.load()
@@ -196,47 +340,128 @@ func (u *HostUpdater) Step(ctx context.Context) {
 	}
 	if st != nil && st.InFlight {
 		u.checkResult(st, now)
-		return
+		if st.InFlight {
+			return st.LastTry, CodeHostPending, false
+		}
+		if !granted {
+			return st.Applied, "", false
+		}
 	}
-	sha, err := u.fetchSHA(ctx)
+	sha, err = u.fetchSHA(ctx)
 	if err != nil {
 		u.log().Info("host-update: check failed", "error", err)
-		return
+		return "", CodeHostCheck, false
 	}
 	if st == nil {
 		u.save(&hostUpdateState{Applied: sha})
 		u.log().Info("host-update: baseline recorded, no update triggered", "sha256", short(sha))
-		return
+		return sha, "", false
 	}
 	switch {
 	case sha == st.Applied:
 		u.log().Info("host-update: up to date", "sha256", short(sha))
-		return
+		return sha, "", false
+	case want != "" && sha != want:
+		u.log().Info("host-update: the hub serves another installer than it granted", "sha256", short(sha), "granted", short(want))
+		return sha, CodeHostMismatch, false
 	case sha == st.Refused:
 		u.log().Debug("host-update: auto-update refused for this version", "sha256", short(sha))
-		return
+		return sha, CodeHostRefused, false
 	case now.Unix() < st.NextAfter:
 		u.log().Info("host-update: waiting for backoff", "sha256", short(sha), "tries", st.Tries,
 			"retry_in_s", st.NextAfter-now.Unix())
-		return
+		return sha, CodeHostBackoff, false
+	case !granted:
+		u.log().Info("host-update: new version available, the hub schedules it", "sha256", short(sha))
+		return sha, "", false
 	}
 	if u.TasksRunning != nil && u.TasksRunning() {
 		u.log().Info("host-update: new version available, waiting for running tasks", "sha256", short(sha))
-		return
+		return sha, CodeBusy, false
 	}
 	if _, err := os.Stat(u.requestFile()); err == nil {
 		u.log().Info("host-update: a request is already pending", "sha256", short(sha))
-		return
+		return sha, CodeHostPending, false
 	}
 	_ = os.Remove(u.resultFile()) // a stale result must not be taken for this request
 	b, _ := json.Marshal(map[string]string{"sha256": sha})
 	if err := fsutil.WriteFileAtomic(u.requestFile(), b, 0o600); err != nil {
 		u.log().Warn("host-update: cannot write request", "error", err)
-		return
+		return sha, CodeHostNoInstall, false
 	}
 	st.LastTry, st.InFlight, st.SentAt = sha, true, now.Unix()
 	u.save(st)
 	u.log().Info("host-update: requested", "sha256", short(sha))
+	return sha, "", true
+}
+
+// Grant runs one hub-granted update to want ("" = whatever the hub serves) and waits for
+// its result. It returns the sha this server runs afterwards and "" (applied, or already
+// current) or an ack code.
+func (u *HostUpdater) Grant(ctx context.Context, want string) (applied, code string) {
+	u.grantMu.Lock()
+	defer u.grantMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, hostGrantWait)
+	defer cancel()
+	for {
+		u.stepMu.Lock()
+		sha, c, requested := u.decide(ctx, true, want)
+		u.stepMu.Unlock()
+		switch {
+		case requested:
+			return u.awaitResult(ctx, sha)
+		case c == CodeHostPending:
+			// An earlier request (perhaps from before a restart) is still running: wait for it,
+			// then decide again. A request file the state does not know about is not waited on.
+			if st, err := u.load(); err != nil || !st.InFlight {
+				return u.AppliedSHA(), CodeHostPending
+			}
+			if !u.sleep(ctx) {
+				return u.AppliedSHA(), CodeHostPending
+			}
+			continue
+		case c != "":
+			return u.AppliedSHA(), c
+		}
+		return sha, ""
+	}
+}
+
+func (u *HostUpdater) sleep(ctx context.Context) bool {
+	t := time.NewTimer(u.poll())
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// awaitResult polls the result of the request for sha.
+func (u *HostUpdater) awaitResult(ctx context.Context, sha string) (string, string) {
+	for {
+		u.stepMu.Lock()
+		st, err := u.load()
+		if err == nil && st.InFlight {
+			u.checkResult(st, u.now())
+		}
+		u.stepMu.Unlock()
+		switch {
+		case err != nil:
+			return "", CodeHostFailed
+		case st.InFlight && st.LastTry == sha:
+			if !u.sleep(ctx) {
+				return st.Applied, CodeHostPending
+			}
+			continue
+		case st.Applied == sha:
+			return sha, ""
+		case st.Refused == sha:
+			return st.Applied, CodeHostRefused
+		}
+		return st.Applied, CodeHostFailed
+	}
 }
 
 func (u *HostUpdater) checkResult(st *hostUpdateState, now time.Time) {
@@ -290,4 +515,61 @@ func (h *Handler) TasksRunning() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.tasks) > 0
+}
+
+// hostCaps announces the hub gate when a host updater is wired.
+func (h *Handler) hostCaps() []string {
+	if h.HostUpdate == nil {
+		return nil
+	}
+	return []string{CapHostUpdateGate}
+}
+
+// hostHello adds hello.host_sha: the installer version this server runs ("" = unknown).
+func (h *Handler) hostHello(d map[string]any) {
+	if h.HostUpdate != nil {
+		d["host_sha"] = h.HostUpdate.AppliedSHA()
+	}
+}
+
+// handleHostUpdate is the hub's gate decision: hold (ack at once) or a granted update
+// (acked when it finished; the ack may be lost when the installer restarts this link,
+// the next hello's host_sha then tells the hub the outcome).
+func (h *Handler) handleHostUpdate(f Frame) {
+	u := h.HostUpdate
+	if u == nil {
+		h.ack(f, errors.New(CodeNotImplemented), map[string]any{"code": CodeNotImplemented})
+		return
+	}
+	var d struct {
+		Allowed bool   `json:"allowed"`
+		SHA256  string `json:"sha256"`
+		Reason  string `json:"reason"`
+	}
+	if json.Unmarshal(f.Data, &d) != nil || (d.SHA256 != "" && !sha256Hex.MatchString(d.SHA256)) {
+		h.ack(f, errSecretPayload, map[string]any{"code": "payload_invalid"})
+		return
+	}
+	u.SetGated()
+	if !d.Allowed {
+		h.Log.Debug("host-update: held by the hub", "reason", clipReason(d.Reason))
+		h.ack(f, nil, map[string]any{"held": true})
+		return
+	}
+	h.Log.Info("host-update: the hub granted an installer update", "sha256", short(d.SHA256))
+	applied, code := u.Grant(h.base(), d.SHA256)
+	extra := map[string]any{"sha256": applied}
+	if code != "" {
+		extra["code"] = code
+		h.ack(f, errors.New(code), extra)
+		return
+	}
+	h.ack(f, nil, extra)
+}
+
+func clipReason(s string) string {
+	if len(s) > 64 {
+		s = s[:64]
+	}
+	return s
 }

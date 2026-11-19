@@ -7,6 +7,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import Logo from '$lib/components/Logo.svelte';
 
 	// Every step is optional. A step is "settled" when it is done or the user skipped it; the
 	// current step is the first unsettled one. When all three are settled we land in the app.
@@ -66,10 +67,7 @@
 
 <div class="flex min-h-dvh flex-col">
 	<header class="mx-auto flex h-16 w-full max-w-xl items-center justify-between px-6">
-		<span class="flex items-center gap-2.5">
-			<span class="h-2.5 w-2.5 rounded-full bg-accent"></span>
-			<span class="text-[17px] font-semibold tracking-tight">Synus</span>
-		</span>
+		<Logo size={22} />
 		<span class="flex items-center gap-1">
 			<button type="button" class="pressable rounded-full px-3 py-1.5 text-sm text-fg hover:bg-hover" onclick={skipAll}>Skip setup</button>
 			<button type="button" class="pressable rounded-full px-3 py-1.5 text-sm text-muted hover:bg-hover hover:text-fg" onclick={logout}>Log out</button>

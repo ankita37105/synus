@@ -8,6 +8,15 @@
 #
 # Usage: scripts/synus/build_bundle.sh [--out DIR]     (default DIR: <repo>/dist)
 #        scripts/synus/build_bundle.sh --list          print the repo-relative paths that would ship, build nothing
+#        scripts/synus/build_bundle.sh --id            print the 12-hex content id of exactly those files, build nothing
+#
+# The content id (a build also prints it as "id <hex>") is the agent's release identity: the hub
+# image (Dockerfile, stage bundle) and scripts/release/build_local.sh version the agent as
+# <SYNUS_VERSION>+<id>. It is sha256 over "<sha256>  <path>" lines of the shipped regular files
+# (symlinks: "link:<target>  <path>"), sorted by path in the C locale. So a change to tests, docs or
+# anything else the bundle leaves out gives the same id, and the fleet is not updated for it.
+# File modes are not hashed (Windows checkouts do not keep them), so a local id matches the image's
+# for the same file contents.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -17,7 +26,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
     --list) LIST_ONLY=1; shift ;;
-    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --id) LIST_ONLY=2; shift ;;
+    -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -62,11 +72,33 @@ git ls-files -z --cached --others --exclude-standard > "$STAGE/all.lst"
 { LC_ALL=C grep -zEv "$EXCLUDE" "$STAGE/all.lst" || true
   LC_ALL=C grep -zE "$KEEP" "$STAGE/all.lst" || true; } | LC_ALL=C sort -zu > "$STAGE/files.lst"
 
-if [ "$LIST_ONLY" = 0 ]; then mkdir -p "$OUT"; fi
+# Content id of exactly the files in files.lst that exist (tar skips missing ones the same way).
+content_id() {
+  local f
+  : > "$STAGE/reg.lst"; : > "$STAGE/links.txt"
+  while IFS= read -r -d '' f; do
+    if [ -L "$f" ]; then printf 'link:%s  %s\n' "$(readlink "$f")" "$f" >> "$STAGE/links.txt"
+    elif [ -f "$f" ]; then printf '%s\0' "$f" >> "$STAGE/reg.lst"; fi
+  done < "$STAGE/files.lst"
+  {
+    if [ -s "$STAGE/reg.lst" ]; then
+      # MSYS sha256sum may print "<hash> *<path>" (binary mode); normalize to GNU's "<hash>  <path>".
+      xargs -0 sha256sum -- < "$STAGE/reg.lst" | sed -E 's/^(\\?[0-9a-f]{64}) [ *]/\1  /'
+    fi
+    cat "$STAGE/links.txt"
+  } | LC_ALL=C sort -k2 | sha256sum | cut -c1-12
+}
+
 if [ "$LIST_ONLY" = 1 ]; then
   tr '\0' '\n' < "$STAGE/files.lst"
   exit 0
 fi
+if [ "$LIST_ONLY" = 2 ]; then
+  content_id
+  exit 0
+fi
+mkdir -p "$OUT"
+ID="$(content_id)"
 
 # pyproject.toml declares readme = "README.md": ship a minimal one instead of the upstream README.
 mkdir -p "$STAGE/readme/$NAME"
@@ -104,3 +136,4 @@ printf '%s  %s
 echo "built $ARCHIVE"
 echo "sha256 $SHA"
 echo "files  $(wc -l < "$STAGE/contents.lst")"
+echo "id     $ID"

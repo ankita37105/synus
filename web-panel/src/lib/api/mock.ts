@@ -25,6 +25,7 @@ import { validateBaseUrl } from '$lib/util/url';
 import { urlPlaceholders } from '$lib/util/connectors';
 import { registerNodesMock } from './mock/nodes';
 import { registerFleetMock } from './mock/fleet';
+import { registerAgentsMock, runAgentsDemo } from './mock/agents';
 import { registerSettingsMock } from './mock/settings';
 import { registerPoolsMock } from './mock/pools';
 import { registerAgentMock, type AgentMockState } from './mock/agent';
@@ -560,6 +561,7 @@ async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 
 	await sleep(500);
 	update({ status: 'running' });
+	if (/\bseo\b/i.test(prompt)) return void (await runAgentsDemo({ ...agentsMock, wait: (n) => wait(ctx, n), gate: ctx }, uid, task, tid).finally(() => ctxs.delete(task.id)));
 	if ((await connectorFlow(uid, task, prompt, ctx)) !== null) return;
 	if ((await approvalFlow(uid, task, prompt, ctx)) !== null) return;
 	if (!(await wait(ctx, 1200))) return stop();
@@ -591,7 +593,8 @@ async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 		}
 	}
 
-	if (task.mode === 'team') {
+	// two-subagent demo: old saved "team" tasks, or any game-building prompt
+	if (task.mode === 'team' || /\bgame\b/i.test(prompt)) {
 		const subs = [
 			{ id: 'a1', goal: 'Game engine: tetromino movement, rotation, line clears', lines: ['Defining the 7 tetrominoes and rotation tables. ', 'Implementing collision checks against the board. ', 'Line clear and scoring: 100 / 300 / 500 / 800. '] },
 			{ id: 'a2', goal: 'Mobile UI: swipe and tap controls, responsive canvas', lines: ['Setting up a 10x20 canvas that scales to the screen. ', 'Swipe left/right to move, tap to rotate, swipe down to drop. ', 'Adding haptic feedback and a pause button. '] }
@@ -1008,6 +1011,7 @@ registerNodesMock({
 });
 // fleet plans and claims (mock/fleet.ts)
 registerFleetMock({ route: (method, path, h) => route(method, path, true, h), json, fail });
+const agentsMock = registerAgentsMock({ route: (method, path, h) => route(method, path, true, h), json, fail, emit, wait: (n) => sleep(n).then(() => true), getTask: (uid, id) => S.tasks.find((t) => t.id === id && t.user_id === uid), addMessage: (msg) => void S.messages.push(msg) });
 // agent admin proxy: /api/nodes/{id}/agent/*, /agent-config, /platform-token (mock/agent.ts)
 registerAgentMock({
 	route: (method, path, h) => route(method, path, true, h),

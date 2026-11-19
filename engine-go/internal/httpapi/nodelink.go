@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -297,12 +298,16 @@ func readInstaller(p string) ([]byte, bool) {
 
 // LoadInstallScript returns the node bootstrap script with only the hub URL
 // substituted. Candidates, in order: path (SYNUS_INSTALL_SCRIPT, if set),
+// install.sh of the pinned release (admin pin/rollback, see updates/history.go),
 // <bundleDir>/install.sh, then install.sh of the release built into the image.
 // provision.ErrNoScript when none exists.
 func LoadInstallScript(path, bundleDir, publicURL string) ([]byte, error) {
 	var cands []string
 	if path != "" {
 		cands = append(cands, path)
+	}
+	if dir := pinnedReleaseDir(bundleDir); dir != "" {
+		cands = append(cands, filepath.Join(dir, "install.sh"))
 	}
 	if bundleDir != "" {
 		cands = append(cands, filepath.Join(bundleDir, "install.sh"))
@@ -314,6 +319,42 @@ func LoadInstallScript(path, bundleDir, publicURL string) ([]byte, error) {
 		}
 	}
 	return nil, provision.ErrNoScript
+}
+
+// pinnedReleaseDir is the history directory of the release an admin pinned (or
+// rolled back to), or "" when nothing is pinned. It reads the pin read-only, with
+// the rules of updates.Source.resolve: a pin ends as soon as a newer release than
+// the one it was made against is published, and pinning the latest is no pin.
+func pinnedReleaseDir(bundleDir string) string {
+	if bundleDir == "" {
+		return ""
+	}
+	hd := filepath.Join(bundleDir, updates.HistoryDirName)
+	var pin struct {
+		ID     string `json:"id"`
+		Latest string `json:"latest"`
+	}
+	b, err := os.ReadFile(filepath.Join(hd, "pinned.json"))
+	if err != nil || len(b) > 64<<10 || json.Unmarshal(b, &pin) != nil || !updates.SafeName(pin.ID) {
+		return ""
+	}
+	latestDir := updates.Dir(bundleDir, builtinBundleDir())
+	if latestDir == "" {
+		return ""
+	}
+	mb, err := os.ReadFile(filepath.Join(latestDir, "manifest.json"))
+	var latest updates.Manifest
+	if err != nil || len(mb) > maxInstallerSize || json.Unmarshal(mb, &latest) != nil {
+		return ""
+	}
+	if lid := updates.ReleaseID(latest); pin.Latest != lid || pin.ID == lid {
+		return ""
+	}
+	dir := filepath.Join(hd, pin.ID)
+	if fi, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	return dir
 }
 
 func substituteHubURL(b []byte, publicURL string) []byte {

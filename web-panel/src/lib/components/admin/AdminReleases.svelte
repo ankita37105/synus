@@ -16,7 +16,20 @@
 	let busy = $state(false);
 	let rollingBack = $state(false);
 	let pinning = $state<AdminRelease | null>(null);
-	let rollout = $state<ReleaseRollout | null>(null);
+	// Wave fields come from newer hubs (updates/rollout.go); every one is optional so
+	// an older hub that only knows canary + soak still renders.
+	type RolloutWaves = ReleaseRollout & {
+		/** percent of servers that may be on the new release after each wave, e.g. [10, 50, 100] */
+		waves?: number[];
+		/** the wave in progress (0-based) */
+		wave?: number;
+		soak_minutes?: number;
+		/** failed updates (count or 0-1 ratio) in a wave that pause the rollout */
+		error_threshold?: number;
+		/** failed updates per release id or agent version */
+		failures?: Record<string, number>;
+	};
+	let rollout = $state<RolloutWaves | null>(null);
 	let soakMinutes = $state('15');
 	let canaryIds = $state<string[]>([]);
 	let soakError = $state('');
@@ -29,8 +42,8 @@
 			loadError = errMessage(e);
 		}
 		try {
-			rollout = await releasesApi.rollout();
-			soakMinutes = String(Math.max(1, Math.round(rollout.soak_seconds / 60)));
+			rollout = (await releasesApi.rollout()) as RolloutWaves;
+			soakMinutes = String(soakOf(rollout));
 			canaryIds = [...rollout.canary_nodes];
 		} catch {
 			rollout = null; // an older hub: the page works without staged rollout
@@ -50,6 +63,30 @@
 		return list[list.indexOf(active) + 1];
 	});
 	const countFor = (r: AdminRelease) => nodes.filter((n) => n.agent_version === r.agent_version).length;
+	// Servers whose last update to this release failed (node.update_failed remembers the
+	// version per component); a newer hub may also send rollout.failures.
+	const failuresFor = (r: AdminRelease) => {
+		const fromNodes = nodes.filter(
+			(n) => n.update_failed?.agent === r.agent_version || (!!r.link_version && n.update_failed?.link === r.link_version)
+		).length;
+		const f = rollout?.failures;
+		const fromHub = f ? (f[r.id] ?? f[r.agent_version] ?? 0) : 0;
+		return Math.max(fromNodes, Number.isFinite(fromHub) ? fromHub : 0);
+	};
+	function soakOf(r: RolloutWaves | null): number {
+		if (!r) return 15;
+		if (typeof r.soak_minutes === 'number' && r.soak_minutes > 0) return Math.round(r.soak_minutes);
+		return Math.max(1, Math.round((r.soak_seconds ?? 900) / 60));
+	}
+	const waves = $derived(
+		(rollout?.waves ?? []).filter((p) => typeof p === 'number' && Number.isFinite(p) && p > 0).map((p) => Math.min(100, Math.round(p)))
+	);
+	const threshold = $derived.by(() => {
+		const t = rollout?.error_threshold;
+		if (typeof t !== 'number' || !Number.isFinite(t) || t <= 0) return '';
+		return t < 1 ? `${Math.round(t * 100)}% of a wave` : `${t} ${t === 1 ? 'server' : 'servers'}`;
+	});
+	const noCanary = $derived(!!rollout?.enabled && (rollout.canary_nodes ?? []).length === 0);
 	const when = (s: number) => new Date(s * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 	async function run(fn: () => Promise<unknown>, ok: string) {
@@ -108,6 +145,14 @@
 	</div>
 	{#if rollout?.enabled}
 		<section class="mb-4 rounded-lg border border-border p-4" aria-label="Staged rollout" data-testid="rollout">
+			{#if noCanary}
+				<div class="mb-4 rounded-lg border-2 border-waiting px-3 py-2.5" role="alert" data-testid="no-canary">
+					<p class="text-label text-waiting">No canary server is flagged</p>
+					<p class="mt-0.5 text-sm text-muted">
+						The rollout will wait for you. A new release is held at the canary stage until a canary server is online and healthy on it, and the hub may pick any connected server for that. Flag a test server below so you know which one goes first.
+					</p>
+				</div>
+			{/if}
 			{#if paused}
 				<p class="text-label text-danger" role="status">Paused — canary failed</p>
 				<p class="mt-0.5 text-sm text-muted">
@@ -121,7 +166,7 @@
 				<p class="text-label">Canary stage</p>
 				<p class="mt-0.5 text-sm text-muted">
 					{#if rollout && rollout.canaries.length}
-						Canary: {rollout.canaries.map(nodeName).join(', ')}. Everyone else updates once each canary has been healthy on the new version for {Math.round((rollout?.soak_seconds ?? 900) / 60)} minutes.
+						Canary: {rollout.canaries.map(nodeName).join(', ')}. Everyone else updates once each canary has been healthy on the new version for {soakOf(rollout)} minutes.
 					{:else}
 						Waiting for a canary server to connect.
 					{/if}
@@ -130,6 +175,26 @@
 			{:else}
 				<p class="text-label">Staged rollout</p>
 				<p class="mt-0.5 text-sm text-muted">The next release goes to the canary servers first, then to everyone.</p>
+			{/if}
+			{#if waves.length || threshold}
+				<dl class="mt-3 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]" data-testid="rollout-waves">
+					{#if waves.length}
+						<dt class="text-muted">Waves</dt>
+						<dd class="flex flex-wrap items-center gap-1.5">
+							<span>Canary</span>
+							{#each waves as p, i (i)}
+								<span class="text-subtle" aria-hidden="true">→</span>
+								<span class={typeof rollout?.wave === 'number' && rollout.wave === i ? 'font-medium text-accent' : ''}>{p}%</span>
+							{/each}
+						</dd>
+					{/if}
+					<dt class="text-muted">Soak per wave</dt>
+					<dd>{soakOf(rollout)} minutes</dd>
+					{#if threshold}
+						<dt class="text-muted">Pauses after</dt>
+						<dd>{threshold} failing the update</dd>
+					{/if}
+				</dl>
 			{/if}
 			<div class="mt-4 grid gap-3 sm:max-w-xs">
 				<Input label="Soak time (minutes)" type="number" bind:value={soakMinutes} error={soakError} hint="Each canary must stay healthy this long before everyone updates." />
@@ -162,6 +227,9 @@
 					</p>
 					<p class="mt-0.5 text-sm text-muted">
 						Added {when(r.added_at)} · {countFor(r)} {countFor(r) === 1 ? 'server' : 'servers'} on this agent version
+						{#if failuresFor(r) > 0}
+							· <span class="text-danger" data-testid="release-failures">{failuresFor(r)} failed to update</span>
+						{/if}
 					</p>
 				</div>
 				{#if !r.active}

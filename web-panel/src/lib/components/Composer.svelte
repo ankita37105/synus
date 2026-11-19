@@ -1,6 +1,6 @@
 <script lang="ts">
 	// The message composer: big rounded field with + attach, server picker, model
-	// picker, Fast/Deep/Team chips and a round send. While a task runs Stop sits next to Send: a new
+	// picker, Fast/Deep chips and a round send. While a task runs Stop sits next to Send: a new
 	// message is handed to the running task, which picks it up at its next turn.
 	// Attachments are uploaded to /api/files by the page right before the message is sent.
 	import { untrack } from 'svelte';
@@ -210,8 +210,7 @@
 
 	const modes: { value: Mode; label: string; icon: IconName; hint: string }[] = [
 		{ value: 'fast', label: 'Fast', icon: 'bolt', hint: 'Quick answers and small jobs' },
-		{ value: 'deep', label: 'Deep', icon: 'layers', hint: 'Plans, checks and works through harder tasks' },
-		{ value: 'team', label: 'Team', icon: 'users', hint: 'Splits the work across subagents' }
+		{ value: 'deep', label: 'Deep', icon: 'layers', hint: 'Plans, checks and works through harder tasks' }
 	];
 </script>
 

@@ -13,10 +13,12 @@ func in(now int64, nodes ...rolloutNode) rolloutIn {
 	return rolloutIn{ReleaseID: "2.0__1.0", AgentVer: "2.0", LinkVer: "1.0", Now: now, Nodes: nodes, CanaryWant: 1}
 }
 
-func nd(id, agent string) rolloutNode { return rolloutNode{ID: id, Online: true, Agent: agent, Link: "1.0"} }
+func nd(id, agent string) rolloutNode {
+	return rolloutNode{ID: id, Online: true, Agent: agent, Link: "1.0"}
+}
 
 func TestStateNewReleaseStartsInCanaryAndPicksFirstHealthy(t *testing.T) {
-	st := &RolloutState{}
+	st := &RolloutState{AutoPickCanary: true}
 	st.advance(in(100, nd("b", "1.0"), nd("a", "1.0"), nd("c", "1.0")))
 	if st.Phase != PhaseCanary || len(st.Canaries) != 1 || st.Canaries[0] != "a" {
 		t.Fatalf("state = %+v", st)
@@ -32,7 +34,7 @@ func TestStateNewReleaseStartsInCanaryAndPicksFirstHealthy(t *testing.T) {
 }
 
 func TestStateSoakThenOpen(t *testing.T) {
-	st := &RolloutState{SoakSeconds: 600}
+	st := &RolloutState{SoakSeconds: 600, AutoPickCanary: true}
 	st.advance(in(0, nd("a", "1.0"), nd("b", "1.0")))
 	if _, op := st.advance(in(100, nd("a", "2.0"), nd("b", "1.0"))); op || st.Healthy["a"] != 100 {
 		t.Fatalf("opened=%v healthy=%v", op, st.Healthy)
@@ -48,19 +50,19 @@ func TestStateSoakThenOpen(t *testing.T) {
 	}
 }
 
-func TestStateDefaultSoakIs15Minutes(t *testing.T) {
-	st := &RolloutState{}
+func TestStateDefaultSoakIs60Minutes(t *testing.T) {
+	st := &RolloutState{AutoPickCanary: true}
 	st.advance(in(1000, nd("a", "2.0")))
-	if _, op := st.advance(in(1899, nd("a", "2.0"))); op {
-		t.Fatal("opened before 15 minutes")
+	if _, op := st.advance(in(4599, nd("a", "2.0"))); op {
+		t.Fatal("opened before 60 minutes")
 	}
-	if _, op := st.advance(in(1900, nd("a", "2.0"))); !op {
-		t.Fatal("not open at 15 minutes")
+	if _, op := st.advance(in(4600, nd("a", "2.0"))); !op {
+		t.Fatal("not open at 60 minutes")
 	}
 }
 
 func TestStateCanaryFailurePauses(t *testing.T) {
-	st := &RolloutState{}
+	st := &RolloutState{AutoPickCanary: true}
 	st.advance(in(0, nd("a", "1.0"), nd("b", "1.0")))
 	a := nd("a", "1.0")
 	a.FailedNew = true
@@ -75,7 +77,7 @@ func TestStateCanaryFailurePauses(t *testing.T) {
 }
 
 func TestStateCanaryRollbackAfterHealthyPauses(t *testing.T) {
-	st := &RolloutState{}
+	st := &RolloutState{AutoPickCanary: true}
 	st.advance(in(0, nd("a", "1.0")))
 	st.advance(in(10, nd("a", "2.0")))
 	st.advance(in(20, nd("a", "1.0"))) // runs the old version again
@@ -85,7 +87,7 @@ func TestStateCanaryRollbackAfterHealthyPauses(t *testing.T) {
 }
 
 func TestStateDisconnectRestartsSoak(t *testing.T) {
-	st := &RolloutState{SoakSeconds: 100}
+	st := &RolloutState{SoakSeconds: 100, AutoPickCanary: true}
 	st.advance(in(0, nd("a", "2.0")))
 	off := nd("a", "2.0")
 	off.Online = false
@@ -118,7 +120,7 @@ func TestStateAdminFlaggedCanariesAllMustSoak(t *testing.T) {
 }
 
 func TestStateOfflineAutoCanaryIsReplaced(t *testing.T) {
-	st := &RolloutState{}
+	st := &RolloutState{AutoPickCanary: true}
 	st.advance(in(0, nd("a", "1.0"), nd("b", "1.0")))
 	a := nd("a", "1.0")
 	a.Online = false
@@ -129,7 +131,7 @@ func TestStateOfflineAutoCanaryIsReplaced(t *testing.T) {
 }
 
 func TestStateAutoOffNodeIsNotPicked(t *testing.T) {
-	st := &RolloutState{}
+	st := &RolloutState{AutoPickCanary: true}
 	a := nd("a", "1.0")
 	a.AutoOff = true
 	st.advance(in(0, a, nd("b", "1.0")))
@@ -139,7 +141,7 @@ func TestStateAutoOffNodeIsNotPicked(t *testing.T) {
 }
 
 func TestStatePinnedAndPreviouslyOpenedReleasesSkipCanary(t *testing.T) {
-	st := &RolloutState{}
+	st := &RolloutState{AutoPickCanary: true}
 	i := in(0, nd("a", "1.0"))
 	i.Pinned = true
 	st.advance(i)
@@ -157,7 +159,7 @@ func TestStatePinnedAndPreviouslyOpenedReleasesSkipCanary(t *testing.T) {
 }
 
 func TestStateNoCanaryWhenNobodyOnline(t *testing.T) {
-	st := &RolloutState{}
+	st := &RolloutState{AutoPickCanary: true}
 	st.advance(in(0))
 	if _, op := st.advance(in(100000)); op || st.Phase != PhaseCanary {
 		t.Fatal("must wait for a canary")
@@ -202,6 +204,8 @@ func rolloutRig(t *testing.T) (*rig, *clk, *memRollout) {
 	r.s.nowFn = c.now
 	m := &memRollout{}
 	r.s.SetRolloutStore(m)
+	// The original policy (auto-picked canary, then everyone); wave tests set their own.
+	r.s.rollout.AutoPickCanary, r.s.rollout.Waves = true, []int{100}
 	return r, c, m
 }
 
@@ -219,7 +223,7 @@ func TestSchedulerCanaryFirstThenEveryone(t *testing.T) {
 	}
 	r.l.last("n1").done(ack(true), nil)
 	hello(r, "n1", "2.0")
-	c.add(14 * time.Minute)
+	c.add(59 * time.Minute)
 	r.s.RolloutTick()
 	if len(r.l.frames()) != 1 {
 		t.Fatal("others must wait for the soak")

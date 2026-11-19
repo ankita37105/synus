@@ -68,6 +68,8 @@ type Handler struct {
 	LinkFiles []string
 	Updater   Updater
 	Services  Services
+	// HostUpdate gates installer self-updates through the hub (hostupdate.go; nil: off).
+	HostUpdate *HostUpdater
 	// Base bounds background work (runs, updates); it outlives any one connection.
 	Base context.Context
 
@@ -237,6 +239,10 @@ func (h *Handler) Dispatch(f Frame) {
 		go h.handleDiagnostics(f) // diag.go
 	case TypeRestartAgent:
 		go h.handleRestartAgent(f) // diag.go
+	case FrameAgentControl:
+		go h.handleAgentControl(f) // agents.go
+	case TypeHostUpdate:
+		go h.handleHostUpdate(f) // hostupdate.go
 	case TypeScheduleRunAck:
 		h.handleScheduleRunAck(f) // schedules.go; never acked back
 	default:
@@ -391,7 +397,7 @@ func (h *Handler) handleDeleteSecret(f Frame) {
 // file reports the ones it has built (an empty list until then).
 func (h *Handler) Caps() []string {
 	var caps []string
-	for _, c := range [][]string{runCaps(), steerCaps(), fileCaps(), adminCaps(), diagCaps(), scheduleCaps(), h.privCaps(), extraCaps()} {
+	for _, c := range [][]string{runCaps(), steerCaps(), fileCaps(), adminCaps(), diagCaps(), scheduleCaps(), h.privCaps(), extraCaps(), h.agentCaps(), h.hostCaps()} {
 		caps = append(caps, c...)
 	}
 	return caps
@@ -408,6 +414,7 @@ func extraCaps() []string { return append(hubLLMCaps(), pvCaps()...) }
 func (h *Handler) HelloData() map[string]any {
 	d := map[string]any{"node_id": h.NodeID, "agent_version": h.AgentVersion(), "link_version": h.LinkVersion, "arch": runtime.GOARCH,
 		"protocol": ProtocolVersion, "caps": nonNil(h.Caps()), "active_tasks": h.activeTasks()}
+	h.hostHello(d) // hostupdate.go: host_sha
 	if h.FailedVersion != nil {
 		failed := map[string]string{}
 		for _, c := range []string{update.ComponentAgent, update.ComponentLink} {
@@ -488,6 +495,9 @@ func (h *Handler) handleUpdate(f Frame) {
 	}
 	res, err := h.Updater.Apply(h.base(), comp, d.Version, d.SHA256)
 	extra := map[string]any{"component": comp, "version": res.Version, "rolled_back": res.RolledBack, "previous": res.Previous}
+	if res.Smoke != nil { // post-update smoke run: passed|skipped|failed + a fixed public reason
+		extra["smoke"], extra["smoke_reason"] = res.Smoke.Status, res.Smoke.Reason
+	}
 	if err != nil {
 		// L4: details (paths, command output) stay in the journal.
 		h.Log.Error("update failed", "component", comp, "version", d.Version, "rolled_back", res.RolledBack, "error", err)

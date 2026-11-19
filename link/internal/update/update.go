@@ -1,9 +1,12 @@
 // Package update installs hub-announced updates of the Synus Agent bundle and of the
 // synus-link binary.
 //
-// Trust model (docs/SYNUS-API.md, "Updates v3"): there are no release signing keys.
-// The hub is trusted over HTTPS, and every download is checked against the sha256 the
-// hub announces in the `update` frame (and in X-Synus-SHA256). Agent bundles are
+// Trust model (docs/SYNUS-API.md, "Updates v3"): the hub is trusted over HTTPS, and
+// every download is checked against the sha256 the hub announces in the `update` frame
+// (and in X-Synus-SHA256). Optionally (docs/RELEASE-SIGNING.md, signature.go), when a
+// release public key is configured on the node, the announced version and sha256 must
+// also be covered by an ed25519-signed release manifest, so a compromised hub cannot
+// push a build that was not signed with the offline release key. Agent bundles are
 // installed side by side, health-checked and rolled back automatically. A synus-link
 // update is downloaded and verified by link, then handed to a root-owned systemd path
 // unit (synus-link-swap) that re-checks the sha256, swaps /usr/local/bin/synus-link and
@@ -87,6 +90,8 @@ type Result struct {
 	Version    string // version now active
 	Previous   string // version active before the update
 	RolledBack bool
+	// Smoke is the post-update smoke run of a new agent version (nil: not run).
+	Smoke *SmokeResult
 	// Finish, when set, must be called after the ack was sent: it triggers the link swap,
 	// which restarts this process.
 	Finish func() error
@@ -115,10 +120,14 @@ func fail(code string, err error) error { return &Error{Code: code, Err: err} }
 
 // Updater serialises updates.
 type Updater struct {
-	Env            Env
-	Link           LinkEnv // nil: synus-link self-update is unsupported
-	State          StateStore
-	Log            *slog.Logger
+	Env   Env
+	Link  LinkEnv // nil: synus-link self-update is unsupported
+	State StateStore
+	Log   *slog.Logger
+	// Releases checks updates against the signed release manifest when a release
+	// public key is configured (nil: keys are still looked up, and if any exist every
+	// update is refused because there is no manifest source; see signature.go).
+	Releases       *ReleaseVerifier
 	HealthAttempts int           // default 30
 	HealthInterval time.Duration // default 2s
 	// Sleep waits d or until ctx ends; tests replace it.
@@ -213,7 +222,8 @@ func (u *Updater) Apply(ctx context.Context, component, version, sha256 string) 
 			if u.State.Failed(component) != "" {
 				_ = u.State.SetFailed(component, "")
 			}
-		case err != nil && errors.As(err, &ue) && ue.Code != "download_failed" && ue.Code != "state_error" && ue.Code != "invalid_request":
+		case err != nil && errors.As(err, &ue) && ue.Code != "download_failed" && ue.Code != "state_error" && ue.Code != "invalid_request" &&
+			ue.Code != CodeManifestUnavailable && ue.Code != CodeSigningKeyInvalid:
 			if serr := u.State.SetFailed(component, version); serr != nil {
 				u.log().Error("could not remember the failed version", "error", serr)
 			}
@@ -248,6 +258,9 @@ func (u *Updater) applyAgent(ctx context.Context, version, sha string) (Result, 
 		return res, nil
 	}
 
+	if err := u.Releases.Check(ctx, ComponentAgent, version, sha); err != nil {
+		return res, err
+	}
 	a, err := u.Env.Fetch(ctx, version)
 	if err != nil {
 		return res, fail("download_failed", err)
@@ -281,6 +294,15 @@ func (u *Updater) applyAgent(ctx context.Context, version, sha string) (Result, 
 	switchErr := u.Env.RestartAgent(ctx)
 	if switchErr == nil {
 		switchErr = u.waitHealthy(ctx)
+	}
+	if s, ok := u.Env.(Smoker); ok && switchErr == nil {
+		// One real agent turn; only an agent-side failure rolls back (missing model = skipped).
+		sr := s.Smoke(ctx)
+		res.Smoke = &sr
+		u.log().Info("agent smoke run", "version", version, "status", sr.Status, "reason", sr.Reason, "cause", sr.Cause)
+		if sr.Failed() {
+			switchErr = fmt.Errorf("smoke run failed: %s: %v", sr.Reason, sr.Cause)
+		}
 	}
 	if switchErr == nil {
 		if u.State != nil {
@@ -326,6 +348,9 @@ func (u *Updater) applyLink(ctx context.Context, version, sha string) (Result, e
 	res.Previous, res.Version = cur, cur
 	if cur == version {
 		return res, nil
+	}
+	if err := u.Releases.Check(ctx, ComponentLink, version, sha); err != nil {
+		return res, err
 	}
 	a, err := u.Link.FetchLink(ctx, version)
 	if err != nil {

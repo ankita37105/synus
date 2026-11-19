@@ -7,6 +7,10 @@ import type {
 	AdminStats,
 	AdminUser,
 	Agent,
+	AgentsList,
+	SpawnAgentBody,
+	RetryAgentBody,
+	SubAgent,
 	AgentConfig,
 	AgentConfigPatch,
 	AgentJob,
@@ -119,6 +123,10 @@ function normLogs(raw: unknown): NodeLogs {
 	if (l && typeof l === 'object') for (const [k, v] of Object.entries(l)) if (typeof v === 'string') logs[k] = v;
 	return { ...(src as Partial<NodeLogs>), logs };
 }
+
+/** /api/tasks/{task}/agents/{agent}/{action} with both ids escaped */
+const agentPath = (taskId: string, agentId: string, action: string) =>
+	`/api/tasks/${encodeURIComponent(taskId)}/agents/${encodeURIComponent(agentId)}/${action}`;
 
 export const api = {
 	register: (b: { email: string; password: string; name: string }) =>
@@ -273,6 +281,23 @@ export const api = {
 	stopTask: (id: string) => request<void>(`/api/tasks/${id}/stop`, { method: 'POST', body: {} }),
 	respond: (id: string, b: { approval_id: string; decision: 'approve' | 'deny' | 'answer'; choice?: ApprovalChoice; text?: string }) =>
 		request<void>(`/api/tasks/${id}/respond`, { method: 'POST', body: b }),
+	// agent panel: subagents of a task (docs/agent-panel-contract.md section 3)
+	agents: (taskId: string) => request<AgentsList>(`/api/tasks/${encodeURIComponent(taskId)}/agents`),
+	spawnAgent: (taskId: string, b: SpawnAgentBody) =>
+		request<{ agent: SubAgent }>(`/api/tasks/${encodeURIComponent(taskId)}/agents`, { method: 'POST', body: b }),
+	messageAgent: (taskId: string, agentId: string, text: string) =>
+		request<{ status: 'queued' | 'rejected' }>(agentPath(taskId, agentId, 'message'), { method: 'POST', body: { text } }),
+	pauseAgent: (taskId: string, agentId: string) => request<void>(agentPath(taskId, agentId, 'pause'), { method: 'POST', body: {} }),
+	resumeAgent: (taskId: string, agentId: string) => request<void>(agentPath(taskId, agentId, 'resume'), { method: 'POST', body: {} }),
+	stopAgent: (taskId: string, agentId: string) => request<void>(agentPath(taskId, agentId, 'stop'), { method: 'POST', body: {} }),
+	retryAgent: (taskId: string, agentId: string, b: RetryAgentBody) =>
+		request<{ agent: SubAgent }>(agentPath(taskId, agentId, 'retry'), { method: 'POST', body: b }),
+	pauseAllAgents: (taskId: string) =>
+		request<void>(`/api/tasks/${encodeURIComponent(taskId)}/agents/pause-all`, { method: 'POST', body: {} }),
+	resumeAllAgents: (taskId: string) =>
+		request<void>(`/api/tasks/${encodeURIComponent(taskId)}/agents/resume-all`, { method: 'POST', body: {} }),
+	stopAllAgents: (taskId: string) =>
+		request<void>(`/api/tasks/${encodeURIComponent(taskId)}/agents/stop-all`, { method: 'POST', body: {} }),
 
 	schedules: async () =>
 		(await request<{ schedules: Schedule[] }>('/api/schedules')).schedules ?? [],

@@ -128,7 +128,7 @@ _EVENT_HANDLERS: dict[Any, Optional[str]] = {
     "subagent.text": "_on_text",
     DelegateEvent.TASK_THINKING: "_on_thinking",
     DelegateEvent.TASK_PROGRESS: "_on_progress",
-    DelegateEvent.TASK_TOOL_COMPLETED: None,
+    DelegateEvent.TASK_TOOL_COMPLETED: "_on_tool_completed",
 }
 
 def _normalize_event(event_type: Any) -> Any:
@@ -305,6 +305,8 @@ class _ChildProgressRelay:
         self.batch: list[str] = []
         self.parent_scope: Any = None  # owning parent agent; set by _build_child_progress_callback
         self.tool_count = 0  # per-subagent running counter
+        # (tool_name, step_id) of this child's open tool calls, oldest first; ids pair a completion with its start.
+        self._open_steps: list[tuple[str, str]] = []
 
     def _prefix(self) -> str:
         # The batch tag is resolved lazily from session_ref: the relay is built
@@ -395,8 +397,20 @@ class _ChildProgressRelay:
             with _quiet("Parent callback relay failed: %s"):
                 self.parent_cb("subagent_progress", f"{self._prefix()}{summary_text}")
 
+    def _is_grandchild(self) -> bool:
+        """True when the owning parent is itself a subagent: its relay drops our tool events, so per-step
+        detail reaches the run only over the pause module's side channel."""
+        return isinstance(getattr(self.parent_scope, "_subagent_id", None), str)
+
     def _on_tool_started(self, tool_name, preview, args, kwargs):
+        if self.subagent_id is not None:
+            # Pause gate: a paused child holds here, before the tool runs (tools/delegate_tool_pause.py).
+            from tools.delegate_tool_pause import wait_if_paused
+            wait_if_paused(None, self.subagent_id)
         self.tool_count += 1
+        step_id = str(kwargs.get("tool_call_id") or f"{self.subagent_id or self.task_index}:t{self.tool_count}")
+        self._open_steps.append((tool_name or "", step_id))
+        del self._open_steps[:-32]
         if self.subagent_id is not None:
             with _active_subagents_lock:
                 rec = _active_subagents.get(self.subagent_id)
@@ -409,10 +423,25 @@ class _ChildProgressRelay:
             short = _short(preview, 35) if preview else ""
             self._tree_line(f'{line}  "{short}"' if short else line)
         if self.parent_cb:
-            self._relay("subagent.tool", tool_name, preview, args)
+            self._relay("subagent.tool", tool_name, preview, args, tool_call_id=step_id, state="started")
             self.batch.append(tool_name or "")
             if len(self.batch) >= self._BATCH_SIZE:
                 self._flush()
+        if self.subagent_id is not None and self._is_grandchild():
+            from tools.delegate_tool_pause import emit_extra
+            emit_extra(self.subagent_id, "subagent.tool", tool_name=tool_name, preview=preview,
+                       tool_call_id=step_id, state="started")
+
+    def _on_tool_completed(self, tool_name, preview, args, kwargs):
+        """End of a child tool call: only the run side channel hears it (the TUI contract has no such event)."""
+        name = tool_name or ""
+        index = next((i for i, (n, _) in enumerate(self._open_steps) if n == name), 0 if self._open_steps else None)
+        step_id = self._open_steps.pop(index)[1] if index is not None else None
+        if self.subagent_id is None or step_id is None:
+            return
+        from tools.delegate_tool_pause import emit_extra
+        emit_extra(self.subagent_id, "subagent.tool", tool_name=tool_name, tool_call_id=step_id, state="completed",
+                   duration=kwargs.get("duration"), error=bool(kwargs.get("is_error")), result=kwargs.get("result"))
 
     def __call__(self, event_type, tool_name: str | None = None, preview: str | None = None, args=None, **kwargs):
         key = _normalize_event(event_type)

@@ -416,7 +416,10 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 	env := tools.Env{UserID: t.UserID, TaskID: t.ID, ThreadID: t.ThreadID}
 	st := &bubble{msgID: randomHex(16)}
 	stepsDone := 0
-	limit := MaxSteps
+	limit := modeSteps(t.Mode)
+	if isDeep(t.Mode) && len(msgs) > 0 && msgs[0].Role == "system" {
+		msgs[0].Content += deepHint
+	}
 
 	for turn := 1; turn <= limit; turn++ {
 		if ctx.Err() != nil {
@@ -573,7 +576,7 @@ func (a *Agent) modelTurn(ctx context.Context, r *run, b *bubble, msgs *[]llm.Me
 			if len(extra) > 0 {
 				m = append(append([]llm.Message(nil), m...), extra...)
 			}
-			return llm.Request{Model: r.in.Model, Messages: m, Tools: offer, MaxTokens: llm.ClampMaxTokens(r.in.Model, maxTokens)}
+			return llm.Request{Model: r.in.Model, Messages: m, Tools: offer, MaxTokens: llm.ClampMaxTokens(r.in.Model, maxTokens), ReasoningEffort: modeEffort(r.in.Task.Mode)}
 		}
 	}
 	reply, err := a.streamRetry(ctx, r, b, msgs, build())

@@ -846,7 +846,7 @@ class TestHealthDetailedEndpoint:
                 assert resp.status == 200
                 data = await resp.json()
                 assert data["status"] == "ok"
-                assert data["platform"] == "hermes-agent"
+                assert data["platform"] == "synus-agent"
                 assert data["gateway_state"] == "running"
                 assert data["platforms"]["telegram"] == {"state": "connected"}
                 assert data["platforms"]["api_server"]["metrics"]["metrics_today"]["requests"] == 1
@@ -908,8 +908,8 @@ class TestModelsEndpoint:
             data = await resp.json()
             assert data["object"] == "list"
             assert len(data["data"]) == 1
-            assert data["data"][0]["id"] == "hermes-agent"
-            assert data["data"][0]["owned_by"] == "hermes"
+            assert data["data"][0]["id"] == "synus"
+            assert data["data"][0]["owned_by"] == "synus"
 
     @pytest.mark.asyncio
     async def test_models_returns_profile_name(self):
@@ -943,8 +943,8 @@ class TestCapabilitiesEndpoint:
             assert resp.status == 200
             data = await resp.json()
             assert data["object"] == "hermes.api_server.capabilities"
-            assert data["platform"] == "hermes-agent"
-            assert data["model"] == "hermes-agent"
+            assert data["platform"] == "synus-agent"
+            assert data["model"] == "synus"
             assert data["auth"]["type"] == "bearer"
             assert data["auth"]["required"] is False
             assert data["runtime"]["mode"] == "server_agent"

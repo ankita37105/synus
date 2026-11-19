@@ -2453,6 +2453,8 @@ def switch_model(
 
 def _pre_tool_block_message(agent, function_name, function_args, effective_task_id, tool_call_id, middleware_trace):
     """Plugin pre-tool-call hook verdict: ``(block_message, function_args)``; failures never block."""
+    from tools.delegate_tool_pause import wait_if_paused
+    wait_if_paused(agent, effective_task_id)  # a paused subagent holds here; no-op for anything else
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
         block_message, modified_args = _dispatch_pre_tool_call_hooks(

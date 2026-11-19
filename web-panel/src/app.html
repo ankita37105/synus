@@ -5,13 +5,30 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="color-scheme" content="dark light" />
 		<meta name="theme-color" content="#0a0a0a" />
+		<meta name="description" content="Synus is a free web app for running your own AI agent. Chat on Synus with your own model key, or connect your own server." />
+		<meta name="application-name" content="Synus" />
+		<meta name="apple-mobile-web-app-title" content="Synus" />
 		<link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
+		<link rel="mask-icon" href="%sveltekit.assets%/favicon.svg" color="#2f7bff" />
+		<link rel="manifest" href="%sveltekit.assets%/site.webmanifest" />
+		<meta property="og:type" content="website" />
+		<meta property="og:site_name" content="Synus" />
+		<meta property="og:title" content="Synus: an agent that works on your server" />
+		<meta property="og:description" content="Run your own AI agent. Chat on Synus with your own model key, or connect your own server." />
+		<meta name="twitter:card" content="summary" />
+		<meta name="twitter:title" content="Synus: an agent that works on your server" />
+		<meta name="twitter:description" content="Run your own AI agent. Chat on Synus with your own model key, or connect your own server." />
 		<title>Synus</title>
 		<script>
-			// Apply the saved theme before first paint to avoid a flash.
+			// Apply the saved theme before first paint to avoid a flash, and
+			// keep the browser chrome colour in step with it.
 			try {
 				var t = localStorage.getItem('synus.theme');
-				if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+				if (t === 'light' || t === 'dark') {
+					document.documentElement.setAttribute('data-theme', t);
+					var m = document.querySelector('meta[name="theme-color"]');
+					if (m) m.setAttribute('content', t === 'light' ? '#ffffff' : '#0a0a0a');
+				}
 			} catch (e) {}
 		</script>
 		%sveltekit.head%

@@ -25,6 +25,15 @@ describe('route guard', () => {
 		}
 	});
 
+	it('legal pages are public for anonymous and signed-in users', () => {
+		for (const p of ['/privacy', '/terms', '/cookies', '/data-retention', '/acceptable-use', '/security', '/subprocessors', '/what-synus-does']) {
+			expect(guardRedirect(anon, p)).toBeNull();
+			expect(guardReady(anon, p)).toBe(true);
+			expect(guardRedirect(done, p)).toBeNull();
+			expect(guardReady(done, p)).toBe(true);
+		}
+	});
+
 	it('never forces /onboarding: users with unfinished setup land in the app', () => {
 		for (const p of ['/', '/chat', '/chat/x', '/settings', '/settings/servers', '/servers', '/projects', '/activity']) {
 			expect(guardRedirect(fresh, p)).toBeNull();

@@ -79,6 +79,8 @@ type helloIn struct {
 	Protocol     int               `json:"protocol"`
 	Caps         []string          `json:"caps"`
 	ActiveTasks  []string          `json:"active_tasks"`
+	// HostSHA is the installer version the node runs (cap host_update_gate; "" = unknown).
+	HostSHA string `json:"host_sha"`
 }
 
 type resIn struct {
@@ -186,7 +188,7 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
 		// such as the updates scheduler's Hello reads the fresh values.
 		info := HelloInfo{
 			AgentVersion: clip(in.AgentVersion, 64), LinkVersion: clip(in.LinkVersion, 64), Arch: clip(in.Arch, 16),
-			Protocol: in.Protocol, Caps: in.Caps, UpdateFailed: in.UpdateFailed,
+			Protocol: in.Protocol, Caps: in.Caps, UpdateFailed: in.UpdateFailed, HostSHA: clip(in.HostSHA, 64),
 		}
 		uid, nid := c.userID, c.nodeID
 		h.bg.Add(1)
@@ -325,6 +327,9 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 	switch in.Kind {
 	case wire.KindSubagentDelta, wire.KindApproval, wire.KindClarify:
 		h.relayEvent(ctx, c, task, in.Kind, in.Payload)
+	case wire.KindAgentSpawned, wire.KindAgentUpdated, wire.KindAgentStep, wire.KindAgentMessage, wire.KindAgentFinished:
+		h.relayEvent(ctx, c, task, in.Kind, in.Payload) // agents.go: agent panel
+		h.noteAgentEvent(task.ID, in.Kind, in.Payload)
 	case wire.KindFile:
 		h.handleFileEvent(ctx, c, task, in.Payload) // files.go
 	case wire.KindStep:

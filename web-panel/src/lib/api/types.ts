@@ -113,6 +113,8 @@ export interface ClarifyPayload {
 	form?: 'vault_login';
 	origin?: string;
 	suggested_label?: string;
+	/** the subagent that asked (docs/agent-panel-contract.md); absent = the task's root agent */
+	agent_id?: string;
 }
 
 export interface NodeAuth {
@@ -190,6 +192,8 @@ export interface FileInfo {
 export interface FilePayload {
 	task_id?: string;
 	file: FileInfo;
+	/** the subagent that wrote the file, when known (docs/agent-panel-contract.md) */
+	agent_id?: string;
 }
 export interface EnvMeta {
 	site_url: string;
@@ -328,6 +332,8 @@ export interface ApprovalPayload {
 	tool?: string;
 	/** the connector tool's arguments, shown so the user sees exactly what will happen */
 	args?: Record<string, unknown>;
+	/** the subagent that asked (docs/agent-panel-contract.md); absent = the task's root agent */
+	agent_id?: string;
 }
 export interface NodeStatusPayload {
 	node: SynusNode | string;
@@ -351,7 +357,12 @@ export type SyncKind =
 	| 'task_update'
 	| 'node_status'
 	| 'secret_ack'
-	| 'file';
+	| 'file'
+	| 'agent_spawned'
+	| 'agent_updated'
+	| 'agent_step'
+	| 'agent_message'
+	| 'agent_finished';
 
 export interface SyncEvent {
 	seq_id: number;
@@ -789,4 +800,131 @@ export interface FleetClaim {
 	node_id: string;
 	created_at: string;
 	expires_at: string;
+}
+
+// ---- agent panel (docs/agent-panel-contract.md) ----
+export type AgentStatus = 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'failed' | 'stopped';
+/** "hermes" = a delegate_task child on the server; "task" = a delegated child task (task.parent_task_id), shown read-mostly */
+export type AgentKind = 'hermes' | 'task';
+export type AgentAction = 'message' | 'pause' | 'resume' | 'stop' | 'retry';
+
+export interface AgentStep {
+	step_id: string;
+	title: string;
+	state: 'running' | 'done' | 'error';
+	tool?: string;
+	/** command, url, file path or short result preview (<= 2 KB) */
+	detail?: string;
+	started_at: number; // unix ms
+	elapsed_ms: number;
+}
+
+export interface AgentFile {
+	path: string;
+	action: 'read' | 'written';
+	/** set when the file was uploaded to the hub (file event with agent_id); open with the files API */
+	file_id?: string;
+}
+
+export interface AgentLogLine {
+	/** "agent" = streamed output text, "user" = a message the user sent it, "system" = Synus notes (paused, retried...) */
+	role: 'agent' | 'user' | 'system';
+	text: string;
+	at: number; // unix ms
+}
+
+export interface SubAgent {
+	id: string;
+	task_id: string;
+	/** parent SubAgent id for grandchildren; null = child of the task's root agent */
+	parent_id: string | null;
+	kind: AgentKind;
+	/** short display name: "Agent 3" by spawn order, or the name given at spawn */
+	name: string;
+	/** Hermes delegate role ("leaf" | "orchestrator" | free text); may be empty */
+	role: string;
+	goal: string;
+	status: AgentStatus;
+	/** title of the running step, or "" */
+	current_step: string;
+	/** newest last, capped at 200 on the client */
+	steps: AgentStep[];
+	started_at: number | null; // unix ms
+	ended_at: number | null;
+	tokens_in: number;
+	tokens_out: number;
+	cost_usd?: number;
+	model: string;
+	/** final summary from the agent (agent_finished), "" until then */
+	summary: string;
+	/** streamed output tail, capped at 64 KB on the client (oldest dropped) */
+	output: string;
+	files: AgentFile[];
+	/** approval_id / clarify_id of the open question this agent raised; answer with api.respond */
+	pending_approval?: string | null;
+	error?: string;
+	/** set on an agent started by retry: the agent it replaces, and 1-based attempt number */
+	retry_of?: string | null;
+	attempt: number;
+	/** started from the panel (spawn) rather than by the agent itself */
+	user_spawned: boolean;
+	/** which controls the server allows right now (computed by the source; UI greys out the rest) */
+	can: AgentAction[];
+}
+
+export interface AgentsSummary {
+	total: number;
+	running: number;
+	waiting: number;
+	paused: number;
+	done: number;
+	failed: number;
+	stopped: number;
+	queued: number;
+	tokens_in: number;
+	tokens_out: number;
+	cost_usd: number;
+}
+
+export interface AgentsList {
+	agents: SubAgent[];
+	/** false: this task's runtime cannot run or control subagents (cloud task, old server) */
+	supported: boolean;
+	/** true when pause-all is in force (new spawns wait as "queued") */
+	all_paused: boolean;
+}
+
+export interface SpawnAgentBody {
+	goal: string;
+	name?: string;
+	role?: string;
+	/** model id as the server knows it; omitted = the delegation default */
+	model?: string;
+	/** extra context handed to the child (<= 8000 chars) */
+	context?: string;
+}
+export interface RetryAgentBody {
+	/** edited goal; omitted = the same goal */
+	goal?: string;
+	model?: string;
+	context?: string;
+}
+
+// sync payloads (kinds below are added to SyncKind)
+export interface AgentSpawnedPayload { task_id: string; agent: SubAgent }
+/** partial update: only the fields that changed, plus ids */
+export interface AgentUpdatedPayload { task_id: string; agent_id: string; patch: Partial<SubAgent> }
+export interface AgentStepPayload { task_id: string; agent_id: string; step: AgentStep }
+export interface AgentMessagePayload { task_id: string; agent_id: string; line: AgentLogLine }
+export interface AgentFinishedPayload {
+	task_id: string;
+	agent_id: string;
+	status: 'done' | 'failed' | 'stopped';
+	summary: string;
+	error?: string;
+	ended_at: number;
+	tokens_in: number;
+	tokens_out: number;
+	cost_usd?: number;
+	files: AgentFile[];
 }

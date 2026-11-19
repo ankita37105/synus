@@ -18,6 +18,7 @@ import type {
 } from '$lib/api/types';
 import { ms } from '$lib/util/time';
 import type { ConnectionStatus, StoredEvent } from '$lib/sync/types';
+import { agents } from './agents.svelte';
 
 export interface StepRow {
 	step_id: string;
@@ -55,6 +56,8 @@ export interface ApprovalRow {
 	answer?: string;
 	/** queued by a cron job rather than a live chat */
 	source?: 'chat' | 'schedule';
+	/** the subagent that asked (agent panel); absent = the task's root agent */
+	agent_id?: string;
 	status: 'pending' | 'approved' | 'denied' | 'closed';
 }
 export interface NodeProgress {
@@ -97,6 +100,7 @@ class Live {
 		this.thinking = {};
 		this.acks = {};
 		this.status = 'idle';
+		agents.reset();
 	}
 
 	setTasks(list: Task[]) {
@@ -299,6 +303,15 @@ class Live {
 				};
 				this.subagents[p.task_id] =
 					i >= 0 ? list.map((s, j) => (j === i ? row : s)) : [...list, row];
+				agents.apply(ev);
+				break;
+			}
+			case 'agent_spawned':
+			case 'agent_updated':
+			case 'agent_step':
+			case 'agent_message':
+			case 'agent_finished': {
+				agents.apply(ev);
 				break;
 			}
 			case 'approval_request': {
@@ -317,7 +330,8 @@ class Live {
 						...(p.kind === 'privileged' ? { kind: 'privileged' as const } : {}),
 						...(p.choices?.length ? { choices: p.choices } : {}),
 						...(p.privileged ? { privileged: p.privileged } : {}),
-						...(p.source ? { source: p.source } : {})
+						...(p.source ? { source: p.source } : {}),
+						...(p.agent_id ? { agent_id: p.agent_id } : {})
 					}
 				];
 				break;
@@ -335,6 +349,7 @@ class Live {
 						status: 'pending',
 						kind: 'clarify',
 						...(p.choices?.length ? { options: p.choices } : {}),
+						...(p.agent_id ? { agent_id: p.agent_id } : {}),
 						...(p.form === 'vault_login' && p.origin ? { form: p.form, origin: p.origin, ...(p.suggested_label ? { suggested_label: p.suggested_label } : {}) } : {})
 					}
 				];

@@ -89,6 +89,9 @@ function sync() {
 /** Svelte action: moves the node to <body> so the rest of the app can be made inert while it is open. */
 export function portal(node: HTMLElement) {
 	document.body.appendChild(node);
+	// Svelte removes a block by walking its own sibling range, so a node moved to
+	// <body> would be left behind if its owner is destroyed while it is open.
+	return { destroy: () => node.remove() };
 }
 
 /** Put a modal's root on the stack and make everything behind it inert. */

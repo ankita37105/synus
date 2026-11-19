@@ -8,6 +8,7 @@
 	import AdminUsers from '$lib/components/admin/AdminUsers.svelte';
 	import AdminAnnouncements from '$lib/components/admin/AdminAnnouncements.svelte';
 	import AdminReleases from '$lib/components/admin/AdminReleases.svelte';
+	import AdminFleet from '$lib/components/admin/AdminFleet.svelte';
 </script>
 
 <svelte:head><title>Admin · Synus</title></svelte:head>
@@ -34,6 +35,11 @@
 		<section class="mt-12" aria-labelledby="admin-releases">
 			<h2 id="admin-releases" class="mb-4 text-label">Releases</h2>
 			<AdminReleases />
+		</section>
+
+		<section class="mt-12" aria-labelledby="admin-fleet">
+			<h2 id="admin-fleet" class="mb-4 text-label">Fleet updates</h2>
+			<AdminFleet />
 		</section>
 	</div>
 {/if}

@@ -215,10 +215,16 @@ func New(deps Deps) http.Handler {
 		deps.Link.SetHandler(s.orch) // the link hub closes it with itself
 		s.updates = updates.New(updates.Config{
 			Link: deps.Link, Store: deps.Store, Release: s.loadRelease,
+			Timeout: updates.DefaultTimeout, // >= the node's agent update budget (scheduler.go)
 		})
 		busy := newNodeBusy(s)
 		s.updates.SetBusy(busy)
 		s.updates.SetAutoUpdate(s.settings)
+		if s.deps.PublicURL != "" { // gate installer self-updates (updates/hostgate.go); same bytes as GET /install.sh
+			s.updates.SetHostScript(func() ([]byte, error) {
+				return LoadInstallScript(s.deps.InstallScriptPath, s.deps.BundleDir, s.deps.PublicURL)
+			})
+		}
 		if rs, ok := deps.Store.(updates.RolloutStore); ok {
 			s.updates.SetRolloutStore(rs) // staged rollout: canary first (rollout.go)
 		}
@@ -268,6 +274,7 @@ func New(deps Deps) http.Handler {
 	mux.Handle("PUT /api/admin/releases/rollout", s.admin(s.handleAdminRolloutSet))
 	mux.Handle("POST /api/admin/releases/rollout/resume", s.admin(s.handleAdminRolloutResume))
 	mux.Handle("POST /api/admin/releases/rollout/skip", s.admin(s.handleAdminRolloutSkip))
+	mux.Handle("GET /api/admin/releases/fleet", s.admin(s.handleAdminFleet)) // admin_rollout_status.go
 	mux.Handle("GET /api/admin/announcements", s.admin(s.handleAdminListAnnouncements))
 	mux.Handle("POST /api/admin/announcements", s.admin(s.handleAdminCreateAnnouncement))
 	mux.Handle("PUT /api/admin/announcements/{id}", s.admin(s.handleAdminUpdateAnnouncement))
@@ -321,6 +328,7 @@ func New(deps Deps) http.Handler {
 	mux.Handle("GET /api/tasks", s.auth(http.HandlerFunc(s.handleListTasks)))
 	mux.Handle("POST /api/tasks/{id}/stop", s.auth(http.HandlerFunc(s.handleStopTask)))
 	mux.Handle("POST /api/tasks/{id}/respond", s.auth(http.HandlerFunc(s.handleRespondTask)))
+	s.registerAgents(mux) // agent panel: subagents of a task (agents.go)
 	mux.Handle("GET /api/schedules", s.auth(http.HandlerFunc(s.handleListSchedules)))
 	mux.Handle("POST /api/schedules/{id}/enable", s.auth(http.HandlerFunc(s.handleSetSchedule(true))))
 	mux.Handle("POST /api/schedules/{id}/disable", s.auth(http.HandlerFunc(s.handleSetSchedule(false))))

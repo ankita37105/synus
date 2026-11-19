@@ -1,13 +1,15 @@
 <script lang="ts">
 	// One card per fan-out of this chat (the agent ran the same job on several servers): a lane per
 	// server with its status, an attempt badge when it was moved to another server, and Stop.
-	// Each lane reuses SubAgentCard. It stays empty (renders nothing) for chats without plans.
+	// Each lane reuses SubAgentCard, with Open -> agent panel when its parent task is in this chat.
+	// It stays empty (renders nothing) for chats without plans.
 	import { onDestroy, untrack } from 'svelte';
 	import { api } from '$lib/api';
 	import type { FleetLane, FleetPlan } from '$lib/api/types';
-	import type { SubagentRow } from '$lib/state/live.svelte';
 	import { app } from '$lib/state/app.svelte';
 	import { fleet } from '$lib/state/fleet.svelte';
+	import { live as live_, type SubagentRow } from '$lib/state/live.svelte';
+	import { agentsPanel } from '$lib/state/agents.svelte';
 	import { toast } from '$lib/state/toast.svelte';
 	import Badge from './Badge.svelte';
 	import Button from './Button.svelte';
@@ -67,6 +69,13 @@
 			text: l.waiting || (l.status === 'failed' ? (l.error ?? '') : (l.summary ?? ''))
 		};
 	}
+	// a lane's task is a delegated child task: it shows as a kind:'task' row in its parent's
+	// agent panel, so the card can open it there (only when the parent task is known here)
+	function openLane(l: FleetLane): (() => void) | undefined {
+		const parent = l.task_id ? live_.tasks[l.task_id]?.parent_task_id : undefined;
+		if (!parent || !live_.tasks[parent]) return undefined;
+		return () => agentsPanel.show(parent, l.task_id);
+	}
 	function statusText(l: FleetLane) {
 		if (l.waiting) return 'Waiting';
 		return { pending: 'Queued', queued: 'Starting', running: 'Working', waiting: 'Needs approval', done: 'Done', failed: 'Failed', stopped: 'Stopped' }[l.status] ?? l.status;
@@ -102,7 +111,7 @@
 		</div>
 		{#each p.lanes as l (l.label)}
 			<div class="flex items-start gap-2" data-testid="lane" data-lane={l.label} data-status={l.status} data-attempt={l.attempt}>
-				<div class="min-w-0 flex-1"><SubAgentCard sub={sub(l)} /></div>
+				<div class="min-w-0 flex-1"><SubAgentCard sub={sub(l)} onopen={openLane(l)} /></div>
 				<div class="flex shrink-0 flex-col items-end gap-1 pt-2.5">
 					<span class="flex flex-wrap items-center justify-end gap-1.5">
 						{#if server(l)}<Badge>{server(l)}</Badge>{/if}

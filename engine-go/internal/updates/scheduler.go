@@ -22,8 +22,18 @@ const (
 const (
 	// MaxConcurrent is how many nodes may update at the same time.
 	MaxConcurrent = 5
-	// DefaultTimeout bounds how long a node holds an update slot.
-	DefaultTimeout = 20 * time.Minute
+	// NodeAgentUpdateBudget mirrors link/internal/update.AgentUpdateBudget (60 minutes):
+	// the longest a node may take for one agent update (download, extract, uv sync,
+	// smoke test, restart, health checks and a possible rollback). The link is a
+	// separate Go module, so the value is copied here; keep the two in step.
+	NodeAgentUpdateBudget = 60 * time.Minute
+	// UpdateTimeoutMargin leaves room for the frame round trip and the node's own
+	// rollback report after its budget ran out, so the node's real outcome arrives first.
+	UpdateTimeoutMargin = 15 * time.Minute
+	// DefaultTimeout bounds how long a node holds an update slot. It must be at least
+	// the node's budget: a shorter hub timeout marks a still-running (often successful)
+	// install as failed and frees the slot while the node is still busy.
+	DefaultTimeout = NodeAgentUpdateBudget + UpdateTimeoutMargin
 	// DefaultRecheck is how often the scheduler re-reads the manifest.
 	DefaultRecheck = 10 * time.Minute
 	// DefaultBusyRetry is how often updates deferred by a busy node are retried.
@@ -162,6 +172,7 @@ type Scheduler struct {
 	rdirty  bool
 	nowFn   func() time.Time // tests
 	autoOff map[string]bool  // nodes whose owner turned automatic updates off
+	host    hostGate         // installer updates (hostgate.go)
 }
 
 // New builds a scheduler.
@@ -244,6 +255,7 @@ func (s *Scheduler) Hello(userID, nodeID string, info linkhub.HelloInfo) {
 	}
 	s.mu.Lock()
 	s.known[nodeID] = nodeInfo{userID: userID, HelloInfo: info}
+	s.hostHelloLocked(nodeID)
 	s.mu.Unlock()
 	s.check(nodeID)
 }
@@ -367,6 +379,7 @@ func (s *Scheduler) autoOn(userID string) bool {
 // check queues the updates a known node needs.
 func (s *Scheduler) check(nodeID string) {
 	r, ok := s.release()
+	want, wantOn := s.hostWant() // hostgate.go: installer the hub serves
 	s.mu.Lock()
 	if ok {
 		s.pruneFailed(r)
@@ -399,10 +412,12 @@ func (s *Scheduler) check(nodeID string) {
 		j.userID, j.nodeID = info.userID, nodeID
 		s.enqueueLocked(&j)
 	}
+	hostHold := s.hostCheckLocked(nodeID, info, want, wantOn, r, true, auto, gated) // hostgate.go
 	started, waiting := s.pumpLocked()
 	s.mu.Unlock()
 	s.persist()
 	s.tellWaiting(waiting)
+	s.sendHostHold(nodeID, hostHold)
 	s.startAll(started)
 	if opened {
 		s.CheckAll()
@@ -530,6 +545,9 @@ const (
 )
 
 func label(component string) string {
+	if component == ComponentHost {
+		return "server installer"
+	}
 	if component == ComponentLink {
 		return "Synus link"
 	}
@@ -537,6 +555,10 @@ func label(component string) string {
 }
 
 func (s *Scheduler) start(j *job) {
+	if j.component == ComponentHost {
+		s.startHost(j) // hostgate.go
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	updating := contracts.NodeStatusUpdating
 	_, serr := s.cfg.Store.UpdateNode(ctx, j.userID, j.nodeID, contracts.NodePatch{Status: &updating})

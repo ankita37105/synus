@@ -1,6 +1,14 @@
+<script module lang="ts">
+	// agent panel bookkeeping that outlives a chat switch: tasks already auto-opened, and the
+	// "needs you" questions already announced ("taskId/agentId/approvalId")
+	const autoOpened = new Set<string>();
+	const notified = new Set<string>();
+</script>
+
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
 	import { api, ApiError, type FileInfo } from '$lib/api';
 	import { resolveRun } from '$lib/state/runtarget';
 	import { prefs } from '$lib/state/prefs.svelte';
@@ -23,6 +31,9 @@
 	import PreviewPanel from '$lib/components/PreviewPanel.svelte';
 	import { preview } from '$lib/state/preview.svelte';
 	import { autoPreview } from '$lib/util/preview';
+	import { agents, agentsPanel } from '$lib/state/agents.svelte';
+	import AgentsPanel from '$lib/components/agents/AgentsPanel.svelte';
+	import type { SubAgent } from '$lib/api/types';
 
 	const id = $derived(page.params.id ?? '');
 	const thread = $derived(app.threads.find((t) => t.id === id));
@@ -94,6 +105,161 @@
 			}
 		});
 	});
+
+	// ---- agent panel (docs/agent-panel-contract.md section 9) ----
+	// desktop (>= lg): a right side column; smaller: a bottom sheet; ?agents=1: full screen
+	let desktop = $state(typeof matchMedia === 'function' ? matchMedia('(min-width: 1024px)').matches : true);
+	onMount(() => {
+		if (typeof matchMedia !== 'function') return;
+		const mq = matchMedia('(min-width: 1024px)');
+		const on = () => (desktop = mq.matches);
+		on();
+		mq.addEventListener?.('change', on);
+		return () => mq.removeEventListener?.('change', on);
+	});
+	const agentTasks = $derived(agents.tasksWithAgents(id));
+	// the panel's task, when it belongs to this chat
+	const panelTaskId = $derived(
+		agentsPanel.taskId && (live.tasks[agentsPanel.taskId]?.thread_id === id || agentTasks.includes(agentsPanel.taskId))
+			? agentsPanel.taskId
+			: null
+	);
+	const panelShown = $derived(agentsPanel.open && !!panelTaskId);
+	const agentsFull = $derived(panelShown && agentsPanel.full);
+	// PreviewPanel wins the side slot (and the phone screen) when both are asked for
+	const agentsSide = $derived(panelShown && !agentsFull && desktop && !previewOpen);
+	const agentsSheet = $derived(panelShown && !agentsFull && !desktop && !previewOpen);
+
+	// the URL asks for the full-screen view: applied once this chat's agents are known
+	const urlFull = $derived(page.url.searchParams.get('agents') === '1');
+	const urlAgent = $derived(page.url.searchParams.get('agent'));
+	let pendingFull = $state(false);
+	function applyFull(taskId: string, agentId: string | null) {
+		if (!agentsPanel.open || agentsPanel.taskId !== taskId) agentsPanel.show(taskId, agentId);
+		else if (agentId !== agentsPanel.selectedId) agentsPanel.select(agentId);
+		if (!agentsPanel.full) agentsPanel.setFull(true);
+	}
+	// URL -> state (only when the URL changes)
+	$effect(() => {
+		const want = urlFull;
+		const aid = urlAgent;
+		untrack(() => {
+			if (want) {
+				const t = panelTaskId ?? agentTasks[0];
+				if (t) {
+					pendingFull = false;
+					applyFull(t, aid);
+				} else pendingFull = true;
+			} else {
+				pendingFull = false;
+				if (agentsPanel.full) agentsPanel.setFull(false);
+			}
+		});
+	});
+	// a deep link opened before the chat's agents arrived
+	$effect(() => {
+		if (!pendingFull) return;
+		const t = agentTasks[0];
+		if (!t) return;
+		untrack(() => {
+			pendingFull = false;
+			applyFull(t, page.url.searchParams.get('agent'));
+		});
+	});
+	// state -> URL (replaceState: no history entry per click)
+	$effect(() => {
+		const full = agentsFull;
+		const sel = agentsPanel.selectedId;
+		untrack(() => {
+			if (pendingFull) return;
+			const url = new URL(page.url);
+			if (full) {
+				url.searchParams.set('agents', '1');
+				if (sel) url.searchParams.set('agent', sel);
+				else url.searchParams.delete('agent');
+			} else {
+				url.searchParams.delete('agents');
+				url.searchParams.delete('agent');
+			}
+			if (url.search === page.url.search) return;
+			void goto(url.pathname + url.search + url.hash, { replaceState: true, keepFocus: true, noScroll: true });
+		});
+	});
+	// another chat: the panel stays with the chat it was opened in
+	let panelThread = '';
+	$effect(() => {
+		const threadId = id;
+		untrack(() => {
+			if (panelThread && panelThread !== threadId && agentsPanel.open && !urlFull) agentsPanel.close();
+			panelThread = threadId;
+		});
+	});
+	// (re)load the server's view whenever the panel opens on a task
+	$effect(() => {
+		const t = panelShown ? panelTaskId : null;
+		if (t) untrack(() => void agents.load(t));
+	});
+	function closeAgents() {
+		agentsPanel.close();
+	}
+	// header toggle: the newest task of this chat that has agents
+	function toggleAgents() {
+		if (panelShown) closeAgents();
+		else if (agentTasks[0]) agentsPanel.show(agentTasks[0]);
+	}
+	const agentTotal = $derived(agentTasks[0] ? agents.summary(agentTasks[0]).total : 0);
+
+	// auto-open: the first time a running task here reaches 3+ agents, on desktop only. Checked a
+	// moment later so a sync replay of an older run (agents first, then "failed") does not open it.
+	$effect(() => {
+		const counts = agentTasks.map((t) => [t, agents.summary(t).total] as const);
+		untrack(() => {
+			for (const [t, n] of counts) {
+				if (n < 3 || autoOpened.has(t)) continue;
+				autoOpened.add(t);
+				setTimeout(() => {
+					const task = live.tasks[t];
+					const active = task && (task.status === 'running' || task.status === 'queued' || task.status === 'waiting');
+					if (desktop && active && !agentsPanel.open && task.thread_id === id) agentsPanel.show(t);
+				}, 400);
+			}
+		});
+	});
+
+	// needs-you notice: a toast once per waiting agent (and a browser notification while the tab is
+	// hidden, only when permission was already granted elsewhere), plus the inline bar below
+	const waitingAgents = $derived(agentTasks.flatMap((t) => agents.needsUser(t)));
+	function question(a: SubAgent): string {
+		const row = agents.approvalFor(a.task_id, a.id);
+		return (row?.summary || row?.command || a.current_step || 'an answer').trim().slice(0, 140);
+	}
+	$effect(() => {
+		const list = waitingAgents;
+		untrack(() => {
+			for (const a of list) {
+				const k = `${a.task_id}/${a.id}/${a.pending_approval ?? ''}`;
+				if (notified.has(k)) continue;
+				notified.add(k);
+				const text = `${a.name} needs you: ${question(a)}`;
+				toast.warn(text);
+				notifyBrowser(a, text);
+			}
+		});
+	});
+	function notifyBrowser(a: SubAgent, body: string) {
+		if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+		if (typeof document === 'undefined' || !document.hidden) return;
+		try {
+			const n = new Notification(thread?.title || 'Synus', { body, tag: `synus-agent-${a.task_id}-${a.id}` });
+			n.onclick = () => {
+				window.focus();
+				agentsPanel.show(a.task_id, a.id);
+				n.close();
+			};
+		} catch {
+			// some browsers only allow notifications from a service worker: the toast is enough
+		}
+	}
 
 	// tasks not attached to a user message (scheduled / recovered) render at the end.
 	// Delegated child tasks render nested under their parent instead.
@@ -204,6 +370,11 @@
 			<button type="button" class="pressable inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-muted hover:bg-hover hover:text-fg" data-testid="files-button" onclick={() => (filesOpen = true)}>
 				<Icon name="file" size={13} /> Files{#if fileCount}<span class="text-xs text-subtle" data-testid="files-count">{fileCount}</span>{/if}
 			</button>
+			{#if agentTotal}
+				<button type="button" class="pressable inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 hover:bg-hover hover:text-fg {panelShown ? 'bg-raised text-fg' : 'text-muted'}" aria-pressed={panelShown} data-testid="agents-button" onclick={toggleAgents}>
+					{#if waitingAgents.length}<Dot state="waiting" size={7} />{:else}<Icon name="users" size={13} />{/if} Agents<span class="text-xs text-subtle tabular-nums">{agentTotal}</span>
+				</button>
+			{/if}
 			{#if project}<span class="inline-flex items-center gap-1.5"><Icon name="folder" size={13} /> {project.name}</span>{/if}
 			{#if onCloud}
 				<span class="hidden items-center gap-2 sm:inline-flex"><Icon name="globe" size={13} /> Synus cloud</span>
@@ -265,6 +436,18 @@
 
 	<div class="shrink-0 px-5 pb-4 pt-2">
 		<div class="mx-auto w-full max-w-col">
+			{#if waitingAgents.length && !(panelShown && (agentsFull || agentsSide || agentsSheet))}
+				<div class="mb-2 space-y-1" role="status" data-testid="agents-needs-you">
+					{#each waitingAgents.slice(0, 3) as a (a.task_id + '/' + a.id)}
+						<div class="flex items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm">
+							<Dot state="waiting" size={7} />
+							<span class="min-w-0 flex-1 truncate"><span class="text-fg">{a.name}</span> <span class="text-muted">needs you: {question(a)}</span></span>
+							<button type="button" class="pressable shrink-0 rounded-md px-2 py-0.5 text-sm text-accent hover:bg-hover" onclick={() => agentsPanel.show(a.task_id, a.id)}>Open</button>
+						</div>
+					{/each}
+					{#if waitingAgents.length > 3}<p class="px-1 text-xs text-subtle">and {waitingAgents.length - 3} more</p>{/if}
+				</div>
+			{/if}
 			<Composer
 				bind:this={composer}
 				projectLocked
@@ -278,7 +461,27 @@
 		</div>
 	</div>
 </div>
-	{#if previewOpen && preview.file}
+	{#if previewOpen && preview.file && !agentsFull}
 		<PreviewPanel file={preview.file} onclose={() => preview.close()} />
 	{/if}
+	{#if agentsSide && panelTaskId}
+		<aside class="flex h-full w-[min(40%,32rem)] min-w-[20rem] shrink-0 flex-col border-l border-border bg-bg" aria-label="Agents" data-testid="agents-side">
+			<AgentsPanel taskId={panelTaskId} layout="side" onclose={closeAgents} />
+		</aside>
+	{/if}
 </div>
+
+{#if agentsSheet && panelTaskId}
+	<div class="fixed inset-0 z-40 flex flex-col justify-end" data-testid="agents-sheet">
+		<button type="button" class="absolute inset-0 bg-black/40" aria-label="Close the agents panel" tabindex="-1" onclick={closeAgents}></button>
+		<div class="relative flex max-h-[85dvh] min-h-[50dvh] flex-col overflow-hidden rounded-t-xl border-t border-border bg-bg shadow-lg">
+			<AgentsPanel taskId={panelTaskId} layout="sheet" onclose={closeAgents} />
+		</div>
+	</div>
+{/if}
+
+{#if agentsFull && panelTaskId}
+	<div class="fixed inset-0 z-50 flex flex-col bg-bg" data-testid="agents-full">
+		<AgentsPanel taskId={panelTaskId} layout="full" onclose={closeAgents} />
+	</div>
+{/if}

@@ -1,12 +1,23 @@
+<script module lang="ts">
+	// tasks whose agents were fetched once (GET /api/tasks/{id}/agents), across TaskBlock instances
+	const loadedAgents = new Set<string>();
+	/** compact agent cards shown inline before "Show all N" */
+	export const INLINE_AGENTS = 4;
+</script>
+
 <script lang="ts">
 	// Everything the agent does for one task: "Thinking…" shimmer that collapses
 	// to "Thought for Ns", a collapsible one-line-per-step timeline, subagent
-	// cards and approval requests.
+	// cards (compact agent-panel cards, or the legacy subagent_delta cards when the panel
+	// state has nothing) and approval requests.
 	import { live } from '$lib/state/live.svelte';
 	import { app } from '$lib/state/app.svelte';
 	import { duration, ms } from '$lib/util/time';
 	import { stepView } from '$lib/util/steps';
+	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import SubAgentCard from './SubAgentCard.svelte';
+	import AgentsChip from './agents/AgentsChip.svelte';
+	import AgentCard from './agents/AgentCard.svelte';
 	import TaskBlock from './TaskBlock.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import Icon from './Icon.svelte';
@@ -31,6 +42,19 @@
 	);
 	const steps = $derived(live.steps[taskId] ?? []);
 	const subs = $derived(live.subagents[taskId] ?? []);
+	// agent-panel rows (hermes subagents + delegated child tasks); child tasks keep rendering as
+	// nested TaskBlocks below, so the inline cards are the hermes ones only
+	const allAgents = $derived(agents.list(taskId));
+	const hermesAgents = $derived(allAgents.filter((a) => a.kind === 'hermes'));
+	const inlineAgents = $derived(hermesAgents.slice(0, INLINE_AGENTS));
+	const legacySubs = $derived(hermesAgents.length ? [] : subs);
+	// fetch the server's view once, the first time this task shows subagents
+	$effect(() => {
+		if (!hermesAgents.length || loadedAgents.has(taskId)) return;
+		loadedAgents.add(taskId);
+		void agents.load(taskId);
+	});
+	const panelHere = $derived(agentsPanel.open && agentsPanel.taskId === taskId);
 	const approvals = $derived(live.approvals[taskId] ?? []);
 	const active = $derived(task?.status === 'running' || task?.status === 'queued');
 	// "Auto · claude-opus-5-5" when the hub chose the model (older hubs send no flag: nothing shows)
@@ -75,9 +99,10 @@
 			<p class="flex items-center gap-1.5 text-xs text-subtle"><Icon name="layers" size={12} /> Delegated: <span class="truncate text-muted">{task.title}</span></p>
 		{/if}
 		<div>
+			<div class="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
 			<button
 				type="button"
-				class="pressable -ml-1 inline-flex max-w-full items-center gap-2 rounded-full py-1 pl-1 pr-3 text-label text-muted hover:text-fg"
+				class="pressable -ml-1 inline-flex min-w-0 max-w-full items-center gap-2 rounded-full py-1 pl-1 pr-3 text-label text-muted hover:text-fg"
 				aria-expanded={open}
 				disabled={!hasBody}
 				onclick={() => (userOpen = !open)}
@@ -107,6 +132,8 @@
 					/>
 				{/if}
 			</button>
+			<AgentsChip {taskId} />
+			</div>
 
 			{#if open && hasBody}
 				<ol class="relative mt-1 ml-[7px] space-y-0.5 border-l border-border pl-5">
@@ -149,9 +176,32 @@
 			{/if}
 		</div>
 
-		{#if subs.length}
+		{#if inlineAgents.length}
+			<div class="space-y-2" data-testid="task-agents">
+				<!-- columns follow the chat column's width (it shrinks when the agents panel is open) -->
+				<div class="grid gap-2" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr))">
+					{#each inlineAgents as a (a.id)}
+						<AgentCard
+							agent={a}
+							selected={panelHere && agentsPanel.selectedId === a.id}
+							onselect={() => agentsPanel.show(taskId, a.id)}
+						/>
+					{/each}
+				</div>
+				{#if allAgents.length > inlineAgents.length}
+					<button
+						type="button"
+						class="pressable inline-flex items-center gap-1 rounded-full px-2 py-1 text-sm text-muted hover:bg-hover hover:text-fg"
+						data-testid="agents-show-all"
+						onclick={() => agentsPanel.show(taskId)}
+					>
+						Show all {allAgents.length} agents <Icon name="chevron-right" size={13} />
+					</button>
+				{/if}
+			</div>
+		{:else if legacySubs.length}
 			<div class="grid gap-2 sm:grid-cols-2">
-				{#each subs as sub (sub.id)}<SubAgentCard {sub} />{/each}
+				{#each legacySubs as sub (sub.id)}<SubAgentCard {sub} />{/each}
 			</div>
 		{/if}
 

@@ -1,11 +1,11 @@
 import { test, expect } from '@playwright/test';
 
-test('team-mode task shows steps, 2 subagents, an approval; approve -> done', async ({ page }) => {
+test('subagent task shows steps, 2 subagents, an approval; approve -> done', async ({ page }) => {
 	await page.goto('/chat');
 	await expect(page.getByRole('heading', { level: 1 })).toContainText('Nova');
 
-	await page.getByRole('radio', { name: /team/i }).click();
-	await expect(page.getByRole('radio', { name: /team/i })).toHaveAttribute('aria-checked', 'true');
+	// Team is no longer a composer choice: subagents start on their own. Deep asks before publishing.
+	await page.getByRole('radio', { name: 'Deep' }).click();
 
 	await page.getByLabel('Message').fill('Create a mobile game inspired by Tetris');
 	await page.getByRole('button', { name: 'Send' }).click();
@@ -17,7 +17,7 @@ test('team-mode task shows steps, 2 subagents, an approval; approve -> done', as
 	await expect(page.getByText('Reading your request and planning the work').first()).toBeVisible({ timeout: 30_000 });
 
 	// exactly two subagents in team mode
-	const subs = page.locator('button[aria-expanded]').filter({ hasText: 'Subagent' });
+	const subs = page.getByTestId('task-agents').getByTestId('agent-card');
 	await expect(subs).toHaveCount(2, { timeout: 30_000 });
 	await expect(subs.nth(0)).toContainText('Game engine');
 	await expect(subs.nth(1)).toContainText('Mobile UI');

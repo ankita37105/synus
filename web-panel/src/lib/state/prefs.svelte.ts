@@ -23,7 +23,8 @@ class Prefs {
 			this.serverId = p.serverId || 'auto';
 			this.secretId = p.secretId ?? '';
 			this.model = p.model ?? '';
-			this.mode = p.mode ?? 'fast';
+			// Team is no longer a composer choice: subagents are used automatically when they help
+			this.mode = (p.mode as string) === 'team' ? 'deep' : (p.mode ?? 'fast');
 			this.setupDismissed = !!p.setupDismissed;
 			this.setupSeenIncomplete = !!p.setupSeenIncomplete;
 		} catch {

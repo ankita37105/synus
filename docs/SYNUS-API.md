@@ -661,3 +661,24 @@ TOTP is SHA-1, 6 digits, 30 s, +-1 step, and a step is accepted once (`last_step
 Hub configuration: `SYNUS_SMTP_URL=smtp(s)://user:pass@host:port?from=...` (optional; unset means no email: verification codes, lockout alerts and recovery notices are not sent and the vault falls back to factor-free step-up). `smtps` uses implicit TLS, `smtp` upgrades with STARTTLS and refuses to send credentials in the clear to a non-loopback host.
 
 Link frames (`pv.*`, capability `pvault`): hub to node `pv.roster`, `pv.inbox_pub`, `pv.put`, `pv.delete`, `pv.session_sync`, `pv.recover`; node to hub `pv.hello` (stores the node's vault key), `pv.state` (the hub then resends the roster, every grant the node lacks or holds at an older version, and `pv.delete` for records it holds without a grant), `pv.ack` (updates the grant's state, applied version and error), `pv.inbox`, `pv.session_sync` (fanned out only between servers in the user's roster), `pv.recover_result`.
+
+## Agent panel: subagents of a task (v3.4)
+Full contract, types and ownership: `docs/agent-panel-contract.md`. Node capability `agents`.
+`subagent = {id, task_id, parent_id, kind:"hermes"|"task", name, role, goal, status:"queued"|"running"|"waiting"|"paused"|"done"|"failed"|"stopped", current_step, steps:[{step_id,title,state,tool?,detail?,started_at,elapsed_ms}], started_at, ended_at, tokens_in, tokens_out, cost_usd?, model, summary, output, files:[{path, action:"read"|"written", file_id?}], pending_approval?, error?, retry_of?, attempt, user_spawned, can:["message"|"pause"|"resume"|"stop"|"retry"]}`
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /api/tasks/{id}/agents | – | `{agents:[subagent], supported, all_paused}` (cloud task: `supported:false`) |
+| POST | /api/tasks/{id}/agents | `{goal, name?, role?, model?, context?}` | 202 `{agent}` |
+| POST | /api/tasks/{id}/agents/{aid}/message | `{text}` | 202 `{status:"queued"}` |
+| POST | /api/tasks/{id}/agents/{aid}/pause · /resume · /stop | – | 202 |
+| POST | /api/tasks/{id}/agents/{aid}/retry | `{goal?, model?, context?}` | 202 `{agent}` (new agent, `retry_of` = aid) |
+| POST | /api/tasks/{id}/agents/pause-all · /resume-all · /stop-all | – | 202 (stop-all stops subagents only; `POST /api/tasks/{id}/stop` stops the whole task) |
+
+An agent's approval or question is answered with `POST /api/tasks/{id}/respond` (`approval_request` / `clarify_request` carry `agent_id`).
+Errors: 404 `task_not_found`·`agent_not_found`, 409 `task_finished`·`not_supported`·`agent_finished`·`agent_running`·`limit`, 503 `node_offline`, 502 `node_error`, 429 `rate_limited`.
+
+Sync kinds (also node `event` kinds): `agent_spawned {task_id, agent}`, `agent_updated {task_id, agent_id, patch}`, `agent_step {task_id, agent_id, step}`, `agent_message {task_id, agent_id, line:{role:"agent"|"user"|"system", text, at}}`, `agent_finished {task_id, agent_id, status, summary, error?, ended_at, tokens_in, tokens_out, cost_usd?, files}`. `subagent_delta` is still sent for older panels.
+
+Hub -> node frame (acked): `agent_control {task_id, agent_id?, action:"list"|"spawn"|"message"|"pause"|"resume"|"stop"|"retry"|"pause_all"|"resume_all"|"stop_all", text?, goal?, name?, role?, model?, context?}`; ack adds `agent?`, `agents?`, `all_paused?`, `status?`, `code?` (`not_running`, `busy`, `agent_not_found`, `agent_finished`, `agent_running`, `limit`, `not_supported`).
+Node -> agent (Hermes API server, run-owner scoped): `GET /v1/runs/{id}/subagents`, `POST /v1/runs/{id}/subagents` (spawn, `retry_of?`), `POST /v1/runs/{id}/subagents/{sid}/steer|pause|resume|stop`, `POST /v1/runs/{id}/subagents/pause-all|resume-all|stop-all`. Pause holds the child before its next tool call; steer lands at its next iteration boundary; stop is a hard interrupt.

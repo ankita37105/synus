@@ -95,6 +95,8 @@ func realMain(argv []string) int {
 		err = cmdApply(paths, args[1:])
 	case "install-bundle":
 		err = cmdInstallBundle(paths, args[1:])
+	case "agent-smoke":
+		return cmdAgentSmoke(paths, args[1:], os.Stdout, os.Stderr)
 	case "set-local":
 		err = cmdSetLocal(paths, args[1:], os.Stdin)
 	case "version", "--version":
@@ -126,6 +128,7 @@ func usage() {
 installer/systemd helpers:
   synus-link apply [--spool DIR]
   synus-link install-bundle --file F --version V --sha256 HEX
+  synus-link agent-smoke [--timeout 90s] [--json] [--skip-health]   (exit 0 passed/skipped, 1 failed)
   synus-link set-local [--agent-version V] [--agent-key-stdin]
 
 Environment: SYNUS_HOME (agent home, default ~/.synus), SYNUS_LINK_STATE (link state,
@@ -281,19 +284,20 @@ func cmdRun(paths config.Paths, args []string) error {
 		Seal:          kp, Store: store, Replay: &envelope.Replay{Path: paths.ReplayFile()},
 		Agent: agent, Home: paths.Home, RulesFile: paths.RulesFile(),
 		LinkFiles: []string{paths.StateFile(), paths.KeyFile(), paths.ReleaseFile(), paths.RulesFile(), paths.AgentKeyFile()},
-		Updater:   &update.Updater{Env: env, Link: linkEnv, State: state, Log: log},
+		Updater:   &update.Updater{Env: env, Link: linkEnv, State: state, Log: log, Releases: update.NewReleaseVerifier(hubURL.String(), st.NodeToken, hc)},
 		Services:  svc,
 		Base:      ctx,
 	}
 	h.SetFiles(link.FileConfig{HubURL: hubURL.String(), NodeToken: st.NodeToken, HTTP: hc, OutboxRoot: outboxRoot(paths.Home)})
 	sampler := &sysinfo.Sampler{}
-	hu := &link.HostUpdater{Log: log, HubURL: hubURL.String(), NodeToken: st.NodeToken, HTTP: hc,
+	hu := &link.HostUpdater{Log: log, HubURL: hubURL.String(), NodeID: st.NodeID, NodeToken: st.NodeToken, HTTP: hc,
 		CtlDir: paths.CtlDir(), StateFile: filepath.Join(paths.LinkDir(), "host-update.json"), TasksRunning: h.TasksRunning}
+	h.HostUpdate = hu // hub-gated installer updates (cap host_update_gate)
 	go hu.Run(ctx)
 	c := &link.Client{
 		URL: config.WSURL(hubURL), Token: st.NodeToken, Log: log, H: h, Sample: sampler.Sample, HTTP: hc,
 		OnConnected: func() {
-			hu.Kick()
+			hu.Connected() // check after a per-node delay unless the hub gates it
 			if err := update.WriteLinkOK(paths.LinkOKFile()); err != nil {
 				log.Debug("could not write link-ok", "error", err)
 			}

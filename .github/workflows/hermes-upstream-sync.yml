@@ -1,0 +1,125 @@
+name: Hermes upstream sync
+
+# Weekly (and on demand): pull the newest stable upstream Hermes Agent release into the agent/
+# git subtree on a sync/hermes-<tag> branch, bump agent/SYNUS_VERSION, run agent/tests/synus
+# (includes test_link_contract.py: the SSE events/fields/routes synus-link depends on), and open a PR.
+# All logic lives in scripts/agent-upstream-sync.sh so the same run works locally.
+#
+# Conflicts are never force-resolved: the run opens (or reuses) an issue listing the files.
+# Nothing here releases anything: a human merges the PR, then rolls the new bundle out to a canary
+# server first (Admin > Releases).
+#
+# PRs opened with the default GITHUB_TOKEN do not trigger the CI workflow. Set the repo secret
+# SYNUS_SYNC_TOKEN (fine-grained PAT: contents + pull requests + issues: write) to get CI on the PR.
+# Repo setting needed with the default token: Settings > Actions > General > "Allow GitHub Actions
+# to create and approve pull requests".
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"   # Mondays 05:23 UTC
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag (vX.Y.Z). Default: the latest GitHub release of NousResearch/hermes-agent"
+        required: false
+        type: string
+      dry_run:
+        description: "Only report whether a sync is needed"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: hermes-upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/NousResearch/hermes-agent.git
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          # git subtree needs the full history to find the last squashed agent/ import.
+          fetch-depth: 0
+          token: ${{ secrets.SYNUS_SYNC_TOKEN || github.token }}
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: agent/uv.lock
+
+      - name: Configure git
+        run: |
+          git config user.name "synus-sync-bot"
+          git config user.email "synus-sync-bot@users.noreply.github.com"
+
+      - name: Sync agent/ subtree
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.SYNUS_SYNC_TOKEN || github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          SYNC_CONFLICTS_FILE: ${{ runner.temp }}/sync-conflicts.txt
+          SYNC_TEST_LOG: ${{ runner.temp }}/agent-sync-tests.log
+        run: |
+          args=(--ci --pr)
+          if [ -n "$INPUT_TAG" ]; then args+=(--tag "$INPUT_TAG"); fi
+          if [ "$INPUT_DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          set +e
+          bash scripts/agent-upstream-sync.sh "${args[@]}"
+          rc=$?
+          set -e
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          # 3 = merge conflicts (reported as an issue below); anything else non-zero fails the run.
+          if [ "$rc" != 0 ] && [ "$rc" != 3 ]; then exit "$rc"; fi
+
+      - name: Open an issue for merge conflicts
+        if: steps.sync.outputs.result == 'conflicts'
+        env:
+          GH_TOKEN: ${{ secrets.SYNUS_SYNC_TOKEN || github.token }}
+          TAG: ${{ steps.sync.outputs.latest }}
+          BASE: ${{ steps.sync.outputs.base }}
+          CONFLICTS: ${{ runner.temp }}/sync-conflicts.txt
+        run: |
+          title="Hermes upstream sync $TAG: subtree merge conflicts"
+          if gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number' | grep -q .; then
+            echo "An open issue already tracks $TAG"; exit 0
+          fi
+          {
+            echo "\`git subtree pull --prefix=agent $UPSTREAM_URL $TAG --squash\` (from \`$BASE\`) conflicts in:"
+            echo
+            sed 's/^/- `/; s/$/`/' "$CONFLICTS"
+            echo
+            echo "Resolve locally: \`scripts/agent-upstream-sync.sh --tag $TAG\` stops in the conflicted merge."
+            echo "Keep upstream's change and re-apply each \`# SYNUS:\` edit (agent/SYNUS_CHANGES.md), commit,"
+            echo "bump agent/SYNUS_VERSION to \`$TAG-synus.1\`, run agent/tests/synus, and open the PR."
+          } > "$RUNNER_TEMP/issue.md"
+          gh issue create --title "$title" --body-file "$RUNNER_TEMP/issue.md"
+
+      - name: Summary
+        if: always()
+        env:
+          RESULT: ${{ steps.sync.outputs.result }}
+          LATEST: ${{ steps.sync.outputs.latest }}
+          BASE: ${{ steps.sync.outputs.base }}
+          TESTS: ${{ steps.sync.outputs.tests }}
+          PR_URL: ${{ steps.sync.outputs.pr_url }}
+        run: |
+          {
+            echo "### Hermes upstream sync"
+            echo "- base: \`${BASE:-?}\`, upstream: \`${LATEST:-?}\`"
+            echo "- result: ${RESULT:-dry run / error}"
+            if [ -n "$TESTS" ]; then echo "- agent/tests/synus: $TESTS"; fi
+            if [ -n "$PR_URL" ]; then echo "- PR: $PR_URL"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

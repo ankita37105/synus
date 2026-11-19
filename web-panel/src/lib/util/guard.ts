@@ -1,5 +1,16 @@
 // Pure route-guard logic (used by routes/+layout.svelte, unit-tested in isolation).
-export const PUBLIC_PATHS = ['/', '/login', '/signup'];
+// Legal / trust pages in routes/(legal) are public too: the landing footer links to them.
+export const LEGAL_PATHS = [
+	'/privacy',
+	'/terms',
+	'/cookies',
+	'/data-retention',
+	'/acceptable-use',
+	'/security',
+	'/subprocessors',
+	'/what-synus-does'
+];
+export const PUBLIC_PATHS = ['/', '/login', '/signup', ...LEGAL_PATHS];
 // Onboarding is optional: signed-in users land in the app and may open /onboarding any time
 // until they have finished it (after that it bounces to /chat). It is never forced.
 const AUTH_ONLY_REDIRECT = ['/login', '/signup'];

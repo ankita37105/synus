@@ -101,12 +101,14 @@ RUN apt-get update \
 WORKDIR /src/agent
 COPY agent/ ./
 # No SOURCE_COMMIT here on purpose: the version must not change when only other parts change.
-# The content hash covers exactly the files the bundle is built from (git ls-files after add).
+# The content id covers exactly the files that ship in the bundle (build_bundle.sh --id), so a
+# change to agent tests/docs/CI that the bundle drops gives the same version and no fleet update.
 RUN set -eux; \
     git init -q; \
     git add -A; \
     SYNUS_VER="$(tr -d '[:space:]' < SYNUS_VERSION)"; \
-    ID="$(git ls-files -z | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)"; \
+    ID="$(bash scripts/synus/build_bundle.sh --id)"; \
+    printf '%s' "${ID}" | grep -Eqx '[0-9a-f]{12}'; \
     bash scripts/synus/build_bundle.sh --out /out/raw; \
     RAW="/out/raw/synus-agent-${SYNUS_VER}.tar.gz"; \
     VERSION="${SYNUS_VER}+${ID}"; \

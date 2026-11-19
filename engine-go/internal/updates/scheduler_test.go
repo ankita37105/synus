@@ -141,7 +141,7 @@ func TestVersionComparison(t *testing.T) {
 		got.data.SHA256ByPlatform["linux-amd64"] != "a11.0" || got.data.SHA256ByPlatform["linux-arm64"] != "a21.0" {
 		t.Fatalf("link update = %+v", got)
 	}
-	if got.timeout != DefaultTimeout || DefaultTimeout != 20*time.Minute {
+	if got.timeout != DefaultTimeout || DefaultTimeout != 75*time.Minute || DefaultTimeout < NodeAgentUpdateBudget+10*time.Minute {
 		t.Fatalf("timeout = %v", got.timeout)
 	}
 	if r.st.get("old") != contracts.NodeStatusUpdating {

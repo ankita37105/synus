@@ -141,6 +141,10 @@ UV_TARGET=""
 OS_ID=""
 OS_NAME=""
 OS_CODENAME=""
+RELEASE_AGENT_VERSION=""     # versions listed in the hub's active release (GET /api/node/release); "" on old hubs
+RELEASE_LINK_VERSION=""
+PREV_AGENT_VERSION=""        # agent version `current` pointed at before this run (the rollback target)
+AGENT_NEW_INSTALL=0          # 1 when this run activated a different agent version
 BUNDLE_VERSION=""
 BUNDLE_SHA=""
 API_KEY=""
@@ -754,8 +758,42 @@ install_browser_deps() {
   fi
 }
 
+# The hub's active release (the pinned one after an admin rollback): the exact agent and link versions this
+# run installs, so both come from the same release even if a new one is published mid-install. Hubs without
+# GET /api/node/release (or any failure here) leave VERSION as given ("latest": whatever the hub serves).
+AGENT_FROM_RELEASE=0
+fetch_release_manifest() {
+  local tok="${NODE_TOKEN:-$JOIN_TOKEN}" code av lv
+  [ "$REREGISTER" -eq 1 ] && tok="$JOIN_TOKEN"
+  RELEASE_AGENT_VERSION=""
+  RELEASE_LINK_VERSION=""
+  [ -n "$tok" ] || return 0
+  code="$(hub_fetch_code "${HUB_URL}/api/node/release" "$TMP/release.json" "$tok")"
+  if { [ "$code" = 401 ] || [ "$code" = 403 ]; } && [ -n "$JOIN_TOKEN" ] && [ "$tok" != "$JOIN_TOKEN" ]; then
+    code="$(hub_fetch_code "${HUB_URL}/api/node/release" "$TMP/release.json" "$JOIN_TOKEN")"
+  fi
+  if [ "$code" != 200 ]; then
+    log "the hub did not list its release (HTTP ${code}); installing the versions it serves"
+    return 0
+  fi
+  av="$(jq -r '.agent.version // empty' "$TMP/release.json" 2>/dev/null || true)"
+  lv="$(jq -r '.link.version // empty' "$TMP/release.json" 2>/dev/null || true)"
+  if ! safe_version "$av" || ! safe_version "$lv"; then
+    warn "the hub's release manifest has no valid versions; installing the versions it serves"
+    return 0
+  fi
+  RELEASE_AGENT_VERSION="$av"
+  RELEASE_LINK_VERSION="$lv"
+  if [ "$VERSION" = latest ] || [ "$AGENT_FROM_RELEASE" -eq 1 ]; then
+    VERSION="$av"
+    AGENT_FROM_RELEASE=1
+  fi
+  log "hub release: agent ${av}, synus-link ${lv}"
+}
+
 install_link_binary() {
   STEP_CODE="download_failed"
+  fetch_release_manifest
   log "downloading synus-link (${ARCH})"
   hub_fetch "${HUB_URL}/api/node/link-binary?os=linux&arch=${ARCH}" "$TMP/synus-link"
   # Trust model: the hub over https; integrity = sha256 announced in X-Synus-SHA256.
@@ -764,6 +802,12 @@ install_link_binary() {
   sha="$(header x-synus-sha256)"
   verify_sha "$TMP/synus-link" "$sha"
   safe_version "$ver" || fail download_failed "hub did not report a valid synus-link version (X-Synus-Version)"
+  if [ -n "$RELEASE_LINK_VERSION" ] && [ "$ver" != "$RELEASE_LINK_VERSION" ]; then
+    # A release was published (or pinned) between the two requests: re-read it once.
+    fetch_release_manifest
+    [ -z "$RELEASE_LINK_VERSION" ] || [ "$ver" = "$RELEASE_LINK_VERSION" ] ||
+      fail download_failed "hub served synus-link ${ver}, but its release lists ${RELEASE_LINK_VERSION} (the release changed during the install; run the installer again)"
+  fi
   install -m 0755 -o root -g root "$TMP/synus-link" /usr/local/bin/synus-link.new
   mv -f /usr/local/bin/synus-link.new /usr/local/bin/synus-link
   ln -sfn /usr/local/bin/synus-link /usr/local/bin/synus-secrets
@@ -793,6 +837,9 @@ fetch_bundle() {
     log "the hub rejected this server's saved node token; using the new join token to re-register"
     REREGISTER=1
     code="$(hub_fetch_code "${HUB_URL}/api/node/bundle?version=${VERSION}" "$TMP/bundle.tar.gz" "$JOIN_TOKEN")"
+  fi
+  if [ "$code" = 404 ] && [ "$AGENT_FROM_RELEASE" -eq 1 ]; then
+    fail download_failed "the hub no longer serves agent ${VERSION} (a new release was published during the install; run the installer again)"
   fi
   [ "$code" = 200 ] || fail download_failed "download failed: ${HUB_URL}/api/node/bundle (HTTP ${code}): $(fetch_error "$TMP/bundle.tar.gz")"
   BUNDLE_VERSION="$(header x-synus-version)"
@@ -864,6 +911,10 @@ install_agent() {
   local last_ver ver="$BUNDLE_VERSION" sha="$BUNDLE_SHA" have_current=0
   last_ver="$(as_link sh -c 'jq -r ".agent_version // empty" "$1" 2>/dev/null || true' _ "$LINK_STATE/release.json")"
   if as_synus test -x "${SYNUS_HOME}/current/.venv/bin/synus"; then have_current=1; fi
+  # The version `current` points at now: the rollback target if the new one does not become healthy.
+  PREV_AGENT_VERSION="$(as_synus readlink "${SYNUS_HOME}/current" 2>/dev/null || true)"
+  PREV_AGENT_VERSION="${PREV_AGENT_VERSION#versions/}"
+  safe_version "$PREV_AGENT_VERSION" || PREV_AGENT_VERSION=""
 
   # API key: generated once, kept across re-runs (read as the agent user, never by root).
   API_KEY="$(as_synus sh -c 'grep "^API_SERVER_KEY=" "$SYNUS_HOME/.env" 2>/dev/null | tail -n1 | cut -d= -f2-' || true)"
@@ -887,6 +938,7 @@ install_agent() {
     as_synus rm -rf "$stage"
     if [ "$rc" -eq 0 ]; then
       AGENT_VERSION="$ver"
+      if [ "$have_current" -eq 1 ] && [ -n "$PREV_AGENT_VERSION" ] && [ "$PREV_AGENT_VERSION" != "$ver" ]; then AGENT_NEW_INSTALL=1; fi
     elif [ "$have_current" -eq 1 ]; then
       AGENT_PROBLEM="agent_install_failed"
       AGENT_PROBLEM_MSG="agent ${ver} failed to install; the previously installed version keeps running (details above)"
@@ -2656,6 +2708,70 @@ start_vaultd() {
   log "synus-vaultd is running ($(/usr/local/bin/synus-vaultd version))"
 }
 
+# agent_wait_healthy: 0 once the (just restarted) agent answers /health and, when the installed synus-link
+# has the deeper check (`synus-link agent-smoke`: /health/detailed, toolsets, ...), passes that too.
+agent_wait_healthy() {
+  log "waiting for the agent to answer on 127.0.0.1:${AGENT_PORT}"
+  local healthy=0 i
+  for i in $(seq 1 60); do
+    if curl -fsS --proto '=http' --max-time 3 "http://127.0.0.1:${AGENT_PORT}/health" >/dev/null 2>&1; then healthy=1; break; fi
+    [ $((i % 15)) -ne 0 ] || log "still waiting for the agent ($((i * 2))s)"
+    sleep 2
+  done
+  [ "$healthy" -eq 1 ] || return 1
+  # Older synus-link builds have no agent-smoke: /health is the whole check then.
+  if ! { /usr/local/bin/synus-link help 2>&1 || true; } | grep -q 'agent-smoke'; then return 0; fi
+  log "running the agent smoke check (synus-link agent-smoke)"
+  local rc
+  for i in 1 2 3; do
+    rc=0
+    # SYNUS_AGENT_URL (as in the synus-link unit): the link user cannot read the agent's .env for the port.
+    as_link env "SYNUS_AGENT_URL=http://127.0.0.1:${AGENT_PORT}" timeout 180 /usr/local/bin/synus-link agent-smoke --wait 60s > "$TMP/smoke.out" 2>&1 || rc=$?
+    redact < "$TMP/smoke.out" | tail -n 20 | sed 's/^/[synus-install] smoke: /'
+    [ "$rc" -ne 0 ] || return 0
+    [ "$i" -eq 3 ] || sleep 5
+  done
+  warn "the agent smoke check failed (exit ${rc})"
+  return 1
+}
+
+# agent_point_current <version>: atomically point ${SYNUS_HOME}/current at versions/<version> (as the agent user).
+agent_point_current() {
+  as_synus sh -c 'cd "$1" && ln -sfn "versions/$2" current.rollback && mv -Tf current.rollback current' _ "$SYNUS_HOME" "$1"
+}
+
+# agent_rollback: point `current` back at the version that ran before this install, restart the agent and
+# check it. On success the link records the new version as failed (release.json failed_agent: it reports
+# previously_failed and does not retry it until the hub announces another one) and AGENT_VERSION is the
+# old one. On failure the new version is put back (as before this change) and 1 is returned.
+agent_rollback() {
+  local new="$BUNDLE_VERSION" prev="$PREV_AGENT_VERSION"
+  safe_version "$prev" && safe_version "$new" && [ "$prev" != "$new" ] || return 1
+  as_synus test -x "${SYNUS_HOME}/versions/${prev}/.venv/bin/synus" || {
+    warn "cannot roll back: agent ${prev} is no longer installed"
+    return 1
+  }
+  warn "agent ${new} is unhealthy; rolling back to ${prev}"
+  agent_point_current "$prev" || { warn "could not switch ${SYNUS_HOME}/current back to ${prev}"; return 1; }
+  systemctl restart synus-agent.service || true
+  if agent_wait_healthy; then
+    AGENT_VERSION="$prev"
+    as_link /usr/local/bin/synus-link set-local --agent-version "$prev" ||
+      warn "could not record agent version ${prev} for synus-link"
+    as_link sh -c 'f="$1/release.json"; t="$f.rollback"
+      { if [ -s "$f" ]; then cat "$f"; else echo "{}"; fi; } | jq -c --arg v "$2" ".failed_agent = \$v" > "$t" &&
+        chmod 600 "$t" && mv -f "$t" "$f"' _ "$LINK_STATE" "$new" ||
+      warn "could not record the failed agent version ${new} for synus-link"
+    log "rolled back to agent ${prev}; ${new} is marked failed and will not be retried until the hub offers another version"
+    return 0
+  fi
+  journalctl -u synus-agent.service -n 20 --no-pager >&2 || true
+  warn "agent ${prev} is unhealthy too; keeping ${new}"
+  agent_point_current "$new" || true
+  systemctl restart synus-agent.service || true
+  return 1
+}
+
 start_services() {
   STEP_CODE="start_failed"
   systemctl daemon-reload
@@ -2665,17 +2781,15 @@ start_services() {
 
   if [ "$AGENT_PROBLEM" != agent_missing ]; then
     systemctl restart synus-agent.service
-    log "waiting for the agent to answer on 127.0.0.1:${AGENT_PORT}"
-    local healthy=0 i
-    for i in $(seq 1 60); do
-      if curl -fsS --proto '=http' --max-time 3 "http://127.0.0.1:${AGENT_PORT}/health" >/dev/null 2>&1; then healthy=1; break; fi
-      [ $((i % 15)) -ne 0 ] || log "still waiting for the agent ($((i * 2))s)"
-      sleep 2
-    done
-    if [ "$healthy" -ne 1 ]; then
+    if ! agent_wait_healthy; then
       journalctl -u synus-agent.service -n 40 --no-pager >&2 || true
-      AGENT_PROBLEM="agent_unhealthy"
-      AGENT_PROBLEM_MSG="the agent did not become healthy (see: journalctl -u synus-agent); the link is started so the Synus app can repair it"
+      if [ "$AGENT_NEW_INSTALL" -eq 1 ] && agent_rollback; then
+        AGENT_PROBLEM="agent_install_failed"
+        AGENT_PROBLEM_MSG="agent ${BUNDLE_VERSION} did not become healthy; rolled back to ${AGENT_VERSION}, which is running (see: journalctl -u synus-agent)"
+      else
+        AGENT_PROBLEM="agent_unhealthy"
+        AGENT_PROBLEM_MSG="the agent did not become healthy (see: journalctl -u synus-agent); the link is started so the Synus app can repair it"
+      fi
       warn "$AGENT_PROBLEM_MSG"
       printf '[synus-install] SYNUS_ERROR %s %s\n' "$AGENT_PROBLEM" "$AGENT_PROBLEM_MSG" >&2
     fi
