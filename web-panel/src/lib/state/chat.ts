@@ -4,6 +4,7 @@ import { api, ApiError } from '$lib/api';
 import type { FileInfo, Message, NoServerReady, SendPayload, Task } from '$lib/api/types';
 import { app } from './app.svelte';
 import { live } from './live.svelte';
+import { threadSettings } from './missions.svelte';
 import { notices } from './notices.svelte';
 import { toast } from './toast.svelte';
 
@@ -81,6 +82,8 @@ export async function startThread(p: SendPayload): Promise<string | null> {
 		});
 		threadId = thread.id;
 		app.threads = [thread, ...app.threads.filter((t) => t.id !== thread.id)];
+		// Bypass chosen on the new-chat page: set it before the first run so that run already uses it
+		if (p.bypass) await threadSettings.setBypass(thread.id, true);
 		const { payload, uploaded } = await attach(thread.id, p);
 		let r;
 		try {
@@ -132,5 +135,7 @@ const body = (p: SendPayload) => ({
 	node_id: p.nodeId || 'auto',
 	...(p.secretId ? { model_secret_id: p.secretId } : {}),
 	...(p.model ? { model: p.model } : {}),
-	mode: p.mode
+	mode: p.mode,
+	// Keep working: start a mission on this chat with this message as the goal (autonomy contract 4.2)
+	...(p.keepWorking ? { keep_working: true } : {})
 });

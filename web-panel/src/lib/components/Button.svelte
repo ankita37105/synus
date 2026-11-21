@@ -33,24 +33,23 @@
 	}: Props = $props();
 
 	const variants = {
-		primary: 'bg-inverse text-on-inverse hover:opacity-85 border border-transparent',
-		accent: 'bg-accent text-on-accent hover:opacity-90 border border-transparent',
-		secondary: 'bg-transparent text-fg border border-border-strong hover:bg-hover',
+		// quiet by default: hairline edges, fills only on hover; the accent is for the rare main action
+		primary: 'bg-inverse text-on-inverse hover:opacity-90 border border-transparent',
+		accent: 'bg-accent text-on-accent hover:bg-accent-hover border border-transparent',
+		secondary: 'bg-transparent text-fg border border-border-strong hover:bg-hover hover:border-[var(--input-border)]',
 		ghost: 'bg-transparent text-muted hover:text-fg hover:bg-hover border border-transparent',
-		danger: 'bg-transparent text-danger border border-border-strong hover:bg-hover'
+		danger: 'bg-transparent text-danger border border-border-strong hover:bg-danger-soft hover:border-transparent'
 	};
 	const sizes = {
 		sm: 'h-8 text-sm gap-1.5',
 		md: 'h-10 text-label gap-2',
-		lg: 'h-12 text-base font-medium gap-2'
+		lg: 'h-12 text-base gap-2'
 	};
-	const pad = { sm: 'px-3', md: 'px-4', lg: 'px-6' };
+	const pad = { sm: 'px-3.5', md: 'px-4', lg: 'px-6' };
 	const sq = { sm: 'w-8', md: 'w-10', lg: 'w-12' };
 
 	const classes = $derived(
-		`pressable inline-flex select-none items-center justify-center whitespace-nowrap font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
-			round || icon ? 'rounded-full' : 'rounded-md'
-		} ${variants[variant]} ${sizes[size]} ${icon ? sq[size] : pad[size]} ${cls}`
+		`pressable inline-flex select-none items-center justify-center whitespace-nowrap font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:cursor-not-allowed disabled:opacity-40 rounded-full ${variants[variant]} ${sizes[size]} ${icon ? sq[size] : pad[size]} ${cls}`
 	);
 </script>
 

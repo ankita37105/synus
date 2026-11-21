@@ -347,6 +347,13 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 		h.storeMessage(ctx, c, task, in.Payload)
 	case wire.KindTaskSummary:
 		h.storeSummary(ctx, c, task, in.Payload)
+	case wire.KindMissionReport: // autonomy contract 1: relayed, and consumed by orch/mission.go
+		h.relayEvent(ctx, c, task, in.Kind, in.Payload)
+		if x, ok := h.hdl().(interface {
+			MissionReport(context.Context, string, contracts.Task, json.RawMessage)
+		}); ok {
+			x.MissionReport(ctx, c.userID, task, in.Payload)
+		}
 	default:
 		log.Printf("linkhub: node %s sent unknown event kind %q", c.nodeID, in.Kind)
 	}
@@ -418,6 +425,11 @@ func (h *Hub) applyTaskUpdate(ctx context.Context, c *conn, task contracts.Task,
 	if contracts.TaskTerminal(t.Status) && !contracts.TaskTerminal(task.Status) {
 		if x := h.hdl(); x != nil {
 			x.TaskFinished(ctx, c.userID, t)
+			if mx, ok := x.(interface { // missions: orch/mission.go
+				MissionTaskFinished(context.Context, string, contracts.Task)
+			}); ok {
+				mx.MissionTaskFinished(ctx, c.userID, t)
+			}
 		}
 	}
 }

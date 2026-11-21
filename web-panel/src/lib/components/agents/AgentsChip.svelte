@@ -4,6 +4,7 @@
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import Dot from '../Dot.svelte';
 	import Icon from '../Icon.svelte';
+	import AgentFace from './AgentFace.svelte';
 
 	interface Props {
 		taskId: string;
@@ -25,6 +26,16 @@
 		return out;
 	});
 	const showing = $derived(agentsPanel.open && agentsPanel.taskId === taskId);
+	// up to three small faces, the ones that need you or are working first
+	const RANK: Record<string, number> = { waiting: 0, running: 1, paused: 2, queued: 3, failed: 4, done: 5, stopped: 6 };
+	const faces = $derived(
+		agents
+			.list(taskId)
+			.filter((a) => a.kind !== 'task')
+			.slice()
+			.sort((a, b) => (RANK[a.status] ?? 9) - (RANK[b.status] ?? 9))
+			.slice(0, 3)
+	);
 </script>
 
 {#if s.total > 0}
@@ -42,11 +53,16 @@
 			agentsPanel.show(taskId);
 		}}
 	>
+		{#if faces.length}
+			<span class="-ml-1 flex shrink-0 -space-x-1.5" aria-hidden="true">
+				{#each faces as a (a.id)}<AgentFace id={a.id} name={a.name} status={a.status} size={16} cut="var(--bg)" />{/each}
+			</span>
+		{/if}
 		{#if needs}
 			<Dot state="waiting" size={7} />
-		{:else if s.running}
+		{:else if s.running && !faces.length}
 			<Dot state="running" size={7} />
-		{:else}
+		{:else if !faces.length}
 			<Icon name="users" size={12} />
 		{/if}
 		<span class="truncate tabular-nums">{parts.join(' · ')}</span>

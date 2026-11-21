@@ -5,7 +5,7 @@
 // tick tokens and cost, ask one approval, fail once (timeout, retryable), write files, and end
 // with a merged answer. Runs live in memory (a reload ends them, like the rest of the mock).
 // Test hook: window.__synusMockAgents (the control calls received, oldest first).
-import type { AgentAction, AgentFile, AgentStatus, AgentStep, Message, SubAgent, SyncKind, Task } from '../types';
+import type { AgentAction, AgentFile, AgentStatus, AgentStep, FileInfo, Message, SubAgent, SyncKind, Task } from '../types';
 
 type Body = Record<string, any>;
 type Handler = (a: { uid: string; body: Body; m: RegExpMatchArray; q: URLSearchParams }) => Promise<Response> | Response;
@@ -23,6 +23,12 @@ export interface AgentsMockCtx {
 	getTask?(uid: string, taskId: string): Task | undefined;
 	/** persist the final assistant message (so it survives a reload) */
 	addMessage?(m: OwnedMessage): void;
+	/** Bypass is on for the chat: helpers are auto-approved (autonomy contract, subagent_auto_approve) */
+	bypass?(uid: string, threadId: string): boolean;
+	/** store a file a helper wrote (so it carries file_id and can be downloaded) */
+	addFile?(uid: string, f: { name: string; mime: string; content: string; task_id: string; thread_id: string }): FileInfo;
+	/** start a new running task on a chat (follow-up runs) */
+	startTask?(uid: string, threadId: string, title: string): OwnedTask;
 }
 
 /** the task's approval gate in mock.ts (its Ctx): POST /respond sets decision and calls wake */
@@ -40,7 +46,7 @@ export interface AgentsDemoCtx extends AgentsMockCtx {
 export interface AgentControlCall {
 	task_id: string;
 	agent_id?: string;
-	action: 'list' | 'spawn' | 'message' | 'pause' | 'resume' | 'stop' | 'retry' | 'pause_all' | 'resume_all' | 'stop_all';
+	action: 'list' | 'spawn' | 'message' | 'pause' | 'resume' | 'stop' | 'retry' | 'pause_all' | 'resume_all' | 'stop_all' | 'followup';
 	body: Body;
 	at: number;
 }
@@ -48,7 +54,10 @@ export interface AgentControlCall {
 interface ScriptStep {
 	title: string;
 	tool: string;
+	/** the tool's arguments (shown from the start) */
 	detail: string;
+	/** the tool's output preview (shown when the step ends) */
+	result: string;
 	ms: number;
 	/** text the agent streams while this step runs */
 	say?: string;
@@ -72,9 +81,15 @@ const isFinal = (s: AgentStatus) => FINAL.includes(s);
 const rid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}`;
 const sleep = (n: number) => new Promise<void>((r) => setTimeout(r, n));
 const runes = (s: string) => [...s].length;
-const SLOTS = 8; // delegation.max_concurrent_children in this demo (2 of 10 wait for a slot)
+const SLOTS = 16; // delegation.max_concurrent_children (default 16; spawn more to see "queued")
 
-const step = (title: string, tool: string, detail: string, ms: number, say?: string): ScriptStep => ({ title, tool, detail, ms, ...(say ? { say } : {}) });
+/** "args -> output" in a script detail is split into the step's detail (args) and result (output) */
+const step = (title: string, tool: string, detail: string, ms: number, say?: string): ScriptStep => {
+	const i = detail.indexOf(' -> ');
+	const args = i >= 0 ? detail.slice(0, i) : detail;
+	const out = i >= 0 ? detail.slice(i + 4) : (say?.trim() || (/write_file|patch|create_file/.test(tool) ? `Wrote ${detail}` : 'Done.'));
+	return { title, tool, detail: args, result: out, ms, ...(say ? { say } : {}) };
+};
 const written = (path: string): AgentFile => ({ path, action: 'written' });
 const read = (path: string): AgentFile => ({ path, action: 'read' });
 
@@ -221,8 +236,49 @@ export const SEO_AGENTS: { name: string; goal: string; script: Script }[] = [
 			files: [],
 			summary: 'Business profile is missing opening hours and 2 categories; name/address/phone differ on 4 directories.'
 		}
+	},
+	{
+		name: 'Image SEO',
+		goal: 'Check every image on abc.com for alt text, file size and modern formats, and list the fixes',
+		script: {
+			role: 'leaf',
+			steps: [
+				step('Listing images', 'terminal', '$ python images.py seo/crawl.csv --out seo/images.csv -> 1,104 images on 412 pages', 2400, '318 images have no alt text. '),
+				step('Checking sizes and formats', 'terminal', '$ python image_weight.py seo/images.csv --max-kb 200 -> 96 images over 200 KB, 0 in WebP/AVIF', 2200, '96 images are over 200 KB and none use WebP. '),
+				step('Writing the fix list', 'write_file', 'seo/image-fixes.csv (414 rows)', 1000)
+			],
+			files: [read('seo/crawl.csv'), written('seo/images.csv'), written('seo/image-fixes.csv')],
+			summary: '318 images without alt text and 96 over 200 KB (none in WebP); fixes in seo/image-fixes.csv.'
+		}
+	},
+	{
+		name: 'Reporting dashboard',
+		goal: 'Set up a weekly SEO report for abc.com: rankings for the priority keywords, traffic and Core Web Vitals',
+		script: {
+			role: 'leaf',
+			steps: [
+				step('Reading the priority keywords', 'read_file', 'seo/keywords.csv -> 42 priority terms', 1000),
+				step('Pulling a first baseline', 'web_fetch', 'GET https://api.keywords.example/v1/rankings?domain=abc.com&terms=42 -> avg position 23.4, 3 terms in the top 10', 2600, 'Baseline: 3 of 42 priority terms rank in the top 10. '),
+				step('Writing the report template', 'write_file', 'seo/weekly-report.md', 1400)
+			],
+			files: [read('seo/keywords.csv'), written('seo/weekly-report.md')],
+			summary: 'Weekly report template in seo/weekly-report.md; baseline average position 23.4 with 3 of 42 priority terms in the top 10.'
+		}
 	}
 ];
+
+/** downloadable stand-in content for a file a demo helper wrote */
+export function mockFileContent(path: string, summary: string): { mime: string; content: string } {
+	const name = path.split('/').pop() ?? path;
+	if (name.endsWith('.csv'))
+		return { mime: 'text/csv', content: `url,issue,fix\nhttps://abc.com/,${summary.replace(/,/g, ';')},see notes\nhttps://abc.com/blog,example row,example fix\n` };
+	if (name.endsWith('.xml'))
+		return { mime: 'application/xml', content: '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>https://abc.com/</loc></url>\n  <url><loc>https://abc.com/pricing</loc></url>\n</urlset>\n' };
+	if (name.endsWith('.jsonld') || name.endsWith('.json'))
+		return { mime: 'application/ld+json', content: JSON.stringify({ '@context': 'https://schema.org', '@type': name.startsWith('faq') ? 'FAQPage' : 'Product', name: 'abc' }, null, 2) };
+	if (name.endsWith('.md')) return { mime: 'text/markdown', content: `# ${name.replace(/\.md$/, '')}\n\n${summary}\n\n- This file was written by a helper in the mock demo.\n` };
+	return { mime: 'text/plain', content: `${summary}\n` };
+}
 
 interface DemoAgent {
 	a: SubAgent;
@@ -391,6 +447,16 @@ async function finish(run: DemoRun, d: DemoAgent, status: 'done' | 'failed' | 's
 	if (status === 'done') d.a.summary = d.a.summary || d.script.summary;
 	if (status === 'stopped') d.a.summary = d.a.summary || 'Stopped before it finished.';
 	if (error) d.a.error = error;
+	// like the link: a finished helper's written files are uploaded so they carry file_id
+	if (run.ctx.addFile) {
+		d.a.files = d.a.files.map((f) => {
+			if (f.action !== 'written' || f.file_id) return f;
+			const c = mockFileContent(f.path, d.a.summary || d.a.goal);
+			const file = run.ctx.addFile!(run.uid, { name: f.path.split('/').pop() || f.path, mime: c.mime, content: c.content, task_id: run.task.id, thread_id: run.threadId });
+			run.ctx.emit(run.uid, 'file', { task_id: run.task.id, agent_id: d.a.id, file }, run.threadId);
+			return { ...f, file_id: file.id };
+		});
+	}
 	d.a.can = canOf(d, run);
 	run.ctx.emit(
 		run.uid,
@@ -413,6 +479,13 @@ async function finish(run: DemoRun, d: DemoAgent, status: 'done' | 'failed' | 's
 }
 
 async function askApproval(run: DemoRun, d: DemoAgent): Promise<'approve' | 'deny' | null> {
+	if (run.ctx.bypass?.(run.uid, run.threadId)) {
+		// Bypass: helpers are auto-approved (subagent_auto_approve), no card
+		const row: AgentStep = { step_id: `${d.a.id}-auto`, title: 'Allowed automatically: submit the sitemap', state: 'done', tool: 'approval', detail: 'Bypass is on for this chat', result: 'approved', started_at: Date.now(), elapsed_ms: 0 };
+		d.a.steps.push(row);
+		run.ctx.emit(run.uid, 'agent_step', { task_id: run.task.id, agent_id: d.a.id, step: { ...row } }, run.threadId);
+		return 'approve';
+	}
 	const g = run.ctx.gate;
 	const id = rid('apr');
 	run.ctx.emit(
@@ -479,16 +552,17 @@ async function runAgent(run: DemoRun, d: DemoAgent) {
 			if (d.script.failAt === i && d.a.attempt === 1) {
 				row.state = 'error';
 				row.elapsed_ms = Date.now() - row.started_at;
-				row.detail = `${s.detail}\n${d.script.failError ?? 'Failed.'}`;
+				row.result = d.script.failError ?? 'Failed.';
 				run.ctx.emit(run.uid, 'agent_step', { task_id: run.task.id, agent_id: d.a.id, step: { ...row } }, run.threadId);
 				say(run, d, 'agent', `\n${d.script.failError ?? 'Failed.'}\n`);
 				return finish(run, d, 'failed', d.script.failError ?? 'Failed.');
 			}
 			row.state = 'done';
 			row.elapsed_ms = Date.now() - row.started_at;
+			row.result = s.result;
 			run.ctx.emit(run.uid, 'agent_step', { task_id: run.task.id, agent_id: d.a.id, step: { ...row } }, run.threadId);
 			for (const f of d.script.files) {
-				if (s.detail.includes(f.path) && !d.a.files.some((x) => x.path === f.path)) {
+				if ((s.detail.includes(f.path) || s.result.includes(f.path)) && !d.a.files.some((x) => x.path === f.path)) {
 					d.a.files.push(f);
 					update(run, d, { files: [...d.a.files] });
 				}
@@ -498,13 +572,14 @@ async function runAgent(run: DemoRun, d: DemoAgent) {
 				if (answer === null) return finish(run, d, 'stopped');
 				if (answer === 'approve') {
 					if (!(await gate(run, d))) return finish(run, d, 'stopped');
-					const sub: AgentStep = { step_id: `${d.a.id}-submit`, title: 'Submitting the sitemap', state: 'running', tool: 'web_fetch', detail: 'PUT searchconsole sitemaps https://abc.com/sitemap.xml -> 204', started_at: Date.now(), elapsed_ms: 0 };
+					const sub: AgentStep = { step_id: `${d.a.id}-submit`, title: 'Submitting the sitemap', state: 'running', tool: 'web_fetch', detail: 'PUT searchconsole sitemaps https://abc.com/sitemap.xml', started_at: Date.now(), elapsed_ms: 0 };
 					d.a.steps.push(sub);
 					run.ctx.emit(run.uid, 'agent_step', { task_id: run.task.id, agent_id: d.a.id, step: { ...sub } }, run.threadId);
 					update(run, d, { current_step: sub.title });
 					if (!(await tick(run, d, 1500))) return finish(run, d, 'stopped');
 					sub.state = 'done';
 					sub.elapsed_ms = Date.now() - sub.started_at;
+					sub.result = '204 No Content: Search Console accepted the sitemap';
 					run.ctx.emit(run.uid, 'agent_step', { task_id: run.task.id, agent_id: d.a.id, step: { ...sub } }, run.threadId);
 					say(run, d, 'agent', 'Search Console accepted sitemap.xml. ');
 					d.a.summary = `${d.script.summary} Submitted to Search Console.`;
@@ -583,13 +658,13 @@ export async function runAgentsDemo(ctx: AgentsDemoCtx, uid: string, task: Owned
 		emitTask(run, { status, finished_at: Date.now(), steps_done: task.steps_done });
 	};
 
-	rootStep('r1', 'Planning the SEO work', 'plan', 'Goal: do the SEO for abc.com. Split into 10 parallel workstreams.', 'running', 0);
+	rootStep('r1', 'Planning the SEO work', 'plan', `Goal: do the SEO for abc.com. Split into ${SEO_AGENTS.length} parallel workstreams.`, 'running', 0);
 	if (!(await ctx.wait(1200))) return end('stopped');
-	rootStep('r1', 'Planning the SEO work', 'plan', 'Goal: do the SEO for abc.com. Split into 10 parallel workstreams.', 'done', 1200);
+	rootStep('r1', 'Planning the SEO work', 'plan', `Goal: do the SEO for abc.com. Split into ${SEO_AGENTS.length} parallel workstreams.`, 'done', 1200);
 	task.steps_done += 1;
 	const t0 = Date.now();
 	const delegateDetail = `delegate_task: ${SEO_AGENTS.length} agents, up to ${SLOTS} at once`;
-	rootStep('r2', 'Delegating to 10 agents', 'delegate_task', delegateDetail, 'running', 0);
+	rootStep('r2', `Delegating to ${SEO_AGENTS.length} helpers`, 'delegate_task', delegateDetail, 'running', 0);
 	for (const spec of SEO_AGENTS) {
 		if (run.stopped || !(await ctx.wait(250))) return end('stopped');
 		spawnDemoAgent(run, newAgent(run, { name: spec.name, goal: spec.goal, role: spec.script.role }), spec.script);
@@ -603,7 +678,7 @@ export async function runAgentsDemo(ctx: AgentsDemoCtx, uid: string, task: Owned
 		}
 	};
 	if (!(await settle())) return end('stopped');
-	rootStep('r2', 'Delegating to 10 agents', 'delegate_task', delegateDetail, 'done', Date.now() - t0);
+	rootStep('r2', `Delegating to ${SEO_AGENTS.length} helpers`, 'delegate_task', delegateDetail, 'done', Date.now() - t0);
 	task.steps_done += 1;
 	rootStep('r3', "Merging the agents' results", 'plan', `${run.agents.length} agent results`, 'running', 0);
 	if (!(await ctx.wait(1500))) return end('stopped');
@@ -628,6 +703,41 @@ export async function runAgentsDemo(ctx: AgentsDemoCtx, uid: string, task: Owned
 }
 
 const err = (ctx: AgentsMockCtx, status: number, code: string, message: string) => ctx.fail(status, code, message);
+
+/** the follow-up run: read the helper's files again, then stream a short answer and finish */
+async function runFollowup(
+	ctx: AgentsMockCtx,
+	uid: string,
+	task: OwnedTask,
+	threadId: string,
+	f: { name: string; text: string; summary: string; files: string[] }
+): Promise<void> {
+	const pubT = (): Task => pub(task);
+	const detail = f.files.length ? f.files.slice(0, 4).join(', ') : 'the earlier result';
+	const s = { task_id: task.id, step_id: 'f1', title: `Picking up ${f.name}'s work`, tool: 'read_file', detail };
+	ctx.emit(uid, 'step', { ...s, state: 'running', elapsed_ms: 0 }, threadId);
+	await sleep(1200);
+	ctx.emit(uid, 'step', { ...s, state: 'done', result: `Read ${f.files.length || 1} file(s)`, elapsed_ms: 1200 }, threadId);
+	task.steps_done = 1;
+	const first = f.summary.split(/(?<=\.)\s/)[0] ?? '';
+	const content = [
+		`**${f.name}**, picking up where I left off${first ? `: ${first}` : '.'}`,
+		'',
+		`About your note, “${f.text.length > 140 ? `${f.text.slice(0, 137)}...` : f.text}”: I went through ${f.files[0] ?? 'my notes'} again and updated it. Nothing else needed to change.`
+	].join('\n');
+	const mid = rid('msg');
+	const words = content.match(/\S+\s*/g) ?? [content];
+	for (let i = 0; i < words.length; i += 3) {
+		ctx.emit(uid, 'delta', { task_id: task.id, message_id: mid, text: words.slice(i, i + 3).join('') }, threadId);
+		await sleep(50);
+	}
+	const msg: OwnedMessage = { id: mid, user_id: uid, thread_id: threadId, role: 'assistant', content, task_id: task.id, created_at: Date.now() };
+	ctx.addMessage?.(msg);
+	const { user_id: _u, ...pm } = msg;
+	ctx.emit(uid, 'message', pm, threadId);
+	Object.assign(task, { status: 'done', finished_at: Date.now() });
+	ctx.emit(uid, 'task_update', pubT(), threadId);
+}
 
 /** register the routes of contract section 3 (in-memory; only demo runs have agents) */
 export function registerAgentsMock(ctx: AgentsMockCtx): AgentsMockCtx {
@@ -719,6 +829,29 @@ export function registerAgentsMock(ctx: AgentsMockCtx): AgentsMockCtx {
 	bulk('pause_all');
 	bulk('resume_all');
 	bulk('stop_all');
+
+	// message a helper after it finished: a new run on the same chat picks its work back up
+	route('POST', '/api/tasks/([^/]+)/agents/([^/]+)/followup', ({ uid, body, m }) => {
+		const taskId = decodeURIComponent(m[1] as string);
+		const aid = decodeURIComponent(m[2] as string);
+		const r = runs.get(taskId);
+		const run = r && r.uid === uid ? r : undefined;
+		const t = run?.task ?? ctx.getTask?.(uid, taskId);
+		if (!t) return err(ctx, 404, 'task_not_found', 'Task not found.');
+		if (t.node_id === 'cloud') return err(ctx, 409, 'not_supported', 'Tasks on Synus cloud have no helpers.');
+		if (!run || !ctx.startTask) return err(ctx, 409, 'not_supported', 'Only the SEO demo task has helpers in the mock.');
+		const d = agentOf(run, aid);
+		if (d instanceof Response) return d;
+		if (!isFinal(d.a.status)) return err(ctx, 409, 'agent_running', 'This helper is still working. Send it a message instead.');
+		const text = typeof body.text === 'string' ? body.text.trim() : '';
+		if (!text || new TextEncoder().encode(text).length > 16384) return err(ctx, 400, 'invalid_text', 'Write a message (up to 16 KB).');
+		log(taskId, 'followup', body, aid);
+		const name = (typeof body.name === 'string' && body.name) || d.a.name;
+		const files: string[] = Array.isArray(body.files) ? body.files.map(String) : d.a.files.filter((f) => f.action === 'written').map((f) => f.path);
+		const task = ctx.startTask(uid, run.threadId, `Follow-up · ${name}`);
+		void runFollowup(ctx, uid, task, run.threadId, { name, text, summary: String(body.summary || d.a.summary || ''), files });
+		return json(202, { task_id: task.id });
+	});
 
 	route('POST', '/api/tasks/([^/]+)/agents/([^/]+)/(message|pause|resume|stop|retry)', ({ uid, body, m }) => {
 		const taskId = decodeURIComponent(m[1] as string);

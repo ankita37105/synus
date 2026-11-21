@@ -115,6 +115,59 @@ type RunData struct {
 	LLMToken string `json:"llm_token,omitempty"`
 	// Fallbacks are model-pool members that live only on this server (sealed keys).
 	Fallbacks []RunFallback `json:"fallbacks,omitempty"`
+
+	// Autonomy contract v1 (docs/autonomy-contract.md section 1); all optional.
+	// Approvals "bypass" = auto-approve everything except deny globs and catastrophic commands.
+	Approvals string `json:"approvals,omitempty"`
+	// Models is the Auto roster helpers may pick from (chat model "auto" only).
+	Models []RunModel `json:"models,omitempty"`
+	// Mission is set on mission cycles.
+	Mission *RunMission `json:"mission,omitempty"`
+	// FollowUp is set when the user messaged a finished helper.
+	FollowUp *RunFollowUp `json:"followup,omitempty"`
+
+	// reportKey is set by the link (never sent by the hub): the --task value a mission cycle
+	// passes to synus-mission, the task id plus a per-run nonce (mission.go).
+	reportKey string
+}
+
+// ApprovalsBypass is the run.approvals value of a chat with Bypass permissions on.
+const ApprovalsBypass = "bypass"
+
+// KindMissionReport is the node -> hub event a mission cycle ends with: MissionReport.
+const KindMissionReport = "mission_report"
+
+// RunModel is one entry of run.models (Auto roster).
+type RunModel struct {
+	SecretID string `json:"secret_id"`
+	Model    string `json:"model"`
+	Tier     string `json:"tier"`  // "strong" | "fast" | "cheap"
+	Label    string `json:"label"` // human name
+}
+
+// RunMission is run.mission.
+type RunMission struct {
+	Goal       string `json:"goal"`
+	Cycle      int    `json:"cycle"`       // 1-based
+	LastReport string `json:"last_report"` // <= 4000 chars
+	Tracker    string `json:"tracker"`     // relative to the project dir, default "TRACKER.md"
+}
+
+// RunFollowUp is run.followup.
+type RunFollowUp struct {
+	AgentID string   `json:"agent_id"`
+	Name    string   `json:"name"`
+	Goal    string   `json:"goal"`
+	Summary string   `json:"summary"`
+	Files   []string `json:"files"`
+}
+
+// MissionReport is the payload of a mission_report event (also the file synus-mission writes).
+type MissionReport struct {
+	TaskID string   `json:"task_id"`
+	Kind   string   `json:"kind"` // report | block | done
+	Text   string   `json:"text"`
+	Needs  []string `json:"needs,omitempty"`
 }
 
 // RunFallback is one entry of run.fallbacks.
@@ -370,6 +423,8 @@ type ScheduleRunData struct {
 	ScheduleID string `json:"schedule_id"`
 	Name       string `json:"name,omitempty"`
 	StartedAt  int64  `json:"started_at,omitempty"`
+	// OriginThread is the thread that created the job (autonomy contract v1); the hub may post there.
+	OriginThread string `json:"origin_thread,omitempty"`
 }
 
 // ScheduleRunAckData is the schedule_run_ack frame (hub -> node).

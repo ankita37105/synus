@@ -588,3 +588,30 @@ stub is fine in a test, never in `src/lib/state`).
 - Persisting agent snapshots in the hub database (sync log replay covers reloads).
 - Subagents for cloud (no server) tasks.
 - Per-agent cost when the provider reports none (`cost_usd` absent, UI shows tokens only).
+
+---
+
+## 12. v2 additions (2026-11-21)
+
+The binding contract for this round is `docs/autonomy-contract.md`; this file stays valid. Changes that touch agents:
+
+- **Step result.** `AgentStep` keeps `detail` (the tool arguments, set at start) and gains
+  `result?: string`: a preview of the tool output, set when the step ends, at most 2 KB. The web
+  shows key findings first (`prefs.detail: 'key'|'all'`, default `'key'`); raw steps stay one click away.
+- **Files written are visible live.** Every `write_file`/`patch`/`create_file` step adds
+  `{path, action:"written"}` through `agent_updated {files}` while the helper runs. When the helper
+  finishes, its files are uploaded to the hub so they carry `file_id` (file events carry `agent_id`).
+  Hermes now fills `files_written` correctly.
+- **Follow-up after finish.** The v1 limit "no spawning or retrying after the task finished" (section 11)
+  is lifted for messages: `POST /api/tasks/{id}/agents/{aid}/followup` with
+  `{text, name, goal, summary, files:[path]}` returns 202 `{task_id}` and starts a new run on the same
+  thread whose run frame carries `followup:{agent_id, name, goal, summary, files}`. The agent picks the
+  helper's work back up with that context. Use `/message` while the helper runs, `/followup` after it
+  finished. Errors: 409 `not_supported` (no helpers), 409 `node_offline`, 504 `node_timeout`, 502 `node_error`.
+- **More helpers in parallel.** `delegation.max_concurrent_children` defaults to 16 and is settable
+  1..32 through the agent config allowlist. The `limit` error still applies above it.
+- **Bypass.** With the chat's Bypass switch on (`PUT /api/threads/{id}/settings {bypass:true}`) helpers
+  are auto-approved too (`subagent_auto_approve`), so `pending_approval` is normally absent. Deny
+  globs and catastrophic commands are still refused.
+- **Auto roster.** On `auto` chats the run frame carries `models` (strong/fast/cheap); helpers may get a
+  different model per task, shown in `subagent.model`.

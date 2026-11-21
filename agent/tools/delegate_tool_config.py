@@ -56,7 +56,10 @@ def _subagent_auto_approve(command: str, description: str, **kwargs) -> str:
 
 def _get_subagent_approval_callback():
     """Callback for subagent worker threads per delegation.subagent_auto_approve (default False)."""
-    if is_truthy_value(_cfg().get("subagent_auto_approve", False)):
+    # SYNUS: a /v1/runs run with subagent_auto_approve / approval_mode "off" opts its helpers in
+    # for that run only (contextvar bound by api_server_runs; config is never touched).
+    from tools.approval_context import run_subagent_auto_approve
+    if run_subagent_auto_approve() or is_truthy_value(_cfg().get("subagent_auto_approve", False)):
         return _subagent_auto_approve
     return _subagent_auto_deny
 

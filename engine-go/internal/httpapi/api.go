@@ -359,6 +359,9 @@ func New(deps Deps) http.Handler {
 	s.registerPVault(mux)          // pvault.go: Private Vault (ciphertext only)
 	s.registerAccountSecurity(mux) // account_security.go: email OTP, TOTP, passkeys
 	s.registerFleet(mux)           // fleet.go: multi-server plans and claims
+	s.registerMissions(mux)        // missions.go: keep-working missions + chat settings; starts the scheduler
+	s.registerDigest(mux)          // digest.go: seen marks, chat digest, unread counts
+	s.ensureAutoSource()           // Auto on server runs (chat, missions, follow-ups) lists hub models
 
 	// Sync replay over HTTP and the sync websocket (auth, then hand off to
 	// the hub). /ws is kept as an alias of /api/sync.

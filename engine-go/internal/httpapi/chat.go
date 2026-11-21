@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/synus/hub/internal/cloudagent"
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/llm"
 	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/wire"
 )
@@ -53,6 +55,9 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		ModelSecretID string `json:"model_secret_id"`
 		Model         string `json:"model"`
 		Mode          string `json:"mode"`
+		// KeepWorking starts (or keeps) a mission with goal = content
+		// (docs/autonomy-contract.md 4.2). Missions run on servers only.
+		KeepWorking bool `json:"keep_working"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
@@ -101,9 +106,20 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	if s.cloudInject(w, r, in.NodeID, cm) {
 		return
 	}
+	// From here on a run may start on the thread: hold its lock so a mission
+	// cycle cannot start beside this message's run. The context marks it held,
+	// so keep_working (StartMission) does not lock again.
+	lctx, unlockThread := s.orch.LockThread(r.Context(), userID, thread.ID)
+	defer unlockThread()
+	r = r.WithContext(lctx)
+	if !cloudRequested(in.NodeID, thread) {
+		// The user's reply is what a blocked mission waits for: it runs again
+		// once this message's run finishes.
+		s.orch.ResumeBlocked(lctx, userID, thread.ID)
+	}
 	// Likewise a message sent while the thread's server task runs steers that
 	// task (steer frame) instead of starting a second one.
-	if s.steerNodeTask(w, r, in.NodeID, cm) {
+	if s.steerNodeTask(w, r, in.NodeID, cm, in.KeepWorking) {
 		return
 	}
 	if cloudRequested(in.NodeID, thread) {
@@ -113,9 +129,11 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 
 	// Server + model key + model: explicit node, the project's node, the
 	// thread's node (quick chats) or the best server ("auto", the default).
+	s.ensureAutoSource()
 	res, err := s.orch.ResolveServer(r.Context(), orch.ResolveIn{
 		UserID: userID, NodeID: in.NodeID, ThreadNodeID: thread.NodeID, ThreadID: thread.ID, Project: project,
 		SecretID: in.ModelSecretID, Model: in.Model,
+		Text: content, Mode: mode, Images: hasImageAttachment(content),
 	})
 	if err != nil {
 		if s.cloudFallback(w, r, cm, err) {
@@ -156,7 +174,7 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 
 	// The run's memory context is built from what was indexed BEFORE this
 	// message; the message itself is indexed right after the run is assembled.
-	cur, err := s.orch.Launch(ctx, task)
+	cur, err := s.orch.LaunchWith(ctx, task, orch.RunOptions{Models: res.Roster})
 	s.orch.IndexMessageAsync(userID, msg)
 	if err != nil {
 		if errors.Is(err, linkhub.ErrOffline) {
@@ -168,7 +186,54 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not start the task")
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"message": wire.MessageOf(msg), "task": wire.TaskOf(cur)})
+	out := map[string]any{"message": wire.MessageOf(msg)}
+	wt := wire.TaskOf(cur)
+	wt.Auto = res.Auto
+	out["task"] = wt
+	if in.KeepWorking {
+		// The task was created first, so the mission waits for its finish.
+		if m, ok := s.keepWorking(r, thread.ID, node.ID, content, in.Model); ok {
+			out["mission"] = m
+		}
+	}
+	writeJSON(w, http.StatusAccepted, out)
+}
+
+// keepWorking starts (or keeps) the thread's mission for a message sent with
+// keep_working. A failure never fails the message itself.
+func (s *server) keepWorking(r *http.Request, threadID, nodeID, goal, model string) (contracts.Mission, bool) {
+	m, err := s.orch.StartMissionModel(r.Context(), userIDFrom(r.Context()), threadID, nodeID, goal, model)
+	if err != nil {
+		log.Printf("httpapi: keep working on thread %s: %v", threadID, err)
+		return contracts.Mission{}, false
+	}
+	return m, true
+}
+
+// autoSourceSet remembers the orchestrators that got this server's model
+// listing as their Auto source.
+var autoSourceSet sync.Map // *orch.Orch -> struct{}
+
+// ensureAutoSource gives the orchestrator the hub-stored model listing (the
+// same as GET /api/models) for the Auto model on server runs.
+func (s *server) ensureAutoSource() {
+	if s.orch == nil || s.deps.HubKeys == nil {
+		return
+	}
+	if _, loaded := autoSourceSet.LoadOrStore(s.orch, struct{}{}); loaded {
+		return
+	}
+	s.orch.SetAutoSource(func(ctx context.Context, userID string) ([]llm.Candidate, error) {
+		entries, err := s.listModels(ctx, userID, true)
+		if err != nil {
+			return nil, err
+		}
+		cands := make([]llm.Candidate, 0, len(entries))
+		for _, e := range entries {
+			cands = append(cands, llm.NewCandidate(e.SecretID, e.Provider, e.Model))
+		}
+		return cands, nil
+	})
 }
 
 // ---- tasks ----
@@ -239,6 +304,13 @@ func relayAck(w http.ResponseWriter, ack linkhub.Ack, err error) bool {
 func (s *server) handleStopTask(w http.ResponseWriter, r *http.Request) {
 	if s.stopCloud(w, r) {
 		return
+	}
+	// The user pressed stop: that also pauses the chat's mission. (A run that
+	// ends "stopped" without this, e.g. an agent restart, is retried instead.)
+	if s.orch != nil {
+		if t, err := s.deps.Store.GetTask(r.Context(), userIDFrom(r.Context()), r.PathValue("id")); err == nil {
+			s.orch.UserStopped(r.Context(), userIDFrom(r.Context()), t)
+		}
 	}
 	// A project task still waiting for the project lock was never sent to its
 	// server: stop it here.
@@ -507,7 +579,7 @@ func (s *server) writeResolveErr(w http.ResponseWriter, r *http.Request, oe *orc
 // steerNodeTask sends a message written while the thread's server task runs to
 // that task as a steer frame. It reports whether it answered the request
 // (202 {message, task}); false means start a normal task.
-func (s *server) steerNodeTask(w http.ResponseWriter, r *http.Request, nodeID string, m cloudMsg) bool {
+func (s *server) steerNodeTask(w http.ResponseWriter, r *http.Request, nodeID string, m cloudMsg, keepWorking bool) bool {
 	if strings.TrimSpace(nodeID) == cloudagent.NodeID {
 		return false
 	}
@@ -526,6 +598,12 @@ func (s *server) steerNodeTask(w http.ResponseWriter, r *http.Request, nodeID st
 	if !ok {
 		return false
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"message": wire.MessageOf(msg), "task": wire.TaskOf(task)})
+	out := map[string]any{"message": wire.MessageOf(msg), "task": wire.TaskOf(task)}
+	if keepWorking {
+		if ms, ok := s.keepWorking(r, m.thread.ID, task.NodeID, m.content, m.model); ok {
+			out["mission"] = ms
+		}
+	}
+	writeJSON(w, http.StatusAccepted, out)
 	return true
 }

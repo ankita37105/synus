@@ -18,6 +18,7 @@ import (
 	"github.com/synus/hub/internal/cloudagent"
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -69,6 +70,7 @@ func (s *server) registerAgents(mux *http.ServeMux) {
 	mux.Handle("POST /api/tasks/{id}/agents/{aid}/resume", h(s.handleAgentAction(wire.AgentActResume)))
 	mux.Handle("POST /api/tasks/{id}/agents/{aid}/stop", h(s.handleAgentAction(wire.AgentActStop)))
 	mux.Handle("POST /api/tasks/{id}/agents/{aid}/retry", h(s.handleRetryAgent))
+	mux.Handle("POST /api/tasks/{id}/agents/{aid}/followup", h(s.handleFollowupAgent))
 }
 
 // ownedTask loads the caller's task (404 task_not_found otherwise).
@@ -440,4 +442,203 @@ func (s *server) handleAgentsAll(action string) http.HandlerFunc {
 		}
 		w.WriteHeader(http.StatusAccepted)
 	}
+}
+
+// ---- follow-up (docs/autonomy-contract.md 4.2) ----
+
+const (
+	maxFollowUpFiles    = 100
+	maxFollowUpFilePath = 1024 // bytes
+)
+
+type followupIn struct {
+	Text    string   `json:"text"`
+	Name    string   `json:"name"`
+	Goal    string   `json:"goal"`
+	Summary string   `json:"summary"`
+	Files   []string `json:"files"`
+}
+
+func validFollowup(w http.ResponseWriter, in *followupIn) bool {
+	in.Name = strings.TrimSpace(in.Name)
+	in.Goal = strings.TrimSpace(in.Goal)
+	in.Summary = strings.TrimSpace(in.Summary)
+	switch {
+	case strings.TrimSpace(in.Text) == "" || len(in.Text) > maxAgentText || !utf8.ValidString(in.Text):
+		writeErrCode(w, http.StatusBadRequest, "invalid_text", "text must be 1 to 16384 bytes")
+	case utf8.RuneCountInString(in.Name) > maxAgentName || hasControl(in.Name) || !utf8.ValidString(in.Name):
+		writeErrCode(w, http.StatusBadRequest, "invalid_name", "name must be at most 60 characters")
+	case utf8.RuneCountInString(in.Goal) > wire.MaxFollowUpGoalChars || !utf8.ValidString(in.Goal):
+		writeErrCode(w, http.StatusBadRequest, "invalid_goal", "goal must be at most 8000 characters")
+	case utf8.RuneCountInString(in.Summary) > wire.MaxFollowUpSumChars || !utf8.ValidString(in.Summary):
+		writeErrCode(w, http.StatusBadRequest, "invalid_summary", "summary must be at most 16000 characters")
+	case len(in.Files) > maxFollowUpFiles:
+		writeErrCode(w, http.StatusBadRequest, "invalid_files", "at most 100 files")
+	default:
+		files := make([]string, 0, len(in.Files))
+		for _, f := range in.Files {
+			f = strings.TrimSpace(f)
+			if f == "" || len(f) > maxFollowUpFilePath || hasControl(f) || !utf8.ValidString(f) {
+				writeErrCode(w, http.StatusBadRequest, "invalid_files", "each file must be a path of 1 to 1024 bytes")
+				return false
+			}
+			files = append(files, f)
+		}
+		in.Files = files
+		return true
+	}
+	return false
+}
+
+// fillFromBook completes missing follow-up fields from the hub's agent book.
+func (s *server) fillFromBook(taskID, aid string, in *followupIn) {
+	list, _ := s.deps.Link.Agents(taskID)
+	for _, raw := range list {
+		var a struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Goal    string `json:"goal"`
+			Summary string `json:"summary"`
+			Files   []struct {
+				Path string `json:"path"`
+			} `json:"files"`
+		}
+		if json.Unmarshal(raw, &a) != nil || a.ID != aid {
+			continue
+		}
+		if in.Name == "" {
+			in.Name = clipText(strings.TrimSpace(a.Name), maxAgentName)
+		}
+		if in.Goal == "" {
+			in.Goal = a.Goal
+		}
+		if in.Summary == "" {
+			in.Summary = a.Summary
+		}
+		if len(in.Files) == 0 {
+			for _, f := range a.Files {
+				if p := strings.TrimSpace(f.Path); p != "" && len(p) <= maxFollowUpFilePath && !hasControl(p) && len(in.Files) < maxFollowUpFiles {
+					in.Files = append(in.Files, p)
+				}
+			}
+		}
+		return
+	}
+}
+
+// emitAgentUserLine shows the user's message in the helper's own log.
+func (s *server) emitAgentUserLine(r *http.Request, t contracts.Task, aid, text string) {
+	s.deps.Link.Emit(r.Context(), t.UserID, t.ThreadID, wire.KindAgentMessage, map[string]any{
+		"task_id": t.ID, "agent_id": aid,
+		"line": map[string]any{"role": "user", "text": text, "at": time.Now().UnixMilli()},
+	})
+}
+
+// handleFollowupAgent lets the user message a helper after it (or its whole
+// task) finished: a new run starts on the same chat with the helper's goal,
+// summary and files (RunData.FollowUp). While the chat still has a running
+// server task, the message steers that task instead.
+func (s *server) handleFollowupAgent(w http.ResponseWriter, r *http.Request) {
+	aid, ok := agentIDParam(w, r)
+	if !ok {
+		return
+	}
+	var in followupIn
+	if !decodeJSON(w, r, &in) || !validFollowup(w, &in) {
+		return
+	}
+	if !s.requireLink(w) {
+		return
+	}
+	t, ok := s.ownedTask(w, r)
+	if !ok {
+		return
+	}
+	if !s.agentLimits().control.Allow("task:" + t.ID) {
+		writeErrCode(w, http.StatusTooManyRequests, "rate_limited", "too many agent controls for this task; wait a minute")
+		return
+	}
+	if t.NodeID == "" || t.NodeID == cloudagent.NodeID || t.ThreadID == "" {
+		writeErrCode(w, http.StatusConflict, wire.CodeNotSupported, "this task has no helpers to follow up")
+		return
+	}
+	s.fillFromBook(t.ID, aid, &in)
+	name := in.Name
+	if name == "" {
+		name = "helper"
+	}
+	userID := userIDFrom(r.Context())
+	thread, err := s.deps.Store.GetThread(r.Context(), userID, t.ThreadID)
+	if errors.Is(err, contracts.ErrNotFound) {
+		writeErrCode(w, http.StatusNotFound, "not_found", "the chat was deleted")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load the chat")
+		return
+	}
+	// One run start at a time on the thread (a mission cycle must not start beside it).
+	lctx, unlockThread := s.orch.LockThread(r.Context(), userID, thread.ID)
+	defer unlockThread()
+	r = r.WithContext(lctx)
+
+	// The chat is still working: hand the message to the running task.
+	_, cur, steered, err := s.orch.Steer(r.Context(), userID, thread.ID, t.NodeID, "About "+name+": "+in.Text)
+	if err != nil {
+		switch {
+		case errors.Is(err, linkhub.ErrOffline):
+			writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+		case errors.Is(err, linkhub.ErrTimeout):
+			writeErrCode(w, http.StatusGatewayTimeout, "node_timeout", "the server did not answer in time")
+		default:
+			writeErrCode(w, http.StatusBadGateway, "node_error", clipText(err.Error(), 200))
+		}
+		return
+	}
+	if steered {
+		s.emitAgentUserLine(r, t, aid, in.Text)
+		writeJSON(w, http.StatusAccepted, map[string]any{"task_id": cur.ID})
+		return
+	}
+
+	if !s.deps.Link.IsOnline(t.NodeID) {
+		writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+		return
+	}
+	mode := t.Mode
+	if !validModes[mode] {
+		mode = "fast"
+	}
+	nt, err := s.deps.Store.CreateTask(r.Context(), contracts.Task{
+		UserID: userID, ID: randomHex(16), ThreadID: thread.ID, NodeID: t.NodeID, Title: taskTitle("Follow-up · " + name),
+		Status: contracts.TaskQueued, Mode: mode, Model: t.Model, ProjectID: t.ProjectID, ModelSecretID: t.ModelSecretID,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not create task")
+		return
+	}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: thread.ID, Role: "user", Content: in.Text, TaskID: nt.ID, CreatedAt: time.Now().UTC()}
+	if err := s.deps.Store.SaveMessage(r.Context(), userID, msg); err != nil {
+		s.failTask(userID, nt, "could not save the message")
+		writeErr(w, http.StatusInternalServerError, "could not save message")
+		return
+	}
+	ctx := r.Context()
+	s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindMessage, wire.MessageOf(msg))
+	s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindTaskUpdate, wire.TaskOf(nt))
+	s.emitAgentUserLine(r, t, aid, in.Text)
+
+	_, err = s.orch.LaunchWith(ctx, nt, orch.RunOptions{FollowUp: &wire.RunFollowUp{
+		AgentID: aid, Name: name, Goal: in.Goal, Summary: in.Summary, Files: in.Files,
+	}})
+	s.orch.IndexMessageAsync(userID, msg)
+	if err != nil {
+		if errors.Is(err, linkhub.ErrOffline) {
+			writeErrCode(w, http.StatusConflict, "node_offline", "the server is offline")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "could not start the follow-up")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"task_id": nt.ID})
 }

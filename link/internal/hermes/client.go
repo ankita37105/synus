@@ -34,6 +34,10 @@ type RunRequest struct {
 	// ModelOptions carries per-run options; "fallback_providers" is this run's own fallback chain
 	// (Synus agent overlay: gateway/platforms/api_server.py _run_fallback_chain).
 	ModelOptions map[string]any `json:"model_options,omitempty"`
+	// ApprovalMode "off" + SubagentAutoApprove: Bypass permissions for this run only (Synus agent
+	// overlay: gateway/platforms/api_server_runs.py _run_approval_bypass). Hard-line blocks still apply.
+	ApprovalMode        string `json:"approval_mode,omitempty"`
+	SubagentAutoApprove bool   `json:"subagent_auto_approve,omitempty"`
 
 	// SessionKey is sent as X-Hermes-Session-Key (the Synus thread id): the agent keeps one
 	// conversation per key, so only the new input has to be sent once a session exists.

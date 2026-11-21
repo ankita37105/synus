@@ -300,6 +300,16 @@ type (
 		// Fallbacks are model-pool members that only exist on this server (sealed
 		// keys): the node adds them to the agent's fallback chain.
 		Fallbacks []RunFallback `json:"fallbacks,omitempty"`
+		// Autonomy contract v1 (docs/autonomy-contract.md 1). All optional; omitted =
+		// old behaviour. Types live in mission.go.
+		// Approvals is ApprovalsBypass when the chat has Bypass on.
+		Approvals string `json:"approvals,omitempty"`
+		// Models is the Auto roster for helpers (only when the chat model is "auto").
+		Models []RunModel `json:"models,omitempty"`
+		// Mission is set on mission cycle runs.
+		Mission *RunMission `json:"mission,omitempty"`
+		// FollowUp is set when the user messaged a finished helper.
+		FollowUp *RunFollowUp `json:"followup,omitempty"`
 	}
 	// RunFallback is one entry of run.fallbacks.
 	RunFallback struct {

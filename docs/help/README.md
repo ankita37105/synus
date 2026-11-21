@@ -6,6 +6,7 @@ Short guides for using Synus. Start at the top if you are new.
 |---|---|
 | [Getting started](getting-started.md) | Sign up, add a model key, send your first message. No server needed. |
 | [Chats](chats.md) | The Auto model, previewing files in the chat, sending a message while Synus works, automatic retries, skills |
+| [Helpers, Keep working and Bypass](agents-and-missions.md) | Missions that keep going, the Bypass switch, seeing helper files, talking to a helper after it finished |
 | [Model keys](model-keys.md) | Providers, Use on Synus or Locked to my server, API styles, custom URLs, testing a key |
 | [Connectors](connectors.md) | Gmail, Calendar, Drive, GitHub and 210 more apps, approvals, permission rules, privacy |
 | [Servers](servers.md) | Connect your own server, verify it, automatic updates, removing it |

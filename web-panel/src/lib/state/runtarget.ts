@@ -5,8 +5,11 @@
 // - A key locked to a server ("node") runs on a server that holds it: node_id "auto" or that server.
 // - A project pinned to a server can only use that server's keys.
 // - "Auto model" (model "auto", no key) lets the hub pick the best of the keys stored on Synus for
-//   each task. It runs in the cloud, so it is offered whenever a Synus key can run, and it is the
-//   default when nothing was chosen yet and a Synus key would be used anyway.
+//   each task (and a roster for helpers). It is offered whenever a Synus key exists: in the cloud, or
+//   on a chosen/pinned server that can use the hub's model proxy (caps "hub_llm"). On a server chat
+//   Auto keeps the server (node_id stays that server); with server "Auto" it stays "auto" while an
+//   online server can use the hub's models, else it runs in the cloud. It is the default when nothing was chosen yet
+//   and a Synus key would be used anyway.
 import type { HubModel, ModelMeta, Secret, SynusNode } from '$lib/api/types';
 
 export interface RunInput {
@@ -61,6 +64,9 @@ export function modelsFromSecrets(secrets: Secret[]): HubModel[] {
 	return out;
 }
 
+/** the server can run Synus keys (and Auto) through the hub's model proxy */
+export const canUseHubModels = (n: Pick<SynusNode, 'caps'> | undefined | null): boolean => !!n?.caps?.includes('hub_llm');
+
 export function resolveRun(i: RunInput): RunTarget {
 	// the hub may list a virtual "auto" entry; the composer shows its own pinned row for it
 	const real = i.models.filter((m) => !isAutoModel(m));
@@ -93,7 +99,10 @@ export function resolveRun(i: RunInput): RunTarget {
 		.sort((a, b) => Number(a.storage !== 'node') - Number(b.storage !== 'node'));
 
 	const firstHub = usable.find((m) => m.storage === 'hub');
-	const autoAvailable = !!firstHub && !forced; // Auto model runs in the cloud
+	// Auto needs a Synus key; on a chosen/pinned server the hub runs it through its model proxy
+	// (offline still counts: the hub explains with no_server_ready)
+	const anyHub = base.find((m) => m.storage === 'hub');
+	const autoAvailable = !!anyHub && (!forced || canUseHubModels(forced));
 	const explicit = i.model ? usable.find((m) => m.secret_id === i.secretId && m.model === i.model) : undefined;
 	const auto =
 		autoAvailable &&
@@ -101,14 +110,19 @@ export function resolveRun(i: RunInput): RunTarget {
 		(isAutoModel(i.model) || (!i.model && !i.secretId && usable[0]?.storage === 'hub'));
 
 	const selected = auto
-		? firstHub
+		? (firstHub ?? anyHub)
 		: (explicit ??
 			(i.secretId ? usable.find((m) => m.secret_id === i.secretId && !isAutoModel(i.model)) : undefined) ??
 			(i.secretId ? usable.find((m) => m.secret_id === i.secretId) : undefined) ??
 			usable[0]);
 
 	let nodeId = 'auto';
-	if (auto || ((selected?.storage === 'hub' || selected?.storage === 'pool') && !forced)) nodeId = 'cloud';
+	// Auto (or a Synus key) without a server runs in the cloud; with a server it stays there.
+	// Auto with server "Auto" keeps "auto" when an online server can use the hub's models: the hub
+	// then picks that server (and Synus cloud only when none is free).
+	const hubServerOnline = i.nodes.some((n) => n.status === 'online' && canUseHubModels(n));
+	if (auto && !forced && !cloudOnly && hubServerOnline) nodeId = 'auto';
+	else if ((auto || selected?.storage === 'hub' || selected?.storage === 'pool') && !forced) nodeId = 'cloud';
 	else if (!selected && cloudOnly) nodeId = 'cloud';
 	else if (threadPin) nodeId = threadPin.id;
 	else if (chosenNode) nodeId = chosenNode.id;

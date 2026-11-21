@@ -285,6 +285,33 @@ def _undeclared_error(provider: DelegationProvider, index: int, names: list[str]
             f"{listed}; if this session's delegate_task tool offers {listed}, {fix}.")
 
 
+# SYNUS: a per-task `model` / `provider` (the Auto roster the run instructions list) overrides the default
+# backend's route for that task. Names only: endpoints and keys come from this server's own config.
+_TASK_ROUTE_NAME_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,200}$")
+# Route keys tied to the route's own provider: dropped when a task names another provider.
+_PROVIDER_BOUND_KEYS = ("provider", "base_url", "api_key", "api_mode", "request_overrides", "service_tier")
+
+
+def _synus_task_model(backend: str, route: dict[str, Any], task: Mapping[str, Any]) -> dict[str, Any]:
+    if backend != "default" or route.get("profile"):
+        return route
+    picked: dict[str, str] = {}
+    for key in ("model", "provider"):
+        value = task.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        if not isinstance(value, str) or not _TASK_ROUTE_NAME_RE.match(value.strip()):
+            raise DelegationRouteError(f"'{key}' must be a plain {key} name from the run instructions.")
+        picked[key] = value.strip()
+    if not picked:
+        return route
+    if "provider" in picked:
+        route = {k: v for k, v in route.items() if k not in _PROVIDER_BOUND_KEYS}
+    route.update(picked)
+    route["label"] = route.get("label") or picked.get("model") or picked["provider"]
+    return route
+
+
 def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]], index: int,
                task: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
     undeclared = sorted(name for name, value in task.items()
@@ -298,7 +325,8 @@ def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]]
             raise DelegationRouteError(error)
     payload = {"goal": task.get("goal"), "context": task.get("context"), "index": index, **params}
     try:
-        return _clean_route(provider.name, provider.route_task(payload, config))
+        return _synus_task_model(provider.name, _clean_route(provider.name, provider.route_task(payload, config)),
+                                 task)
     except DelegationRouteError as exc:
         raise DelegationRouteError(f"Task {index}: {exc}") from exc
     except Exception as exc:

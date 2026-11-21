@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -395,12 +396,37 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	home := t.TempDir()
+	// Not t.TempDir: a task still running when the test ends finishes asynchronously after the
+	// cancel below and may write runs.json into home/link, which made TempDir's single RemoveAll
+	// fail on Windows ("directory is not empty"). Remove after the handler is idle, with retries.
+	home, err := os.MkdirTemp("", "synus-link-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e *env
+	t.Cleanup(func() {
+		deadline := time.Now().Add(3 * time.Second)
+		for e != nil && e.h != nil && time.Now().Before(deadline) {
+			e.h.mu.Lock()
+			n := len(e.h.tasks)
+			e.h.mu.Unlock()
+			if n == 0 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		for i := 0; ; i++ {
+			if err := os.RemoveAll(home); err == nil || i >= 50 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
 	kp, err := seal.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{hub: newFakeHub(t), agent: newFakeAgent(t, "agent-key-123"), kp: kp, home: home, logs: &syncBuf{}, after: make(chan time.Duration, 16)}
+	e = &env{hub: newFakeHub(t), agent: newFakeAgent(t, "agent-key-123"), kp: kp, home: home, logs: &syncBuf{}, after: make(chan time.Duration, 16)}
 	log := slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -427,6 +453,17 @@ func newEnv(t *testing.T) *env {
 		Sample: func() sysinfo.Resources { return sysinfo.Resources{CPUPct: 1.5, MemTotalMB: 100} },
 	}
 	return e
+}
+
+// subdir is a fresh directory inside the env home. Use it instead of t.TempDir for files the
+// handler writes (rules.json, runs.json beside it): t.TempDir is removed before the handler stops.
+func (e *env) subdir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp(e.home, "sub-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 func (e *env) start(t *testing.T) *websocket.Conn {

@@ -288,6 +288,73 @@ export interface SendMessageBody {
 	model_secret_id?: string;
 	model?: string;
 	mode: Mode;
+	/** start (or keep) a mission on this chat with goal = content (docs/autonomy-contract.md 4.2) */
+	keep_working?: boolean;
+}
+
+// ---- missions, per-chat settings, digest, unread (docs/autonomy-contract.md) ----
+export type MissionState = 'active' | 'paused' | 'blocked' | 'done';
+/** an agent that keeps working on a chat's goal in cycles (GET/PUT /api/threads/{id}/mission) */
+export interface Mission {
+	thread_id: string;
+	goal: string;
+	state: MissionState;
+	/** cycles run so far (1-based number of the last one) */
+	cycle: number;
+	cycles_today: number;
+	daily_cap: number;
+	/** unix ms of the next cycle, 0 = not scheduled */
+	next_wake_at: number;
+	/** consecutive cycles with nothing new (the wait between cycles grows) */
+	idle: number;
+	last_report: string;
+	/** what the mission needs from the user when blocked ("Connect Gmail") */
+	needs: string[];
+	updated_at: number;
+	created_at?: number;
+}
+/** PUT /api/threads/{id}/mission; "active" with no running task starts a cycle now */
+export interface MissionBody {
+	goal?: string;
+	state: 'active' | 'paused' | 'done';
+	daily_cap?: number;
+}
+export interface ThreadSettings {
+	/** auto-approve everything except deny rules and catastrophic commands */
+	bypass: boolean;
+}
+export interface DigestItem {
+	task_id: string;
+	title: string;
+	status: TaskStatus;
+	summary: string;
+	finished_at: number | string | null;
+	files: { id: string; name: string }[];
+}
+export interface DigestNeed {
+	task_id: string;
+	kind: 'approval' | 'mission_blocked';
+	text: string;
+}
+/** GET /api/threads/{id}/digest?since=<seq>: what happened while you were away */
+export interface Digest {
+	since: number;
+	items: DigestItem[];
+	needs_you: DigestNeed[];
+	mission: Mission | null;
+}
+/** POST /api/tasks/{id}/agents/{aid}/followup: message a helper after it finished */
+export interface FollowupAgentBody {
+	text: string;
+	name: string;
+	goal: string;
+	summary: string;
+	/** paths the helper wrote */
+	files: string[];
+}
+export interface MissionUpdatedPayload {
+	thread_id: string;
+	mission: Mission | null;
 }
 
 // ---- sync events ----
@@ -298,6 +365,8 @@ export interface StepPayload {
 	state: 'running' | 'done' | 'error';
 	tool?: string;
 	detail?: string;
+	/** preview of the tool's output (<= 2 KB), when the source sends it */
+	result?: string;
 	elapsed_ms: number;
 }
 export interface DeltaPayload {
@@ -362,7 +431,8 @@ export type SyncKind =
 	| 'agent_updated'
 	| 'agent_step'
 	| 'agent_message'
-	| 'agent_finished';
+	| 'agent_finished'
+	| 'mission_updated';
 
 export interface SyncEvent {
 	seq_id: number;
@@ -384,6 +454,10 @@ export interface SendPayload {
 	mode: Mode;
 	/** attachments: uploaded to /api/files right before the message is sent */
 	files?: File[];
+	/** "Keep working": start or keep a mission with this message as the goal */
+	keepWorking?: boolean;
+	/** new chat only: turn Bypass on for the chat before its first run starts */
+	bypass?: boolean;
 }
 
 // ---- account, admin, announcements ----
@@ -687,12 +761,15 @@ export interface AgentConfig {
 	model?: { provider?: string; default?: string };
 	disabled_toolsets: string[];
 	platforms?: Partial<Record<GatewayPlatform, AgentPlatformConfig>>;
+	/** helpers running at once (1..32, default 16) */
+	delegation?: { max_concurrent_children?: number };
 }
 export type AgentConfigPatch = {
 	approvals?: Partial<AgentConfig['approvals']>;
 	model?: AgentConfig['model'];
 	disabled_toolsets?: string[];
 	platforms?: Partial<Record<GatewayPlatform, Partial<AgentPlatformConfig>>>;
+	delegation?: { max_concurrent_children?: number };
 };
 
 export interface PendingPairing {
@@ -813,8 +890,10 @@ export interface AgentStep {
 	title: string;
 	state: 'running' | 'done' | 'error';
 	tool?: string;
-	/** command, url, file path or short result preview (<= 2 KB) */
+	/** the tool's arguments: command, url, file path (<= 2 KB), set when the step starts */
 	detail?: string;
+	/** preview of the tool's output (<= 2 KB), set when the step ends */
+	result?: string;
 	started_at: number; // unix ms
 	elapsed_ms: number;
 }

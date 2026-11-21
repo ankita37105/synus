@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
@@ -100,7 +101,15 @@ func (s *Store) DeleteThread(ctx context.Context, userID, threadID string) error
 			return fmt.Errorf("store: delete thread data: %w", err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Mission, settings and seen rows live in control.db; best effort, they are
+	// inert once the thread is gone.
+	if err := s.deleteThreadAutonomy(ctx, userID, threadID); err != nil {
+		log.Printf("store: %v", err)
+	}
+	return nil
 }
 
 // ListMessages returns a thread's messages oldest-first.

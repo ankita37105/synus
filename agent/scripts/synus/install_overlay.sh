@@ -12,6 +12,7 @@
 #     and the file lacks (approvals.* such as cron_mode and timeout, the approvals.deny patterns,
 #     clarify in platform_toolsets.api_server). Values the user already set are never changed.
 #   - copies helper scripts (backup.sh, uptime_check.sh) to $SYNUS_WORKDIR/bin
+#   - installs overlay CLIs (overlay/bin/*: synus-mission) to $SYNUS_WORKDIR/bin and ~/.local/bin
 #   - seeds SYNUS_GATEWAY_PLATFORMS= (empty) in $SYNUS_HOME/.env if absent; upserts API server settings (only when SYNUS_API_SERVER_KEY is set)
 #
 # Environment (all optional):
@@ -164,11 +165,21 @@ fi
 
 # 4. config.yaml
 CONFIG="$SYNUS_HOME/config.yaml"
+# Parallel agent runs from memory: 4 per GB, 8..64 (template default 24 when memory is unknown).
+MAX_RUNS=24
+MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+case "$MEM_KB" in
+  ''|*[!0-9]*) ;;
+  *) MAX_RUNS=$(( (MEM_KB + 524288) / 1048576 * 4 ))
+     [ "$MAX_RUNS" -ge 8 ] || MAX_RUNS=8
+     [ "$MAX_RUNS" -le 64 ] || MAX_RUNS=64 ;;
+esac
+set_max_runs() { sed "s/^    max_concurrent_runs: 24\$/    max_concurrent_runs: $MAX_RUNS/"; }
 if [ ! -f "$CONFIG" ]; then
   render_yaml "$OVERLAY_SRC/config/config.yaml.tmpl" \
     "PROVIDER=$PROVIDER" "MODEL=$MODEL" "BASE_URL=$BASE_URL" \
     "SYNUS_HOME=$CFG_HOME" "SYNUS_WORKDIR=$CFG_WORKDIR" "APPROVAL_MODE=$APPROVAL_MODE" "APPROVAL_TIMEOUT=$APPROVAL_TIMEOUT" \
-    | write_file "$CONFIG" 600
+    | set_max_runs | write_file "$CONFIG" 600
   # Comment lines in the template legitimately mention placeholders; only live YAML lines matter.
   if grep -v '^[[:space:]]*#' "$CONFIG" | grep -q '{{[A-Z_]*}}'; then
     rm -f "$CONFIG"; die "config template has unreplaced placeholders"
@@ -240,7 +251,7 @@ else:
 PY
   # Newer defaults for an existing config (installs from before they existed): add what is missing.
   MERGE_TMPL="$(mktemp "$SYNUS_HOME/.config-tmpl.XXXXXX")"
-  render_yaml "$OVERLAY_SRC/config/config.yaml.tmpl"     "PROVIDER=$PROVIDER" "MODEL=$MODEL" "BASE_URL=$BASE_URL"     "SYNUS_HOME=$CFG_HOME" "SYNUS_WORKDIR=$CFG_WORKDIR" "APPROVAL_MODE=$APPROVAL_MODE" "APPROVAL_TIMEOUT=$APPROVAL_TIMEOUT"     > "$MERGE_TMPL"
+  render_yaml "$OVERLAY_SRC/config/config.yaml.tmpl"     "PROVIDER=$PROVIDER" "MODEL=$MODEL" "BASE_URL=$BASE_URL"     "SYNUS_HOME=$CFG_HOME" "SYNUS_WORKDIR=$CFG_WORKDIR" "APPROVAL_MODE=$APPROVAL_MODE" "APPROVAL_TIMEOUT=$APPROVAL_TIMEOUT" | set_max_runs > "$MERGE_TMPL"
   "$PYTHON" - "$CONFIG" "$(native_path "$MERGE_TMPL")" <<'PY' || { rm -f "$MERGE_TMPL"; die "could not merge new defaults into $CONFIG"; }
 import sys
 
@@ -320,6 +331,14 @@ if ag is not None:
             ag[key] = value
             added.append("agent." + key)
 
+# gateway.api_server.max_concurrent_runs (sized from memory): add when missing, never change a value already set.
+t_runs = ((tmpl.get("gateway") or {}).get("api_server") or {}).get("max_concurrent_runs")
+gw = section(cfg, "gateway") if t_runs is not None else None
+gw_api = section(gw, "api_server") if gw is not None else None
+if gw_api is not None and "max_concurrent_runs" not in gw_api:
+    gw_api["max_concurrent_runs"] = t_runs
+    added.append("gateway.api_server.max_concurrent_runs")
+
 # delegation.*: add keys the template has and this config lacks (gateway_mode: inline, so subagent results
 # come back inside the turn over the API server); never change a value already set.
 t_del = tmpl.get("delegation") or {}
@@ -363,6 +382,25 @@ for helper in devops/backups/scripts/backup.sh devops/monitoring/scripts/uptime_
     say "warning: overlay helper missing: skills/$helper"
   fi
 done
+
+# 5b. overlay CLIs (overlay/bin/*, e.g. synus-mission): into $SYNUS_WORKDIR/bin and ~/.local/bin, which is on
+#     the agent service's PATH (the Go CLIs such as synus-send-file are synus-link symlinks in /usr/local/bin).
+if [ -d "$OVERLAY_SRC/bin" ]; then
+  USER_BIN=""
+  # Only for the real layout (agent home = ~/.synus, run as the agent user): as root $HOME is not the
+  # agent's home, and a test install into a temp SYNUS_HOME must not touch the caller's ~/.local/bin.
+  if [ "$(id -u)" != "0" ] && [ -n "${HOME:-}" ] && [ "$SYNUS_HOME" = "$HOME/.synus" ]; then
+    USER_BIN="$HOME/.local/bin"
+  fi
+  [ -z "$USER_BIN" ] || mkdir -p "$USER_BIN"
+  for cli in "$OVERLAY_SRC"/bin/*; do
+    [ -f "$cli" ] || continue
+    install -m 0755 "$cli" "$SYNUS_WORKDIR/bin/$(basename "$cli")"
+    [ -z "$USER_BIN" ] || install -m 0755 "$cli" "$USER_BIN/$(basename "$cli")"
+  done
+  say "overlay CLIs -> $SYNUS_WORKDIR/bin${USER_BIN:+, $USER_BIN}"
+fi
+mkdir -p "$SYNUS_HOME/missions"; chmod 700 "$SYNUS_HOME/missions"
 
 # 6. .env: messaging gateway stays off (G34), then API server settings (loopback only, key required)
 ENV_FILE="$SYNUS_HOME/.env"

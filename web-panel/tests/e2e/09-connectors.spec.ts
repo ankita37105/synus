@@ -352,9 +352,9 @@ test.describe('connectors', () => {
 		await expect(details).toContainText('sam@example.com');
 		await expect(details).toContainText('Weekly update');
 		await expect(details).toContainText('Hi Sam, here is the weekly update');
-		await expect(approval.getByRole('button', { name: /^Approve: Send the weekly update/ })).toBeVisible();
+		await expect(approval.getByRole('button', { name: /^Allow once: Send the weekly update/ })).toBeVisible();
 
-		await approval.getByRole('button', { name: /^Approve:/ }).click();
+		await approval.getByRole('button', { name: /^Allow once:/ }).click();
 		await expect(page.getByText('Approved', { exact: true })).toBeVisible();
 		await expect(page.getByText('Done. I sent the weekly update to sam@example.com.')).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByTestId('task-announcer')).toContainText(/Task finished/);

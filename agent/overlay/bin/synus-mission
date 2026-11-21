@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""synus-mission: tell Synus how a mission cycle went.
+
+    synus-mission report --task <task_id> "<what got done>"
+    synus-mission block  --task <task_id> "<why>" --need "Connect Gmail" [--need ...]
+    synus-mission done   --task <task_id> "<final result>"
+
+Writes ~/.synus/missions/<task_id>.json (atomically) with
+{"task_id", "kind", "text", "needs"}. synus-link reads it when the run ends and sends it to the hub.
+The last call wins, except that a later `report` never replaces a `block` or `done` already written
+for the same task. --task defaults to $SYNUS_TASK_ID. Exit codes: 0 written, 2 bad usage.
+"""
+# SYNUS: Synus-only overlay CLI (autonomy contract v1, section 2).
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+TASK_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+MAX_TEXT = 4000
+MAX_NEED = 200
+MAX_NEEDS = 20
+KINDS = ("report", "block", "done")
+
+
+def missions_dir() -> Path:
+    override = os.environ.get("SYNUS_MISSIONS_DIR", "").strip()
+    return Path(override) if override else Path.home() / ".synus" / "missions"
+
+
+def fail(msg: str) -> int:
+    print("synus-mission: " + msg, file=sys.stderr)
+    return 2
+
+
+def clip(text: str, limit: int) -> str:
+    text = text.strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def existing_kind(path: Path) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return str(json.load(fh).get("kind") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def write_atomic(path: Path, record: dict) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".mission-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(record, fh, ensure_ascii=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        # A shared $SYNUS_MISSIONS_DIR (setgid, group of synus-link) needs the report group-readable.
+        os.chmod(tmp, 0o640 if os.environ.get("SYNUS_MISSIONS_DIR", "").strip() else 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="synus-mission",
+        description="Report a mission cycle to Synus: report (progress), block (needs the user), done (goal met).",
+    )
+    parser.add_argument("kind", choices=KINDS)
+    parser.add_argument("text", nargs="*", help="short plain text: what got done, numbers, files")
+    parser.add_argument("--task", default=os.environ.get("SYNUS_TASK_ID", ""), help="task id from the run header")
+    parser.add_argument("--need", action="append", default=[], help="something only the user can give (repeatable)")
+    try:
+        args = parser.parse_intermixed_args(argv)  # text may come before or after --task/--need
+    except SystemExit as exc:
+        return 0 if exc.code == 0 else 2
+
+    task = (args.task or "").strip()
+    if not task:
+        return fail("--task is required (your task id is in the run header)")
+    if not TASK_RE.match(task):
+        return fail("invalid task id (allowed: letters, digits, _ . : -, up to 128 chars)")
+
+    text = " ".join(args.text)
+    if len(text.strip()) > MAX_TEXT:
+        print("synus-mission: text is longer than %d characters, shortened" % MAX_TEXT, file=sys.stderr)
+    text = clip(text, MAX_TEXT)
+
+    needs: list[str] = []
+    for need in args.need:
+        need = clip(" ".join(need.split()), MAX_NEED)
+        if need and need not in needs:
+            needs.append(need)
+    if len(needs) > MAX_NEEDS:
+        return fail("at most %d --need values" % MAX_NEEDS)
+
+    if args.kind == "report" and not text:
+        return fail("report needs a text: what got done this cycle")
+    if args.kind == "block" and not (text or needs):
+        return fail("block needs a text or at least one --need")
+
+    path = missions_dir() / (task + ".json")
+    if args.kind == "report" and existing_kind(path) in ("block", "done"):
+        print("synus-mission: a %s is already recorded for this task; report not saved" % existing_kind(path))
+        return 0
+
+    write_atomic(path, {"task_id": task, "kind": args.kind, "text": text, "needs": needs})
+    print("synus-mission: %s saved" % args.kind)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

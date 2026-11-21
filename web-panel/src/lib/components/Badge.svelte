@@ -6,16 +6,17 @@
 	}
 	let { tone = 'neutral', children }: Props = $props();
 	const tones = {
-		neutral: 'text-muted border-border',
-		accent: 'text-accent border-accent',
-		ok: 'text-done border-border',
-		warn: 'text-waiting border-border',
-		err: 'text-danger border-border'
+		// pill chips: soft fill, no loud outline
+		neutral: 'text-muted bg-raised',
+		accent: 'text-accent bg-accent-soft',
+		ok: 'text-done bg-done-soft',
+		warn: 'text-waiting bg-waiting-soft',
+		err: 'text-danger bg-danger-soft'
 	};
 </script>
 
 <span
-	class="inline-flex items-center gap-1 rounded-full border px-2 py-px text-xs font-medium {tones[tone]}"
+	class="inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-2 text-xs font-medium {tones[tone]}"
 >
 	{@render children?.()}
 </span>

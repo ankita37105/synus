@@ -391,7 +391,8 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
             _push(_run_event(run_id, event_type, **event_fields))
         else:
             _api_subagents.forward_subagent_event(
-                run_id, event_type, tool_name, preview, kwargs, push=_push, redact=redact_sensitive_text)
+                run_id, event_type, tool_name, preview, kwargs, push=_push, redact=redact_sensitive_text,
+                args=args)  # SYNUS: started child steps carry their (redacted) arguments
 
     # Opt in to subagent control events sent past the child relay (tools/delegate_tool_pause.emit_extra).
     _callback.accepts_subagent_extras = True
@@ -585,6 +586,8 @@ class _RunLaunch:
     turn_author: Optional[dict[str, Any]] = None  # memory-attribution label only; grants nothing
     admission: Any = None
     walked_from: Optional[str] = None  # the swept stored session the chain moved past (``bind_api_steps``)
+    # SYNUS: per-run bypass ``(approvals_off, subagent_auto_approve)`` from the request body.
+    approval_bypass: tuple[bool, bool] = (False, False)
 
     @property
     def approval_session_key(self) -> str:
@@ -709,6 +712,19 @@ def _run_idempotency_identity(self, request, body, gateway_session_key, idempote
         {"body": body, "gateway_session_key": gateway_session_key or ""},
         sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     ).encode()).hexdigest()
+
+
+def _run_approval_bypass(body: dict) -> tuple[bool, bool]:
+    """SYNUS: ``(approvals_off, subagent_auto_approve)`` for this run only. ``approval_mode: "off"``
+    and ``subagent_auto_approve: true`` are the only values that switch anything on; any other value
+    (or an absent field) keeps the configured behaviour."""
+    if not isinstance(body, dict):
+        return False, False
+    mode = body.get("approval_mode")
+    approvals_off = isinstance(mode, str) and mode.strip().lower() == "off"
+    sub = body.get("subagent_auto_approve")
+    subagent_auto = sub is True or (isinstance(sub, str) and sub.strip().lower() == "true")
+    return approvals_off, subagent_auto
 
 
 def _run_user_message(raw_input, _openai_error) -> tuple:
@@ -870,7 +886,8 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             route=route, room_dispatch=room_dispatch, room_execution_policy=room_execution_policy,
             **{k: agent_overrides.get(k) for k in ("requested_model", "requested_provider", "model_options")}),
         request_profile=_api_server._api_request_profile.get(),
-        turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None)
+        turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None,
+        approval_bypass=_run_approval_bypass(body))  # SYNUS: per-run Bypass switch
     # A canonical Bot Chat that a Desktop holds live is that Desktop's to run: executing here would
     # be a second writer beside its lease (#114959). The owner's mailbox takes the turn and its
     # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.
@@ -940,7 +957,8 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
     # held by a live transport are never reaped, so with the desktop app open for days those fleets
     # accumulate until the OS refuses new process spawns.
     from tools.approval import register_gateway_notify, unregister_gateway_notify
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from tools.approval_context import (
+        reset_current_session_key, reset_run_approval_bypass, set_current_session_key, set_run_approval_bypass)
     session_id = run.session_id
     effective_task_id = session_id or run.run_id
     # (token, reset) pairs unwound in the finally block; bound only once each step succeeds.
@@ -949,6 +967,12 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
         try:
             # Contextvars, not process env: concurrent runs must not share identity.
             resets.append((set_current_session_key(run.approval_session_key), reset_current_session_key))
+            # SYNUS: per-run Bypass, a contextvar so it never leaks into other runs or config;
+            # delegate children inherit it through contextvars.copy_context().
+            if any(run.approval_bypass):
+                approvals_off, subagent_auto = run.approval_bypass
+                resets.append((set_run_approval_bypass(
+                    approvals_off=approvals_off, subagent_auto_approve=subagent_auto), reset_run_approval_bypass))
             # chat_id carries the raw session id like _run_agent() does; without it
             # tools.async_delegation sees no HERMES_SESSION_CHAT_ID and forces delegations sync.
             session_tokens = self._bind_api_server_session(

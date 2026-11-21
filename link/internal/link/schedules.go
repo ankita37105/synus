@@ -190,6 +190,19 @@ type synusRun struct {
 	Manual bool   `json:"manual"`
 	Error  string `json:"error"`
 	Output string `json:"output"`
+	// OriginThread is the Synus thread that created the job (cron/synus_bridge.py), "" when none.
+	OriginThread string `json:"origin_thread"`
+}
+
+// originThreadRe matches a thread id the agent may report as a job's origin (same as synus_bridge.py).
+var originThreadRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+
+// cleanOriginThread keeps a well-formed origin thread id, else "".
+func cleanOriginThread(s string) string {
+	if s = strings.TrimSpace(s); originThreadRe.MatchString(s) {
+		return s
+	}
+	return ""
 }
 
 type pendingApproval struct {
@@ -204,6 +217,8 @@ type rawJob struct {
 	hermes.Job
 	SynusRun *synusRun         `json:"synus_run"`
 	Pending  []pendingApproval `json:"synus_pending_approvals"`
+	// OriginThread is the job field synus_origin_thread (the thread that created the job).
+	OriginThread string `json:"synus_origin_thread"`
 }
 
 var cronHTTP = &http.Client{Timeout: 20 * time.Second}
@@ -400,7 +415,8 @@ func (e *cronRefused) Error() string { return "the hub refused the scheduled run
 
 // announceCronRun sends schedule_run and waits for the hub's task. A hub that does not know the frame
 // (not_implemented) or refuses it yields a *cronRefused; any other error is worth a retry.
-func (h *Handler) announceCronRun(requestID, jobID, name string, startedAt int64) (*taskState, error) {
+// originThread (may be "") asks the hub to put the task in the thread that created the job.
+func (h *Handler) announceCronRun(requestID, jobID, name, originThread string, startedAt int64) (*taskState, error) {
 	sess := h.session()
 	if sess == nil {
 		return nil, errors.New("not connected")
@@ -414,6 +430,7 @@ func (h *Handler) announceCronRun(requestID, jobID, name string, startedAt int64
 	defer func() { st.mu.Lock(); delete(st.acks, id); st.mu.Unlock() }()
 	err := sess.SendFrame(Frame{ID: id, Type: TypeScheduleRun}, ScheduleRunData{
 		RequestID: requestID, ScheduleID: jobID, Name: cleanText(name, 120), StartedAt: startedAt,
+		OriginThread: cleanOriginThread(originThread),
 	})
 	if err != nil {
 		return nil, err
@@ -461,7 +478,7 @@ func (h *Handler) forwardCronRun(j rawJob, r synusRun, key string) {
 	if t, err := time.Parse(time.RFC3339Nano, r.At); err == nil {
 		started = t.Unix()
 	}
-	t, err := h.announceCronRun(reqID, j.ID, firstNonEmpty(j.Name, "Scheduled run"), started)
+	t, err := h.announceCronRun(reqID, j.ID, firstNonEmpty(j.Name, "Scheduled run"), firstNonEmpty(r.OriginThread, j.OriginThread), started)
 	st.mu.Lock()
 	delete(st.inflight, key)
 	st.mu.Unlock()
@@ -527,7 +544,7 @@ func cronMessage(r synusRun) string {
 func (h *Handler) announceCronApproval(j rawJob, p pendingApproval, aid string) {
 	st := h.cron()
 	defer func() { st.mu.Lock(); delete(st.opening, aid); st.mu.Unlock() }()
-	t, err := h.announceCronRun(aid, j.ID, firstNonEmpty(j.Name, "Scheduled job")+" needs approval", time.Now().Unix())
+	t, err := h.announceCronRun(aid, j.ID, firstNonEmpty(j.Name, "Scheduled job")+" needs approval", j.OriginThread, time.Now().Unix())
 	if err != nil {
 		h.Log.Debug("cron approval not announced", "schedule_id", j.ID, "error", err)
 		return // the next poll tries again

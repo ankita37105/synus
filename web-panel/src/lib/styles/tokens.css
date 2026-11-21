@@ -1,65 +1,109 @@
-/* Synus design tokens: the single source of truth. Tailwind maps onto these. */
+/* Synus design tokens: the single source of truth. Tailwind maps onto these.
+ * Look: warm near-black, hairline borders, one warm accent used sparingly.
+ * Names are stable: change values here, never rename (components depend on them). */
 :root,
 [data-theme='dark'] {
-	--bg: #0a0a0a;
-	--sidebar: #111111;
-	--surface: #171717;
-	--raised: #212121;
-	--hover: #262626;
-	--border: rgba(255, 255, 255, 0.08);
-	--border-strong: rgba(255, 255, 255, 0.16);
-	--text: #fafafa;
-	--muted: #a1a1a1;
-	--subtle: #8a8a8a;
-	--input-border: #6e6e6e; /* form control outlines: 3:1 against the page */
-	--accent: #2f7bff;
-	--accent-soft: rgba(47, 123, 255, 0.14);
-	--on-accent: #ffffff;
-	--inverse: #fafafa; /* inverted primary button background */
-	--on-inverse: #0a0a0a;
-	--overlay: rgba(0, 0, 0, 0.6);
-	--pop-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
-	--st-running: #3b82f6;
-	--st-waiting: #f59e0b;
-	--st-done: #22c55e;
-	--st-error: #ef4444;
-	--on-waiting: #0a0a0a;
+	/* surfaces, back to front */
+	--bg: #131211;
+	--sidebar: #171614;
+	--surface: #201f1d; /* cards, composer */
+	--raised: #2b2927; /* menus, popovers, chips */
+	--hover: #23211f;
+	--active: #2f2d2a; /* pressed / selected row */
+	--panel: #1a1917; /* modals and sheets: a step above the page, below cards */
+	--border: rgba(255, 255, 255, 0.075);
+	--border-strong: rgba(255, 255, 255, 0.14);
+	/* text */
+	--text: #ffffff;
+	--text-2: #d4d4d4; /* neutral-300: body copy under a heading */
+	--muted: #a3a3a3; /* neutral-400: secondary text */
+	--subtle: #8e8b87; /* hints, timestamps (4.5:1 on --bg) */
+	--input-border: #6e6b67; /* form control outlines: 3:1 against the page */
+	--input-border-hover: #8e8b87;
+	/* the one accent */
+	--accent: #fa7500;
+	--accent-hover: #ff8a24;
+	--accent-soft: rgba(250, 117, 0, 0.14);
+	--on-accent: #131211; /* dark text on orange keeps 6:1 contrast */
+	--ring: rgba(250, 117, 0, 0.7); /* focus ring */
+	--inverse: #f5f4f2; /* inverted primary button background */
+	--on-inverse: #131211;
+	--overlay: rgba(8, 7, 6, 0.66);
+	--pop-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 16px 48px rgba(0, 0, 0, 0.5);
+	--island-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 8px 32px rgba(0, 0, 0, 0.35);
+	/* status (muted) */
+	--st-running: #7ea6f2;
+	--st-waiting: #e3a643;
+	--st-done: #5cb87f;
+	--st-error: #e8706a;
+	--on-waiting: #131211;
+	--st-running-soft: rgba(126, 166, 242, 0.13);
+	--st-waiting-soft: rgba(227, 166, 67, 0.13);
+	--st-done-soft: rgba(92, 184, 127, 0.13);
+	--st-error-soft: rgba(232, 112, 106, 0.13);
 	color-scheme: dark;
 }
 
 [data-theme='light'] {
-	--bg: #ffffff;
-	--sidebar: #f7f7f8;
-	--surface: #f4f4f5;
-	--raised: #ececee;
-	--hover: #e7e7ea;
-	--border: rgba(0, 0, 0, 0.08);
-	--border-strong: rgba(0, 0, 0, 0.16);
-	--text: #0d0d0d;
-	--muted: #636363;
-	--subtle: #666666;
-	--input-border: #8a8a8a;
-	--accent: #1d66d9;
-	--st-error: #c62828;
-	--st-waiting: #b45309;
-	--st-done: #15803d;
+	--bg: #f9f8f7;
+	--sidebar: #f3f2f0;
+	--surface: #f0eeed;
+	--raised: #eae8e6;
+	--hover: #ebe9e7;
+	--active: #e2e0dd;
+	--panel: #ffffff;
+	--border: rgba(20, 18, 16, 0.08);
+	--border-strong: rgba(20, 18, 16, 0.15);
+	--text: #191817;
+	--text-2: #3d3a37;
+	--muted: #5f5b57;
+	--subtle: #6d6964;
+	--input-border: #8c8782;
+	--input-border-hover: #6d6964;
+	--accent: #b34d00; /* darker orange: 4.7:1 as text on the light page */
+	--accent-hover: #9c4300;
+	--accent-soft: rgba(250, 117, 0, 0.12);
+	--on-accent: #ffffff;
+	--ring: rgba(179, 77, 0, 0.65);
+	--inverse: #191817;
+	--on-inverse: #f9f8f7;
+	--overlay: rgba(25, 24, 23, 0.32);
+	--pop-shadow: 0 16px 44px rgba(40, 30, 20, 0.14);
+	--island-shadow: 0 6px 24px rgba(40, 30, 20, 0.08);
+	--st-running: #3563c9;
+	--st-waiting: #a15c07;
+	--st-done: #2f7d4a;
+	--st-error: #c2362b;
 	--on-waiting: #ffffff;
-	--accent-soft: rgba(47, 123, 255, 0.1);
-	--inverse: #0d0d0d;
-	--on-inverse: #fafafa;
-	--overlay: rgba(0, 0, 0, 0.35);
-	--pop-shadow: 0 12px 40px rgba(0, 0, 0, 0.14);
+	--st-running-soft: rgba(53, 99, 201, 0.1);
+	--st-waiting-soft: rgba(161, 92, 7, 0.1);
+	--st-done-soft: rgba(47, 125, 74, 0.1);
+	--st-error-soft: rgba(194, 54, 43, 0.1);
 	color-scheme: light;
 }
 
 :root {
+	/* radii: 6 / 8 / 10 / 12 / 16, plus 22 for floating islands (composer, modals) */
 	--r-sm: 6px;
+	--r-ctl: 8px; /* inputs, small controls */
 	--r-md: 10px;
+	--r-card: 12px; /* cards, menus */
 	--r-lg: 16px;
-	--r-xl: 24px;
+	--r-island: 22px;
+	--r-xl: 22px; /* kept for old callers: same as island */
 	--r-full: 9999px;
+	/* motion: 120-320ms, one curve */
 	--ease: cubic-bezier(0.2, 0, 0, 1);
+	--dur-fast: 120ms;
 	--dur: 160ms;
+	--dur-slow: 240ms;
+	--dur-slower: 320ms;
+	/* type */
+	--fw-body: 425;
+	--fw-medium: 525;
+	--fw-strong: 650;
+	--fs-meta: 12px;
+	/* layout */
 	--sidebar-w: 260px;
 	--col-w: 768px;
 	--font-sans: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;

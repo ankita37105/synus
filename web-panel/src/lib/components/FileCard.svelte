@@ -17,8 +17,10 @@
 		ondelete?: () => void;
 		/** called after the preview panel was opened on this file (the Files dialog closes itself) */
 		onpreview?: () => void;
+		/** extra text for the meta line, e.g. the path a helper wrote it to */
+		meta?: string;
 	}
-	let { file, ondelete, onpreview }: Props = $props();
+	let { file, ondelete, onpreview, meta }: Props = $props();
 
 	const kind = $derived(fileKind(file.name, file.mime));
 	const href = $derived(fileUrl(file.id));
@@ -54,38 +56,61 @@
 			toast.err(err);
 		}
 	}
-	const pill = 'pressable inline-flex h-8 items-center gap-1.5 rounded-full border border-border px-3 text-sm text-fg hover:border-border-strong hover:bg-hover';
+	const sizeText = $derived(file.size > 0 ? fileSize(file.size) : '');
+	const metaText = $derived([KIND_LABEL[kind], sizeText, meta ?? ''].filter(Boolean).join(' · '));
+	// icon-first controls: quiet until hovered, labels from sm up
+	const pill = 'pressable inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg';
 </script>
 
-<div class="rounded-lg border border-border bg-surface px-3.5 py-2.5" data-testid="file-card" data-kind={kind}>
+<div
+	class="group rounded-card border border-border bg-surface px-3 py-2.5 transition-colors duration-fast hover:border-border-strong {showing ? 'border-border-strong' : ''}"
+	data-testid="file-card"
+	data-kind={kind}
+>
 	{#if image}
 		<div class="mb-2.5"><ImageThumb id={file.id} name={file.name} mime={file.mime} /></div>
 	{/if}
 	<div class="flex items-center gap-3">
-		<span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted" title={KIND_LABEL[kind]}>
-			<Icon name={KIND_ICON[kind]} size={17} />
-		</span>
-		<div class="min-w-0 flex-1">
-			<p class="truncate text-label" data-testid="file-name">{file.name}</p>
-			<p class="text-xs text-subtle" data-testid="file-kind">{KIND_LABEL[kind]} · {fileSize(file.size)}</p>
-		</div>
 		{#if previewable}
-			<button type="button" class="{pill} {showing ? 'border-border-strong bg-hover' : ''}" data-testid="file-preview" aria-label="Preview {file.name}" aria-pressed={showing} onclick={showPreview}>
-				<Icon name="eye" size={14} /><span class="hidden sm:inline">Preview</span>
-			</button>
+			<!-- the whole row previews on click (mouse convenience); keyboard users have the Preview button -->
+			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+			<div class="flex min-w-0 flex-1 cursor-pointer items-center gap-3" data-testid="file-row-preview" onclick={showPreview}>
+				<span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-raised text-muted" title={KIND_LABEL[kind]}>
+					<Icon name={KIND_ICON[kind]} size={17} />
+				</span>
+				<span class="min-w-0 flex-1">
+					<span class="block truncate text-label" data-testid="file-name">{file.name}</span>
+					<span class="block truncate text-xs text-subtle" data-testid="file-kind">{metaText}</span>
+				</span>
+			</div>
+		{:else}
+			<span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-raised text-muted" title={KIND_LABEL[kind]}>
+				<Icon name={KIND_ICON[kind]} size={17} />
+			</span>
+			<div class="min-w-0 flex-1">
+				<p class="truncate text-label" data-testid="file-name">{file.name}</p>
+				<p class="truncate text-xs text-subtle" data-testid="file-kind">{metaText}</p>
+			</div>
 		{/if}
-		{#if openable}
-			<button type="button" class={pill} data-testid="file-open" aria-label="Open {file.name} in a new tab" onclick={open}>
-				<Icon name="external" size={14} /><span class="hidden sm:inline">Open</span>
-			</button>
-		{/if}
-		<a {href} download={file.name} {onclick} data-testid="file-download" class={pill} aria-label="Download {file.name}">
-			<Icon name="download" size={14} /> Download
-		</a>
-		{#if ondelete}
-			<button type="button" class="pressable flex h-8 w-8 items-center justify-center rounded-full text-subtle hover:bg-hover hover:text-danger" aria-label="Delete {file.name}" onclick={ondelete}>
-				<Icon name="trash" size={15} />
-			</button>
-		{/if}
+		<div class="flex shrink-0 items-center gap-0.5">
+			{#if previewable}
+				<button type="button" class="{pill} {showing ? 'bg-hover text-fg' : ''}" data-testid="file-preview" aria-label="Preview {file.name}" aria-pressed={showing} onclick={showPreview}>
+					<Icon name="eye" size={14} /><span class="hidden sm:inline">Preview</span>
+				</button>
+			{/if}
+			{#if openable}
+				<button type="button" class={pill} data-testid="file-open" aria-label="Open {file.name} in a new tab" onclick={open}>
+					<Icon name="external" size={14} /><span class="hidden sm:inline">Open</span>
+				</button>
+			{/if}
+			<a {href} download={file.name} {onclick} data-testid="file-download" class={pill} aria-label="Download {file.name}">
+				<Icon name="download" size={14} /><span class="hidden sm:inline">Download</span>
+			</a>
+			{#if ondelete}
+				<button type="button" class="pressable flex h-8 w-8 items-center justify-center rounded-full text-subtle hover:bg-hover hover:text-danger" aria-label="Delete {file.name}" onclick={ondelete}>
+					<Icon name="trash" size={15} />
+				</button>
+			{/if}
+		</div>
 	</div>
 </div>

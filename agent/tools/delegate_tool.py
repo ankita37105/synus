@@ -843,6 +843,17 @@ DELEGATE_TASK_SCHEMA = {
                             "together in ONE message; ungrouped tasks return individually as each finishes. This does not "
                             "order execution; if B needs A's output, dispatch B after A returns.",
                         ),
+                        # SYNUS: per-task route from the Auto roster (tools/delegate_tool_routes._synus_task_model).
+                        "model": _p(
+                            "string",
+                            "Optional model for this child, only from a model list in your run instructions "
+                            "(use its exact value). Omit to use the default helper model.",
+                        ),
+                        "provider": _p(
+                            "string",
+                            "Optional provider for this child, the exact value listed next to that model. "
+                            "Omit with 'model'.",
+                        ),
                     },
                     "required": ["goal"],
                 },

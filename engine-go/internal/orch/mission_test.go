@@ -1,0 +1,461 @@
+package orch
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/wire"
+)
+
+// missionClock pins the mission clock for a test.
+func missionClock(t *testing.T, at time.Time) *time.Time {
+	t.Helper()
+	cur := at
+	old := missionNow
+	missionNow = func() time.Time { return cur }
+	t.Cleanup(func() { missionNow = old })
+	return &cur
+}
+
+func (e *env) missionThread(node contracts.Node) contracts.Thread {
+	e.t.Helper()
+	th, err := e.st.CreateThread(e.ctx, e.user, contracts.Thread{Title: "m", NodeID: node.ID})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return th
+}
+
+func (e *env) mission(thread string) contracts.Mission {
+	e.t.Helper()
+	m, err := e.st.GetMission(e.ctx, e.user, thread)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return m
+}
+
+// cycleTasks lists the thread's mission cycle tasks, newest first.
+func (e *env) cycleTasks(thread string) []contracts.Task {
+	ts, _ := e.st.ListTasks(e.ctx, e.user, "")
+	var out []contracts.Task
+	for _, t := range ts {
+		if t.ThreadID == thread && IsMissionTask(t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// finishMission ends a task the way a node does (task_update + the events.go hooks).
+func (e *env) finishMission(id, status string, report *wire.MissionReport) {
+	e.t.Helper()
+	t := e.task(id)
+	if report != nil {
+		raw, _ := json.Marshal(report)
+		e.o.MissionReport(e.ctx, e.user, t, raw)
+	}
+	ft := e.finish(id, status)
+	e.o.MissionTaskFinished(e.ctx, e.user, ft)
+}
+
+func (e *env) missionEvents() int {
+	e.link.mu.Lock()
+	defer e.link.mu.Unlock()
+	n := 0
+	for _, s := range e.link.events {
+		if s.typ == wire.KindMissionUpdated {
+			n++
+		}
+	}
+	return n
+}
+
+func TestMission_StartLaunchesFirstCycle(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+
+	m, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "Grow abc.com traffic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.State != contracts.MissionActive || m.Cycle != 1 || m.CyclesToday != 1 || m.NodeID != n.ID || m.Day != "2026-11-21" {
+		t.Fatalf("mission after start: %+v", m)
+	}
+	if want := now.Add(missionWatchdog).UnixMilli(); m.NextWakeAt != want {
+		t.Fatalf("next wake = %d, want watchdog %d", m.NextWakeAt, want)
+	}
+	cyc := e.cycleTasks(th.ID)
+	if len(cyc) != 1 || cyc[0].Title != "Mission · cycle 1" {
+		t.Fatalf("cycle tasks: %+v", cyc)
+	}
+	if !strings.Contains(cyc[0].Prompt, "Grow abc.com traffic") || !strings.Contains(cyc[0].Prompt, "synus-mission report --task "+cyc[0].ID) {
+		t.Fatalf("cycle input: %q", cyc[0].Prompt)
+	}
+	if e.link.count(wire.FrameRun) != 1 {
+		t.Fatalf("run frames = %d", e.link.count(wire.FrameRun))
+	}
+	rm, input, ok := e.o.MissionRunFor(e.ctx, cyc[0])
+	if !ok || rm.Goal != "Grow abc.com traffic" || rm.Cycle != 1 || rm.Tracker != "TRACKER.md" || input != cyc[0].Prompt {
+		t.Fatalf("MissionRunFor: %+v %v", rm, ok)
+	}
+	if e.missionEvents() == 0 {
+		t.Fatal("no mission_updated event")
+	}
+	// Starting again while the cycle runs does not launch a second run.
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(e.cycleTasks(th.ID)); got != 1 {
+		t.Fatalf("cycles after second start = %d", got)
+	}
+}
+
+func TestMission_ReportBackoffAndScheduler(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	c1 := e.cycleTasks(th.ID)[0]
+	e.finishMission(c1.ID, contracts.TaskDone, &wire.MissionReport{Kind: "report", Text: "wrote 3 posts"})
+	eventually(t, "report applied", func() bool { return e.mission(th.ID).LastReport == "wrote 3 posts" })
+	m := e.mission(th.ID)
+	if m.Idle != 0 || m.NextWakeAt != now.Add(2*time.Minute).UnixMilli() {
+		t.Fatalf("after report: %+v", m)
+	}
+
+	// Not due yet: nothing happens.
+	e.o.missionTickOnce()
+	if got := len(e.cycleTasks(th.ID)); got != 1 {
+		t.Fatalf("early tick launched: %d", got)
+	}
+	// Due: cycle 2 starts with the last report in its input.
+	*now = now.Add(3 * time.Minute)
+	e.o.missionTickOnce()
+	cyc := e.cycleTasks(th.ID)
+	if len(cyc) != 2 || cyc[0].Title != "Mission · cycle 2" {
+		t.Fatalf("cycle 2: %+v", cyc)
+	}
+	// The agent-written report travels in RunData.Mission, never in the user turn.
+	if strings.Contains(cyc[0].Prompt, "wrote 3 posts") {
+		t.Fatalf("last report pasted into the cycle input: %q", cyc[0].Prompt)
+	}
+	if rm, _, ok := e.o.MissionRunFor(e.ctx, cyc[0]); !ok || rm.LastReport != "wrote 3 posts" {
+		t.Fatalf("mission block: %+v", rm)
+	}
+	// Same report again: idle -> 4 min backoff.
+	e.finishMission(cyc[0].ID, contracts.TaskDone, &wire.MissionReport{Kind: "report", Text: "wrote 3 posts"})
+	eventually(t, "idle", func() bool { return e.mission(th.ID).Idle == 1 })
+	if m := e.mission(th.ID); m.NextWakeAt != now.Add(4*time.Minute).UnixMilli() {
+		t.Fatalf("idle backoff: %+v", m)
+	}
+}
+
+func TestMission_SummaryWhenNoReport(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	c1 := e.cycleTasks(th.ID)[0]
+	if _, err := e.st.SetTaskSummary(e.ctx, e.user, c1.ID, "fixed the sitemap"); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(c1.ID, contracts.TaskDone, nil)
+	eventually(t, "summary used", func() bool { return e.mission(th.ID).LastReport == "fixed the sitemap" })
+}
+
+func TestMission_BlockDoneAndStop(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(e.cycleTasks(th.ID)[0].ID, contracts.TaskDone,
+		&wire.MissionReport{Kind: "block", Text: "need Gmail", Needs: []string{"Connect Gmail", " "}})
+	eventually(t, "blocked", func() bool { return e.mission(th.ID).State == contracts.MissionBlocked })
+	if m := e.mission(th.ID); len(m.Needs) != 1 || m.Needs[0] != "Connect Gmail" || m.NextWakeAt != 0 {
+		t.Fatalf("blocked: %+v", m)
+	}
+	// Resuming clears the needs and starts a cycle.
+	m, err := e.o.SetMission(e.ctx, e.user, th.ID, MissionUpdate{State: contracts.MissionActive})
+	if err != nil || m.State != contracts.MissionActive || len(m.Needs) != 0 || m.Cycle != 2 {
+		t.Fatalf("resume: %+v %v", m, err)
+	}
+	e.finishMission(e.cycleTasks(th.ID)[0].ID, contracts.TaskDone, &wire.MissionReport{Kind: "done", Text: "all done"})
+	eventually(t, "done", func() bool { return e.mission(th.ID).State == contracts.MissionDone })
+
+	th2 := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th2.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	// The user pressed stop: the loop pauses.
+	c := e.task(e.cycleTasks(th2.ID)[0].ID)
+	e.o.UserStopped(e.ctx, e.user, c)
+	e.finishMission(c.ID, contracts.TaskStopped, nil)
+	eventually(t, "paused after stop", func() bool { return e.mission(th2.ID).State == contracts.MissionPaused })
+
+	// A stop nobody asked for (agent restart, crash) is retried after the backoff.
+	th3 := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th3.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(e.cycleTasks(th3.ID)[0].ID, contracts.TaskStopped, nil)
+	eventually(t, "retried after interruption", func() bool { return e.mission(th3.ID).Idle == 1 })
+	if m := e.mission(th3.ID); m.State != contracts.MissionActive || m.NextWakeAt == 0 {
+		t.Fatalf("interrupted cycle: %+v", m)
+	}
+}
+
+func TestMission_FailedLaunchCountedOnce(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{noKey: true}) // online, but the run cannot be built
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	cyc := e.cycleTasks(th.ID)
+	if len(cyc) != 1 || e.task(cyc[0].ID).Status != contracts.TaskFailed {
+		t.Fatalf("cycle: %+v", cyc)
+	}
+	e.o.Wait() // the finish hook of the failed task has run
+	if m := e.mission(th.ID); m.Idle != 1 || m.NextWakeAt != now.Add(MissionBackoff(1)).UnixMilli() {
+		t.Fatalf("after failed launch: %+v", m)
+	}
+}
+
+func TestMission_BlockedResumesOnReply(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(e.cycleTasks(th.ID)[0].ID, contracts.TaskDone,
+		&wire.MissionReport{Kind: "block", Text: "need Gmail", Needs: []string{"Connect Gmail"}})
+	eventually(t, "blocked", func() bool { return e.mission(th.ID).State == contracts.MissionBlocked })
+	e.o.ResumeBlocked(e.ctx, e.user, th.ID)
+	m := e.mission(th.ID)
+	if m.State != contracts.MissionActive || len(m.Needs) != 0 || m.NextWakeAt == 0 {
+		t.Fatalf("after reply: %+v", m)
+	}
+	// The reply's own task finishing schedules the next cycle.
+	user := e.chatIn(th, n, "", "I connected Gmail")
+	if _, err := e.st.SetTaskSummary(e.ctx, e.user, user.ID, "Gmail works now"); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(user.ID, contracts.TaskDone, nil)
+	eventually(t, "applied", func() bool { return e.mission(th.ID).LastReport == "Gmail works now" })
+}
+
+func TestMission_ThreadLockHoldsScheduler(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{offline: true})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	e.link.setOnline(n.ID, true)
+	_, unlock := e.o.LockThread(e.ctx, e.user, th.ID) // a message is being posted
+	e.o.missionTickOnce()
+	if got := len(e.cycleTasks(th.ID)); got != 0 {
+		t.Fatalf("cycle started beside a posted message: %d", got)
+	}
+	unlock()
+	*now = now.Add(time.Second)
+	e.o.missionTickOnce()
+	if got := len(e.cycleTasks(th.ID)); got != 1 {
+		t.Fatalf("cycles after unlock = %d", got)
+	}
+}
+
+func TestMission_ClaimedElsewhereIsLeftAlone(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{offline: true})
+	th := e.missionThread(n)
+	m, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.link.setOnline(n.ID, true)
+	// Another hub process claims the due row first.
+	if ok, err := e.st.ClaimMission(e.ctx, e.user, th.ID, m.NextWakeAt, m.NextWakeAt+1); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if ok, _ := e.st.ClaimMission(e.ctx, e.user, th.ID, m.NextWakeAt, m.NextWakeAt+5); ok {
+		t.Fatal("stale claim won")
+	}
+	e.o.runDueMission(e.ctx, m, *now) // m is what this process read before the claim
+	if got := len(e.cycleTasks(th.ID)); got != 0 {
+		// runDueMission re-reads the row: it is not due any more at "now".
+		t.Fatalf("launched a claimed mission: %d", got)
+	}
+}
+
+func TestMission_AutoCyclesCarryRoster(t *testing.T) {
+	e, n := hubAutoEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	e.link.setOnline(n.ID, true)
+	th := e.missionThread(n)
+	m, err := e.o.StartMissionModel(e.ctx, e.user, th.ID, "", "build a dashboard", "auto")
+	if err != nil || !m.Auto {
+		t.Fatalf("start: %+v %v", m, err)
+	}
+	runs := e.link.of(n.ID, wire.FrameRun)
+	if len(runs) != 1 {
+		t.Fatalf("run frames = %d", len(runs))
+	}
+	var run wire.RunData
+	if err := json.Unmarshal(runs[0], &run); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Models) == 0 || run.Model.SecretID == "" {
+		t.Fatalf("auto cycle run: model %+v roster %+v", run.Model, run.Models)
+	}
+}
+
+func TestMission_LateBlockReport(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	c1 := e.task(e.cycleTasks(th.ID)[0].ID)
+	e.finishMission(c1.ID, contracts.TaskDone, nil)
+	eventually(t, "finish applied", func() bool { return e.mission(th.ID).Idle == 1 })
+	raw, _ := json.Marshal(wire.MissionReport{Kind: "block", Text: "need a token", Needs: []string{"GitHub token"}})
+	e.o.MissionReport(e.ctx, e.user, c1, raw)
+	eventually(t, "late block", func() bool { return e.mission(th.ID).State == contracts.MissionBlocked })
+}
+
+func TestMission_OfflineBusyAndDailyCap(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{offline: true})
+	th := e.missionThread(n)
+	m, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal")
+	if err != nil || m.Cycle != 0 || m.NextWakeAt != now.UnixMilli() {
+		t.Fatalf("offline start: %+v %v", m, err)
+	}
+	e.o.missionTickOnce()
+	if m := e.mission(th.ID); m.Cycle != 0 || m.NextWakeAt != now.Add(missionTick).UnixMilli() {
+		t.Fatalf("offline tick: %+v", m)
+	}
+	// Busy thread (a user task waits): pushed back, no cycle.
+	e.link.setOnline(n.ID, true)
+	user := e.chatIn(th, n, "", "hi")
+	*now = now.Add(time.Minute)
+	e.o.missionTickOnce()
+	if m := e.mission(th.ID); m.Cycle != 0 || m.NextWakeAt != now.Add(missionBusyRecheck).UnixMilli() {
+		t.Fatalf("busy tick: %+v", m)
+	}
+	e.finishMission(user.ID, contracts.TaskDone, nil) // no summary -> idle 1, 4 min
+	eventually(t, "user task applied", func() bool { return e.mission(th.ID).Idle == 1 })
+
+	// Daily cap reached: wait for the next UTC day.
+	m = e.mission(th.ID)
+	m.DailyCap, m.CyclesToday, m.Day, m.NextWakeAt = 1, 1, "2026-11-21", now.UnixMilli()
+	if err := e.st.PutMission(e.ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	e.o.missionTickOnce()
+	if m := e.mission(th.ID); m.NextWakeAt != time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC).UnixMilli() || len(e.cycleTasks(th.ID)) != 0 {
+		t.Fatalf("cap: %+v", m)
+	}
+	// Next day: counter resets and the cycle runs.
+	*now = time.Date(2026, 11, 22, 0, 0, 1, 0, time.UTC)
+	e.o.missionTickOnce()
+	if m := e.mission(th.ID); m.Cycle != 1 || m.CyclesToday != 1 || m.Day != "2026-11-22" {
+		t.Fatalf("next day: %+v", m)
+	}
+}
+
+func TestMission_PauseAndValidation(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{offline: true})
+	th := e.missionThread(n)
+
+	if _, err := e.o.SetMission(e.ctx, e.user, th.ID, MissionUpdate{State: contracts.MissionActive}); asErr(t, err).Code != "goal_required" {
+		t.Fatalf("no goal: %v", err)
+	}
+	if _, err := e.o.SetMission(e.ctx, e.user, th.ID, MissionUpdate{State: contracts.MissionPaused}); asErr(t, err).Code != "no_mission" {
+		t.Fatalf("pause none: %v", err)
+	}
+	if _, err := e.o.SetMission(e.ctx, e.user, th.ID, MissionUpdate{State: "sleeping"}); asErr(t, err).Code != "invalid_state" {
+		t.Fatalf("bad state: %v", err)
+	}
+	bad := 0
+	if _, err := e.o.SetMission(e.ctx, e.user, th.ID, MissionUpdate{State: contracts.MissionActive, DailyCap: &bad}); asErr(t, err).Code != "invalid_daily_cap" {
+		t.Fatalf("bad cap: %v", err)
+	}
+	cloudTh, _ := e.st.CreateThread(e.ctx, e.user, contracts.Thread{Title: "c"})
+	g := "goal"
+	if _, err := e.o.SetMission(e.ctx, e.user, cloudTh.ID, MissionUpdate{Goal: &g, State: contracts.MissionActive}); asErr(t, err).Code != "mission_needs_server" {
+		t.Fatalf("cloud: %v", err)
+	}
+	if _, err := e.o.SetMission(e.ctx, e.user, "nope", MissionUpdate{Goal: &g, State: contracts.MissionActive}); asErr(t, err).Code != "not_found" {
+		t.Fatalf("missing thread: %v", err)
+	}
+
+	cap5 := 5
+	m, err := e.o.SetMission(e.ctx, e.user, th.ID, MissionUpdate{Goal: &g, State: contracts.MissionActive, DailyCap: &cap5})
+	if err != nil || m.DailyCap != 5 {
+		t.Fatalf("start: %+v %v", m, err)
+	}
+	if m, err = e.o.SetMission(e.ctx, e.user, th.ID, MissionUpdate{State: contracts.MissionPaused}); err != nil || m.State != contracts.MissionPaused || m.NextWakeAt != 0 {
+		t.Fatalf("pause: %+v %v", m, err)
+	}
+	e.link.setOnline(n.ID, true)
+	*now = now.Add(time.Hour)
+	e.o.missionTickOnce()
+	if len(e.cycleTasks(th.ID)) != 0 {
+		t.Fatal("paused mission launched")
+	}
+	got, err := e.o.Mission(e.ctx, e.user, cloudTh.ID)
+	if err != nil || got != nil {
+		t.Fatalf("Mission(none) = %v %v", got, err)
+	}
+}
+
+func TestMission_ThreadApprovals(t *testing.T) {
+	e := newEnv(t)
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	if got := e.o.ThreadApprovals(e.ctx, e.user, th.ID); got != "" {
+		t.Fatalf("default approvals = %q", got)
+	}
+	if err := e.st.PutThreadSettings(e.ctx, contracts.ThreadSettings{UserID: e.user, ThreadID: th.ID, Bypass: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.o.ThreadApprovals(e.ctx, e.user, th.ID); got != wire.ApprovalsBypass {
+		t.Fatalf("bypass approvals = %q", got)
+	}
+}
+
+func TestMissionBackoff(t *testing.T) {
+	for idle, want := range map[int]time.Duration{0: 2 * time.Minute, 1: 4 * time.Minute, 3: 16 * time.Minute, 4: 30 * time.Minute, 50: 30 * time.Minute} {
+		if got := MissionBackoff(idle); got != want {
+			t.Errorf("MissionBackoff(%d) = %v, want %v", idle, got, want)
+		}
+	}
+}

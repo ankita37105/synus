@@ -14,12 +14,20 @@
 		error: 'var(--st-error)',
 		idle: 'var(--subtle)'
 	};
+	// soft ring around a pulsing dot so it reads at small sizes
+	const halos = {
+		running: 'var(--st-running-soft)',
+		waiting: 'var(--st-waiting-soft)',
+		done: 'var(--st-done-soft)',
+		error: 'var(--st-error-soft)',
+		idle: 'transparent'
+	};
 </script>
 
 <span
 	class="inline-block shrink-0 rounded-full"
 	style="width:{size}px;height:{size}px;background:{colors[state]};{pulse
-		? 'animation: pulse-dot 1.4s ease-in-out infinite'
+		? `box-shadow:0 0 0 3px ${halos[state]};animation: pulse-dot 1.6s ease-in-out infinite`
 		: ''}"
 	aria-hidden="true"
 ></span>{#if label}<span class="sr-only">{label}</span>{/if}

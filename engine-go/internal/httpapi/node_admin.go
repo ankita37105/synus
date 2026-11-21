@@ -225,6 +225,14 @@ func (s *server) handlePutAgentConfig(w http.ResponseWriter, r *http.Request) {
 			writeErrCode(w, http.StatusForbidden, wire.CodeNotAllowed, "setting "+adminClip(k, 60)+" cannot be changed from the panel")
 			return
 		}
+		if !wire.AgentConfigValueValid(k, in.Values[k]) {
+			msg := "setting " + adminClip(k, 60) + " has an invalid value"
+			if k == "delegation.max_concurrent_children" {
+				msg = "Helpers at once must be a whole number from 1 to 32."
+			}
+			writeErrCode(w, http.StatusBadRequest, "invalid_value", msg)
+			return
+		}
 	}
 	rep, err := s.deps.Link.AgentConfig(r.Context(), userID, n.ID, wire.AgentConfigData{Op: "set", Values: in.Values})
 	if err != nil {

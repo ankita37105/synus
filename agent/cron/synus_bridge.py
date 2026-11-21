@@ -6,7 +6,8 @@ restart-safe detached worker runs a job in another process than the API server):
 
 * ``synus_run``: written by ``mark_job_run`` after every run: ``{seq, at, ok, status, manual,
   error?, output}``. ``seq`` grows by one per run; synus-link remembers the last seq it forwarded
-  and posts each new run into the server's "Scheduled" thread.
+  and posts each new run into the server's "Scheduled" thread. ``origin_thread`` is added when the
+  job was created from a Synus chat (job field ``synus_origin_thread``), so the run can go there.
 * ``synus_pending_approvals``: with ``approvals.cron_mode: queue_to_chat`` a cron job that hits a
   dangerous command waits for the user instead of being denied. The pending card is listed on the
   job; synus-link shows it in the chat and writes the answer to ``<decisions dir>/<approval_id>.json``
@@ -42,6 +43,9 @@ MAX_COMMAND_CHARS = 2000
 MAX_PENDING = 20
 DEFAULT_DECISIONS_DIR = "/var/lib/synus-cron-decisions"
 _APPROVAL_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ORIGIN_THREAD_FIELD = "synus_origin_thread"
+_THREAD_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_THREAD_LINE = re.compile(r"(?im)^\s*Thread id:\s*`?([A-Za-z0-9_.:-]{1,128})`?\s*$")
 QUEUE_MODE = "queue_to_chat"
 DEFAULT_QUEUE_TIMEOUT = 3600
 POLL_SECONDS = 2.0
@@ -92,7 +96,72 @@ def stamp_run(job: dict, success: bool, error: Optional[str], now_iso: str, *, m
     }
     if error:
         record["error"] = str(error)[:MAX_ERROR_CHARS]
+    origin_thread = job.get(ORIGIN_THREAD_FIELD)
+    if isinstance(origin_thread, str) and _THREAD_ID.match(origin_thread):
+        record["origin_thread"] = origin_thread
     job["synus_run"] = record
+
+
+# --------------------------------------------------------------------------- origin thread
+# A job created from a Synus chat remembers that thread so its runs can be posted back there.
+# Sources, most trusted first: the run's X-Hermes-Session-Key (synus-link sends the thread id),
+# then a "Thread id: <id>" line in the run instructions, then the cron job that is creating it.
+
+def _active_agent() -> Any:
+    try:
+        from agent.subagent_lifecycle import get_active_subagent_parent
+        return get_active_subagent_parent()
+    except Exception:
+        return None
+
+
+def _valid_thread(value: Any) -> str:
+    text = str(value or "").strip()
+    return text if _THREAD_ID.match(text) else ""
+
+
+def origin_thread_from_context() -> str:
+    """The Synus thread the current API run belongs to, or "" when there is none."""
+    try:
+        from gateway.session_context import get_session_env
+        platform = get_session_env("HERMES_SESSION_PLATFORM")
+    except Exception:
+        platform = ""
+    agent = _active_agent()
+    if platform == "api_server" and agent is not None:
+        found = _valid_thread(getattr(agent, "_gateway_session_key", None))
+        if found:
+            return found
+        match = _THREAD_LINE.search(str(getattr(agent, "ephemeral_system_prompt", "") or ""))
+        if match:
+            found = _valid_thread(match.group(1))
+            if found:
+                return found
+    creator = current_job_id()
+    if creator:
+        rec = _read_job(creator) or {}
+        return _valid_thread(rec.get(ORIGIN_THREAD_FIELD))
+    return ""
+
+
+def record_origin_thread(job: dict) -> str:
+    """Stamp ``synus_origin_thread`` on a just-created job (store and the given dict)."""
+    thread = origin_thread_from_context()
+    job_id = str(job.get("id") or "")
+    if not thread or not job_id or job.get(ORIGIN_THREAD_FIELD):
+        return job.get(ORIGIN_THREAD_FIELD) or ""
+
+    def put(rec):
+        rec[ORIGIN_THREAD_FIELD] = thread
+
+    try:
+        if not _update_job_record(job_id, put):
+            return ""
+    except Exception:
+        logger.debug("could not record the origin thread on job %s", job_id, exc_info=True)
+        return ""
+    job[ORIGIN_THREAD_FIELD] = thread
+    return thread
 
 
 # --------------------------------------------------------------------------- approval queue

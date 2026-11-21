@@ -107,6 +107,16 @@ def _origin_from_env(
     }
 
 
+def _record_synus_origin_thread(job: dict[str, Any]) -> None:
+    """SYNUS: stamp ``synus_origin_thread`` on a job created from a Synus API run (best effort:
+    a job without it still runs and reports to the "Scheduled" thread)."""
+    try:
+        from cron.synus_bridge import record_origin_thread
+        record_origin_thread(job)
+    except Exception:
+        logger.debug("Synus origin thread not recorded for job %s", job.get("id"), exc_info=True)
+
+
 def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> Optional[str]:
     """Notice when a created job won't deliver anywhere: CLI/TUI sessions have no capturable
     origin, so deliver='origin' (or omitted) saves output but never delivers it. None when the
@@ -119,6 +129,8 @@ def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> 
     silently dropping the user's "tell me when it runs" intent is the trap reported in 51568. Surface it at
     create time so the agent can relay it instead of promising a delivery that never happens. See #51568.
     """
+    # SYNUS: this runs once per created job; remember the Synus thread that created it.
+    _record_synus_origin_thread(job)
     if (user_deliver or "").strip().lower() == "local":
         return None
     try:

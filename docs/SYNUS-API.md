@@ -494,7 +494,7 @@ Every route below is owner-checked (`404 node_not_found` for another user's serv
 | Method | Path | Body | Result |
 |---|---|---|---|
 | any | /api/nodes/{id}/agent/{path...} | GET, POST, PUT, PATCH or DELETE; JSON body <= 512 KiB | Allowlisted agent API call (`wire.AgentAPIRoutes`). `200 {status, body}`, where `status` is the agent's own HTTP status. A path that is not on the list → `403 not_allowed`. 120 calls per minute. |
-| GET | /api/nodes/{id}/agent-config | – | `200 {values}` for the allowlisted keys (`wire.AgentConfigKeys`: approvals mode, timeout, allow_always, cron_mode, toolsets, platform toolsets, delegation.enabled, web backend, MCP servers, platform enablement). `approvals.allow_always` is stored but the agent does not read it yet. |
+| GET | /api/nodes/{id}/agent-config | – | `200 {values}` for the allowlisted keys (`wire.AgentConfigKeys`: approvals mode, timeout, allow_always, cron_mode, toolsets, platform toolsets, delegation.enabled, delegation.max_concurrent_children (helpers at once, a whole number 1 to 32; anything else is refused with 400 `invalid_value`), web backend, MCP servers, platform enablement). `approvals.allow_always` is stored but the agent does not read it yet. |
 | PUT | /api/nodes/{id}/agent-config | `{values:{key: value}}` | `200 {applied, restart_pending}`. A key that is not on the list → `403 not_allowed`; empty `values` → `400 invalid_value`. 20 per minute. |
 | GET | /api/nodes/{id}/logs?sections=&lines= | – | `200` `{sections:{name: text}, truncated?, collected_at}` (`wire.DiagnosticsReply`). Sections: `agent`, `link`, `apply`, `preflight`, `release`, `system` (the older `agent_log`, `link_log`, `apply_log` are accepted too); all when omitted. The reply keys are `agent`, `link`, `apply`, `versions`, `preflight`, `release`, `system`. Redacted on the server; capped at 256 KiB per request. `lines` is a positive number (default 200). 20 per minute. |
 | POST | /api/nodes/{id}/restart | `{force?}` (body optional) | `200 {restarted, deferred}`. Without `force`, the restart waits until no task runs on that server; the reply then has `deferred: true`. 6 per minute. |
@@ -682,3 +682,56 @@ Sync kinds (also node `event` kinds): `agent_spawned {task_id, agent}`, `agent_u
 
 Hub -> node frame (acked): `agent_control {task_id, agent_id?, action:"list"|"spawn"|"message"|"pause"|"resume"|"stop"|"retry"|"pause_all"|"resume_all"|"stop_all", text?, goal?, name?, role?, model?, context?}`; ack adds `agent?`, `agents?`, `all_paused?`, `status?`, `code?` (`not_running`, `busy`, `agent_not_found`, `agent_finished`, `agent_running`, `limit`, `not_supported`).
 Node -> agent (Hermes API server, run-owner scoped): `GET /v1/runs/{id}/subagents`, `POST /v1/runs/{id}/subagents` (spawn, `retry_of?`), `POST /v1/runs/{id}/subagents/{sid}/steer|pause|resume|stop`, `POST /v1/runs/{id}/subagents/pause-all|resume-all|stop-all`. Pause holds the child before its next tool call; steer lands at its next iteration boundary; stop is a hard interrupt.
+
+## Autonomy (v3.5): missions, Bypass, helper follow-up, Auto on servers, digest
+Full contract and ownership: `docs/autonomy-contract.md` (binding). All routes below are `s.auth` and owner-checked on the thread or task.
+
+### Mission object
+JSON (snake_case): `mission = {thread_id, goal, state:"active"|"paused"|"blocked"|"done", cycle, cycles_today, daily_cap, next_wake_at, idle, last_report, needs:[string], updated_at}`.
+- `cycle` is 1-based and counts every cycle run; `cycles_today` resets at the start of each UTC day (`day` is stored, not sent).
+- `daily_cap` defaults to 200 (allowed 1..2000). At the cap the mission waits for the next UTC day.
+- `next_wake_at` is unix ms; `0` means no cycle is scheduled.
+- `idle` counts consecutive cycles that reported nothing new (drives the backoff).
+- `needs` lists what the agent asked the user for when it blocked (for example `"Connect Gmail"`).
+
+`thread_settings = {bypass: bool}` (stored per user and thread, zero value when unset).
+
+### REST
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /api/threads/{id}/mission | – | `{mission: mission\|null}` |
+| PUT | /api/threads/{id}/mission | `{goal?, state:"active"\|"paused"\|"done", daily_cap?}` | `{mission}`. `active` with no running task starts a cycle now. A new mission needs `goal` |
+| GET | /api/threads/{id}/settings | – | `{settings:{bypass}}` |
+| PUT | /api/threads/{id}/settings | `{bypass: bool}` | `{settings:{bypass}}` |
+| PUT | /api/threads/{id}/seen | `{seq}` | 204. Only moves forward |
+| GET | /api/threads/{id}/digest?since=<seq> | – | Missing or `0` `since` means the stored seen mark. `{since, items:[{task_id, title, status, summary, finished_at, files:[{id,name}]}], needs_you:[{task_id, kind:"approval"\|"mission_blocked", text}], mission}` |
+| GET | /api/unread | – | `{threads:{<thread_id>: <finished tasks after the seen seq>}}` |
+| POST | /api/tasks/{id}/agents/{aid}/followup | `{text, name, goal, summary, files:[path]}` | 202 `{task_id}`: a new run on the same thread carrying `followup`. Works after the task finished |
+| POST | /api/threads/{id}/messages | existing body + `keep_working?: bool` | `keep_working:true` starts (or keeps) a mission with goal = `content` |
+
+Errors: mission `400 invalid_state`·`invalid_daily_cap`·`invalid_goal`·`goal_required`, `404 not_found`·`no_mission` (pause/done with no mission), `409 mission_needs_server` (missions run on a server only). Settings `400 invalid_settings`. Seen/digest `400 invalid_seq`·`invalid_since`. Follow-up `409 not_supported` (task has no helpers), `409 node_offline`, `504 node_timeout`, `502 node_error`, `429 rate_limited`, `404 not_found`.
+
+### Sync
+- `mission_updated {thread_id, mission}` on every mission change (start, cycle, report, block, done, pause, cap wait).
+- `agent_step.step` gains `result?` (end preview of the tool output, at most 2 KB); `detail` keeps the arguments from the start.
+- `agent_updated {files}` now arrives live for every `write_file`/`patch`/`create_file` step (`{path, action:"written"}`); finished helper files are uploaded and carry `file_id` (file events carry `agent_id`).
+
+### Wire: `run` frame additions (hub -> node, all optional)
+`approvals:"bypass"` (from thread settings), `models:[{secret_id, model, tier:"strong"|"fast"|"cheap", label}]` (Auto roster for helpers, only when the chat model is `auto`), `mission:{goal, cycle, last_report (<=4000), tracker (default "TRACKER.md", relative to the project dir)}`, `followup:{agent_id, name, goal (<=8000), summary (<=16000), files:[path]}`.
+`schedule_run` (node -> hub) gains `origin_thread` when the cron job was created from a chat. The hub puts the run in that chat when it exists, belongs to the node's owner and is on this server (or not tied to one); otherwise in the server's "Scheduled" chat.
+Node `file` events (`{task_id, file_id}`) may carry `agent_id`; the hub relays it as `file {task_id, file, agent_id}`. `agent_updated` after `agent_finished` is accepted (it merges `files[].file_id`).
+
+New node -> hub event kind `mission_report {task_id, kind:"report"|"block"|"done", text (<=4000), needs:[string]}`. The hub consumes it and also relays it.
+
+Node -> agent: under `approvals:"bypass"` the link sends `approval_mode:"off"` and `subagent_auto_approve:true` on `POST /v1/runs` for that run only. No approval prompts for the root agent or helpers; `approvals.deny` globs and catastrophic commands (`rm -rf /`, `mkfs`, `dd of=/dev/sd*`, fork bombs, wiping `$HOME`) are still denied.
+The agent ends a mission cycle with `synus-mission report|block|done --task <task_id> "<text>" [--need "<thing>"]...`, which writes `~/.synus/missions/<task_id>.json`; the link reads it at run end, emits `mission_report` and deletes the file. Last call wins; `block` and `done` override `report`.
+Helpers: up to 16 in parallel by default (`delegation.max_concurrent_children`, settable 1..32 through the agent config allowlist).
+
+### Mission loop (hub)
+1. On task finish (from the server, or a hub-side failure such as a dispatch error) in a thread with an `active` mission the hub applies the `mission_report` (or the task summary when none came): `block` -> state `blocked` + `needs`; `done` -> state `done`; otherwise `idle = 0` when the text is new and non-empty, else `idle++`, and `next_wake_at = now + min(2 min * 2^idle, 30 min)`.
+2. A scheduler runs every 20 s and reads `DueMissions` (so it survives a hub restart). It launches the next cycle through `orch.Launch` when the node is online and the thread has no running task; offline -> retry next tick; `cycles_today >= daily_cap` -> wait for the next UTC day.
+3. A cycle stores no user message. It is a task titled `Mission · cycle N`; its input is the continuation text (goal, last report, tracker file, "do the next batch of real work, end with synus-mission report"). Its run frame carries `approvals` from the thread settings.
+4. A user message in a thread with an active mission steers or starts a run as usual; the mission stays active.
+
+### Auto on servers
+Chat model `auto` on a node run with hub-stored keys: the main model is chosen with `llm.PickAuto`, and `run.models` carries up to 3 hub-stored models tagged strong/fast/cheap so helpers can use the right one per task.

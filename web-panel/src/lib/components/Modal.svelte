@@ -75,7 +75,7 @@
 			aria-labelledby="{uid}-title"
 			aria-describedby={description ? `${uid}-desc` : undefined}
 			tabindex="-1"
-			class="relative flex max-h-[92vh] w-full {width} flex-col rounded-t-xl border border-border bg-bg shadow-pop outline-none sm:rounded-xl"
+			class="relative flex max-h-[92vh] w-full {width} flex-col rounded-t-island border border-border bg-panel shadow-pop outline-none sm:rounded-island"
 			transition:fly={{ y: 12, duration: dur(180) }}
 		>
 			<header class="flex items-start justify-between gap-4 px-6 pb-2 pt-5">

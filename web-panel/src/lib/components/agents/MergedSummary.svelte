@@ -1,17 +1,18 @@
 <script lang="ts">
-	// The task's final answer (the main agent's last chat message for this task) plus one row per
-	// agent: name, status, one-line summary and files. Failed or stopped agents offer Retry while
+	// Key findings first: the task's final answer (the main agent's last chat message for this task),
+	// then one row per agent: face, name, the line it ended on and the files it wrote. Usage (tokens,
+	// cost) is one quiet line at the end. Failed or stopped agents offer Retry while
 	// the task is still open.
 	import type { SubAgent } from '$lib/api/types';
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import { live } from '$lib/state/live.svelte';
 	import { ms } from '$lib/util/time';
 	import Button from '../Button.svelte';
-	import Dot from '../Dot.svelte';
 	import Icon from '../Icon.svelte';
 	import Markdown from '../Markdown.svelte';
+	import AgentFace from './AgentFace.svelte';
 	import SpawnAgentModal from './SpawnAgentModal.svelte';
-	import { STATUS, disabledReason, fmtCost, fmtTokens, isTaskOpen, oneLine } from './meta';
+	import { STATUS, baseName, disabledReason, fmtCost, fmtTokens, isTaskOpen, oneLine } from './meta';
 
 	interface Props {
 		taskId: string;
@@ -31,6 +32,9 @@
 	});
 
 	let retrying = $state<SubAgent | null>(null);
+	const usage = $derived(
+		[sum.tokens_in + sum.tokens_out ? `${fmtTokens(sum.tokens_in + sum.tokens_out)} tokens` : '', sum.cost_usd ? fmtCost(sum.cost_usd) : ''].filter(Boolean).join(' · ')
+	);
 	const counts = $derived(
 		[
 			sum.done && `${sum.done} done`,
@@ -44,14 +48,12 @@
 <section class="space-y-3" aria-labelledby="ms-{taskId}" data-testid="merged-summary">
 	<div class="flex flex-wrap items-baseline justify-between gap-2">
 		<h3 class="text-label" id="ms-{taskId}">{open ? 'Results so far' : 'Final summary'}</h3>
-		<p class="text-xs tabular-nums text-subtle">
-			{counts.join(' · ')}{#if sum.tokens_in + sum.tokens_out} · {fmtTokens(sum.tokens_in + sum.tokens_out)} tokens{/if}{#if sum.cost_usd} · {fmtCost(sum.cost_usd)}{/if}
-		</p>
+		<p class="text-xs tabular-nums text-subtle">{counts.join(' · ')}</p>
 	</div>
 
 	{#if final}
-		<div class="rounded-lg border border-border bg-surface px-4 py-3 text-sm" data-testid="merged-final">
-			<p class="eyebrow mb-1.5">Merged answer</p>
+		<div class="rounded-xl border border-border bg-surface px-4 py-3 text-sm" data-testid="merged-final">
+			<p class="eyebrow mb-1.5">Key findings</p>
 			<Markdown source={final.content} />
 		</div>
 	{:else if !open}
@@ -59,52 +61,45 @@
 	{/if}
 
 	{#if list.length}
-		<div class="overflow-x-auto rounded-lg border border-border">
-			<table class="w-full text-left text-sm">
-				<thead class="text-xs text-subtle">
-					<tr class="border-b border-border">
-						<th scope="col" class="px-3 py-2 font-medium">Agent</th>
-						<th scope="col" class="px-3 py-2 font-medium">Status</th>
-						<th scope="col" class="px-3 py-2 font-medium">Summary</th>
-						<th scope="col" class="px-3 py-2 font-medium">Files</th>
-						<th scope="col" class="px-3 py-2"><span class="sr-only">Actions</span></th>
-					</tr>
-				</thead>
-				<tbody>
-					{#each list as a (a.id)}
-						{@const st = STATUS[a.status]}
-						{@const retryWhy = disabledReason(a, 'retry', ctx)}
-						<tr class="border-b border-border last:border-0 align-top" data-testid="merged-row" data-status={a.status}>
-							<td class="px-3 py-2">
-								<button type="button" class="text-left font-medium hover:underline" onclick={() => agentsPanel.show(taskId, a.id)}>{a.name}</button>
-							</td>
-							<td class="whitespace-nowrap px-3 py-2"><span class="inline-flex items-center gap-1.5"><Dot state={st.dot} pulse={false} size={7} /> {st.label}</span></td>
-							<td class="px-3 py-2 text-muted">{oneLine(a.summary) || (a.status === 'failed' ? a.error || 'No summary' : a.status === 'done' ? 'No summary' : '–')}</td>
-							<td class="px-3 py-2 text-muted">
-								{#if a.files.filter((f) => f.action === 'written').length}
-									<span class="inline-flex flex-wrap gap-x-2 gap-y-0.5">
-										{#each a.files.filter((f) => f.action === 'written').slice(0, 3) as f (f.path)}
-											<span class="inline-flex items-center gap-1 font-mono text-[12px]" style="letter-spacing:0"><Icon name="file" size={11} />{f.path.split('/').at(-1)}</span>
-										{/each}
-										{#if a.files.filter((f) => f.action === 'written').length > 3}<span class="text-xs">+{a.files.filter((f) => f.action === 'written').length - 3}</span>{/if}
-									</span>
-								{:else}–{/if}
-							</td>
-							<td class="px-3 py-2 text-right">
-								{#if (a.status === 'failed' || a.status === 'stopped') && a.kind !== 'task'}
-									{#if retryWhy}
-										<span class="text-xs text-subtle" title={retryWhy}>{open ? 'Retry unavailable' : 'Task finished'}</span>
-									{:else}
-										<Button size="sm" onclick={() => (retrying = a)} label="Retry {a.name}"><Icon name="retry" size={13} /> Retry</Button>
-									{/if}
-								{/if}
-							</td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		</div>
+		<!-- one row per agent, finding first: face, name, the line it ended on, the files it wrote -->
+		<ul class="divide-y divide-border overflow-hidden rounded-xl border border-border" aria-label="Agent results">
+			{#each list as a (a.id)}
+				{@const st = STATUS[a.status]}
+				{@const retryWhy = disabledReason(a, 'retry', ctx)}
+				{@const written = a.files.filter((f) => f.action === 'written')}
+				{@const finding = oneLine(a.summary) || (a.status === 'failed' ? a.error || 'Hit a problem' : a.status === 'done' ? 'Finished without a summary' : st.label)}
+				<li class="flex items-start gap-2.5 px-3 py-2.5" data-testid="merged-row" data-status={a.status}>
+					<AgentFace id={a.id} name={a.name} status={a.status} size={24} cut="var(--bg)" />
+					<div class="min-w-0 flex-1">
+						<div class="flex items-baseline gap-2">
+							<button type="button" class="truncate text-left text-sm font-medium hover:underline" onclick={() => agentsPanel.show(taskId, a.id)}>{a.name}</button>
+							<span class="shrink-0 text-xs {a.status === 'failed' ? 'text-danger' : 'text-subtle'}">{st.label}</span>
+						</div>
+						<p class="line-clamp-2 text-sm {a.status === 'failed' ? 'text-danger' : 'text-muted'}">{finding}</p>
+						{#if written.length}
+							<p class="mt-1 flex flex-wrap gap-1.5">
+								{#each written.slice(0, 3) as f (f.path)}
+									<span class="inline-flex max-w-[14rem] items-center gap-1 rounded-full bg-raised px-2 py-px font-mono text-[12px] text-muted" style="letter-spacing:0" title={f.path}><Icon name="file" size={11} /><span class="truncate">{baseName(f.path)}</span></span>
+								{/each}
+								{#if written.length > 3}<span class="text-xs text-subtle">+{written.length - 3}</span>{/if}
+							</p>
+						{/if}
+					</div>
+					{#if (a.status === 'failed' || a.status === 'stopped') && a.kind !== 'task'}
+						<span class="shrink-0">
+							{#if retryWhy}
+								<span class="text-xs text-subtle" title={retryWhy}>{open ? 'Retry unavailable' : 'Task finished'}</span>
+							{:else}
+								<Button size="sm" onclick={() => (retrying = a)} label="Retry {a.name}"><Icon name="retry" size={13} /> Retry</Button>
+							{/if}
+						</span>
+					{/if}
+				</li>
+			{/each}
+		</ul>
 	{/if}
+
+	{#if usage}<p class="text-xs tabular-nums text-subtle" data-testid="merged-usage" title="{sum.tokens_in} tokens in, {sum.tokens_out} out">Used {usage}</p>{/if}
 </section>
 
 {#if retrying}

@@ -2,7 +2,12 @@
 	import { onMount } from 'svelte';
 	import {
 		agentApi,
+		HELPERS_DEFAULT,
+		HELPERS_MAX,
+		HELPERS_MIN,
 		type AgentConfig,
+		type AgentConfigPatchWithHelpers,
+		type AgentConfigWithHelpers,
 		type ApprovalMode,
 		type CronApprovals,
 		type DoctorReport,
@@ -42,6 +47,28 @@
 		timeout = String(d.config.approvals.timeout ?? 300);
 		allowAlways = d.config.approvals.allow_always !== false;
 		cron = d.config.approvals.cron ?? 'queue_to_chat';
+		helpers = String((d.config as Partial<AgentConfigWithHelpers>).delegation?.max_concurrent_children ?? HELPERS_DEFAULT);
+	}
+
+	// ---- helpers at once (delegation.max_concurrent_children) ----
+	let helpers = $state(String(HELPERS_DEFAULT));
+	let helpersError = $state('');
+	let savingHelpers = $state(false);
+	async function saveHelpers() {
+		const n = Number(helpers);
+		helpersError = '';
+		if (!Number.isInteger(n) || n < HELPERS_MIN || n > HELPERS_MAX)
+			return void (helpersError = `Use a whole number from ${HELPERS_MIN} to ${HELPERS_MAX}.`);
+		savingHelpers = true;
+		try {
+			const patch: AgentConfigPatchWithHelpers = { delegation: { max_concurrent_children: n } };
+			const r = await agentApi.putConfig(nodeId, patch);
+			toast.ok(r.restartPending ? 'Saved. It applies once running tasks finish.' : 'Saved.');
+		} catch (e) {
+			toast.err(e);
+		} finally {
+			savingHelpers = false;
+		}
 	}
 	onMount(() => void load());
 
@@ -109,6 +136,24 @@
 				<dt class="text-muted">Model</dt>
 				<dd class="font-mono" style="letter-spacing:0">{current.model || 'Not set'}</dd>
 			</dl>
+		</section>
+
+		<section class="space-y-4" aria-labelledby="helpers-h">
+			<div>
+				<h2 id="helpers-h" class="text-lg">Helpers</h2>
+				<p class="mt-1 text-sm text-muted">How many helpers the agent can run at the same time. More helpers finish big jobs faster but use more of the server.</p>
+			</div>
+			<div class="grid gap-4 sm:grid-cols-2">
+				<Input
+					label="Helpers at once"
+					type="number"
+					bind:value={helpers}
+					error={helpersError}
+					hint="From {HELPERS_MIN} to {HELPERS_MAX}. Default {HELPERS_DEFAULT}."
+					id="helpers-at-once"
+				/>
+			</div>
+			<Button variant="primary" loading={savingHelpers} onclick={saveHelpers}>Save helpers</Button>
 		</section>
 
 		<section class="space-y-4" aria-labelledby="appr-h">

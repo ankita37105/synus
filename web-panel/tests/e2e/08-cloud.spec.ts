@@ -112,7 +112,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 	// steps for tools read nicely
 	await page.getByRole('button', { name: /Thought for/ }).click();
 	const search = page.locator('[data-testid=step][data-tool=web_search]');
-	await expect(search).toContainText('Searched the web');
+	await expect(search).toContainText('Searched');
 	await expect(search.getByTestId('step-sub')).toContainText('Research cloud pricing and write a Word report');
 	await expect(page.locator('[data-testid=step][data-tool=fetch_url]').getByTestId('step-sub')).toHaveText('example.com/pricing-guide');
 	await expect(page.locator('[data-testid=step][data-tool=create_file]').getByTestId('step-sub')).toHaveText('report.docx');

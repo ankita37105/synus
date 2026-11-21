@@ -24,9 +24,9 @@ describe('files', () => {
 describe('stepView', () => {
 	it('web_search reads the query from JSON arguments or plain text', () => {
 		const a = stepView({ title: 't', tool: 'web_search', state: 'done', detail: '{"query":"cloud pricing","max_results":5}' });
-		expect(a).toMatchObject({ icon: 'search', label: 'Searched the web', sub: 'cloud pricing' });
+		expect(a).toMatchObject({ icon: 'search', label: 'Searched', sub: 'cloud pricing' });
 		const b = stepView({ title: 't', tool: 'web_search', state: 'running', detail: 'cloud pricing' });
-		expect(b).toMatchObject({ label: 'Searching the web', sub: 'cloud pricing' });
+		expect(b).toMatchObject({ label: 'Searching', sub: 'cloud pricing' });
 	});
 	it('fetch_url shows host and path and only links http(s)', () => {
 		const a = stepView({ title: 't', tool: 'fetch_url', state: 'done', detail: '{"url":"https://example.com/a/b?x=1"}' });
@@ -38,10 +38,10 @@ describe('stepView', () => {
 	});
 	it('create_file shows the file name', () => {
 		const a = stepView({ title: 't', tool: 'create_file', state: 'done', detail: '{"kind":"docx","filename":"report.docx","content":"..."}' });
-		expect(a).toMatchObject({ icon: 'file', label: 'Created file', sub: 'report.docx' });
+		expect(a).toMatchObject({ icon: 'file', label: 'Wrote', sub: 'report.docx' });
 	});
 	it('other tools and missing detail fall back', () => {
-		expect(stepView({ title: 't', tool: 'terminal', state: 'done', detail: '$ ls' })).toBeNull();
+		expect(stepView({ title: 't', tool: 'some_new_tool', state: 'done', detail: '{"a":1}' })).toBeNull();
 		expect(stepView({ title: 't', tool: 'web_search', state: 'done' })).toMatchObject({ sub: '' });
 	});
 });

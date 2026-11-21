@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/llm"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -67,7 +68,12 @@ type ResolveIn struct {
 	// Skip, when set, excludes servers from the automatic choice (delegation: servers that refuse delegations).
 	Skip func(contracts.Node) bool
 	// Model is the requested model name; empty = the key's default model.
+	// "auto" with hub-stored keys lets the hub pick (llm.PickAuto) for the node.
 	Model string
+	// Text, Mode and Images describe the message for the Auto model's choice.
+	Text   string
+	Mode   string
+	Images bool
 }
 
 // Resolved is the chosen server, model key and model name (and the project,
@@ -77,6 +83,11 @@ type Resolved struct {
 	Secret  contracts.Secret
 	Model   string
 	Project *contracts.Project
+	// Auto is set when the hub picked the model (chat model "auto").
+	Auto bool
+	// Roster is the Auto roster for helpers (RunData.Models); pass it on with
+	// LaunchWith(RunOptions{Models: res.Roster}).
+	Roster []wire.RunModel
 }
 
 // ResolveServer picks the server for a run: an explicit node, the project's
@@ -125,7 +136,7 @@ func (o *Orch) ResolveServer(ctx context.Context, in ResolveIn) (Resolved, error
 	if err != nil {
 		return Resolved{}, err
 	}
-	if res.Model, err = o.modelFor(ctx, in, res.Secret); err != nil {
+	if err = o.chooseModel(ctx, in, &res); err != nil {
 		return Resolved{}, err
 	}
 	res.Project = proj
@@ -141,7 +152,7 @@ func (o *Orch) ResolveServer(ctx context.Context, in ResolveIn) (Resolved, error
 			if err != nil {
 				return Resolved{}, err
 			}
-			if res.Model, err = o.modelFor(ctx, in, res.Secret); err != nil {
+			if err = o.chooseModel(ctx, in, &res); err != nil {
 				return Resolved{}, err
 			}
 		}
@@ -346,8 +357,10 @@ func (o *Orch) autoPick(ctx context.Context, in ResolveIn) (Resolved, error) {
 			continue // no usable key there
 		}
 		if _, merr := o.modelFor(ctx, in, sec); merr != nil {
-			modelMissing = true // no model requested and this key has no default
-			continue
+			if _, ok := o.autoFor(ctx, in, n); !ok || !hubStored(sec) {
+				modelMissing = true // no model requested and this key has no default
+				continue
+			}
 		}
 		sc := LoadScore(n.Resources, running[n.ID])
 		if !found || sc < score {
@@ -389,6 +402,212 @@ func (o *Orch) ThreadServer(ctx context.Context, userID, threadID string) string
 		}
 	}
 	return node
+}
+
+// ---- Auto model on server runs (docs/autonomy-contract.md 4.3) ----
+
+// AutoSource lists the models of the user's hub-stored keys, in key order
+// (httpapi passes its GET /api/models listing). Without one the orchestrator
+// uses each hub-stored key's default model.
+type AutoSource func(ctx context.Context, userID string) ([]llm.Candidate, error)
+
+// SetAutoSource sets the model listing used by the Auto model on server runs.
+func (o *Orch) SetAutoSource(src AutoSource) {
+	o.mu.Lock()
+	o.autoSource = src
+	o.mu.Unlock()
+}
+
+// HasAutoSource reports whether SetAutoSource was called.
+func (o *Orch) HasAutoSource() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.autoSource != nil
+}
+
+// maxRoster is the number of models in the helpers' Auto roster.
+const maxRoster = 3
+
+// Roster tiers.
+const (
+	TierStrong = "strong"
+	TierFast   = "fast"
+	TierCheap  = "cheap"
+)
+
+func isAuto(model string) bool { return strings.EqualFold(strings.TrimSpace(model), llm.AutoModel) }
+
+// chooseModel fills res.Model (and, for Auto, res.Secret, res.Auto and
+// res.Roster) for the chosen server.
+func (o *Orch) chooseModel(ctx context.Context, in ResolveIn, res *Resolved) error {
+	// Auto picks among hub-stored keys when the run goes through the hub LLM
+	// proxy anyway; a key the user locked to the server keeps its default model.
+	if isAuto(in.Model) && in.SecretID == "" && (res.Secret.ID == "" || hubStored(res.Secret)) {
+		if pick, ok := o.autoFor(ctx, in, res.Node); ok {
+			res.Secret, res.Model, res.Auto, res.Roster = pick.secret, pick.model, true, pick.roster
+			return nil
+		}
+	}
+	m, err := o.modelFor(ctx, in, res.Secret)
+	if err != nil {
+		return err
+	}
+	res.Model, res.Auto, res.Roster = m, false, nil
+	return nil
+}
+
+type autoChoice struct {
+	secret contracts.Secret
+	model  string
+	roster []wire.RunModel
+}
+
+// autoCandidates is the user's hub-stored model list (AutoSource or the keys'
+// default models).
+func (o *Orch) autoCandidates(ctx context.Context, userID string) []llm.Candidate {
+	o.mu.Lock()
+	src := o.autoSource
+	o.mu.Unlock()
+	if src != nil {
+		cs, err := src(ctx, userID)
+		if err == nil && len(cs) > 0 {
+			return cs
+		}
+	}
+	secs, err := o.st.ListSecrets(ctx, userID)
+	if err != nil {
+		return nil
+	}
+	var out []llm.Candidate
+	for _, s := range secs {
+		if s.Kind != "model" || !hubStored(s) {
+			continue
+		}
+		if m := DefaultModel(s); m != "" {
+			out = append(out, llm.NewCandidate(s.ID, "", m))
+		}
+	}
+	return out
+}
+
+// autoFor picks the main model and the helpers' roster for a run on node from
+// the user's hub-stored keys. ok=false when Auto is not possible there (no
+// hub keys, or the server cannot use the hub LLM proxy): the caller then falls
+// back to the key's default model.
+func (o *Orch) autoFor(ctx context.Context, in ResolveIn, node contracts.Node) (autoChoice, bool) {
+	if !isAuto(in.Model) || in.SecretID != "" || !canProxy(node) {
+		return autoChoice{}, false
+	}
+	cands := o.autoCandidates(ctx, in.UserID)
+	if len(cands) == 0 {
+		return autoChoice{}, false
+	}
+	secrets := map[string]*contracts.Secret{}
+	usable := func(id string) *contracts.Secret {
+		if s, ok := secrets[id]; ok {
+			return s
+		}
+		var out *contracts.Secret
+		if sec, err := o.st.GetSecret(ctx, in.UserID, id); err == nil && sec.Kind == "model" && hubStored(sec) {
+			out = &sec
+		}
+		secrets[id] = out
+		return out
+	}
+	ordered := llm.PickAuto(cands, llm.AutoRequest{Text: in.Text, Images: in.Images, Mode: in.Mode})
+	var main *llm.Candidate
+	var mainSec *contracts.Secret
+	for i := range ordered {
+		if s := usable(ordered[i].SecretID); s != nil {
+			main, mainSec = &ordered[i], s
+			break
+		}
+	}
+	if main == nil {
+		return autoChoice{}, false
+	}
+	// Helpers: with per-task scoped LLM tokens a run may only use its own key,
+	// so the roster stays on the main key; without them any hub key works.
+	allowed := func(c llm.Candidate) bool {
+		if usable(c.SecretID) == nil {
+			return false
+		}
+		return o.scope == nil || c.SecretID == mainSec.ID
+	}
+	return autoChoice{secret: *mainSec, model: main.Model, roster: buildRoster(cands, allowed)}, true
+}
+
+// buildRoster picks up to one model per tier (strong, fast, cheap) from the
+// candidates, best first.
+func buildRoster(cands []llm.Candidate, allowed func(llm.Candidate) bool) []wire.RunModel {
+	ordered := llm.PickAuto(cands, llm.AutoRequest{Mode: "deep"}) // frontier first
+	var out []wire.RunModel
+	seen := map[string]bool{}
+	take := func(tier string, match func(llm.Tier) bool) {
+		for _, c := range ordered {
+			k := c.SecretID + "\x00" + c.Model
+			if seen[k] || !match(llm.ModelTier(c.Model)) || !allowed(c) {
+				continue
+			}
+			seen[k] = true
+			out = append(out, wire.RunModel{SecretID: c.SecretID, Model: c.Model, Tier: tier, Label: ModelLabel(c.Model)})
+			return
+		}
+	}
+	take(TierStrong, func(t llm.Tier) bool { return t == llm.TierFrontier || t == llm.TierStrong })
+	take(TierFast, func(t llm.Tier) bool { return t == llm.TierFast })
+	take(TierCheap, func(t llm.Tier) bool { return t == llm.TierTiny })
+	if len(out) > maxRoster {
+		out = out[:maxRoster]
+	}
+	return out
+}
+
+// ModelLabel is a human name for a model id: "anthropic/claude-opus-5-5" ->
+// "Claude Opus 5.5", "gpt-5.5-mini" -> "GPT 5.5 Mini".
+func ModelLabel(model string) string {
+	m := strings.TrimSpace(model)
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	if i := strings.Index(m, ":"); i >= 0 {
+		m = m[:i]
+	}
+	parts := strings.FieldsFunc(m, func(r rune) bool { return r == '-' || r == '_' || r == ' ' })
+	var words []string
+	for i := 0; i < len(parts); i++ {
+		p := parts[i]
+		// "5-5" -> "5.5" (one-digit minor versions only; dates stay apart)
+		if isDigits(p) && len(p) <= 2 && i+1 < len(parts) && isDigits(parts[i+1]) && len(parts[i+1]) == 1 {
+			words = append(words, p+"."+parts[i+1])
+			i++
+			continue
+		}
+		switch lp := strings.ToLower(p); {
+		case lp == "gpt" || lp == "glm" || lp == "oss":
+			words = append(words, strings.ToUpper(p))
+		case p != "" && p[0] >= 'a' && p[0] <= 'z':
+			words = append(words, strings.ToUpper(p[:1])+p[1:])
+		default:
+			words = append(words, p)
+		}
+	}
+	if len(words) == 0 {
+		return model
+	}
+	return strings.Join(words, " ")
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // DefaultModel reads the model name from a model secret's display meta.

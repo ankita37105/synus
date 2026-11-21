@@ -1,8 +1,10 @@
 <script lang="ts">
-	// The message composer: big rounded field with + attach, server picker, model
-	// picker, Fast/Deep chips and a round send. While a task runs Stop sits next to Send: a new
-	// message is handed to the running task, which picks it up at its next turn.
+	// The message composer: a floating island with the field, + attach, and a chips row (project,
+	// server, model, Fast/Deep, Keep working, Bypass) and a round send. While a task runs Stop sits
+	// next to Send: a new message is handed to the running task, which picks it up at its next turn.
 	// Attachments are uploaded to /api/files by the page right before the message is sent.
+	// Keep working sends keep_working (a mission on this chat, docs/autonomy-contract.md); Bypass is a
+	// per-chat setting (PUT /api/threads/{id}/settings), so it only shows on an existing chat.
 	import { untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
@@ -14,7 +16,8 @@
 	import { prefs } from '$lib/state/prefs.svelte';
 	import { toast } from '$lib/state/toast.svelte';
 	import { radioKeys } from '$lib/util/a11y';
-	import { filterModels, groupModels, loadRecent, modelId, pushRecent, recentModels, type RecentRef } from '$lib/util/models';
+	import { filterModels, groupByProvider, loadRecent, modelId, modelSubline, pushRecent, recentModels, shortModelName, type RecentRef } from '$lib/util/models';
+	import { missions, threadSettings } from '$lib/state/missions.svelte';
 	import Icon, { type IconName } from './Icon.svelte';
 	import Menu from './Menu.svelte';
 	import Dot from './Dot.svelte';
@@ -33,11 +36,84 @@
 		projectId?: string | null;
 	/** the server this chat already runs on: an existing server chat stays on it (locked chip) */
 		threadNodeId?: string | null;
+		/** the chat this composer belongs to (enables Bypass and shows its mission); none on a new chat */
+		threadId?: string | null;
 		placeholder?: string;
 		large?: boolean;
 		initial?: string;
 	}
-	let { onsend, onstop, running = false, projectLocked = false, projectId = null, threadNodeId = null, placeholder, large = false, initial = '' }: Props = $props();
+	let { onsend, onstop, running = false, projectLocked = false, projectId = null, threadNodeId = null, threadId = null, placeholder, large = false, initial = '' }: Props = $props();
+
+	// ---- Keep working (a mission) and Bypass (per chat) ----
+	const BYPASS_OK_KEY = 'synus.bypassConfirmed';
+	let keepWorking = $state(false);
+	let bypassAsk = $state(false);
+	// load this chat's mission and settings once (other views may have loaded them already)
+	$effect(() => {
+		const id = threadId;
+		if (!id) return;
+		untrack(() => {
+			if (!(id in missions.byThread)) void missions.load(id);
+			if (!(id in threadSettings.bypass)) void threadSettings.load(id);
+		});
+	});
+	// a new chat starts with the toggles off
+	$effect(() => {
+		void threadId;
+		untrack(() => {
+			keepWorking = false;
+			bypassAsk = false;
+			bypassNew = false;
+		});
+	});
+	const missionOn = $derived(!!threadId && missions.isOn(threadId));
+	const keepOn = $derived(keepWorking || missionOn);
+	/** new chat (no thread yet): Bypass is kept here and set on the chat right after it is created */
+	let bypassNew = $state(false);
+	const bypassOn = $derived(threadId ? threadSettings.isBypass(threadId) : bypassNew);
+	const bypassBusy = $derived(!!threadId && !!threadSettings.busy[threadId]);
+
+	function toggleKeep() {
+		// a running mission is paused from here; otherwise the next message starts one
+		if (missionOn && threadId) {
+			keepWorking = false;
+			void missions.pause(threadId);
+			return;
+		}
+		keepWorking = !keepWorking;
+	}
+	function bypassConfirmed(): boolean {
+		try {
+			return globalThis.localStorage?.getItem(BYPASS_OK_KEY) === '1';
+		} catch {
+			return false;
+		}
+	}
+	function setBypass(on: boolean) {
+		if (threadId) void threadSettings.setBypass(threadId, on);
+		else bypassNew = on;
+	}
+	function toggleBypass() {
+		if (bypassBusy) return;
+		if (bypassOn) {
+			setBypass(false);
+			return;
+		}
+		if (!bypassConfirmed()) {
+			bypassAsk = true;
+			return;
+		}
+		setBypass(true);
+	}
+	function confirmBypass() {
+		bypassAsk = false;
+		try {
+			globalThis.localStorage?.setItem(BYPASS_OK_KEY, '1');
+		} catch {
+			/* ignore */
+		}
+		setBypass(true);
+	}
 
 	let text = $state(untrack(() => initial));
 	let el = $state<HTMLTextAreaElement | null>(null);
@@ -117,7 +193,7 @@
 	const model = $derived(target.selected);
 	const auto = $derived(target.auto);
 	const modelName = $derived(auto ? 'Auto model' : (model?.model ?? ''));
-	// "Recently used" on top (only without a search), then one group per key with its models
+	// Auto sits on top (its own row), then "Recently used" (only without a search), then pools and one group per provider
 	const modelSections = $derived.by(() => {
 		const hits = filterModels(models, modelQuery);
 		const out: { id: string; title: string; models: HubModel[] }[] = [];
@@ -125,10 +201,7 @@
 			const rec = recentModels(models, recent);
 			if (rec.length) out.push({ id: 'recent', title: 'Recently used', models: rec });
 		}
-		// the user's model pools (Settings > Models > Load balancing) get their own group
-		const pools = hits.filter((m) => m.pool);
-		if (pools.length) out.push({ id: 'pools', title: 'Load-balanced', models: pools });
-		for (const g of groupModels(hits.filter((m) => !m.pool))) out.push({ id: g.id, title: `${g.label} · ${g.provider}`, models: g.models });
+		for (const g of groupByProvider(hits)) out.push(g);
 		return out;
 	});
 
@@ -173,11 +246,20 @@
 				secretId: target.secretId,
 				model: target.model,
 				mode: prefs.mode,
+				// only to start one: a message to a running mission steers it and must not replace its goal
+				...(keepWorking && !missionOn ? { keepWorking: true } : {}),
+				...(!threadId && bypassNew ? { bypass: true } : {}),
 				...(attachments.length ? { files: [...attachments] } : {})
 			});
 			if (ok !== false) {
 				text = '';
 				attachments = [];
+				// the mission (if any) now shows its own state
+				// a blocked mission goes back to work when you reply (the hub does it): refresh its state
+				if (threadId && (keepWorking || missions.get(threadId)?.state === 'blocked')) {
+					keepWorking = false;
+					void missions.load(threadId);
+				}
 				queueMicrotask(resize);
 			}
 		} catch (err) {
@@ -224,7 +306,8 @@
 		</p>
 	{/if}
 	<div
-		class="rounded-xl border border-border-strong bg-surface transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent {large ? 'p-2' : 'p-1.5'}"
+		class="composer-island island relative transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong {bypassOn ? 'is-bypass' : ''} {large ? 'p-2' : 'p-1.5'}"
+		data-testid="composer"
 	>
 		{#if attachments.length}
 			<div class="flex flex-wrap gap-1.5 px-2.5 pt-2">
@@ -346,7 +429,7 @@
 			{/if}
 
 			<!-- model picker -->
-			<Menu bind:open={modelMenu} direction="up" width="w-72">
+			<Menu bind:open={modelMenu} direction="up" width="w-80">
 				{#snippet trigger({ toggle, controls })}
 					<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={modelMenu} aria-controls={modelMenu ? controls : undefined} aria-label="Model: {modelName || model?.label || 'none'}" onclick={toggle}>
 						<Icon name="cpu" size={15} />
@@ -363,26 +446,27 @@
 				{#snippet children({ close })}
 					{#snippet row(m: HubModel)}
 						{@const picked = !auto && model?.secret_id === m.secret_id && model?.model === m.model}
-						<button type="button" role="menuitemradio" aria-checked={picked} data-testid="model-option" data-model={m.model} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-hover" onclick={() => { pickModel(m); close(); }}>
+						<button type="button" role="menuitemradio" aria-checked={picked} data-testid="model-option" data-model={m.model} title={m.model || m.label} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-hover {picked ? 'bg-active' : ''}" onclick={() => { pickModel(m); close(); }}>
 							<span class="min-w-0 flex-1">
-								<span class="flex items-center gap-1.5"><span class="truncate">{m.model || m.label}</span>{#if m.pool}<span data-testid="pool-badge" class="shrink-0 rounded-full border border-border px-1.5 text-[10px] font-medium uppercase tracking-wide text-muted">pool</span>{/if}</span>
-								<span class="block truncate text-xs text-subtle">{m.pool ? 'Spreads requests over several keys' : `${m.label} · ${m.provider} · ${m.storage === 'hub' ? 'Synus cloud' : 'Your server'}`}</span>
+								<span class="flex items-center gap-1.5"><span class="truncate text-fg">{shortModelName(m)}</span>{#if m.pool}<span data-testid="pool-badge" class="shrink-0 rounded-full border border-border px-1.5 text-[10px] font-medium uppercase tracking-wide text-muted">pool</span>{/if}</span>
+								<span class="block truncate text-xs text-subtle">{modelSubline(m)}</span>
 							</span>
 							{#if picked}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
 					{/snippet}
 					{#if target.autoAvailable && !modelQuery.trim()}
-						<button type="button" role="menuitemradio" aria-checked={auto} data-testid="model-option-auto" data-model="auto" class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-hover" onclick={() => { pickAuto(); close(); }}>
+						<button type="button" role="menuitemradio" aria-checked={auto} data-testid="model-option-auto" data-model="auto" class="pressable mb-1 flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover {auto ? 'bg-active' : ''}" onclick={() => { pickAuto(); close(); }}>
+							<span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"><Icon name="bolt" size={14} /></span>
 							<span class="min-w-0 flex-1">
-								<span class="flex items-center gap-1.5 truncate"><Icon name="bolt" size={13} class="shrink-0 text-subtle" /> Auto model</span>
-								<span class="block truncate text-xs text-subtle">Picks the best of your models for each task</span>
+								<span class="block truncate text-fg">Auto model</span>
+								<span class="block truncate text-xs text-subtle">{pinnedNode || chosenNode ? 'Picks the best model for each task, on this server' : 'Picks the best model for each task'}</span>
 							</span>
 							{#if auto}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
 					{/if}
 					{#each modelSections as sec (sec.id)}
 						<div role="group" aria-labelledby="mg-{sec.id}">
-							<p id="mg-{sec.id}" class="eyebrow sticky top-0 z-10 -mx-1.5 bg-raised px-4 py-1.5">{sec.title}</p>
+							<p id="mg-{sec.id}" class="meta sticky top-0 z-10 -mx-1.5 bg-raised px-4 pb-1 pt-2">{sec.title}</p>
 							{#each sec.models as m (sec.id + '::' + modelId(m))}
 								{@render row(m)}
 							{/each}
@@ -398,7 +482,7 @@
 
 			<!-- mode chips -->
 			<!-- svelte-ignore a11y_interactive_supports_focus -->
-			<div class="ml-0.5 flex items-center gap-0.5" role="radiogroup" aria-label="Mode" onkeydown={radioKeys}>
+			<div class="ml-0.5 flex h-8 items-center gap-0.5 rounded-full border border-border p-0.5" role="radiogroup" aria-label="Mode" onkeydown={radioKeys}>
 				{#each modes as m (m.value)}
 					<button
 						type="button"
@@ -407,7 +491,7 @@
 						aria-label={m.label}
 						tabindex={prefs.mode === m.value ? 0 : -1}
 						title={m.hint}
-						class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm {prefs.mode === m.value ? 'bg-raised text-fg' : 'text-muted hover:bg-hover hover:text-fg'}"
+						class="pressable flex h-full items-center gap-1.5 rounded-full px-2.5 text-sm {prefs.mode === m.value ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}"
 						onclick={() => { prefs.mode = m.value; prefs.save(); }}
 					>
 						<Icon name={m.icon} size={14} />
@@ -415,6 +499,54 @@
 					</button>
 				{/each}
 			</div>
+
+			<!-- Keep working: the agent goes on in cycles until the goal is done or paused -->
+			<button
+				type="button"
+				aria-pressed={keepOn}
+				aria-label="Keep working"
+				title="Keeps going on its own until done or paused"
+				data-testid="keep-working"
+				class="pressable flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-sm {keepOn ? 'border-border-strong bg-raised text-fg' : 'border-transparent text-muted hover:bg-hover hover:text-fg'}"
+				onclick={toggleKeep}
+			>
+				<Icon name="retry" size={14} class={keepOn ? 'text-accent' : ''} />
+				<span class="hidden sm:inline">Keep working</span>
+			</button>
+
+			<!-- Bypass: this chat runs commands without asking (dangerous ones stay blocked) -->
+			<div class="relative">
+					<button
+						type="button"
+						aria-pressed={bypassOn}
+						aria-label="Bypass permissions"
+						title={bypassOn ? 'Runs every command without asking. Dangerous commands are still blocked.' : 'Run commands without asking in this chat'}
+						data-testid="bypass-toggle"
+						disabled={bypassBusy}
+						class="pressable flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-sm disabled:opacity-60 {bypassOn ? 'border-waiting bg-waiting-soft text-waiting' : 'border-transparent text-muted hover:bg-hover hover:text-fg'}"
+						onclick={toggleBypass}
+					>
+						<Icon name="shield" size={14} />
+						<span class="hidden sm:inline">Bypass</span>
+					</button>
+					{#if bypassAsk}
+						<div
+							role="dialog"
+							aria-label="Turn on Bypass"
+							tabindex="-1"
+							data-testid="bypass-confirm"
+							class="absolute bottom-full left-0 z-30 mb-2 w-72 rounded-card border border-border-strong bg-raised p-3 text-sm shadow-[var(--pop-shadow)]"
+							onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); bypassAsk = false; } }}
+						>
+							<p class="text-fg">Run every command without asking? Dangerous commands are still blocked.</p>
+							<div class="mt-3 flex justify-end gap-1.5">
+								<button type="button" class="pressable h-8 rounded-full px-3 text-muted hover:bg-hover hover:text-fg" onclick={() => (bypassAsk = false)}>Cancel</button>
+								<!-- svelte-ignore a11y_autofocus -->
+								<button type="button" autofocus data-testid="bypass-confirm-yes" class="pressable h-8 rounded-full bg-waiting px-3 font-medium hover:opacity-90" style="color: var(--on-waiting)" onclick={confirmBypass}>Turn on</button>
+							</div>
+						</div>
+					{/if}
+				</div>
 
 			<div class="ml-auto flex items-center gap-1.5">
 				{#if running}
@@ -429,3 +561,27 @@
 		</div>
 	</div>
 </div>
+
+<style>
+	/* Floating island: the surface with a faint top highlight over it (layered), a soft lift and a
+	   gentle accent glow while typing. Bypass on: a thin amber edge so it is never missed. */
+	.composer-island {
+		background:
+			linear-gradient(to bottom, color-mix(in srgb, var(--text) 3%, transparent), transparent 42%),
+			var(--surface);
+	}
+	.composer-island:focus-within {
+		box-shadow:
+			var(--island-shadow),
+			0 0 0 1px var(--ring),
+			0 0 0 4px var(--accent-soft);
+	}
+	.composer-island.is-bypass {
+		border-color: color-mix(in srgb, var(--st-waiting) 55%, transparent);
+	}
+	.composer-island.is-bypass:focus-within {
+		box-shadow:
+			var(--island-shadow),
+			0 0 0 3px var(--st-waiting-soft);
+	}
+</style>

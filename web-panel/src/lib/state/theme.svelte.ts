@@ -11,7 +11,7 @@ class ThemeState {
 		this.value = t;
 		document.documentElement.setAttribute('data-theme', t);
 		const meta = document.querySelector('meta[name="theme-color"]');
-		meta?.setAttribute('content', t === 'light' ? '#ffffff' : '#0a0a0a');
+		meta?.setAttribute('content', t === 'light' ? '#f9f8f7' : '#131211');
 		try {
 			localStorage.setItem('synus.theme', t);
 		} catch {

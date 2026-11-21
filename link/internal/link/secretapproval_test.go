@@ -230,7 +230,7 @@ func TestSecretRunDenyGivesNoTokenAndClearAnswer(t *testing.T) {
 func TestSecretRunAlwaysAndSessionAreRememberedPerLabelAndCommand(t *testing.T) {
 	e, ra := newReplayEnv(t)
 	secretRig(t, e.h)
-	e.h.RulesFile = filepath.Join(t.TempDir(), "rules.json")
+	e.h.RulesFile = filepath.Join(e.subdir(t), "rules.json")
 	c := e.start(t)
 	e.hub.waitFor(t, "hello", func(f Frame) bool { return f.Type == TypeHello })
 	e.hub.send(t, c, TypeRun, runData("t1", "thr", userMsg("x")))
@@ -375,7 +375,7 @@ func TestSecretsCLIGetsTokenFromLinkOverDelegationSocket(t *testing.T) {
 func TestSecretRunAlwaysBreaksWhenTheScriptChanges(t *testing.T) {
 	e, ra := newReplayEnv(t)
 	secretRig(t, e.h)
-	e.h.RulesFile = filepath.Join(t.TempDir(), "rules.json")
+	e.h.RulesFile = filepath.Join(e.subdir(t), "rules.json")
 	c := e.start(t)
 	e.hub.waitFor(t, "hello", func(f Frame) bool { return f.Type == TypeHello })
 	e.hub.send(t, c, TypeRun, runData("t1", "thr", userMsg("x")))
@@ -438,7 +438,7 @@ func TestSecretRunAgentWritableExecutableIsOnceOnly(t *testing.T) {
 	e, ra := newReplayEnv(t)
 	secretRig(t, e.h)
 	secretAgentUID = func() int { return os.Getuid() } // the test binary is owned by this uid
-	e.h.RulesFile = filepath.Join(t.TempDir(), "rules.json")
+	e.h.RulesFile = filepath.Join(e.subdir(t), "rules.json")
 	c := e.start(t)
 	e.hub.waitFor(t, "hello", func(f Frame) bool { return f.Type == TypeHello })
 	e.hub.send(t, c, TypeRun, runData("t1", "thr", userMsg("x")))

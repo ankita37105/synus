@@ -194,7 +194,7 @@
 			role="menu"
 			class="absolute z-40 flex max-w-[calc(100vw-1rem)] flex-col overflow-hidden {width} {align === 'end' ? 'right-0' : 'left-0'} {dir === 'up'
 				? 'bottom-full mb-2'
-				: 'top-full mt-2'} rounded-lg border border-border bg-raised shadow-pop"
+				: 'top-full mt-2'} rounded-card border border-border bg-raised shadow-pop"
 			style="max-height:{maxH}px;translate:{shiftX}px 0"
 			transition:fly={{ y: dir === 'up' ? 6 : -6, duration: dur(140) }}
 		>

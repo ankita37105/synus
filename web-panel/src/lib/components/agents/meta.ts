@@ -69,6 +69,8 @@ export interface ControlContext {
  */
 export function disabledReason(a: SubAgent, action: AgentAction, ctx: ControlContext): string | null {
 	if (a.can.includes(action)) return null;
+	// a finished helper (or one whose task ended) still takes messages: they start a follow-up run
+	if (action === 'message' && messageMode(a, ctx) === 'followup') return null;
 	const what = ACTION_LABEL[action];
 	if (a.kind === 'task') {
 		if (action === 'stop') return isFinal(a.status) ? 'This delegated task has already finished.' : 'Stop is not available for this task right now.';
@@ -88,8 +90,46 @@ export function disabledReason(a: SubAgent, action: AgentAction, ctx: ControlCon
 		case 'stop':
 			return isFinal(a.status) ? 'This agent has finished.' : 'Stop is not available right now.';
 		case 'message':
-			return isFinal(a.status) ? 'This agent has finished. Retry it to give it new instructions.' : 'This agent is not taking messages right now.';
+			return 'This agent is not taking messages right now.';
 	}
+}
+
+/**
+ * How a message to this agent is delivered: 'steer' = into the live run (agents.message),
+ * 'followup' = a new run in the same chat that continues its work (agents.followup),
+ * null = delegated tasks, which take no messages.
+ */
+export function messageMode(a: SubAgent, ctx: ControlContext): 'steer' | 'followup' | null {
+	if (a.kind === 'task') return null;
+	if (isFinal(a.status) || !ctx.taskOpen) return 'followup';
+	return 'steer';
+}
+
+/** "45s", "38 min", "2 h 5 min" */
+export function fmtSpan(ms: number): string {
+	const s = Math.max(0, Math.round(ms / 1000));
+	if (s < 60) return `${s}s`;
+	const m = Math.round(s / 60);
+	if (m < 60) return `${m} min`;
+	const h = Math.floor(m / 60);
+	return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
+
+/** one quiet line under the header: "38 min · 22 steps · 932k tokens" (parts that are unknown are left out) */
+export function quietStats(a: SubAgent, now: number): string {
+	const parts: string[] = [];
+	if (a.started_at) parts.push(fmtSpan(elapsedMs(a, now)));
+	if (a.steps.length) parts.push(`${a.steps.length} step${a.steps.length === 1 ? '' : 's'}`);
+	const tok = (a.tokens_in || 0) + (a.tokens_out || 0);
+	if (a.kind !== 'task' && tok > 0) parts.push(`${fmtTokens(tok)} tokens`);
+	return parts.join(' · ');
+}
+
+/** last segment of a path: "seo/out/audit.md" -> "audit.md" */
+export function baseName(path: string): string {
+	const p = (path ?? '').replace(/[\\/]+$/, '');
+	const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+	return i >= 0 ? p.slice(i + 1) : p;
 }
 
 const HUES = [212, 262, 162, 32, 332, 190, 12, 282, 92, 232];

@@ -19,13 +19,18 @@ import type {
 import { ms } from '$lib/util/time';
 import type { ConnectionStatus, StoredEvent } from '$lib/sync/types';
 import { agents } from './agents.svelte';
+import { missions, threadSettings } from './missions.svelte';
+import { unread } from './unread.svelte';
 
 export interface StepRow {
 	step_id: string;
 	title: string;
 	state: 'running' | 'done' | 'error';
 	tool?: string;
+	/** the tool's arguments */
 	detail?: string;
+	/** preview of the tool's output, when the source sends it */
+	result?: string;
 	elapsed_ms: number;
 }
 export interface SubagentRow {
@@ -101,6 +106,9 @@ class Live {
 		this.acks = {};
 		this.status = 'idle';
 		agents.reset();
+		missions.reset();
+		threadSettings.reset();
+		unread.reset();
 	}
 
 	setTasks(list: Task[]) {
@@ -223,7 +231,12 @@ class Live {
 	}
 
 	apply(ev: StoredEvent) {
+		unread.note(ev);
 		switch (ev.kind) {
+			case 'mission_updated': {
+				missions.apply(ev);
+				break;
+			}
 			case 'message': {
 				const m = ev.payload as Message;
 				if (!m?.id) return;
@@ -282,7 +295,8 @@ class Live {
 					state: p.state,
 					elapsed_ms: p.elapsed_ms ?? 0,
 					...(p.tool ? { tool: p.tool } : {}),
-					...(p.detail ? { detail: p.detail } : {})
+					...(p.detail ? { detail: p.detail } : {}),
+					...(p.result ? { result: p.result } : {})
 				};
 				const list = this.steps[p.task_id] ?? [];
 				const i = list.findIndex((s) => s.step_id === p.step_id);
@@ -358,7 +372,12 @@ class Live {
 			case 'task_update': {
 				const t = ev.payload as Task;
 				if (!t?.id) return;
+				const before = this.tasks[t.id];
 				this.tasks[t.id] = t;
+				// a task that ends while we watch live (not a replay) is news for its chat
+				const threadOfTask = t.thread_id || ev.threadId;
+				if (this.status === 'open' && threadOfTask && !isOpen(t.status) && (!before || isOpen(before.status)) && !t.parent_task_id)
+					unread.finished(threadOfTask);
 				if (!isOpen(t.status)) this.endStreaming(t.thread_id || ev.threadId, t.id);
 				if (t.status !== 'waiting' && this.approvals[t.id]) {
 					this.approvals[t.id] = (this.approvals[t.id] ?? []).map((a) =>
@@ -395,6 +414,8 @@ class Live {
 				this.files[taskId] = list.some((x) => x.id === file.id)
 					? list.map((x) => (x.id === file.id ? file : x))
 					: [...list, file];
+				// a helper's file (agent_id): its row in the agent panel gets the file_id
+				if (p.agent_id && taskId) agents.apply(ev);
 				break;
 			}
 			case 'secret_ack': {

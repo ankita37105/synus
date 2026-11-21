@@ -99,7 +99,8 @@ type agentStep struct {
 	Title     string `json:"title"`
 	State     string `json:"state"` // running | done | error
 	Tool      string `json:"tool,omitempty"`
-	Detail    string `json:"detail,omitempty"`
+	Detail    string `json:"detail,omitempty"` // the call's arguments (from its start)
+	Result    string `json:"result,omitempty"` // the end preview (<= 2 KB)
 	StartedAt int64  `json:"started_at"`
 	ElapsedMS int64  `json:"elapsed_ms"`
 }
@@ -151,6 +152,8 @@ type agentEntry struct {
 	acceptingSteer bool
 	stopRequested  bool
 	cur            *agentStep // the running step (a child tool call), nil when none
+	// reported is the files_written list of the agent's completion: only these are uploaded.
+	reported map[string]bool
 
 	lastUpd  time.Time
 	patch    map[string]any
@@ -166,7 +169,10 @@ type agentBook struct {
 	order     []string
 	n         int // spawn counter for "Agent N"
 	allPaused bool
-	closed    bool
+	// helper uploads of the whole task so far (agentfiles.go budget)
+	uploadFiles int
+	uploadBytes int64
+	closed      bool
 }
 
 // agentBooks maps *taskState -> *agentBook (taskState lives in runner.go; the book is kept here).
@@ -448,6 +454,7 @@ func (h *Handler) finishAgent(t *taskState, b *agentBook, e *agentEntry, status,
 		p["cost_usd"] = *e.a.CostUSD
 	}
 	h.sendOrQueue(TypeEvent, event(t, KindAgentFinished, p))
+	h.startAgentUploads(t, b, e) // agentfiles.go: written files get a file_id
 }
 
 // closeAgents is called when the run ends: every open agent is reported stopped. The closed book
@@ -715,27 +722,33 @@ func (h *Handler) agentTool(t *taskState, b *agentBook, e *agentEntry, created b
 			stState = "error"
 		}
 		dur := int64(ev.Num("duration") * 1000)
+		result := truncate(ev.Str("preview"), maxAgentStepBytes)
 		if e.cur != nil && (callID == "" || e.cur.StepID == callID) {
-			if d := truncate(ev.Str("preview"), maxAgentStepBytes); d != "" {
-				e.cur.Detail = d
-			}
+			e.cur.Result = result
 			h.closeStep(t, e, stState, dur)
 		} else {
+			args := stepArgs(ev)
 			h.agentStepEvent(t, e, agentStep{StepID: firstNonEmpty(callID, fmt.Sprintf("%s-t%d", e.a.ID, ev.Seq)),
-				Title: firstNonEmpty(tool, "Tool"), State: stState, Tool: tool,
-				Detail: truncate(ev.Str("preview"), maxAgentStepBytes), StartedAt: nowMS() - dur, ElapsedMS: dur})
+				Title: stepTitle(tool, args, ""), State: stState, Tool: tool,
+				Detail: argsDetail(args), Result: result, StartedAt: nowMS() - dur, ElapsedMS: dur})
 		}
 		h.change(t, b, e, false, func() { e.a.CurrentStep = "" })
 		return
 	}
 	// A new tool call: the previous one (if the agent never reported its end) is done.
 	h.closeStep(t, e, "done", 0)
+	args, preview := stepArgs(ev), ev.Str("preview")
+	detail := argsDetail(args)
+	if detail == "" {
+		detail = truncate(preview, maxAgentStepBytes)
+	}
 	st := agentStep{StepID: firstNonEmpty(callID, fmt.Sprintf("%s-t%d", e.a.ID, ev.Seq)),
-		Title: truncate(firstNonEmpty(ev.Str("preview"), tool, "Working"), 200), State: "running", Tool: tool,
-		Detail: truncate(ev.Str("preview"), maxAgentStepBytes), StartedAt: nowMS()}
+		Title: stepTitle(tool, args, preview), State: "running", Tool: tool, Detail: detail, StartedAt: nowMS()}
 	e.cur = &st
 	h.agentStepEvent(t, e, st)
+	written := writtenPaths(tool, args, preview)
 	h.change(t, b, e, false, func() {
+		addLiveFiles(e, written) // live agent_updated {files}
 		e.a.CurrentStep = st.Title
 		if e.a.Status == agentQueued {
 			e.a.Status = agentRunning
@@ -772,13 +785,14 @@ func (h *Handler) agentComplete(t *taskState, b *agentBook, e *agentEntry, ev he
 		if !seen["w"+p] {
 			seen["w"+p] = true
 			files = append(files, agentFile{Path: p, Action: "written"})
+			if e.reported == nil {
+				e.reported = map[string]bool{}
+			}
+			e.reported[p] = true
 		}
 	}
-	if len(files) > 200 {
-		files = files[:200]
-	}
 	if len(files) > 0 {
-		e.a.Files = files
+		e.a.Files = mergeFiles(e.a.Files, files)
 	}
 	summary := truncate(firstNonEmpty(ev.Str("summary"), ev.Str("output_tail")), 16<<10)
 	errMsg := ""

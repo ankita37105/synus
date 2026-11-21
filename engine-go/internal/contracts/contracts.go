@@ -129,6 +129,7 @@ type Store interface {
 	ScheduleStore
 	RulesStore
 	ProjectStore
+	MissionStore
 	Close() error
 }
 

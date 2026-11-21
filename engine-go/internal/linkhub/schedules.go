@@ -78,9 +78,12 @@ func (h *Hub) scheduleRunTask(ctx context.Context, c *conn, d wire.ScheduleRunDa
 		log.Printf("linkhub: schedule_run from %s dropped: over %d new runs/hour", c.nodeID, scheduleRunsPerHour)
 		return contracts.Task{}, errScheduleRateLimited
 	}
-	th, err := h.scheduledThread(ctx, c)
-	if err != nil {
-		return contracts.Task{}, err
+	th, ok := h.originThread(ctx, c, d.OriginThread)
+	if !ok {
+		var err error
+		if th, err = h.scheduledThread(ctx, c); err != nil {
+			return contracts.Task{}, err
+		}
 	}
 	title := clip(d.Name, 120)
 	if title == "" {
@@ -100,6 +103,23 @@ func (h *Hub) scheduleRunTask(ctx context.Context, c *conn, d wire.ScheduleRunDa
 	}
 	h.Emit(ctx, c.userID, th.ID, wire.KindTaskUpdate, wire.TaskOf(t))
 	return t, nil
+}
+
+// originThread returns the chat that created the cron job when it still exists,
+// belongs to the node's owner and is on this node (or not tied to a server).
+// Anything else falls back to the "Scheduled" thread.
+func (h *Hub) originThread(ctx context.Context, c *conn, id string) (contracts.Thread, bool) {
+	if id == "" || len(id) > 128 {
+		return contracts.Thread{}, false
+	}
+	th, err := h.st.GetThread(ctx, c.userID, id)
+	if err != nil || th.UserID != "" && th.UserID != c.userID {
+		return contracts.Thread{}, false
+	}
+	if th.NodeID != "" && th.NodeID != c.nodeID {
+		return contracts.Thread{}, false
+	}
+	return th, true
 }
 
 // scheduledThread finds or creates the node's "Scheduled" thread (scheduledMu held).

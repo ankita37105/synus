@@ -23,8 +23,8 @@ import (
 // hub cannot write anything else into config.yaml.
 var AgentConfigKeys = []string{
 	"approvals.mode", "approvals.timeout", "approvals.allow_always", "approvals.cron_mode",
-	"disabled_toolsets", "platform_toolsets", "delegation.enabled", "web.backend", "mcp_servers",
-	"platforms.telegram.enabled", "platforms.discord.enabled",
+	"disabled_toolsets", "platform_toolsets", "delegation.enabled", "delegation.max_concurrent_children",
+	"web.backend", "mcp_servers", "platforms.telegram.enabled", "platforms.discord.enabled",
 }
 
 // GatewayPlatformsEnv is the allowlist the agent's gateway reads (gateway/run.py
@@ -288,8 +288,10 @@ var cfgSpecs = map[string]cfgSpec{
 	"disabled_toolsets":      {[]string{"agent", "disabled_toolsets"}, stringListV},
 	"platform_toolsets":      {[]string{"platform_toolsets"}, platformToolsetsV},
 	"delegation.enabled":     {[]string{"delegation", "enabled"}, boolV},
-	"web.backend":            {[]string{"web", "backend"}, webBackendV},
-	"mcp_servers":            {[]string{"mcp_servers"}, mcpServersV},
+	// Helpers a task may run at once (contract: autonomy v1 section 3).
+	"delegation.max_concurrent_children": {[]string{"delegation", "max_concurrent_children"}, intV(1, 32)},
+	"web.backend":                        {[]string{"web", "backend"}, webBackendV},
+	"mcp_servers":                        {[]string{"mcp_servers"}, mcpServersV},
 }
 
 // gatewayPlatformKeys maps the platforms.<p>.enabled keys to the gateway platform name.

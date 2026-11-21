@@ -32,6 +32,12 @@ type taskState struct {
 	text      strings.Builder // streamed text (bounded); the final-message fallback and summary source
 	stopping  bool
 	lastSeq   int // last agent stream seq handled (set to -1 for a fresh run)
+	// workDir is the run's project directory ("" without a project): relative paths a helper
+	// writes resolve against it when its files are uploaded (agentfiles.go).
+	workDir string
+	// reportKey is the synus-mission --task value of a mission cycle (task id + nonce, mission.go);
+	// "" for other runs, which never read a mission report.
+	reportKey string
 
 	cancel func() // stops the task's helpers (outbox watcher) when it ends
 }
@@ -117,9 +123,16 @@ func (h *Handler) handleRun(f Frame) {
 	if err == nil {
 		rr.ModelOptions = withModeOptions(d.Mode, h.poolFallbackOptions(d)) // this run's own fallback chain (sealed pool members) + Deep reasoning effort
 	}
+	if err == nil && d.Mission != nil {
+		d.reportKey = newMissionReportKey(d.TaskID) // mission.go: only this run knows it
+	}
 	if err == nil {
 		rr.Input = rulesNote(h.RulesFile) + rr.Input
-		rr.Instructions = runInstructions(d.Mode, d.TaskID, h.NodeID, d.Context)
+		// Auto roster: each helper model gets a provider route before the agent sees the list.
+		rr.Instructions = runInstructionsFor(d, h.NodeID, h.rosterProviders(d, rr.Provider))
+		if bypassOn(d) {
+			applyBypass(&rr) // approval_mode:"off" + subagent_auto_approve for this run only
+		}
 	}
 	if err != nil {
 		h.ack(f, err, nil)
@@ -130,6 +143,7 @@ func (h *Handler) handleRun(f Frame) {
 		taskID: d.TaskID, threadID: d.ThreadID, mode: d.Mode, model: d.Model.Model,
 		messageID: "m_" + d.TaskID,
 		approvals: map[string]pendingControl{}, stepTitle: map[string]string{}, lastSeq: -1,
+		workDir: projectWorkDir(d, h.Home), reportKey: d.reportKey,
 	}
 	h.ensureProjectDir(d.Context)
 	h.mu.Lock()
@@ -176,7 +190,8 @@ func (h *Handler) handleRun(f Frame) {
 	stopEarly := t.stopping
 	t.mu.Unlock()
 	h.runs().putTask(&savedTask{TaskID: d.TaskID, ThreadID: d.ThreadID, RunID: runID, LastSeq: -1,
-		Mode: d.Mode, Model: d.Model.Model, MessageID: t.messageID, StartedAt: time.Now().Unix()})
+		Mode: d.Mode, Model: d.Model.Model, MessageID: t.messageID, StartedAt: time.Now().Unix(),
+		WorkDir: t.workDir, ReportKey: t.reportKey})
 	h.startTaskAux(t)
 	h.Log.Info("run started", "task_id", d.TaskID, "run_id", runID, "mode", d.Mode)
 	h.ack(f, nil, map[string]any{"run_id": runID})
@@ -239,6 +254,22 @@ func attachmentDir(d RunData, agentHome string) string {
 		return filepath.Join(root, d.Context.Project.Slug)
 	}
 	return filepath.Join(home, "synus", "inbox", d.TaskID)
+}
+
+// projectWorkDir is the run's project directory, or "" when the run has no (valid) project.
+func projectWorkDir(d RunData, agentHome string) string {
+	if d.Context == nil || d.Context.Project == nil || !slugRe.MatchString(d.Context.Project.Slug) {
+		return ""
+	}
+	root := strings.TrimSpace(os.Getenv(ProjectsDirEnv))
+	if root == "" {
+		home, _ := os.UserHomeDir()
+		if agentHome != "" {
+			home = filepath.Dir(filepath.Clean(agentHome))
+		}
+		root = filepath.Join(home, "synus", "projects")
+	}
+	return filepath.Join(root, d.Context.Project.Slug)
 }
 
 func asAPIError(err error, target **hermes.APIError) bool { return errors.As(err, target) }
@@ -616,9 +647,21 @@ func firstNonEmpty(ss ...string) string {
 
 // finish emits the terminal message and task_update and forgets the task.
 func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
-	status := map[string]string{"completed": "done", "failed": "failed", "cancelled": "stopped", "interrupted": "stopped"}[agentStatus]
+	// "interrupted" is the agent going away (restart, update, crash), not the user's stop: it ends
+	// as failed so a mission retries it instead of pausing. A user stop arrives as run.cancelled.
+	status := map[string]string{"completed": "done", "failed": "failed", "cancelled": "stopped", "interrupted": "failed"}[agentStatus]
 	if status == "" {
 		status = "failed"
+	}
+	if agentStatus == "interrupted" {
+		t.mu.Lock()
+		if t.stopping { // the user asked to stop this run
+			status = "stopped"
+		}
+		t.mu.Unlock()
+	}
+	if status == "stopped" {
+		errMsg = ""
 	}
 	h.closeAgents(t) // agents.go: open subagents end as stopped before the task does
 	t.mu.Lock()
@@ -648,6 +691,7 @@ func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
 			"created_at": time.Now().UTC().Format(time.RFC3339),
 		}))
 	}
+	h.emitMissionReport(t) // mission.go: synus-mission's report, before the task ends on the hub
 	h.sendOrQueue(TypeEvent, h.taskEvent(t, status, errMsg))
 	h.dropTask(t.taskID)
 	h.Log.Info("run finished", "task_id", t.taskID, "status", status)

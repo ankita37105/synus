@@ -70,7 +70,7 @@ Some actions change things outside Synus. Examples are sending an email, creatin
 
 When this happens, an approval card appears in the chat. It shows the action and its details.
 
-- **Approve** lets the action go ahead.
+- **Allow once** lets the action go ahead.
 - **Deny** stops it. The agent will not retry it and will tell you instead.
 - If you do not answer within **10 minutes**, the action does not happen. The agent tells you so, and the task carries on.
 

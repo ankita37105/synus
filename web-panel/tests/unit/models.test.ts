@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { HubModel } from '$lib/api/types';
-import { RECENT_KEY, filterModels, groupModels, loadRecent, pushRecent, recentModels } from '$lib/util/models';
+import { RECENT_KEY, filterModels, groupByProvider, groupModels, loadRecent, modelSubline, pushRecent, recentModels, shortModelName } from '$lib/util/models';
 
 const m = (secret_id: string, model: string, label = 'Key ' + secret_id, provider = 'openrouter'): HubModel => ({
 	secret_id,
@@ -50,5 +50,28 @@ describe('recents', () => {
 	it('drops recents that no longer exist', () => {
 		const r = [{ secret_id: 'b', model: 'gemini-2.5-pro' }, { secret_id: 'gone', model: 'x' }];
 		expect(recentModels(list, r).map((x) => x.model)).toEqual(['gemini-2.5-pro']);
+	});
+});
+
+describe('groupByProvider', () => {
+	it('puts pools first, then providers in the Settings order, and drops duplicates', () => {
+		const pool: HubModel = { secret_id: '', provider: 'pool', model: 'smart', label: 'Smart', storage: 'pool', pool: true };
+		const g = groupByProvider([m('b', 'gemini-2.5-pro', 'Home', 'google'), m('c', 'gpt-4.1', 'Work', 'openai'), pool, m('c', 'gpt-4.1', 'Work', 'openai'), m('d', 'x', 'Odd', 'weird')]);
+		expect(g.map((x) => x.title)).toEqual(['Load-balanced', 'OpenAI', 'Google', 'Weird']);
+		expect(g[1]?.models).toHaveLength(1);
+	});
+	it('returns nothing for no models', () => expect(groupByProvider([])).toEqual([]));
+});
+
+describe('row text', () => {
+	it('shortens vendor-prefixed model names and falls back to the label', () => {
+		expect(shortModelName({ model: 'anthropic/claude-sonnet-4.5', label: 'Work' })).toBe('claude-sonnet-4.5');
+		expect(shortModelName({ model: 'gpt-4.1', label: 'Work' })).toBe('gpt-4.1');
+		expect(shortModelName({ model: '', label: 'Work' })).toBe('Work');
+	});
+	it('says which key and where it runs', () => {
+		expect(modelSubline({ label: 'Work', storage: 'hub' })).toBe('Work · Synus');
+		expect(modelSubline({ label: 'Home', storage: 'node' })).toBe('Home · Your server');
+		expect(modelSubline({ label: 'P', storage: 'pool', pool: true })).toBe('Spreads requests over several keys');
 	});
 });

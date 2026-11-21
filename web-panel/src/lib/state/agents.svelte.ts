@@ -16,6 +16,7 @@ import type {
 	AgentStepPayload,
 	AgentUpdatedPayload,
 	ApprovalChoice,
+	FilePayload,
 	RetryAgentBody,
 	SpawnAgentBody,
 	SubAgent,
@@ -137,6 +138,7 @@ function taskRow(child: Task, parentId: string): SubAgent {
 		state: s.state,
 		...(s.tool ? { tool: s.tool } : {}),
 		...(s.detail ? { detail: s.detail } : {}),
+		...(s.result ? { result: s.result } : {}),
 		started_at: 0,
 		elapsed_ms: s.elapsed_ms
 	}));
@@ -183,6 +185,8 @@ class AgentsState {
 	busy = $state<Record<string, string>>({});
 	/** task_id -> false when GET said supported:false */
 	supported = $state<Record<string, boolean>>({});
+	/** "taskId/agentId" -> tasks started by messaging that helper after it finished (oldest first) */
+	followups = $state<Record<string, string[]>>({});
 	/** agents seen through agent_* events or GET: their legacy subagent_delta is ignored */
 	private typed = new Set<string>();
 
@@ -233,9 +237,36 @@ class AgentsState {
 		return (this.byTask[taskId] ?? []).find((a) => a.id === agentId);
 	}
 
-	/** the log of one agent (oldest first, capped at 500 lines) */
+	/** the log of one agent (oldest first, capped at 500 lines); kept after the agent finished */
 	log(taskId: string, agentId: string): AgentLogLine[] {
 		return this.logs[key(taskId, agentId)] ?? [];
+	}
+
+	/** the tasks started by follow-ups to this helper, oldest first */
+	followupTasks(taskId: string, agentId: string): string[] {
+		return this.followups[key(taskId, agentId)] ?? [];
+	}
+
+	/**
+	 * The 1:1 conversation with a helper: its log plus the answers of the follow-up runs (the
+	 * assistant replies of those tasks, streaming ones included), oldest first.
+	 */
+	conversation(taskId: string, agentId: string): AgentLogLine[] {
+		const base = this.log(taskId, agentId);
+		const tasks = this.followupTasks(taskId, agentId);
+		if (!tasks.length) return base;
+		const threadId = live.tasks[taskId]?.thread_id || this.threads[taskId];
+		const msgs = threadId ? (live.messages[threadId] ?? []) : [];
+		const replies: AgentLogLine[] = msgs
+			.filter((m) => m.role === 'assistant' && !!m.task_id && tasks.includes(m.task_id) && m.content.trim())
+			.map((m) => ({ role: 'agent' as const, text: m.content, at: ms(m.created_at) }));
+		return [...base, ...replies].sort((a, b) => a.at - b.at);
+	}
+
+	/** a helper that finished can still be messaged: that starts a follow-up run (POST .../followup) */
+	canFollowup(taskId: string, agentId: string): boolean {
+		const a = this.get(taskId, agentId);
+		return !!a && a.kind === 'hermes' && isFinalAgent(a.status) && this.supported[taskId] !== false;
 	}
 
 	summary(taskId: string): AgentsSummary {
@@ -395,6 +426,17 @@ class AgentsState {
 				});
 				break;
 			}
+			case 'file': {
+				// a helper's file was uploaded to the hub: its row gets the file_id (match by path or name)
+				const p = ev.payload as FilePayload;
+				const f = p?.file;
+				if (!p.agent_id || !ID_RE.test(p.agent_id) || !f?.id || !f.name) return;
+				const cur = this.ensure(taskId, p.agent_id);
+				const hit = cur.files.find((x) => x.file_id === f.id || x.path === f.name || x.path.endsWith(`/${f.name}`));
+				const add: AgentFile = { path: hit?.path ?? f.name, action: 'written', file_id: f.id };
+				this.put(taskId, { ...cur, files: mergeFiles(cur.files, [add]) });
+				break;
+			}
 			case 'subagent_delta': {
 				const d = ev.payload as SubagentPayload;
 				const id = d.subagent_id;
@@ -424,6 +466,7 @@ class AgentsState {
 		this.allPaused = {};
 		this.busy = {};
 		this.supported = {};
+		this.followups = {};
 		this.typed.clear();
 		agentsPanel.close();
 		agentsPanel.taskId = null;
@@ -499,6 +542,53 @@ class AgentsState {
 			return this.refuse(`${name} is not taking messages right now.`);
 		}
 		return true;
+	}
+
+	/**
+	 * Message a helper that already finished (also when its task is over): the hub starts a new run on
+	 * the same chat with the helper's goal, summary and files. Returns the new task id, or null.
+	 * While the helper still runs use message().
+	 */
+	async followup(taskId: string, agentId: string, text: string): Promise<string | null> {
+		if (!this.checkIds(taskId, agentId)) return null;
+		const a = this.get(taskId, agentId);
+		if (!a) {
+			this.refuse('That agent is not known.');
+			return null;
+		}
+		if (a.kind === 'task') {
+			this.refuse('A delegated task cannot be messaged from here. Send a new message in the chat instead.');
+			return null;
+		}
+		if (!isFinalAgent(a.status)) {
+			// still working: a plain message reaches it at its next step
+			return (await this.message(taskId, agentId, text)) ? taskId : null;
+		}
+		const t = text.trim();
+		if (!t) {
+			this.refuse('Write a message first.');
+			return null;
+		}
+		if (bytes(t) > MAX_TEXT_BYTES) {
+			this.refuse('That message is too long (16 KB at most).');
+			return null;
+		}
+		const body = {
+			text: t,
+			name: a.name,
+			goal: a.goal.slice(0, MAX_GOAL),
+			summary: a.summary.slice(0, 16000),
+			files: a.files.filter((f) => f.action === 'written').map((f) => f.path)
+		};
+		const r = await this.run(key(taskId, agentId), 'followup', () => api.followupAgent(taskId, agentId, body));
+		if (!r.ok) return null;
+		const newTask = r.v?.task_id ?? '';
+		this.addLog(taskId, agentId, { role: 'user', text: t, at: Date.now() });
+		if (newTask) {
+			const k = key(taskId, agentId);
+			this.followups = { ...this.followups, [k]: [...(this.followups[k] ?? []), newTask] };
+		}
+		return newTask || null;
 	}
 
 	private async simple(taskId: string, agentId: string, action: 'pause' | 'resume' | 'stop'): Promise<boolean> {

@@ -857,6 +857,7 @@ class _ChildRun:
             self.child_progress_cb, "subagent.complete", preview=redact_child_text(preview, force=False), status=status or entry["status"],
             duration_seconds=entry["duration_seconds"],
             summary=redact_child_text(summary, force=False) if summary is not None else None,
+            **self._files_touched(),  # SYNUS: a failed or stopped helper's files stay visible too
         )
         _append_missed_steer(entry, late_steer)
         return self.attach_worktree(entry)
@@ -1088,6 +1089,18 @@ class _ChildRun:
                     {"session_id": s.id, "command": redact_child_text(s.command, force=False)[:200], "exit_code": s.exit_code,
                      "output_tail": redact_child_text(_output_tail(s, len(s.output_buffer)), force=False)[-600:]} for s in unread]
 
+    def _files_touched(self) -> dict[str, list]:
+        """SYNUS: the files this child wrote / read since it started, from file_state's per-task logs (upstream
+        used writes_since("", t, []), which filtered on an empty path list and was always empty)."""
+        touched: dict[str, list] = {"files_read": [], "files_written": []}
+        if not self.child_task_id:
+            return touched
+        with _quiet(None):
+            touched["files_written"] = file_state.writes_for_task(self.child_task_id, self.wall_start)[:40]
+        with _quiet(None):
+            touched["files_read"] = file_state.reads_for_task(self.child_task_id, self.wall_start)[:40]
+        return touched
+
     def emit_complete(self, result: dict[str, Any], entry: dict[str, Any], duration: float) -> None:
         """Fire ``subagent.complete`` with the per-branch observability payload (tokens, cost, files touched,
         tool-output tail); every field is optional and degrades gracefully on the client."""
@@ -1097,12 +1110,7 @@ class _ChildRun:
         # Parent copy + live progress: honour security.redact_secrets=false (persistence boundaries force).
         entry.update(redact_child_result(entry, getattr(child, "_delegate_output_schema", None), force=False))
         summary = entry["summary"]
-        _files_read: list = []
-        with _quiet(None):
-            _files_read = list(file_state.known_reads(self.child_task_id))[:40]
-        _files_written_map: dict = {}
-        with _quiet(None):
-            _files_written_map = file_state.writes_since("", self.wall_start, [])  # all writes since wall_start
+        touched = self._files_touched()
         complete_kwargs: dict[str, Any] = {
             "preview": summary[:160] if summary else entry.get("error", ""),
             "status": entry["status"],
@@ -1112,8 +1120,8 @@ class _ChildRun:
             "output_tokens": _num(getattr(child, "session_completion_tokens", 0)),
             "reasoning_tokens": _num(getattr(child, "session_reasoning_tokens", 0)),
             "api_calls": _num(entry["api_calls"]),
-            "files_read": _files_read,
-            "files_written": sorted({p for tid, paths in _files_written_map.items() if tid == self.child_task_id for p in paths})[:40],
+            "files_read": touched["files_read"],
+            "files_written": touched["files_written"],
             "output_tail": _extract_output_tail(result, max_entries=8, max_chars=600),
         }
         if entry.get("failure_reason"):

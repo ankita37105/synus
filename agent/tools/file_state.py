@@ -69,6 +69,12 @@ class FileStateRegistry:
     def __init__(self) -> None:
         self._reads: dict[str, dict[str, ReadStamp]] = defaultdict(dict)
         self._last_writer: dict[str, tuple[str, float]] = {}
+        # SYNUS: per-task activity logs ({task_id: {path: ts}}) for helper "files read/written".
+        # _last_writer only keeps the newest writer per path, so a later write by the parent or a
+        # sibling would hide what this task wrote; note_write also stamps _reads, so known_reads
+        # cannot tell a written file from a read one. Kept even with the guard off (observability).
+        self._task_writes: dict[str, dict[str, float]] = defaultdict(dict)
+        self._task_reads: dict[str, dict[str, float]] = defaultdict(dict)
         self._path_locks: dict[str, threading.Lock] = {}
         self._path_lock_users: dict[str, int] = {}
         self._meta_lock = threading.Lock()  # guards _path_locks
@@ -100,8 +106,18 @@ class FileStateRegistry:
         agent_reads[resolved] = (float(mtime), now, bool(partial))
         _evict_oldest(agent_reads, _MAX_PATHS_PER_AGENT)
 
+    def _log(self, log: dict[str, dict[str, float]], task_id: str, resolved: str, now: float) -> None:
+        """Caller holds ``_state_lock``. Re-inserts so eviction drops the oldest touch."""
+        entries = log[task_id]
+        entries.pop(resolved, None)
+        entries[resolved] = now
+        _evict_oldest(entries, _MAX_PATHS_PER_AGENT)
+
     def record_read(self, task_id: str, resolved: str, *, partial: bool = False,
                     mtime: Optional[float] = None) -> None:
+        if task_id:
+            with self._state_lock:
+                self._log(self._task_reads, task_id, resolved, time.time())
         if _disabled():
             return
         mtime = _mtime_or_none(resolved) if mtime is None else mtime
@@ -113,6 +129,9 @@ class FileStateRegistry:
     def note_write(self, task_id: str, resolved: str, *, mtime: Optional[float] = None) -> None:
         """Record a successful write: global last-writer AND this agent's own
         read stamp (a write is an implicit read of the current content)."""
+        if task_id:
+            with self._state_lock:
+                self._log(self._task_writes, task_id, resolved, time.time())
         if _disabled():
             return
         mtime = _mtime_or_none(resolved) if mtime is None else mtime
@@ -196,6 +215,22 @@ class FileStateRegistry:
         with self._state_lock:
             return list(self._reads.get(task_id, {}).keys())
 
+    @staticmethod
+    def _since(entries: Optional[dict[str, float]], since_ts: float) -> list[str]:
+        return [p for p, ts in sorted((entries or {}).items(), key=lambda kv: kv[1]) if ts >= since_ts]
+
+    def writes_for_task(self, task_id: str, since_ts: float = 0.0) -> list[str]:
+        """SYNUS: every path ``task_id`` wrote at or after ``since_ts``, oldest first, even
+        when another agent wrote the same path later."""
+        with self._state_lock:
+            return self._since(self._task_writes.get(task_id), since_ts)
+
+    def reads_for_task(self, task_id: str, since_ts: float = 0.0) -> list[str]:
+        """SYNUS: paths ``task_id`` actually read (read_file / search) at or after
+        ``since_ts``, oldest first; unlike ``known_reads`` this excludes write-only paths."""
+        with self._state_lock:
+            return self._since(self._task_reads.get(task_id), since_ts)
+
     def forget_task(self, task_id: str) -> None:
         """Release read stamps and writer claims owned by a task after its lifecycle ends.
 
@@ -204,6 +239,8 @@ class FileStateRegistry:
         same scratch path as "modified by sibling subagent" hours after the writer exited."""
         with self._state_lock:
             self._reads.pop(task_id, None)
+            self._task_writes.pop(task_id, None)
+            self._task_reads.pop(task_id, None)
             for p in [p for p, (writer_tid, _ts) in self._last_writer.items() if writer_tid == task_id]:
                 del self._last_writer[p]
 
@@ -212,6 +249,8 @@ class FileStateRegistry:
         with self._state_lock:
             self._reads.clear()
             self._last_writer.clear()
+            self._task_writes.clear()
+            self._task_reads.clear()
         with self._meta_lock:
             self._path_locks.clear()
             self._path_lock_users.clear()
@@ -249,6 +288,14 @@ def known_reads(task_id: str) -> list[str]:
     return _registry.known_reads(task_id)
 
 
+def writes_for_task(task_id: str, since_ts: float = 0.0) -> list[str]:
+    return _registry.writes_for_task(task_id, since_ts)
+
+
+def reads_for_task(task_id: str, since_ts: float = 0.0) -> list[str]:
+    return _registry.reads_for_task(task_id, since_ts)
+
+
 __all__ = [
     "FileStateRegistry",
     "check_stale",
@@ -256,6 +303,8 @@ __all__ = [
     "known_reads",
     "lock_path",
     "note_write",
+    "reads_for_task",
     "record_read",
+    "writes_for_task",
     "writes_since",
 ]

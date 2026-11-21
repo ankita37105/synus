@@ -29,6 +29,7 @@ import { registerAgentsMock, runAgentsDemo } from './mock/agents';
 import { registerSettingsMock } from './mock/settings';
 import { registerPoolsMock } from './mock/pools';
 import { registerAgentMock, type AgentMockState } from './mock/agent';
+import { registerMissionsMock, type MissionsMockStore } from './mock/missions';
 import type {
 	AdminUser,
 	Agent,
@@ -82,6 +83,11 @@ interface MockState {
 	connectors: Owned<Connector>[];
 	/** per-server agent admin state (skills, jobs, memory, gateway ...), see mock/agent.ts */
 	nodeAgents: AgentMockState;
+	/** missions, per-chat settings, seen marks and task finish seqs (mock/missions.ts) */
+	missions: MissionsMockStore['missions'];
+	threadSettings: MissionsMockStore['threadSettings'];
+	seen: MissionsMockStore['seen'];
+	finishSeq: MissionsMockStore['finishSeq'];
 }
 interface MockEvent {
 	user_id: string;
@@ -113,6 +119,10 @@ function load(): MockState {
 			s.files ??= [];
 			s.connectors ??= [];
 			s.nodeAgents ??= {};
+			s.missions ??= {};
+			s.threadSettings ??= {};
+			s.seen ??= {};
+			s.finishSeq ??= {};
 			return s;
 		}
 	} catch {
@@ -136,7 +146,11 @@ function load(): MockState {
 		rules: {},
 		agents: {},
 		connectors: [],
-		nodeAgents: {}
+		nodeAgents: {},
+		missions: {},
+		threadSettings: {},
+		seen: {},
+		finishSeq: {}
 	};
 }
 const S: MockState = load();
@@ -161,6 +175,9 @@ function emit(user_id: string, kind: SyncKind, payload: unknown, thread_id?: str
 		...(thread_id ? { thread_id } : {})
 	};
 	events.push(e);
+	// the seq a task finished at (digest and unread count tasks finished after the seen seq)
+	const t = payload as Partial<Task> | null;
+	if (kind === 'task_update' && t?.id && ['done', 'failed', 'stopped'].includes(String(t.status)) && !S.finishSeq[t.id]) S.finishSeq[t.id] = e.seq_id;
 	save();
 	listeners.forEach((l) => l(e));
 }
@@ -420,6 +437,18 @@ async function wait(ctx: Ctx, n: number) {
 	return !ctx.stopped;
 }
 
+/**
+ * Bypass is on for the task's chat: the approval is granted without a card (like approval_mode "off"
+ * on the agent). Shows a short done step so the user still sees what was allowed.
+ */
+function bypassed(uid: string, task: Owned<Task>, ctx: Ctx, what: string): boolean {
+	if (!missionsMock.bypass(uid, task.thread_id)) return false;
+	ctx.decision = 'approve';
+	ctx.choice = 'once';
+	emit(uid, 'step', { task_id: task.id, step_id: rid('byp'), title: `Allowed automatically: ${what}`, state: 'done', tool: 'approval', detail: 'Bypass is on for this chat', elapsed_ms: 0 }, task.thread_id);
+	return true;
+}
+
 // Scripted approval runs (keywords in the prompt pick the scenario, so every card is demoable):
 //   "privileged" / "install nginx"  -> a root-helper approval (once or deny only, exact command shown)
 //   "allow always" / "choices"      -> an approval offering once, session, always and deny
@@ -450,7 +479,10 @@ async function approvalFlow(uid: string, task: Owned<Task>, prompt: string, ctx:
 	const id = rid(kind === 'clarify' ? 'clr' : 'apr');
 	ctx.pendingId = id;
 	ctx.privileged = kind === 'privileged';
-	if (kind === 'clarify') {
+	const auto = kind !== 'clarify' && bypassed(uid, task, ctx, kind === 'privileged' ? 'Install nginx on your server' : 'Restart the web service');
+	if (auto) {
+		ctx.pendingId = undefined;
+	} else if (kind === 'clarify') {
 		emit(uid, 'clarify_request', { task_id: task.id, clarify_id: id, question: 'Which domain should I point at this server?', choices: ['example.com', 'my-app.dev'] }, tid);
 	} else if (kind === 'privileged') {
 		emit(uid, 'approval_request', {
@@ -464,10 +496,12 @@ async function approvalFlow(uid: string, task: Owned<Task>, prompt: string, ctx:
 			command: 'systemctl --user restart app.service', choices: ['once', 'session', 'always', 'deny']
 		}, tid);
 	}
-	update({ status: 'waiting' });
-	await new Promise<void>((r) => (ctx.wake = r));
-	if (ctx.stopped) return halt();
-	update({ status: 'running' });
+	if (!auto) {
+		update({ status: 'waiting' });
+		await new Promise<void>((r) => (ctx.wake = r));
+		if (ctx.stopped) return halt();
+		update({ status: 'running' });
+	}
 	const reply =
 		kind === 'clarify'
 			? `Thanks. I will use ${ctx.answer}.`
@@ -511,17 +545,19 @@ async function connectorFlow(uid: string, task: Owned<Task>, prompt: string, ctx
 	};
 	if (!(await step('g1', 'Searching Gmail', 'gmail_search', { query: 'from:me newer_than:7d' }, 700))) return halt();
 	const args = { to: 'sam@example.com', subject: 'Weekly update', body: 'Hi Sam, here is the weekly update you asked for. Best, Synus' };
-	emit(uid, 'approval_request', {
-		task_id: task.id,
-		approval_id: rid('apr'),
-		summary: 'Send the weekly update to sam@example.com',
-		tool: 'gmail_send',
-		args
-	}, tid);
-	update({ status: 'waiting' });
-	await new Promise<void>((r) => (ctx.wake = r));
-	if (ctx.stopped) return halt();
-	update({ status: 'running' });
+	if (!bypassed(uid, task, ctx, 'Send the weekly update to sam@example.com')) {
+		emit(uid, 'approval_request', {
+			task_id: task.id,
+			approval_id: rid('apr'),
+			summary: 'Send the weekly update to sam@example.com',
+			tool: 'gmail_send',
+			args
+		}, tid);
+		update({ status: 'waiting' });
+		await new Promise<void>((r) => (ctx.wake = r));
+		if (ctx.stopped) return halt();
+		update({ status: 'running' });
+	}
 	const sent = ctx.decision === 'approve';
 	if (sent && !(await step('g2', 'Sending an email', 'gmail_send', args, 600))) return halt();
 	const reply = sent ? 'Done. I sent the weekly update to sam@example.com.' : 'Okay, I did not send anything. The draft is ready whenever you want it.';
@@ -614,7 +650,10 @@ async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 	if (!(await step('s4', 'Installing dependencies and running the tests', 'terminal', '$ npm install\nadded 41 packages in 6s\n$ npm test\n 12 passed', 2000)))
 		return stop();
 
-	if (task.mode !== 'fast') {
+	if (task.mode !== 'fast' && bypassed(uid, task, ctx, 'Publish the game with nginx')) {
+		if (!(await step('s5', 'Publishing with nginx', 'terminal', '$ sudo cp -r dist/* /var/www/tetris\n$ sudo nginx -s reload', 1600)))
+			return stop();
+	} else if (task.mode !== 'fast') {
 		const approvalId = rid('apr');
 		emit(uid, 'approval_request', {
 			task_id: task.id,
@@ -1011,7 +1050,58 @@ registerNodesMock({
 });
 // fleet plans and claims (mock/fleet.ts)
 registerFleetMock({ route: (method, path, h) => route(method, path, true, h), json, fail });
-const agentsMock = registerAgentsMock({ route: (method, path, h) => route(method, path, true, h), json, fail, emit, wait: (n) => sleep(n).then(() => true), getTask: (uid, id) => S.tasks.find((t) => t.id === id && t.user_id === uid), addMessage: (msg) => void S.messages.push(msg) });
+// missions, per-chat Bypass, seen marks, digest and unread (mock/missions.ts)
+const missionsMock = registerMissionsMock({
+	route: (method, path, h) => route(method, path, true, h),
+	json,
+	fail,
+	emit,
+	save,
+	store: () => S,
+	threads: () => S.threads,
+	tasks: () => S.tasks,
+	messages: () => S.messages,
+	files: () => S.files,
+	pending: (uid, threadId) =>
+		S.tasks
+			.filter((t) => t.user_id === uid && t.thread_id === threadId && t.status === 'waiting' && ctxs.get(t.id)?.pendingId)
+			.map((t) => ({ task_id: t.id, kind: 'approval' as const, text: `“${t.title}” is waiting for your answer.` }))
+});
+const agentsMock = registerAgentsMock({
+	route: (method, path, h) => route(method, path, true, h),
+	json,
+	fail,
+	emit,
+	wait: (n) => sleep(n).then(() => true),
+	getTask: (uid, id) => S.tasks.find((t) => t.id === id && t.user_id === uid),
+	addMessage: (msg) => {
+		S.messages.push(msg);
+		save();
+	},
+	bypass: (uid, threadId) => missionsMock.bypass(uid, threadId),
+	addFile: (uid, f) => {
+		const file: Owned<FileInfo> = {
+			id: rid('fil'), user_id: uid, name: f.name, mime: f.mime, size: f.content.length,
+			created_at: new Date().toISOString(), task_id: f.task_id, thread_id: f.thread_id
+		};
+		fileData.set(file.id, new Blob([f.content], { type: f.mime }));
+		S.files.push(file);
+		save();
+		return strip(file) as FileInfo;
+	},
+	startTask: (uid, threadId, title) => {
+		const thr = S.threads.find((x) => x.id === threadId && x.user_id === uid);
+		const task: Owned<Task> = {
+			id: rid('tsk'), user_id: uid, thread_id: threadId, node_id: thr?.node_id || 'mock', title: title.slice(0, 80),
+			status: 'running', mode: 'fast', model: 'mock-model', started_at: Date.now(), finished_at: null, steps_done: 0
+		};
+		S.tasks.push(task);
+		if (thr) thr.updated_at = Date.now();
+		save();
+		emit(uid, 'task_update', strip(task), threadId);
+		return task;
+	}
+});
 // agent admin proxy: /api/nodes/{id}/agent/*, /agent-config, /platform-token (mock/agent.ts)
 registerAgentMock({
 	route: (method, path, h) => route(method, path, true, h),
@@ -1396,6 +1486,7 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 		inboxes.set(busy.id, [...(inboxes.get(busy.id) ?? []), content]);
 		save();
 		emit(uid, 'message', strip(msg), t.id);
+		if (body.keep_working === true) missionsMock.keep(uid, t.id, content);
 		return json(202, { message: strip(msg), task: strip(busy) });
 	}
 	if (!cloud) t.node_id = n?.id ?? null;
@@ -1419,6 +1510,8 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 	save();
 	emit(uid, 'message', strip(msg), t.id);
 	emit(uid, 'task_update', strip(task), t.id);
+	// "Keep working": the message is the mission's goal; cycles start once this task ends
+	if (body.keep_working === true) missionsMock.keep(uid, t.id, content);
 	// one running task per project: later ones queue until the project is free
 	void (async () => {
 		while (proj && !cloud && projectBusy(proj.id, task.id)) await sleep(300);

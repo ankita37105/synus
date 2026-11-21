@@ -19,6 +19,7 @@ Contract: ``docs/agent-panel-contract.md`` section 6.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import sys
@@ -49,6 +50,10 @@ _META_CAP = 2048
 # and evict approval prompts for late subscribers.
 _TEXT_FLUSH_CHARS = 2048
 _TEXT_FLUSH_SECONDS = 0.5
+# SYNUS: bounds on the `args` a started child tool step carries (link reads paths and titles from it).
+_ARGS_MAX_KEYS = 20
+_ARG_VALUE_CHARS = 1500
+_ARGS_TOTAL_CHARS = 4000
 
 _FINAL_STATUSES = frozenset({"completed", "success", "failed", "error", "timeout", "interrupted", "cancelled"})
 _FORWARDED_EVENTS = frozenset({
@@ -129,7 +134,8 @@ def _book_row(run_id: str, subagent_id: str) -> Optional[dict[str, Any]]:
         return dict(row) if row is not None else None
 
 
-def _event(run_id: str, event_type: str, tool_name, preview, kwargs: dict[str, Any], redact) -> dict[str, Any]:
+def _event(run_id: str, event_type: str, tool_name, preview, kwargs: dict[str, Any], redact,
+           args: Any = None) -> dict[str, Any]:
     from gateway.platforms.api_server_runs import (
         _SUBAGENT_EVENT_KEYS, _SUBAGENT_TEXT_KEYS, _run_event, _tool_completed_preview)
     event = _run_event(run_id, event_type)
@@ -156,7 +162,40 @@ def _event(run_id: str, event_type: str, tool_name, preview, kwargs: dict[str, A
         event["tool"] = tool_name or ""
         if event.get("state") == "completed":
             event["preview"] = _tool_completed_preview(kwargs.get("result"), redact)
+        else:
+            # SYNUS: step arguments for the panel (titles, written files); redacted and size-bounded.
+            tool_args = _tool_args(args if args is not None else kwargs.get("args"), redact)
+            if tool_args:
+                event["args"] = tool_args
     return event
+
+
+def _tool_args(args: Any, redact) -> Optional[dict[str, Any]]:
+    """A child tool call's arguments for the run stream: flat, secret-redacted, each string at most
+    ``_ARG_VALUE_CHARS`` and the whole object at most ``_ARGS_TOTAL_CHARS`` (later keys dropped)."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return None
+    if not isinstance(args, dict):
+        return None
+    out: dict[str, Any] = {}
+    total = 0
+    for key, value in list(args.items())[:_ARGS_MAX_KEYS]:
+        if not isinstance(key, str) or not key:
+            continue
+        if isinstance(value, bool) or isinstance(value, (int, float)) or value is None:
+            clean: Any = value
+        else:
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+            text = redact(text, force=True)
+            clean = text if len(text) <= _ARG_VALUE_CHARS else text[: _ARG_VALUE_CHARS - 1] + "…"
+        total += len(key) + len(str(clean))
+        if total > _ARGS_TOTAL_CHARS:
+            break
+        out[key[:64]] = clean
+    return out or None
 
 
 def _flush_text(run_id: str, key: tuple[str, str], push: Callable, redact, *, force: bool) -> None:
@@ -183,7 +222,7 @@ def _flush_due(run_id: str, push: Callable, redact) -> None:
 
 
 def forward_subagent_event(run_id: str, event_type: str, tool_name, preview, kwargs: dict[str, Any], *,
-                           push: Callable[[dict[str, Any]], None], redact) -> bool:
+                           push: Callable[[dict[str, Any]], None], redact, args: Any = None) -> bool:
     """Push one ``subagent.*`` progress callback onto the run stream; False for events not handled here."""
     if event_type not in _FORWARDED_EVENTS:
         return False
@@ -203,7 +242,7 @@ def forward_subagent_event(run_id: str, event_type: str, tool_name, preview, kwa
         _flush_text(run_id, (run_id, sid), push, redact, force=True)  # keep text before the event that follows it
     _flush_due(run_id, push, redact)
     _note(run_id, event_type, tool_name, kwargs)
-    push(_event(run_id, event_type, tool_name, preview, kwargs, redact))
+    push(_event(run_id, event_type, tool_name, preview, kwargs, redact, args))
     if event_type == "subagent.complete" and sid:
         from tools.delegate_tool_pause import clear
         clear(sid)

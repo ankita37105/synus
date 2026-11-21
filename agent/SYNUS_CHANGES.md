@@ -36,6 +36,26 @@ upstream test suite).
 | `gateway/run_turn.py`, `gateway/wake.py` | the virtual model name sent to an API server (proxy mode, wake) follows the brand |
 | `agent/anthropic_adapter.py`, `agent/auxiliary_client.py`, `agent/client_lifecycle.py` | provider app-attribution headers (`HTTP-Referer`, `X-Title`) and `User-Agent` |
 | `plugins/model-providers/{ai-gateway,fireworks,kimi-coding,opencode-zen}/__init__.py`, `plugins/image_gen/openrouter`, `plugins/video_gen/openrouter`, `plugins/web/perplexity/provider.py` | same attribution headers |
+| `gateway/platforms/api_server_runs.py`, `tools/approval_context.py`, `tools/approval_detection.py`, `tools/delegate_tool_config.py` | per-run Bypass (autonomy contract v1): `POST /v1/runs` accepts `approval_mode: "off"` and `subagent_auto_approve: true` for that run only, held in contextvars (never written to config, never leaks into other runs). Under it the root and its helpers get no approval prompts and soft parser-limit / malformed-exec prompts auto-approve; `approvals.deny` globs and catastrophic patterns (`rm -rf /`, `mkfs`, `dd of=/dev/sd*`, fork bombs, wiping `$HOME`) are still denied, including on commands too large for the parser |
+| `tools/delegate_tool_child_run.py`, `tools/file_state.py` | helper `files_written` lists the files the helper actually wrote: `file_state` keeps per-task read/write logs (`writes_for_task` / `reads_for_task`) and the child's `subagent.complete` reads them, on the success and the failed/stopped path (upstream used `writes_since("", t, [])`, which filtered on an empty path list, so it was always empty, and `files_read` included write-only paths) |
+| `gateway/platforms/api_server_subagents.py`, `gateway/platforms/api_server_runs.py`, `tools/delegate_tool_progress.py` | started `subagent.tool` events (children and grandchildren) carry `args`: the tool arguments, flat, secret-redacted, <= 1500 chars per value and 4000 in total, so the panel can title steps and list written files |
+| `tools/delegate_tool_routes.py`, `tools/delegate_tool.py` | per-task `model` / `provider` in `delegate_task` (the Auto roster from the run instructions) override the default backend's route for that task: names only (`^[A-Za-z0-9._:/@+-]{1,200}$`), resolved by the normal credential resolver against this server's config; a named provider drops the route's endpoint/key; profile routes and other backends ignore them |
+| `cron/` job creation, `cron/synus_bridge.py` | cron jobs record the Synus thread that created them (`synus_origin_thread`, from the run instructions "Thread id: …"); the `synus_run` record carries it as `origin_thread` so scheduled results land in that thread |
+
+## Synus overlay additions (autonomy round, no upstream files)
+
+- `overlay/config/config.yaml.tmpl`: `delegation.max_concurrent_children: 16` (upstream default 3); `install_overlay.sh`
+  adds it to existing configs that lack it, a value already set is kept. Same for `delegation.max_spawn_depth: 2`
+  (helpers may run helpers) and `gateway.api_server.max_concurrent_runs` (template 24; the installer sizes it from
+  memory, 4 per GB clamped to 8..64).
+- `overlay/bin/synus-mission` (new CLI): `synus-mission report|block|done --task <id> "<text>" [--need X]...` writes
+  `~/.synus/missions/<task_id>.json` atomically (`{task_id, kind, text, needs}`, text <= 4000 chars, task id
+  `^[A-Za-z0-9_.:-]{1,128}$`, `--task` defaults to `$SYNUS_TASK_ID`); a later `report` never replaces a `block`/`done`.
+  synus-link reads and deletes it at run end and sends a `mission_report` event. `install_overlay.sh` installs every
+  `overlay/bin/*` into `$SYNUS_WORKDIR/bin` and (agent user, real layout only) `~/.local/bin`, and creates `~/.synus/missions` (0700).
+- `overlay/SYNUS.md` + `overlay/SOUL.md`: "Missions and long jobs" (do real work each cycle, fan out 8-16 helpers,
+  TRACKER.md, no closing questions, `synus-mission block/report/done`), model roster per helper, follow-up on a
+  finished helper, key-findings-first final answers. Test: `tests/synus/test_synus_mission_cli.py`.
 
 ## Deployment defaults (what a Synus install gets)
 

@@ -38,6 +38,8 @@ type savedTask struct {
 	Model     string `json:"model,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
 	StartedAt int64  `json:"started_at"`
+	WorkDir   string `json:"work_dir,omitempty"`   // project directory (helper uploads)
+	ReportKey string `json:"report_key,omitempty"` // mission cycle report key (mission.go)
 }
 
 type runStateFile struct {
@@ -234,6 +236,7 @@ func (h *Handler) ResumeRuns() {
 			taskID: st.TaskID, threadID: st.ThreadID, mode: st.Mode, model: st.Model, runID: st.RunID,
 			messageID: firstNonEmpty(st.MessageID, "m_"+st.TaskID), lastSeq: st.LastSeq,
 			approvals: map[string]pendingControl{}, stepTitle: map[string]string{},
+			workDir: st.WorkDir, reportKey: st.ReportKey,
 		}
 		h.mu.Lock()
 		if h.tasks == nil {

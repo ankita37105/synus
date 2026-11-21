@@ -8,7 +8,7 @@ import AgentControls from './AgentControls.svelte';
 import AgentDetail from './AgentDetail.svelte';
 import MergedSummary from './MergedSummary.svelte';
 import SpawnAgentModal from './SpawnAgentModal.svelte';
-import { disabledReason, fmtCost, fmtTokens, monogram } from './meta';
+import { baseName, disabledReason, fmtCost, fmtSpan, fmtTokens, messageMode, monogram, quietStats } from './meta';
 import { agents, agentsPanel } from '$lib/state/agents.svelte';
 import { live } from '$lib/state/live.svelte';
 import { api } from '$lib/api';
@@ -76,6 +76,20 @@ describe('meta helpers', () => {
 		expect(disabledReason(agent({ can: [] }), 'pause', ctx)).toMatch(/Update Synus/);
 		expect(disabledReason(agent(), 'retry', { supported: true, taskOpen: false })).toMatch(/task has finished/);
 		expect(disabledReason(agent({ kind: 'task', can: ['stop'] }), 'pause', ctx)).toMatch(/only be stopped/);
+		// messaging a finished helper starts a follow-up instead of being blocked
+		expect(disabledReason(agent({ status: 'done', can: ['retry'] }), 'message', ctx)).toBeNull();
+		expect(messageMode(agent({ status: 'done', can: [] }), ctx)).toBe('followup');
+		expect(messageMode(agent(), { supported: true, taskOpen: false })).toBe('followup');
+		expect(messageMode(agent(), ctx)).toBe('steer');
+		expect(messageMode(agent({ kind: 'task' }), ctx)).toBeNull();
+	});
+	it('formats the quiet stats line and file names', () => {
+		const a = agent({ started_at: 1000, ended_at: 1000 + 38 * 60_000, tokens_in: 900_000, tokens_out: 32_000, steps: Array.from({ length: 22 }, (_, i) => ({ step_id: `s${i}`, title: 'x', state: 'done' as const, started_at: 1, elapsed_ms: 1 })) });
+		expect(quietStats(a, Date.now())).toBe('38 min · 22 steps · 932k tokens');
+		expect(fmtSpan(45_000)).toBe('45s');
+		expect(fmtSpan(125 * 60_000)).toBe('2 h 5 min');
+		expect(baseName('seo/out/audit.md')).toBe('audit.md');
+		expect(baseName('plain.txt')).toBe('plain.txt');
 	});
 });
 
@@ -251,19 +265,27 @@ describe('AgentsPanel', () => {
 });
 
 describe('AgentDetail', () => {
-	it('renders steps, output and log tabs, and sends a message', async () => {
+	it('shows the live line, opens Activity while running and steers with a message', async () => {
 		const message = vi.spyOn(agents, 'message').mockResolvedValue(true);
-		spawn(agent());
-		agents.apply(E('agent_step', { task_id: 'k1', agent_id: 'a1', step: { step_id: 's1', title: 'Fetch', state: 'done', tool: 'web_fetch', detail: 'https://abc.com', started_at: 1, elapsed_ms: 1200 } }));
+		spawn(agent({ model: 'claude-x' }));
+		agents.apply(E('agent_step', { task_id: 'k1', agent_id: 'a1', step: { step_id: 's1', title: 'Fetch', state: 'done', tool: 'web_fetch', detail: 'https://abc.com', result: '200 OK', started_at: 1, elapsed_ms: 1200 } }));
 		agents.apply(E('agent_message', { task_id: 'k1', agent_id: 'a1', line: { role: 'agent', text: 'Found 120 pages', at: 2 } }));
 		show(AgentDetail, { taskId: 'k1', agentId: 'a1', onback: () => {} });
+		await tick();
+		flushSync();
+		expect($('[data-testid="agent-model"]')!.textContent).toBe('claude-x');
+		expect($('[data-testid="agent-live"]')!.textContent).toContain('Fetching sitemap');
+		expect($('[data-testid="agent-stats"]')!.textContent).toMatch(/1 step · 1.5k tokens/);
+		expect(($('[data-testid="agent-activity"]') as HTMLDetailsElement).open).toBe(true);
 		expect($$('[data-testid="agent-step"]').length).toBe(1);
-		$$('[role="tab"]').find((t) => t.textContent?.startsWith('Output'))!.click();
-		flushSync();
 		expect($('[data-testid="agent-output"]')!.textContent).toContain('Found 120 pages');
-		$$('[role="tab"]').find((t) => t.textContent?.startsWith('Log'))!.click();
-		flushSync();
 		expect($('[data-testid="agent-log"]')!.textContent).toContain('Found 120 pages');
+		// Pause and Stop sit in the header while it runs; Retry lives in the menu
+		const header = $('[data-testid="agent-detail"] header')!;
+		expect(header.querySelector('[data-action="pause"]')).not.toBeNull();
+		expect(header.querySelector('[data-action="stop"]')).not.toBeNull();
+		expect(header.querySelector('[data-action="message"]')).toBeNull();
+		expect($('[data-testid="agent-message-form"]')!.dataset.mode).toBe('steer');
 		const box = $('[data-agent-message="a1"]') as HTMLTextAreaElement;
 		box.value = 'Focus on product pages';
 		box.dispatchEvent(new Event('input'));
@@ -279,14 +301,62 @@ describe('AgentDetail', () => {
 		show(AgentDetail, { taskId: 'k1', agentId: 'a1', onback: () => {} });
 		const card = $('[data-testid="agent-approval"]')!;
 		expect(card.textContent).toContain('Submit sitemap');
-		[...card.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!.click();
+		[...card.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Allow once')!.click();
 		expect(answer).toHaveBeenCalledWith('k1', 'ap1', 'once');
 	});
 
-	it('explains why messages are off', () => {
-		spawn(agent({ status: 'done', can: ['retry'] }));
+	it('leads with the result and files once finished, folds Activity, and follows up', async () => {
+		const followup = vi.spyOn(agents, 'followup').mockResolvedValue('k2');
+		{
+			spawn(
+				agent({
+					status: 'done',
+					can: ['retry'],
+					summary: '**Crawled 120 pages**',
+					ended_at: Date.now(),
+					files: [
+						{ path: 'seo/out/audit.md', action: 'written', file_id: 'f1' },
+						{ path: 'seo/notes.txt', action: 'written' },
+						{ path: 'seo/input.csv', action: 'read' }
+					]
+				})
+			);
+			show(AgentDetail, { taskId: 'k1', agentId: 'a1', onback: () => {} });
+			await tick();
+			flushSync();
+			expect($('[data-testid="agent-summary"]')!.innerHTML).toContain('<strong>Crawled 120 pages</strong>');
+			const files = $$('[data-testid="agent-file"]');
+			expect(files.length).toBe(2);
+			expect(files[0]!.textContent).toContain('audit.md');
+			expect(files[0]!.querySelector('a[href*="/api/files/f1/download"]')).not.toBeNull();
+			expect(files[1]!.textContent).toContain('On the server');
+			expect(($('[data-testid="agent-activity"]') as HTMLDetailsElement).open).toBe(false);
+			expect($('[data-testid="agent-detail"] header [data-action="stop"]')).toBeNull();
+			expect($('[data-testid="agent-more"]')).not.toBeNull();
+			const form = $('[data-testid="agent-message-form"]')!;
+			expect(form.dataset.mode).toBe('followup');
+			expect(form.textContent).toContain('Starts a follow-up in this chat');
+			const box = $('[data-agent-message="a1"]') as HTMLTextAreaElement;
+			expect(box.placeholder).toBe('Ask Agent 1 to keep going…');
+			expect(box.readOnly).toBe(false);
+			box.value = 'Now fix the titles';
+			box.dispatchEvent(new Event('input'));
+			flushSync();
+			box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+			await vi.waitFor(() => expect(followup).toHaveBeenCalledWith('k1', 'a1', 'Now fix the titles'));
+			await vi.waitFor(() => expect(form.textContent).toContain('Follow-up started'));
+		}
+	});
+
+	it('keeps the message box on when the whole task has finished', () => {
+		live.reset();
+		live.setTasks([task({ status: 'done', finished_at: 5 })]);
+		spawn(agent({ status: 'failed', error: 'timeout', can: [] }));
 		show(AgentDetail, { taskId: 'k1', agentId: 'a1', onback: () => {} });
-		expect($('[data-testid="agent-message-form"]')!.textContent).toMatch(/finished/);
+		expect($('[data-testid="agent-error"]')!.textContent).toContain('timeout');
+		const box = $('[data-agent-message="a1"]') as HTMLTextAreaElement;
+		expect(box.getAttribute('aria-disabled')).toBeNull();
+		expect($('[data-testid="agent-message-form"]')!.dataset.mode).toBe('followup');
 	});
 });
 

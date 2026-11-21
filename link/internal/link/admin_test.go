@@ -46,6 +46,12 @@ type recordedReq struct{ method, path, query, body, auth string }
 func adminAgent(t *testing.T, reqs *[]recordedReq, mu *sync.Mutex) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		// The link's own background probes (health checks, schedule sync) are not proxied calls:
+		// recording them made "last request" checks flaky under load.
+		if strings.HasPrefix(r.URL.Path, "/health") || (r.Method == http.MethodGet && r.URL.Path == "/api/jobs") {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
 		mu.Lock()
 		*reqs = append(*reqs, recordedReq{r.Method, r.URL.Path, r.URL.RawQuery, string(b), r.Header.Get("Authorization")})
 		mu.Unlock()

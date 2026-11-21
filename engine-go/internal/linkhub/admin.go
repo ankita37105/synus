@@ -93,6 +93,9 @@ func (h *Hub) AgentConfig(ctx context.Context, userID, nodeID string, req wire.A
 				h.audit(userID, nodeID, wire.FrameAgentConfig, "set "+clipLog(k), "refused: not_allowed", 0)
 				return out, &NodeError{Code: wire.CodeNotAllowed, Message: "config key " + clipLog(k) + " is not allowed"}
 			}
+			if !wire.AgentConfigValueValid(k, req.Values[k]) {
+				return out, fmt.Errorf("%w: invalid value for %s", ErrInvalid, clipLog(k))
+			}
 			keys = append(keys, k)
 		}
 		detail = "set " + strings.Join(sortedStrings(keys), ",")

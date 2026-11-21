@@ -4,6 +4,9 @@ import type { Mode } from '$lib/api/types';
 
 const KEY = 'synus.prefs';
 
+/** how much of a run to show: "key" = key findings first (default), "all" = every step and tool call */
+export type DetailLevel = 'key' | 'all';
+
 class Prefs {
 	/** a server id, "cloud" (Synus cloud) or "auto" (best available) */
 	serverId = $state('auto');
@@ -15,6 +18,8 @@ class Prefs {
 	setupDismissed = $state(false);
 	/** the checklist has been shown while something was still missing */
 	setupSeenIncomplete = $state(false);
+	/** key findings first, or every step (autonomy contract section 5) */
+	detail = $state<DetailLevel>('key');
 
 	constructor() {
 		if (typeof localStorage === 'undefined') return;
@@ -27,9 +32,14 @@ class Prefs {
 			this.mode = (p.mode as string) === 'team' ? 'deep' : (p.mode ?? 'fast');
 			this.setupDismissed = !!p.setupDismissed;
 			this.setupSeenIncomplete = !!p.setupSeenIncomplete;
+			this.detail = p.detail === 'all' ? 'all' : 'key';
 		} catch {
 			/* ignore */
 		}
+	}
+	setDetail(d: DetailLevel) {
+		this.detail = d === 'all' ? 'all' : 'key';
+		this.save();
 	}
 	save() {
 		try {
@@ -41,7 +51,8 @@ class Prefs {
 					model: this.model,
 					mode: this.mode,
 					setupDismissed: this.setupDismissed,
-					setupSeenIncomplete: this.setupSeenIncomplete
+					setupSeenIncomplete: this.setupSeenIncomplete,
+					detail: this.detail
 				})
 			);
 		} catch {

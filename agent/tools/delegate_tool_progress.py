@@ -430,7 +430,7 @@ class _ChildProgressRelay:
         if self.subagent_id is not None and self._is_grandchild():
             from tools.delegate_tool_pause import emit_extra
             emit_extra(self.subagent_id, "subagent.tool", tool_name=tool_name, preview=preview,
-                       tool_call_id=step_id, state="started")
+                       tool_call_id=step_id, state="started", args=args)  # SYNUS: step arguments for the panel
 
     def _on_tool_completed(self, tool_name, preview, args, kwargs):
         """End of a child tool call: only the run side channel hears it (the TUI contract has no such event)."""

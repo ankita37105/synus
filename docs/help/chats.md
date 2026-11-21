@@ -16,6 +16,8 @@ The task shows which model Auto picked, for example **Auto · claude-opus-5-5**.
 
 Auto only chooses from the keys you added in **Settings → Models** that are set to **Use on Synus**. With one key, it chooses among that key's models.
 
+Auto also works in chats on your own server. There, the helpers the agent starts can each get a strong, fast or cheap model to suit their part. See [Helpers](agents-and-missions.md#helpers).
+
 ### Choosing a specific model
 
 Open the model list in the message box, type part of the name in the search box, and click the model. Synus then uses that model until you change it. To go back, pick **Auto model** at the top of the list.

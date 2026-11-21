@@ -1,7 +1,8 @@
 <script lang="ts">
-	// Mission control for the subagents of one task. Header: counts, tokens, cost, Pause all /
-	// Resume all, Stop all, New agent, full screen. Then filter tabs, search and a grid/list toggle;
-	// agents are grouped by status. Selecting one opens AgentDetail (in place on side/sheet, as a
+	// Mission control for the subagents of one task. Header: one compact line of counts (usage is a
+	// quiet tail), Pause all / Resume all, Stop all, New agent, full screen. Then filter tabs, search
+	// and a grid/list toggle; agents are grouped by status, each showing its face and one finding
+	// line; long lists render in pages. Selecting one opens AgentDetail (in place on side/sheet, as a
 	// drawer next to the grid in full screen). The merged summary shows at the bottom once the task
 	// is final. Status changes are announced politely, one sentence each.
 	import { tick } from 'svelte';
@@ -17,10 +18,11 @@
 	import Icon from '../Icon.svelte';
 	import AgentCard from './AgentCard.svelte';
 	import AgentDetail from './AgentDetail.svelte';
+	import AgentFace from './AgentFace.svelte';
 	import MergedSummary from './MergedSummary.svelte';
 	import SpawnAgentModal from './SpawnAgentModal.svelte';
 	import { sweepModal } from './meta';
-	import { STATUS, STATUS_ORDER, elapsedMs, fmtCost, fmtTokens, isFinal, isTaskOpen, matches, statusSentence } from './meta';
+	import { STATUS, STATUS_ORDER, elapsedMs, fmtCost, fmtTokens, isFinal, isTaskOpen, matches, plainStatus, statusSentence } from './meta';
 
 	interface Props {
 		taskId: string;
@@ -60,16 +62,32 @@
 	type FlatItem =
 		| { type: 'head'; key: string; status: AgentStatus; count: number; first: boolean }
 		| { type: 'agent'; key: string; agent: SubAgent; firstInGroup: boolean; lastInGroup: boolean };
+	// long lists (hundreds of helpers) render in pages: the first PAGE agents, then "Show more"
+	const PAGE = 120;
+	let limit = $state(PAGE);
+	$effect(() => {
+		void query;
+		void agentsPanel.filter;
+		limit = PAGE;
+	});
 	const flat = $derived.by(() => {
 		const out: FlatItem[] = [];
+		let budget = limit;
 		for (const s of STATUS_ORDER) {
-			const items = shown.filter((a) => a.status === s);
-			if (!items.length) continue;
-			out.push({ type: 'head', key: `h:${s}`, status: s, count: items.length, first: !out.length });
+			if (budget <= 0) break;
+			const all = shown.filter((a) => a.status === s);
+			if (!all.length) continue;
+			const items = all.slice(0, budget);
+			budget -= items.length;
+			out.push({ type: 'head', key: `h:${s}`, status: s, count: all.length, first: !out.length });
 			items.forEach((a, i) => out.push({ type: 'agent', key: `a:${a.id}`, agent: a, firstInGroup: i === 0, lastInGroup: i === items.length - 1 }));
 		}
 		return out;
 	});
+	const hiddenCount = $derived(Math.max(0, shown.length - limit));
+	const usage = $derived(
+		[sum.tokens_in + sum.tokens_out ? `${fmtTokens(sum.tokens_in + sum.tokens_out)} tokens` : '', sum.cost_usd ? fmtCost(sum.cost_usd) : ''].filter(Boolean).join(' · ')
+	);
 
 	const selected = $derived(agentsPanel.taskId === taskId ? agentsPanel.selectedId : null);
 	const selectedExists = $derived(!!selected && all.some((a) => a.id === selected));
@@ -152,12 +170,6 @@
 		return () => prev?.focus?.();
 	});
 
-	let now = $state(Date.now());
-	$effect(() => {
-		if (view !== 'list' || !openCount) return;
-		const t = setInterval(() => (now = Date.now()), 1000);
-		return () => clearInterval(t);
-	});
 
 	const title = $derived(task?.title ? (task.title.length > 70 ? `${task.title.slice(0, 69)}…` : task.title) : 'This task');
 </script>
@@ -177,14 +189,14 @@
 	<div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="agents-announcer">{announce}</div>
 
 	<!-- header -->
-	<header class="flex flex-col gap-3 border-b border-border px-4 pb-3 pt-3.5">
-		<div class="flex items-start gap-2">
+	<header class="flex flex-col gap-2.5 border-b border-border px-4 pb-2.5 pt-3">
+		<div class="flex items-center gap-2">
 			<div class="min-w-0 flex-1">
-				<h2 class="flex items-center gap-2 text-label" id="{uid}-title">
-					<Icon name="users" size={15} class="text-muted" /> Agents
+				<h2 class="flex items-center gap-2 text-sm font-semibold text-fg" id="{uid}-title">
+					Agents
 					{#if needs.length}<span class="inline-flex items-center gap-1 rounded-full border border-[color:var(--st-waiting)] px-2 py-px text-xs font-normal text-waiting"><Dot state="waiting" size={6} /> {needs.length} {needs.length === 1 ? 'needs' : 'need'} you</span>{/if}
 				</h2>
-				<p class="mt-0.5 truncate text-xs text-subtle" id="{uid}-desc" title={task?.title}>{title}</p>
+				<p class="truncate text-xs text-subtle" id="{uid}-desc" title={task?.title}>{title}</p>
 			</div>
 			<Button variant="ghost" size="sm" icon label={layout === 'full' ? 'Exit full screen' : 'Full screen'} onclick={() => agentsPanel.setFull(layout !== 'full')}>
 				<Icon name={layout === 'full' ? 'zoom-out' : 'zoom-in'} size={15} />
@@ -192,29 +204,26 @@
 			<Button variant="ghost" size="sm" icon label="Close agent panel" onclick={onclose}><Icon name="x" size={15} /></Button>
 		</div>
 
-		<dl class="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-muted" data-testid="agents-summary">
+		<!-- one compact line of counts; usage (tokens, cost) is a quiet tail, not a wall -->
+		<dl class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs tabular-nums text-muted" data-testid="agents-summary">
 			<div class="flex gap-1"><dt class="sr-only">Total</dt><dd><span class="text-fg">{sum.total}</span> {sum.total === 1 ? 'agent' : 'agents'}</dd></div>
-			{#if sum.running}<div class="flex items-center gap-1"><Dot state="running" size={6} /><dt class="sr-only">Running</dt><dd>{sum.running} running</dd></div>{/if}
-			{#if sum.queued}<div class="flex items-center gap-1"><Dot state="idle" size={6} /><dt class="sr-only">Queued</dt><dd>{sum.queued} queued</dd></div>{/if}
-			{#if sum.paused}<div class="flex items-center gap-1"><Dot state="waiting" size={6} pulse={false} /><dt class="sr-only">Paused</dt><dd>{sum.paused} paused</dd></div>{/if}
-			{#if sum.done}<div class="flex items-center gap-1"><Dot state="done" size={6} /><dt class="sr-only">Done</dt><dd>{sum.done} done</dd></div>{/if}
-			{#if sum.failed}<div class="flex items-center gap-1"><Dot state="error" size={6} /><dt class="sr-only">Failed</dt><dd>{sum.failed} failed</dd></div>{/if}
-			{#if sum.stopped}<div class="flex items-center gap-1"><dt class="sr-only">Stopped</dt><dd>{sum.stopped} stopped</dd></div>{/if}
-			{#if sum.tokens_in + sum.tokens_out}<div class="flex gap-1"><dt class="sr-only">Tokens</dt><dd title="{sum.tokens_in} in, {sum.tokens_out} out">{fmtTokens(sum.tokens_in + sum.tokens_out)} tokens</dd></div>{/if}
-			{#if sum.cost_usd}<div class="flex gap-1"><dt class="sr-only">Cost</dt><dd>{fmtCost(sum.cost_usd)}</dd></div>{/if}
+			{#each [{ n: sum.running, label: 'running', dot: 'running' as const, pulse: true }, { n: sum.queued, label: 'queued', dot: 'idle' as const, pulse: false }, { n: sum.paused, label: 'paused', dot: 'waiting' as const, pulse: false }, { n: sum.done, label: 'done', dot: 'done' as const, pulse: false }, { n: sum.failed, label: 'failed', dot: 'error' as const, pulse: false }, { n: sum.stopped, label: 'stopped', dot: 'idle' as const, pulse: false }].filter((c) => c.n) as c (c.label)}
+				<div class="flex items-center gap-1"><Dot state={c.dot} pulse={c.pulse} size={6} /><dt class="sr-only">{c.label}</dt><dd>{c.n} {c.label}</dd></div>
+			{/each}
+			{#if usage}<div class="ml-auto flex gap-1 text-subtle"><dt class="sr-only">Usage</dt><dd title="{sum.tokens_in} tokens in, {sum.tokens_out} out" data-testid="agents-usage">{usage}</dd></div>{/if}
 		</dl>
 
-		<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="All agents">
+		<div class="flex flex-wrap items-center gap-1" role="group" aria-label="All agents">
 			{#each [allPaused ? { id: 'resume', label: 'Resume all', why: bulkWhy, busy: busyAll === 'resume_all', run: () => agents.resumeAll(taskId) } : { id: 'pause', label: 'Pause all', why: pauseWhy, busy: busyAll === 'pause_all', run: () => agents.pauseAll(taskId) }, { id: 'stop', label: 'Stop all', why: stopWhy, busy: busyAll === 'stop_all', run: () => (confirmStopAll = true) }, { id: 'spawn', label: 'New agent', why: spawnWhy, busy: busyAll === 'spawn', run: () => (spawnOpen = true) }] as b (b.id)}
 				<button
 					type="button"
-					class="pressable inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-sm font-medium {b.why
-						? 'cursor-not-allowed border-border text-subtle opacity-50'
+					class="pressable inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium {b.why
+						? 'cursor-not-allowed text-subtle opacity-50'
 						: b.id === 'stop'
-							? 'border-border-strong text-danger hover:bg-hover'
+							? 'text-danger hover:bg-hover'
 							: b.id === 'spawn'
-								? 'border-transparent bg-inverse text-on-inverse hover:opacity-85'
-								: 'border-border-strong text-fg hover:bg-hover'} {b.id === 'spawn' ? 'ml-auto' : ''}"
+								? 'bg-inverse text-on-inverse hover:opacity-85'
+								: 'text-muted hover:bg-hover hover:text-fg'} {b.id === 'spawn' ? 'ml-auto' : ''}"
 					aria-disabled={b.why || busyAll ? 'true' : undefined}
 					aria-describedby={b.why ? `${uid}-why-${b.id}` : undefined}
 					title={b.why || undefined}
@@ -224,7 +233,7 @@
 						void b.run();
 					}}
 				>
-					{#if b.busy}<span class="h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true"></span>{:else if b.id === 'spawn'}<Icon name="plus" size={14} />{:else if b.id === 'stop'}<Icon name="stop" size={13} />{:else}<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">{#if b.id === 'pause'}<rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" />{:else}<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" />{/if}</svg>{/if}
+					{#if b.busy}<span class="h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true"></span>{:else if b.id === 'spawn'}<Icon name="plus" size={13} />{:else if b.id === 'stop'}<Icon name="stop" size={12} />{:else}<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">{#if b.id === 'pause'}<rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" />{:else}<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" />{/if}</svg>{/if}
 					{b.label}
 				</button>
 				{#if b.why}<span id="{uid}-why-{b.id}" class="sr-only">{b.why}</span>{/if}
@@ -312,6 +321,7 @@
 							{:else}
 								{@const a = item.agent}
 								{@const st = STATUS[a.status]}
+								{@const nFiles = a.files.filter((f) => f.action === 'written').length}
 								<li
 									data-agent-id={a.id}
 									data-testid="agent-row"
@@ -320,27 +330,35 @@
 								>
 									<button
 										type="button"
-										class="pressable flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-surface {selected === a.id ? 'bg-surface' : ''}"
+										class="pressable flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-surface {selected === a.id ? 'bg-surface' : ''}"
 										aria-current={selected === a.id ? 'true' : undefined}
+										aria-label="{a.name}: {st.label}"
 										onclick={() => select(a)}
 									>
-										<Dot state={st.dot} pulse={st.pulse} size={7} label={st.label} />
+										<AgentFace id={a.id} name={a.name} status={a.status} size={24} cut="var(--bg)" />
 										<span class="min-w-0 flex-1">
 											<span class="flex items-center gap-2">
 												<span class="truncate text-sm font-medium">{a.name}</span>
 												{#if a.status === 'waiting'}<span class="text-xs text-waiting">Needs you</span>{/if}
 											</span>
-											<span class="block truncate text-xs {a.status === 'running' ? 'shimmer' : 'text-subtle'}">
-												{a.status === 'running' ? a.current_step || 'Thinking…' : a.status === 'failed' ? a.error || 'Failed' : a.goal}
+											<span class="block truncate text-xs {a.status === 'running' ? 'shimmer' : a.status === 'failed' ? 'text-danger' : a.status === 'done' ? 'text-muted' : 'text-subtle'}" title={a.goal || undefined}>
+												{plainStatus(a)}
 											</span>
 										</span>
-										<span class="shrink-0 text-xs tabular-nums text-subtle">{a.started_at ? duration(elapsedMs(a, now)) : st.label}</span>
-										<Icon name="chevron-right" size={13} class="shrink-0 text-subtle" />
+										{#if nFiles}<span class="inline-flex shrink-0 items-center gap-0.5 text-xs tabular-nums text-subtle" title="{nFiles} {nFiles === 1 ? 'file' : 'files'} written"><Icon name="file" size={11} />{nFiles}</span>{/if}
+										<span class="shrink-0 text-xs tabular-nums text-subtle">{isFinal(a.status) && a.started_at ? duration(elapsedMs(a, Date.now())) : st.label}</span>
 									</button>
 								</li>
 							{/if}
 						{/each}
 					</ul>
+					{#if hiddenCount}
+						<div class="mt-3 text-center">
+							<button type="button" class="pressable rounded-full px-3 py-1 text-sm text-muted hover:bg-hover hover:text-fg" data-testid="agents-more" onclick={() => (limit += PAGE * 2)}>
+								Show {Math.min(hiddenCount, PAGE * 2)} more <span class="text-subtle">of {hiddenCount}</span>
+							</button>
+						</div>
+					{/if}
 				{/if}
 
 				{#if !taskOpen && all.length}

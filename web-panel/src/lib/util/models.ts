@@ -1,6 +1,7 @@
 // Helpers for the composer's model picker: search, grouping by key and the "recently used" list.
 // Only ids and model names are stored (never a key value).
 import type { HubModel } from '$lib/api/types';
+import { PROVIDER_LABELS, providerLabel } from '$lib/api/pools';
 
 export const RECENT_KEY = 'synus.recentModels';
 export const RECENT_MAX = 5;
@@ -37,6 +38,57 @@ export function groupModels(models: HubModel[]): ModelGroup[] {
 		g.models.push(m);
 	}
 	return [...groups.values()];
+}
+
+export interface ProviderModels {
+	/** the provider id ("openai"); "pools" for load-balanced groups */
+	id: string;
+	/** "OpenAI" */
+	title: string;
+	models: HubModel[];
+}
+
+/**
+ * The picker's groups: load-balanced pools first, then one group per provider (in the order Settings
+ * lists providers, unknown ones last). Inside a group models keep their order; duplicates (the same
+ * key and model listed twice) are dropped.
+ */
+export function groupByProvider(models: HubModel[]): ProviderModels[] {
+	const order = Object.keys(PROVIDER_LABELS);
+	const rank = (p: string) => order.indexOf(p) + 1 || 99;
+	const seen = new Set<string>();
+	const pools: HubModel[] = [];
+	const by = new Map<string, HubModel[]>();
+	for (const m of models) {
+		const id = modelId(m);
+		if (seen.has(id)) continue;
+		seen.add(id);
+		if (m.pool || m.storage === 'pool') {
+			pools.push(m);
+			continue;
+		}
+		const p = String(m.provider || 'custom');
+		by.set(p, [...(by.get(p) ?? []), m]);
+	}
+	const out: ProviderModels[] = pools.length ? [{ id: 'pools', title: 'Load-balanced', models: pools }] : [];
+	for (const [p, list] of [...by.entries()].sort(([a], [b]) => rank(a) - rank(b))) {
+		out.push({ id: `p:${p}`, title: providerLabel(p), models: list });
+	}
+	return out;
+}
+
+/** A clean row name: "anthropic/claude-sonnet-4.5" -> "claude-sonnet-4.5" (the group says the provider). */
+export function shortModelName(m: Pick<HubModel, 'model' | 'label'>): string {
+	const name = (m.model || '').trim();
+	if (!name) return m.label;
+	const cut = name.lastIndexOf('/');
+	return cut >= 0 && cut < name.length - 1 ? name.slice(cut + 1) : name;
+}
+
+/** The quiet second line of a row: which key, and where it runs. */
+export function modelSubline(m: Pick<HubModel, 'label' | 'storage' | 'pool'>): string {
+	if (m.pool || m.storage === 'pool') return 'Spreads requests over several keys';
+	return `${m.label} · ${m.storage === 'hub' ? 'Synus' : 'Your server'}`;
 }
 
 export interface RecentRef {

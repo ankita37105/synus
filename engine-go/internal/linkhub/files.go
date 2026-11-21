@@ -64,5 +64,9 @@ func (h *Hub) handleFileEvent(ctx context.Context, c *conn, task contracts.Task,
 		log.Printf("linkhub: node %s announced a file that is not from task %s; dropped", c.nodeID, task.ID)
 		return
 	}
-	h.Emit(ctx, c.userID, task.ThreadID, wire.KindFile, map[string]any{"task_id": task.ID, "file": wire.FileOf(f)})
+	ev := map[string]any{"task_id": task.ID, "file": wire.FileOf(f)}
+	if in.AgentID != "" && wire.AgentIDPattern.MatchString(in.AgentID) {
+		ev["agent_id"] = in.AgentID
+	}
+	h.Emit(ctx, c.userID, task.ThreadID, wire.KindFile, ev)
 }

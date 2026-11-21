@@ -3,7 +3,9 @@
 	// (optionally) another model. Submits through agents.spawn / agents.retry only.
 	import type { SubAgent } from '$lib/api/types';
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
+	import { app } from '$lib/state/app.svelte';
 	import { live } from '$lib/state/live.svelte';
+	import { AUTO_MODEL } from '$lib/state/runtarget';
 	import { toast } from '$lib/state/toast.svelte';
 	import Button from '../Button.svelte';
 	import Input from '../Input.svelte';
@@ -45,7 +47,8 @@
 		if (open && !wasOpen) {
 			goal = retryOf?.goal ?? '';
 			name = '';
-			model = retryOf?.model || taskModel;
+			// an Auto chat starts helpers on Auto too; otherwise the task's own model
+			model = retryOf?.model || (task?.auto ? '' : taskModel);
 			context = '';
 			showContext = false;
 			tried = false;
@@ -53,13 +56,25 @@
 		wasOpen = open;
 	});
 
-	// models this task already uses, for the suggestion list
-	const suggestions = $derived.by(() => {
-		const set = new Set<string>();
-		if (taskModel) set.add(taskModel);
-		for (const a of agents.list(taskId)) if (a.model && a.kind !== 'task') set.add(a.model);
-		return [...set];
+	// the roster: models this task already uses, then the user's own models (hub keys first, as
+	// those are the ones an Auto chat hands its helpers). Picks only fill the field; it stays editable.
+	const roster = $derived.by(() => {
+		const out: { model: string; label: string }[] = [];
+		const seen = new Set<string>();
+		const add = (model: string, label = '') => {
+			const m = model.trim();
+			if (!m || m === AUTO_MODEL || seen.has(m) || !MODEL_RE.test(m)) return;
+			seen.add(m);
+			out.push({ model: m, label });
+		};
+		if (taskModel) add(taskModel, 'This task');
+		for (const a of agents.list(taskId)) if (a.model && a.kind !== 'task') add(a.model);
+		const mine = app.models.filter((m) => !m.pool && !m.auto && m.model !== AUTO_MODEL);
+		for (const m of [...mine.filter((m) => m.storage === 'hub'), ...mine.filter((m) => m.storage !== 'hub')]) add(m.model, m.label);
+		return out;
 	});
+	const QUICK = 6;
+	const isAuto = $derived(!model.trim() || model.trim().toLowerCase() === AUTO_MODEL);
 
 	const errors = $derived({
 		goal: !goal.trim() ? 'Say what the agent should do.' : runes(goal) > 8000 ? 'At most 8000 characters.' : '',
@@ -75,7 +90,8 @@
 		if (!valid || finished || sending) return;
 		sending = true;
 		try {
-			const m = model.trim();
+			// Auto = send no model: the server picks (its helper default, or the Auto roster)
+			const m = isAuto ? '' : model.trim();
 			const made = retryOf
 				? await agents.retry(taskId, retryOf.id, {
 						...(goal.trim() !== retryOf.goal ? { goal: goal.trim() } : {}),
@@ -133,13 +149,30 @@
 		{/if}
 		<div class="flex flex-col gap-1.5">
 			<label class="label" for="{uid}-model">Model</label>
+			<div class="flex flex-wrap gap-1.5" role="group" aria-label="Quick model picks" data-testid="spawn-model-picks">
+				{#each [{ model: '', label: 'Auto: the server picks' }, ...roster.slice(0, QUICK)] as r (r.model || 'auto')}
+					{@const on = r.model ? !isAuto && model.trim() === r.model : isAuto}
+					<button
+						type="button"
+						class="pressable inline-flex h-7 max-w-[14rem] items-center gap-1 rounded-full border px-2.5 text-xs {on
+							? 'border-transparent bg-inverse text-on-inverse'
+							: 'border-border text-muted hover:border-border-strong hover:text-fg'}"
+						aria-pressed={on}
+						title={r.label || r.model}
+						data-model={r.model || 'auto'}
+						onclick={() => (model = r.model)}
+					>
+						<span class="truncate {r.model ? 'font-mono' : 'font-medium'}">{r.model || 'Auto'}</span>
+					</button>
+				{/each}
+			</div>
 			<input
 				id="{uid}-model"
 				list="{uid}-models"
 				bind:value={model}
 				autocomplete="off"
 				spellcheck="false"
-				placeholder="Server default"
+				placeholder="Auto"
 				aria-describedby="{uid}-model-hint"
 				aria-invalid={errors.model ? 'true' : undefined}
 				class="pressable h-10 w-full rounded-md border bg-transparent px-3 font-mono text-sm text-fg placeholder:text-subtle hover:border-fg focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent {errors.model
@@ -148,10 +181,10 @@
 				data-testid="spawn-model"
 			/>
 			<datalist id="{uid}-models">
-				{#each suggestions as s (s)}<option value={s}></option>{/each}
+				{#each roster as r (r.model)}<option value={r.model}>{r.label}</option>{/each}
 			</datalist>
 			<p id="{uid}-model-hint" class="text-sm {errors.model ? 'text-danger' : 'text-subtle'}">
-				{errors.model || (taskModel ? `This task uses ${taskModel}. Clear the field to use the server's delegation default.` : "Leave empty to use the server's delegation default.")}
+				{errors.model || (isAuto ? 'Auto lets the server choose a model for this agent.' : 'Or type any model name the server can use.')}
 			</p>
 		</div>
 		{#if showContext}

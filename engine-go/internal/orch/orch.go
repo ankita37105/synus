@@ -112,7 +112,12 @@ type Orch struct {
 	// original child back instead of creating a duplicate (guarded by delegateMu).
 	accepted map[string]acceptedDelegation
 
+	// autoSource, when set, lists the user's hub-stored models for the Auto
+	// model on server runs (httpapi: the GET /api/models listing).
+	autoSource AutoSource
+
 	mu         sync.Mutex
+	runOpts    map[string]RunOptions  // task id -> extras for its run frame (guarded by mu)
 	resultSent map[string]resultState // child task id -> delegate_result delivery state
 	resultFIFO []string               // ids of resultSent entries, oldest first (eviction order)
 }
@@ -130,7 +135,71 @@ func New(st contracts.Store, link Link, emb contracts.Embedder) *Orch {
 	return &Orch{st: st, link: link, emb: emb, SummaryGrace: defaultSummaryGrace,
 		ackRecheckDelay: defaultAckRecheck,
 		resultRetry:     []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute},
-		ctx:             ctx, cancel: cancel, resultSent: map[string]resultState{}, accepted: map[string]acceptedDelegation{}}
+		ctx:             ctx, cancel: cancel, resultSent: map[string]resultState{}, accepted: map[string]acceptedDelegation{},
+		runOpts: map[string]RunOptions{}}
+}
+
+// RunOptions are run-frame extras a launch carries that the task row does not
+// store (docs/autonomy-contract.md 1). Approvals and Mission are derived from
+// the thread settings and the mission in buildRun; these come from the caller.
+type RunOptions struct {
+	// Models is the Auto roster for helpers (Resolved.Roster).
+	Models []wire.RunModel
+	// FollowUp is set when the user messaged a finished helper.
+	FollowUp *wire.RunFollowUp
+}
+
+func (r RunOptions) empty() bool { return len(r.Models) == 0 && r.FollowUp == nil }
+
+// maxRunOpts bounds remembered run options (tasks that never dispatch are
+// cleaned when they finish; this is the backstop).
+const maxRunOpts = 10000
+
+// LaunchWith is Launch with run-frame extras. The options are kept until the
+// task's run frame is built (a project task may wait in the queue first).
+func (o *Orch) LaunchWith(ctx context.Context, t contracts.Task, opts RunOptions) (contracts.Task, error) {
+	o.setRunOptions(t.ID, opts)
+	return o.Launch(ctx, t)
+}
+
+func (o *Orch) setRunOptions(taskID string, opts RunOptions) {
+	if opts.FollowUp != nil {
+		fu := *opts.FollowUp
+		fu.Goal = clip(fu.Goal, wire.MaxFollowUpGoalChars)
+		fu.Summary = clip(fu.Summary, wire.MaxFollowUpSumChars)
+		if fu.Files == nil {
+			fu.Files = []string{}
+		}
+		opts.FollowUp = &fu
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if opts.empty() {
+		delete(o.runOpts, taskID)
+		return
+	}
+	if o.runOpts == nil {
+		o.runOpts = map[string]RunOptions{}
+	}
+	if len(o.runOpts) >= maxRunOpts {
+		for k := range o.runOpts { // drop an arbitrary old entry
+			delete(o.runOpts, k)
+			break
+		}
+	}
+	o.runOpts[taskID] = opts
+}
+
+func (o *Orch) runOptions(taskID string) RunOptions {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.runOpts[taskID]
+}
+
+func (o *Orch) dropRunOptions(taskID string) {
+	o.mu.Lock()
+	delete(o.runOpts, taskID)
+	o.mu.Unlock()
 }
 
 // Close cancels background work and waits for it.
@@ -315,6 +384,21 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 		secretID = sec.ID
 	}
 	run := wire.RunData{TaskID: t.ID, ThreadID: t.ThreadID, Mode: t.Mode, Model: wire.ModelSel{SecretID: secretID, Model: t.Model}}
+	// Bypass is a per-chat switch for that chat's own runs. Delegated child
+	// tasks (another server, maybe another project, an agent-written goal)
+	// keep asking for approvals.
+	if t.ThreadID != "" && t.ParentTaskID == "" {
+		run.Approvals = o.ThreadApprovals(ctx, t.UserID, t.ThreadID)
+	}
+	opts := o.runOptions(t.ID)
+	if len(opts.Models) > 0 {
+		run.Models = append([]wire.RunModel(nil), opts.Models...)
+	}
+	run.FollowUp = opts.FollowUp
+	missionBlock, missionIn, isMission := o.MissionRunFor(ctx, t)
+	if isMission {
+		run.Mission = missionBlock
+	}
 
 	var query, ownContent string
 	exclude := map[string]bool{}
@@ -372,6 +456,11 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 			if m.Role == "user" || m.Role == "assistant" || m.Role == "system" {
 				run.Messages = append(run.Messages, wire.ChatMessage{Role: m.Role, Content: m.Content})
 			}
+		}
+		if isMission && strings.TrimSpace(missionIn) != "" {
+			// A cycle stores no user bubble: its continuation text is the last turn.
+			run.Messages = append(run.Messages, wire.ChatMessage{Role: "user", Content: missionIn})
+			query = missionIn
 		}
 		if query == "" && len(history) > 0 {
 			query = history[len(history)-1].Content
@@ -469,12 +558,19 @@ func (o *Orch) TaskFinished(_ context.Context, _ string, t contracts.Task) {
 // afterTerminal runs the consequences of a task finishing: release the project
 // lock, report to a delegating parent, stop orphaned children.
 func (o *Orch) afterTerminal(t contracts.Task, pump bool) {
+	o.dropRunOptions(t.ID)
 	o.async(func(ctx context.Context) {
 		if pump && t.ProjectID != "" {
 			o.pump(ctx, t.UserID, t.ProjectID)
 		}
 		if t.ParentTaskID != "" {
 			o.childFinished(t)
+		} else {
+			// Hub-side finishes (dispatch failures, Fail, stop of a queued task)
+			// never reach the link's TaskFinished hook: reschedule a mission
+			// cycle after the backoff instead of the 30-min safety net. The
+			// link path calls this too; MissionTaskFinished applies once.
+			o.MissionTaskFinished(ctx, t.UserID, t)
 		}
 		o.stopChildren(ctx, t)
 	})

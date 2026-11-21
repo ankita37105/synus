@@ -1,6 +1,7 @@
 <script lang="ts">
-	// User messages: right-aligned subtle surface pill. Assistant replies: plain
-	// markdown text with a quiet action row (copy, retry).
+	// User messages: a calm right-aligned bubble (soft fill, no border). Assistant replies: plain
+	// markdown text with no frame, and a quiet action row (copy, retry) that fades in on hover
+	// on pointer devices and stays visible on touch.
 	import type { Message } from '$lib/api/types';
 	import { toast } from '$lib/state/toast.svelte';
 	import { live } from '$lib/state/live.svelte';
@@ -53,7 +54,7 @@
 
 {#if message.role === 'user'}
 	<div class="rise flex justify-end">
-		<div class="max-w-[85%] break-words rounded-xl bg-surface px-4 py-2.5 text-base">
+		<div class="max-w-[80%] break-words rounded-island rounded-br-md bg-surface px-4 py-2.5 text-base leading-relaxed text-fg" data-testid="user-bubble">
 			{#if parts.text}<p class="whitespace-pre-wrap">{parts.text}</p>{/if}
 			{#if parts.files.length}
 				<div class="flex flex-wrap items-start gap-1.5 {parts.text ? 'mt-2' : ''}">
@@ -61,7 +62,7 @@
 						{#if isImage(f.name)}
 							<span data-testid="message-attachment" data-kind="image"><ImageThumb id={f.id} name={f.name} /></span>
 						{:else}
-							<span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-raised px-2.5 py-0.5 text-sm" data-testid="message-attachment">
+							<span class="inline-flex max-w-full items-center gap-1.5 rounded-full bg-raised px-2.5 py-0.5 text-sm text-fg-2" data-testid="message-attachment">
 								<Icon name="file" size={13} class="shrink-0 text-subtle" />
 								<span class="truncate">{f.name}</span>
 							</span>
@@ -74,7 +75,7 @@
 {:else if message.role === 'system'}
 	<p class="text-center text-sm text-subtle">{message.content}</p>
 {:else}
-	<div class="group rise">
+	<div class="group rise text-base" data-testid="assistant-reply">
 		{#if thinking}
 			<div class="mb-2" data-testid="thinking">
 				<button
@@ -121,10 +122,10 @@
 		{:else if message.streaming}
 			<span class="ml-0.5 inline-block h-4 w-[2px] translate-y-[3px] bg-accent" style="animation: pulse-dot 1s ease-in-out infinite" aria-hidden="true"></span>
 		{:else}
-			<div class="-ml-2 mt-2 flex gap-0.5">
+			<div class="-ml-2 mt-1.5 flex gap-0.5 transition-opacity duration-fast [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 {copied ? '!opacity-100' : ''}" data-testid="reply-actions">
 				<button
 					type="button"
-					class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg"
+					class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-subtle hover:bg-hover hover:text-fg"
 					onclick={copy}
 					aria-label="Copy reply"
 				>

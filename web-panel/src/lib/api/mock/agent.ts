@@ -206,7 +206,8 @@ async function agentMockHandle(uid: string, method: string, body: Record<string,
 			'approvals.cron_mode': a.config.approvals.cron ?? 'queue_to_chat',
 			disabled_toolsets: a.config.disabled_toolsets,
 			'platforms.telegram.enabled': !!a.config.platforms?.telegram?.enabled,
-			'platforms.discord.enabled': !!a.config.platforms?.discord?.enabled
+			'platforms.discord.enabled': !!a.config.platforms?.discord?.enabled,
+			'delegation.max_concurrent_children': a.config.delegation?.max_concurrent_children ?? 16
 		});
 		if (method === 'GET') return done(200, { values: flat() });
 		if (method !== 'PUT') return fail(405, 'method_not_allowed', 'Method not allowed.');
@@ -223,6 +224,12 @@ async function agentMockHandle(uid: string, method: string, body: Record<string,
 			if (!Number.isInteger(t) || (t as number) < 0 || (t as number) > 3600)
 				return fail(400, 'invalid_value', 'The approval wait must be between 0 and 3600 seconds.');
 			ap.timeout = t as number;
+		}
+		if ('delegation.max_concurrent_children' in values) {
+			const n = values['delegation.max_concurrent_children'];
+			if (!Number.isInteger(n) || (n as number) < 1 || (n as number) > 32)
+				return fail(400, 'invalid_value', 'Helpers at once must be a whole number from 1 to 32.');
+			a.config.delegation = { ...(a.config.delegation ?? {}), max_concurrent_children: n as number };
 		}
 		if ('approvals.allow_always' in values) ap.allow_always = values['approvals.allow_always'] === true;
 		if ('approvals.cron_mode' in values) {

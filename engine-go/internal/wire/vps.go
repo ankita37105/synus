@@ -258,17 +258,18 @@ type AgentConfigReply struct {
 
 // AgentConfigKeys are the agent config keys the hub may read and set.
 var AgentConfigKeys = []string{
-	"approvals.mode",             // "smart" (default) | "manual" | "off"
-	"approvals.timeout",          // seconds an approval waits (0 = no timeout)
-	"approvals.allow_always",     // bool: offer "always allow" (default true)
-	"approvals.cron_mode",        // "queue_to_chat" (default) | "deny"
-	"disabled_toolsets",          // [string]
-	"platform_toolsets",          // {platform: [string]}
-	"delegation.enabled",         // bool: accept delegations from the user's other servers
-	"web.backend",                // string
-	"mcp_servers",                // {name: {...}} (synus-connectors stays hub-managed)
-	"platforms.telegram.enabled", // bool; the token is a sealed platform_token secret
-	"platforms.discord.enabled",  // bool
+	"approvals.mode",                     // "smart" (default) | "manual" | "off"
+	"approvals.timeout",                  // seconds an approval waits (0 = no timeout)
+	"approvals.allow_always",             // bool: offer "always allow" (default true)
+	"approvals.cron_mode",                // "queue_to_chat" (default) | "deny"
+	"disabled_toolsets",                  // [string]
+	"platform_toolsets",                  // {platform: [string]}
+	"delegation.enabled",                 // bool: accept delegations from the user's other servers
+	"delegation.max_concurrent_children", // int 1..32: helpers at once (default 16)
+	"web.backend",                        // string
+	"mcp_servers",                        // {name: {...}} (synus-connectors stays hub-managed)
+	"platforms.telegram.enabled",         // bool; the token is a sealed platform_token secret
+	"platforms.discord.enabled",          // bool
 }
 
 // AgentConfigKeyAllowed reports whether k is in AgentConfigKeys.
@@ -279,6 +280,34 @@ func AgentConfigKeyAllowed(k string) bool {
 		}
 	}
 	return false
+}
+
+// Helpers-at-once bounds for delegation.max_concurrent_children.
+const (
+	MinConcurrentChildren     = 1
+	MaxConcurrentChildren     = 32
+	DefaultConcurrentChildren = 16
+)
+
+// AgentConfigValueValid checks the value shape of keys that have one the hub
+// enforces (the link checks every key again). Keys without a rule pass.
+func AgentConfigValueValid(k string, v json.RawMessage) bool {
+	switch k {
+	case "delegation.max_concurrent_children":
+		var x any
+		d := json.NewDecoder(strings.NewReader(string(v)))
+		d.UseNumber()
+		if err := d.Decode(&x); err != nil || d.More() {
+			return false
+		}
+		n, ok := x.(json.Number) // a bare JSON number, not a string
+		if !ok {
+			return false
+		}
+		i, err := n.Int64()
+		return err == nil && i >= MinConcurrentChildren && i <= MaxConcurrentChildren
+	}
+	return true
 }
 
 // PlatformTokenEnv is the allowlist of env names a sealed platform_token
@@ -338,6 +367,10 @@ type ScheduleRunData struct {
 	ScheduleID string `json:"schedule_id"`
 	Name       string `json:"name,omitempty"`
 	StartedAt  int64  `json:"started_at,omitempty"`
+	// OriginThread is the chat that created the cron job (job field
+	// synus_origin_thread), when known. The hub puts the run there when the
+	// chat still exists, belongs to the node's owner and targets this node.
+	OriginThread string `json:"origin_thread,omitempty"`
 }
 
 // ScheduleRunAckData is the schedule_run_ack frame (hub -> node).
@@ -448,4 +481,7 @@ const (
 type NodeFileEvent struct {
 	TaskID string `json:"task_id"`
 	FileID string `json:"file_id"`
+	// AgentID names the helper that wrote the file (autonomy contract 3); the
+	// hub relays it so the panel can attach the file to that helper.
+	AgentID string `json:"agent_id,omitempty"`
 }

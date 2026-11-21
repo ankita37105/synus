@@ -164,6 +164,14 @@ agent:
   clarify_timeout: 1800
 
 # ----------------------------------------------------------------------------
+# API server (runs from the Synus app). Runs past this cap get HTTP 429 and synus-link queues them.
+# install_overlay.sh sets it from the server's memory (4 per GB, 8..64); 24 when it cannot tell.
+# ----------------------------------------------------------------------------
+gateway:
+  api_server:
+    max_concurrent_runs: 24
+
+# ----------------------------------------------------------------------------
 # Toolsets per platform. api_server = runs from the Synus app. The upstream api-server toolset leaves out
 # clarify (it assumes nobody can answer); the Synus app shows clarify questions as cards and answers via
 # POST /v1/runs/{id}/clarify, so it is added back here. Keep hermes-api-server first: it is the base set.
@@ -229,6 +237,12 @@ tools:
 # ----------------------------------------------------------------------------
 delegation:
   max_iterations: 250
+  # Helpers that run at the same time in one delegate_task batch (upstream default 3). Missions fan out
+  # widely; each helper costs model tokens on its own, so the agent only uses many when the work splits.
+  # install_overlay.sh adds this to existing configs that lack it; the Synus panel can change it (1..32).
+  max_concurrent_children: 16
+  # Helpers may run their own helpers one level down (root 0 -> helper 1 -> helper 2).
+  max_spawn_depth: 2
   subagent_auto_approve: false
   # Synus talks to the agent over the API server: under "auto" that detaches delegations and the
   # results are only stored (no wake turn), so the user never gets the answer. Join them in the turn.

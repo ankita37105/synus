@@ -10,12 +10,14 @@ Some commands can change or break things, for example deleting files or installi
 
 The card offers the choices the agent gives:
 
-- **Approve**: run this command this one time.
+- **Allow once**: run this command this one time.
 - **Allow for this session**: allow commands like this for the rest of this chat.
 - **Always allow**: allow commands like this from now on, on this server.
 - **Deny**: do not run it. A reason you type is not passed to the agent yet.
 
 If nobody answers within the wait time, the command is denied. The default wait is 10 minutes. You can change it (see Approval mode below).
+
+To skip these cards in one chat, turn on **Bypass** in that chat. See [Bypass](agents-and-missions.md#bypass).
 
 ### Approval mode
 
@@ -31,7 +33,7 @@ On the same tab you can set how long a card waits for you, in seconds. **Not bui
 
 Some jobs need full control of the server, such as installing a program with apt, setting up a website with nginx and an HTTPS certificate, opening a port in the firewall or starting a system service. The agent never gets full control of your server.
 
-Instead, it asks for each system change on its own card, marked as a **system change**. The card shows exactly what will run. These cards only have **Approve** (once) and **Deny**, never "Always allow". Only a fixed list of actions is possible: installing or removing packages, starting or stopping allowed services, nginx websites, HTTPS certificates, firewall ports, and settings files in one Synus folder. Anything else is refused.
+Instead, it asks for each system change on its own card, marked as a **system change**. The card shows exactly what will run. These cards only have **Allow once** and **Deny**, never "Always allow". Only a fixed list of actions is possible: installing or removing packages, starting or stopping allowed services, nginx websites, HTTPS certificates, firewall ports, and settings files in one Synus folder. Anything else is refused.
 
 Read a system change card carefully before you approve it. Installing a package runs that package's own setup with full rights.
 

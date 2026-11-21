@@ -1,6 +1,33 @@
+<script module lang="ts">
+	// What could happen if the user says yes, in a few plain words. Read from the command text,
+	// the connector tool, or the root-helper action. Keep it short: it is a badge.
+	export type Consequence = { label: string; tone: 'neutral' | 'warn' | 'err' };
+
+	const DELETES = /(^|[\s;&|(])(rm|rmdir|shred|unlink|truncate|wipefs|del)\s|\bdrop\s+(table|database|schema)\b|\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f|push\s+(-f|--force))|\bdelete\s+from\b|>\s*\/dev\/sd/i;
+	const SYSTEM = /(^|[\s;&|(])(sudo|systemctl|service|chmod|chown|useradd|usermod|userdel|passwd|ufw|iptables|crontab|mount|umount|reboot|shutdown|kill|pkill|killall)\b/i;
+	const INSTALLS = /\b(apt(-get)?|yum|dnf|apk|brew|pacman|snap)\s+(install|remove|purge|upgrade)\b|\b(pip3?|npm|pnpm|yarn|cargo|go|gem)\s+(install|add|i)\b|\bcurl\b[^|]*\|\s*(ba|z)?sh\b/i;
+	const NETWORK = /\b(curl|wget|ssh|scp|rsync|nc|ftp|git\s+(push|clone|pull|fetch))\b|https?:\/\//i;
+	const WRITES = /(^|[^>])>{1,2}\s*[^\s&]|\b(tee|mv|cp|sed\s+-i|touch|mkdir)\b/i;
+
+	export function consequenceOf(command: string, opts: { privileged?: boolean; sideEffect?: boolean } = {}): Consequence | null {
+		const c = command.trim();
+		if (c && DELETES.test(c)) return { label: 'Deletes data', tone: 'err' };
+		if (opts.privileged) return { label: 'Changes the system', tone: 'warn' };
+		if (c && INSTALLS.test(c)) return { label: 'Installs software', tone: 'warn' };
+		if (c && SYSTEM.test(c)) return { label: 'Changes the system', tone: 'warn' };
+		if (opts.sideEffect) return { label: 'Acts for you', tone: 'warn' };
+		if (c && NETWORK.test(c)) return { label: 'Uses the internet', tone: 'neutral' };
+		if (c && WRITES.test(c)) return { label: 'Changes files', tone: 'neutral' };
+		if (c) return { label: 'Runs a command', tone: 'neutral' };
+		return null;
+	}
+</script>
+
 <script lang="ts">
 	// An approval the agent is waiting on (command, connector side effect, or a privileged root-helper
 	// action), or a clarify question it wants answered. The hub decides which choices exist.
+	// Layout: what it wants to do (one line) + a consequence badge, the exact command folded to two
+	// lines, then Allow once / Always allow / Deny. Once settled it shrinks to one quiet line.
 	import { tick } from 'svelte';
 	import { api } from '$lib/api';
 	import type { ApprovalChoice } from '$lib/api/types';
@@ -9,6 +36,7 @@
 	import { app } from '$lib/state/app.svelte';
 	import { fleet } from '$lib/state/fleet.svelte';
 	import { approvalRows, connectorToolInfo } from '$lib/util/steps';
+	import Badge from './Badge.svelte';
 	import Button from './Button.svelte';
 	import Dot from './Dot.svelte';
 	import Icon from './Icon.svelte';
@@ -24,6 +52,7 @@
 	let busy = $state<ApprovalChoice | 'answer' | null>(null);
 	let card = $state<HTMLDivElement | null>(null);
 	let reply = $state('');
+	let showAll = $state(false);
 
 	const pending = $derived(approval.status === 'pending');
 	// an approval from a task that another task handed to a server says who asks: "vps-3 asks"
@@ -48,15 +77,17 @@
 		return list.includes('deny') ? list : [...list, 'deny' as ApprovalChoice];
 	});
 	const LABEL: Record<ApprovalChoice, string> = {
-		once: 'Approve',
-		session: 'Allow for this session',
+		once: 'Allow once',
+		session: 'Allow this session',
 		always: 'Always allow',
 		deny: 'Deny'
 	};
-	const DONE: Record<string, string> = { session: 'Approved for this session', always: 'Always allowed' };
+	const DONE: Record<string, string> = { session: 'Allowed for this session', always: 'Always allowed' };
 
 	const priv = $derived(approval.privileged);
 	const exact = $derived(approval.command ?? (priv ? [priv.verb, ...(priv.args ?? [])].join(' ') : ''));
+	// fold anything longer than two short lines
+	const longCommand = $derived(exact.split('\n').length > 2 || exact.length > 160);
 	const privRows = $derived(
 		priv
 			? [
@@ -68,6 +99,10 @@
 				]
 			: []
 	);
+	const consequence = $derived(clarify ? null : consequenceOf(exact, { privileged, sideEffect: info?.sideEffect ?? false }));
+
+	// the one line that says what the agent wants to do
+	const actionLine = $derived(info?.action ?? (approval.summary || (exact ? 'Run a command' : 'Continue')));
 
 	const statusText = $derived(
 		approval.status === 'approved'
@@ -113,74 +148,121 @@
 			live.markApproval(taskId, approval.approval_id, 'closed', { answer: t });
 		});
 	}
+	const cmdId = $derived(`approval-cmd-${approval.approval_id}`);
+	const clamp = 'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;';
 </script>
 
-<div
-	bind:this={card}
-	tabindex="-1"
-	role={pending ? 'alert' : undefined}
-	class="rise rounded-lg border border-border-strong bg-surface p-4 outline-none focus-visible:outline-2"
-	data-testid={clarify ? 'clarify' : 'approval'}
-	data-kind={approval.kind ?? 'approval'}
-	data-tool={approval.tool ?? ''}
-	data-child-task={asker ? taskId : undefined}
->
-	<div class="flex items-center gap-2">
-		<Dot state={pending ? 'waiting' : 'done'} />
-		<span class="eyebrow">{pending ? (clarify ? 'A question for you' : privileged ? 'System change: needs your approval' : 'Needs your approval') : statusText}</span>
-		{#if asker}<span class="rounded-full border border-border px-2 py-px text-xs text-muted" data-testid="approval-asker">{asker} asks</span>{/if}
-		{#if approval.source === 'schedule'}<span class="rounded-full border border-border px-2 py-px text-xs text-subtle">From a scheduled job</span>{/if}
-	</div>
-	{#if info}
-		<p class="mt-2 flex items-center gap-2 text-base {compact ? 'text-sm' : ''}" data-testid="approval-action">
-			<Icon name={info.icon} size={16} class="text-muted" />
-			<span class="font-medium">{info.action}</span>
-			<span class="rounded-full border border-border px-2 py-px text-xs text-subtle">{info.connector}</span>
-		</p>
-	{/if}
-	{#if clarify && loginForm}
-		<p class="mt-2 whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm italic text-muted {compact ? '' : 'sm:text-base'}" data-testid="approval-summary"><span class="not-italic text-subtle">The agent says: </span>{approval.summary}</p>
-	{:else}
-		<p class="whitespace-pre-wrap break-words {info ? 'mt-1 text-sm text-muted' : 'mt-2 text-base'} {compact ? 'text-sm' : ''}" data-testid="approval-summary">{approval.summary}</p>
-	{/if}
-	{#if rows.length}
-		<dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-md border border-border bg-bg px-3 py-2.5 text-sm" data-testid="approval-details">
-			{#each rows as r (r.label)}
-				<dt class="text-subtle">{r.label}</dt>
-				<dd class="max-h-48 min-w-0 overflow-y-auto whitespace-pre-wrap break-words">{r.value}</dd>
-			{/each}
-		</dl>
-	{/if}
-	{#if privileged && privRows.length}
-		<dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-md border border-border bg-bg px-3 py-2.5 text-sm" data-testid="privileged-details">
-			{#each privRows as r (r.label)}
-				<dt class="text-subtle">{r.label}</dt>
-				<dd class="min-w-0 whitespace-pre-wrap break-words font-mono text-[12.5px]" style="letter-spacing:0">{r.value}</dd>
-			{/each}
-		</dl>
-		{#if priv?.detail}
-			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-			<pre
-				class="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-bg px-3 py-2 font-mono text-[12.5px]"
-				style="letter-spacing:0"
-				tabindex="0"
-				data-testid="privileged-content"
-				aria-label="Full content to be written">{priv.detail}</pre>
+{#if !pending && !loginForm}
+	<!-- settled: one quiet line -->
+	<div
+		bind:this={card}
+		tabindex="-1"
+		class="flex min-w-0 items-center gap-2 py-1 text-sm text-subtle outline-none focus-visible:outline-2"
+		data-testid={clarify ? 'clarify' : 'approval'}
+		data-kind={approval.kind ?? 'approval'}
+		data-tool={approval.tool ?? ''}
+		data-state="resolved"
+		data-child-task={asker ? taskId : undefined}
+	>
+		<Icon name={approval.status === 'denied' ? 'x' : 'check'} size={14} class="shrink-0 {approval.status === 'denied' ? 'text-danger' : 'text-done'}" />
+		<span class="shrink-0 text-muted">{statusText}</span>
+		{#if clarify && approval.answer}
+			<span class="min-w-0 truncate" data-testid="clarify-answer">{approval.answer}</span>
+		{:else}
+			<span class="min-w-0 truncate" data-testid="approval-summary" title={exact || approval.summary}>{actionLine}</span>
 		{/if}
-	{/if}
-	{#if exact && !clarify}
-		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-		<pre
-			class="mt-3 max-h-72 overflow-y-auto whitespace-pre-wrap break-all rounded-md border border-border bg-bg px-3 py-2 font-mono text-[12.5px] text-muted"
-			style="letter-spacing:0"
-			tabindex="0"
-			data-testid="approval-command"
-			aria-label="Command">{exact}</pre>
-	{/if}
-	{#if clarify && loginForm}
-		<LoginRequestCard {taskId} {approval} {compact} />
-	{:else if clarify}
-		{#if pending}
+		{#if asker}<span class="shrink-0 text-xs" data-testid="approval-asker">{asker} asks</span>{/if}
+	</div>
+{:else}
+	<div
+		bind:this={card}
+		tabindex="-1"
+		role={pending ? 'alert' : undefined}
+		class="rise rounded-card border border-border-strong bg-surface p-4 outline-none focus-visible:outline-2 {compact ? 'p-3' : ''}"
+		data-testid={clarify ? 'clarify' : 'approval'}
+		data-kind={approval.kind ?? 'approval'}
+		data-tool={approval.tool ?? ''}
+		data-state={pending ? 'pending' : 'resolved'}
+		data-child-task={asker ? taskId : undefined}
+	>
+		<div class="flex flex-wrap items-center gap-2">
+			<Dot state={pending ? 'waiting' : 'done'} />
+			<span class="eyebrow">{pending ? (clarify ? 'A question for you' : privileged ? 'System change: needs your approval' : 'Needs your approval') : statusText}</span>
+			{#if asker}<span class="rounded-full border border-border px-2 py-px text-xs text-muted" data-testid="approval-asker">{asker} asks</span>{/if}
+			{#if approval.source === 'schedule'}<span class="rounded-full border border-border px-2 py-px text-xs text-subtle">From a scheduled job</span>{/if}
+			{#if consequence}
+				<span class="ml-auto" data-testid="approval-consequence" data-tone={consequence.tone}><Badge tone={consequence.tone}>{consequence.label}</Badge></span>
+			{/if}
+		</div>
+
+		{#if info}
+			<p class="mt-2.5 flex items-center gap-2 {compact ? 'text-sm' : 'text-base'}" data-testid="approval-action">
+				<Icon name={info.icon} size={16} class="shrink-0 text-muted" />
+				<span class="font-medium">{info.action}</span>
+				<span class="rounded-full bg-raised px-2 py-px text-xs text-subtle">{info.connector}</span>
+			</p>
+		{/if}
+		{#if clarify && loginForm}
+			<p class="mt-2 whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm italic text-muted {compact ? '' : 'sm:text-base'}" data-testid="approval-summary"><span class="not-italic text-subtle">The agent says: </span>{approval.summary}</p>
+		{:else}
+			<p class="whitespace-pre-wrap break-words {info ? 'mt-1 text-sm text-muted' : `mt-2.5 font-medium ${compact ? 'text-sm' : 'text-base'}`}" data-testid="approval-summary">{approval.summary}</p>
+		{/if}
+
+		{#if rows.length}
+			<dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-md bg-bg px-3 py-2.5 text-sm" data-testid="approval-details">
+				{#each rows as r (r.label)}
+					<dt class="text-subtle">{r.label}</dt>
+					<dd class="max-h-48 min-w-0 overflow-y-auto whitespace-pre-wrap break-words">{r.value}</dd>
+				{/each}
+			</dl>
+		{/if}
+		{#if privileged && privRows.length}
+			<dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-md bg-bg px-3 py-2.5 text-sm" data-testid="privileged-details">
+				{#each privRows as r (r.label)}
+					<dt class="text-subtle">{r.label}</dt>
+					<dd class="min-w-0 whitespace-pre-wrap break-words font-mono text-[12.5px]" style="letter-spacing:0">{r.value}</dd>
+				{/each}
+			</dl>
+			{#if priv?.detail}
+				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+				<pre
+					class="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md bg-bg px-3 py-2 font-mono text-[12.5px]"
+					style="letter-spacing:0"
+					tabindex="0"
+					data-testid="privileged-content"
+					aria-label="Full content to be written">{priv.detail}</pre>
+			{/if}
+		{/if}
+
+		{#if exact && !clarify}
+			<div class="mt-3 rounded-md bg-bg">
+				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+				<pre
+					id={cmdId}
+					class="whitespace-pre-wrap break-all px-3 py-2 font-mono text-[12.5px] leading-relaxed text-fg-2 {showAll ? 'max-h-72 overflow-y-auto' : ''}"
+					style="letter-spacing:0;{longCommand && !showAll ? clamp : ''}"
+					tabindex="0"
+					data-testid="approval-command"
+					aria-label="Command">{exact}</pre>
+				{#if longCommand}
+					<button
+						type="button"
+						class="pressable flex w-full items-center gap-1 border-t border-border px-3 py-1.5 text-xs text-subtle hover:text-fg"
+						aria-expanded={showAll}
+						aria-controls={cmdId}
+						data-testid="approval-command-toggle"
+						onclick={() => (showAll = !showAll)}
+					>
+						<Icon name="chevron-down" size={12} class="transition-transform {showAll ? 'rotate-180' : ''}" />
+						{showAll ? 'Show less' : 'Show all'}
+					</button>
+				{/if}
+			</div>
+		{/if}
+
+		{#if clarify && loginForm}
+			<LoginRequestCard {taskId} {approval} {compact} />
+		{:else if clarify}
 			{#if approval.options?.length}
 				<div class="mt-3 flex flex-wrap gap-2" role="group" aria-label="Suggested answers">
 					{#each approval.options as o (o)}
@@ -211,21 +293,19 @@
 				></textarea>
 				<Button variant="primary" size="sm" type="submit" label="Send answer" loading={busy === 'answer'} disabled={busy !== null || !reply.trim()}>Send</Button>
 			</form>
-		{:else if approval.answer}
-			<p class="mt-3 rounded-md border border-border bg-bg px-3 py-2 text-sm text-muted" data-testid="clarify-answer">{approval.answer}</p>
+		{:else}
+			<div class="mt-4 flex flex-wrap gap-2" data-testid="approval-choices">
+				{#each choices as c (c)}
+					<Button
+						variant={c === 'once' ? 'primary' : c === 'deny' ? 'ghost' : 'secondary'}
+						size="sm"
+						label="{LABEL[c]}: {approval.summary}"
+						loading={busy === c}
+						disabled={busy !== null}
+						onclick={() => decide(c)}>{LABEL[c]}</Button
+					>
+				{/each}
+			</div>
 		{/if}
-	{:else if pending}
-		<div class="mt-4 flex flex-wrap gap-2">
-			{#each choices as c (c)}
-				<Button
-					variant={c === 'once' ? 'primary' : 'secondary'}
-					size="sm"
-					label="{LABEL[c]}: {approval.summary}"
-					loading={busy === c}
-					disabled={busy !== null}
-					onclick={() => decide(c)}>{LABEL[c]}</Button
-				>
-			{/each}
-		</div>
-	{/if}
-</div>
+	</div>
+{/if}

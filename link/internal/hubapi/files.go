@@ -49,6 +49,18 @@ func UploadFile(ctx context.Context, hc *http.Client, hubURL, nodeToken, taskID,
 		return "", err
 	}
 	defer f.Close()
+	return UploadOpenFile(ctx, hc, hubURL, nodeToken, taskID, f, name, maxBytes)
+}
+
+// UploadOpenFile is UploadFile for a file the caller already opened (and checked), so the
+// bytes sent are those of that exact file even if its path changes meanwhile. f is not closed.
+func UploadOpenFile(ctx context.Context, hc *http.Client, hubURL, nodeToken, taskID string, f *os.File, name string, maxBytes int64) (string, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxUploadBytes
+	}
+	if name == "" {
+		name = filepath.Base(f.Name())
+	}
 	fi, err := f.Stat()
 	if err != nil {
 		return "", err

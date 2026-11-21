@@ -291,6 +291,40 @@ def _get_approval_config() -> dict:
         return {}
 
 
+# SYNUS: per-run bypass for one POST /v1/runs (body ``approval_mode: "off"`` /
+# ``subagent_auto_approve: true``). Run-scoped contextvars, never config: the executor thread binds
+# them for the run and delegate children inherit them through ``contextvars.copy_context()``.
+# The floors in tools.approval (hardline catastrophic patterns, ``approvals.deny`` rules) run
+# BEFORE the mode check, so they still deny under the bypass.
+_synus_run_approvals_off: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "synus_run_approvals_off", default=False)
+_synus_run_subagent_auto_approve: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "synus_run_subagent_auto_approve", default=False)
+
+
+def set_run_approval_bypass(*, approvals_off: bool, subagent_auto_approve: bool) -> tuple:
+    """SYNUS: bind this run's bypass flags for the current context; returns reset tokens."""
+    return (_synus_run_approvals_off.set(bool(approvals_off)),
+            _synus_run_subagent_auto_approve.set(bool(subagent_auto_approve)))
+
+
+def reset_run_approval_bypass(tokens: tuple) -> None:
+    """SYNUS: restore the flags bound by :func:`set_run_approval_bypass`."""
+    off_token, sub_token = tokens
+    _synus_run_subagent_auto_approve.reset(sub_token)
+    _synus_run_approvals_off.reset(off_token)
+
+
+def run_approvals_off() -> bool:
+    """SYNUS: True while the current run asked for ``approval_mode: "off"``."""
+    return _synus_run_approvals_off.get()
+
+
+def run_subagent_auto_approve() -> bool:
+    """SYNUS: True while the current run asked for ``subagent_auto_approve: true`` (or approvals off)."""
+    return _synus_run_subagent_auto_approve.get() or _synus_run_approvals_off.get()
+
+
 def _get_approval_mode() -> str:
     """Return 'manual', 'smart', or 'off' (a hosted-room policy overrides config)."""
     try:
@@ -299,6 +333,8 @@ def _get_approval_mode() -> str:
             return room_policy.approval_mode
     except Exception:
         pass
+    if _synus_run_approvals_off.get():  # SYNUS: per-run bypass (see set_run_approval_bypass)
+        return "off"
     return _normalize_approval_mode(_get_approval_config().get("mode", "manual"))
 
 

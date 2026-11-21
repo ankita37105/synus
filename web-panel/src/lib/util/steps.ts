@@ -1,22 +1,27 @@
-// How tool steps (web_search, fetch_url, create_file) read in the step timeline.
-// The hub sends `tool` plus a `detail` that is either the call's JSON arguments or plain text;
-// both are handled and anything unexpected falls back to the step's own title.
+// How tool steps (web_search, read_file, terminal, delegate_task, …) read in the step timeline.
+// The hub sends `tool` plus a `detail` that is the call's JSON arguments (sometimes cut short at
+// 2 KB, so not valid JSON) or plain text, and, once finished, a short `result` preview.
+// All of these are handled; raw JSON is never shown, and unknown tools fall back to the step title.
 import type { IconName } from '$lib/components/Icon.svelte';
 
 export interface StepLike {
 	title: string;
 	tool?: string | undefined;
 	detail?: string | undefined;
+	/** end-of-step preview (docs/autonomy-contract.md: AgentStep.result) */
+	result?: string | undefined;
 	state: 'running' | 'done' | 'error';
 }
 export interface StepView {
 	icon: IconName;
-	/** "Searched the web" */
+	/** "Searched", "Wrote", "Started 3 helpers" */
 	label: string;
 	/** the query, the page, or the file name */
 	sub: string;
 	/** a safe http(s) link to show when the row is expanded */
 	url?: string;
+	/** secondary line from the step's result (never raw JSON) */
+	note?: string;
 }
 
 function args(detail: string | undefined): Record<string, unknown> | null {
@@ -28,8 +33,47 @@ function args(detail: string | undefined): Record<string, unknown> | null {
 		return null;
 	}
 }
+
+const looksJson = (t: string) => /^\s*[{[]/.test(t);
+
+function unescapeJson(s: string): string {
+	// drop a dangling escape left by truncation, then decode like JSON would
+	const t = s.replace(/\\u[0-9a-fA-F]{0,3}$|\\$/, '');
+	try {
+		return JSON.parse(`"${t}"`) as string;
+	} catch {
+		return t.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\(["\\/])/g, '$1');
+	}
+}
+
+/**
+ * Arguments from `detail`: strict JSON first; if it was cut short, pull top-level-looking
+ * `"key": "value"` / `"key": 12` pairs out with a forgiving regex (an unterminated last string is kept).
+ * Also records `_goals` (every "goal" value, for delegate_task batches) and `_urls`.
+ */
+export function looseArgs(detail: string | undefined): Record<string, unknown> | null {
+	const strict = args(detail);
+	if (strict || !detail || !looksJson(detail)) return strict;
+	const out: Record<string, unknown> = {};
+	const goals: string[] = [];
+	const re = /"([A-Za-z_][\w-]*)"\s*:\s*(?:"((?:[^"\\]|\\.)*)("?)|(-?\d+(?:\.\d+)?)|(true|false))/g;
+	for (let m = re.exec(detail); m; m = re.exec(detail)) {
+		const key = m[1]!;
+		const val = m[2] !== undefined ? unescapeJson(m[2]) : m[4] !== undefined ? Number(m[4]) : m[5] === 'true';
+		if (key === 'goal' && typeof val === 'string') goals.push(val);
+		if (!(key in out)) out[key] = val;
+	}
+	const urls = detail.match(/https?:\/\/[^"\s\\,\]}]+/g);
+	if (goals.length) out._goals = goals;
+	if (urls) out._urls = urls;
+	return Object.keys(out).length ? out : null;
+}
+
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const firstLine = (t: string | undefined) => (t ?? '').split('\n', 1)[0]!.trim();
+/** plain-text detail (not JSON) as a fallback value; JSON-looking text is never shown */
+const plain = (t: string | undefined) => (t && !looksJson(t) ? firstLine(t) : '');
+const baseName = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? p;
 
 export function safeUrl(raw: string): string | null {
 	try {
@@ -176,32 +220,219 @@ export function parseArgs(detail: string | undefined) {
 	return args(detail);
 }
 
+/** A short secondary line from the step result: an error/summary field of JSON, else its first line. */
+export function resultNote(result: string | undefined): string {
+	if (!result || !result.trim()) return '';
+	if (looksJson(result)) {
+		const r = looseArgs(result);
+		const v = pick(r, 'error', 'message', 'summary', 'status', 'output');
+		return v && !looksJson(v) ? clip(firstLine(v), 120) : '';
+	}
+	return clip(firstLine(result), 120);
+}
+
+/** Path a patch touches: `path`, or the first "*** Update File: x" line of a V4A patch. */
+function patchPath(a: Record<string, unknown> | null, detail: string | undefined): string {
+	const p = pick(a, 'path', 'file_path', 'filename');
+	if (p) return p;
+	const m = /\*\*\* (?:Update|Add|Delete) File:\s*([^\n\\"]+)/.exec(str(a?.patch) || detail || '');
+	return m ? m[1]!.trim() : '';
+}
+
+/** "npm test --silent" from "cd /app && npm test --silent -- --reporter dot". */
+function commandWords(cmd: string): string {
+	const line = firstLine(cmd);
+	const parts = line.split(/\s*(?:&&|;)\s*/).filter((p) => p && !/^cd\s/.test(p));
+	const main = (parts[0] ?? line).trim();
+	return clip(main.split(/\s+/).slice(0, 4).join(' '), 60);
+}
+
+function helperGoals(a: Record<string, unknown> | null): string[] {
+	if (!a) return [];
+	if (Array.isArray(a.tasks)) {
+		const g = a.tasks.map((t) => (t && typeof t === 'object' ? str((t as Record<string, unknown>).goal) : str(t))).filter(Boolean);
+		if (g.length || a.tasks.length) return g.length ? g : a.tasks.map(() => '');
+	}
+	if (Array.isArray(a._goals) && a._goals.length) return a._goals as string[];
+	const g = pick(a, 'goal');
+	return g ? [g] : [];
+}
+
+const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+
+function toolView(tool: string, running: boolean, a: Record<string, unknown> | null, detail: string | undefined): StepView | null {
+	const t = (doing: string, done: string) => (running ? doing : done);
+	switch (tool) {
+		case 'web_search':
+			return { icon: 'search', label: t('Searching', 'Searched'), sub: clip(pick(a, 'query', 'q') || plain(detail), 90) };
+		case 'fetch_url':
+		case 'web_extract':
+		case 'web_fetch': {
+			const list = Array.isArray(a?.urls) ? (a.urls as unknown[]).map(str).filter(Boolean) : Array.isArray(a?._urls) ? (a._urls as string[]) : [];
+			const raw = pick(a, 'url') || list[0] || plain(detail);
+			const url = raw ? safeUrl(raw) : null;
+			const many = list.length > 1;
+			return {
+				icon: 'globe',
+				label: many ? t(`Reading ${list.length} pages`, `Read ${list.length} pages`) : t('Reading', 'Read'),
+				sub: raw ? shortUrl(raw) : '',
+				...(url ? { url } : {})
+			};
+		}
+		case 'write_file':
+		case 'create_file':
+		case 'patch':
+		case 'edit_file': {
+			const p = tool === 'patch' || tool === 'edit_file' ? patchPath(a, detail) : pick(a, 'path', 'filename', 'file_path') || plain(detail);
+			return { icon: 'file', label: t(tool === 'patch' || tool === 'edit_file' ? 'Editing' : 'Writing', 'Wrote'), sub: p ? baseName(p) : '' };
+		}
+		case 'read_file': {
+			const p = pick(a, 'path', 'file_path', 'filename') || plain(detail);
+			return { icon: 'file', label: t('Opening', 'Opened'), sub: p ? baseName(p) : '' };
+		}
+		case 'search_files':
+			return { icon: 'search', label: t('Searching files', 'Searched files'), sub: clip(pick(a, 'pattern', 'query') || plain(detail)) };
+		case 'terminal':
+		case 'shell':
+		case 'bash': {
+			const c = pick(a, 'command', 'cmd') || plain(detail).replace(/^\$\s*/, '');
+			return { icon: 'terminal', label: t('Running', 'Ran'), sub: c ? commandWords(c) : '' };
+		}
+		case 'execute_code':
+			return { icon: 'code', label: t('Running code', 'Ran code'), sub: '' };
+		case 'delegate_task': {
+			const goals = helperGoals(a);
+			if (goals.length > 1) return { icon: 'users', label: t(`Starting ${goals.length} helpers`, `Started ${goals.length} helpers`), sub: clip(goals[0] ?? '') };
+			return { icon: 'users', label: t('Starting a helper', 'Started a helper'), sub: clip(goals[0] || plain(detail)) };
+		}
+		case 'cronjob':
+		case 'cronjob_manage':
+		case 'schedule_cronjob': {
+			const action = pick(a, 'action').toLowerCase();
+			const name = clip(pick(a, 'name', 'job_name', 'schedule', 'job_id') || plain(detail));
+			if (action === 'list') return { icon: 'clock', label: t('Checking schedules', 'Checked schedules'), sub: '' };
+			if (action === 'remove' || action === 'delete') return { icon: 'clock', label: t('Removing schedule', 'Removed schedule'), sub: name };
+			if (action === 'pause') return { icon: 'clock', label: t('Pausing schedule', 'Paused schedule'), sub: name };
+			if (action === 'resume') return { icon: 'clock', label: t('Resuming schedule', 'Resumed schedule'), sub: name };
+			if (action === 'run') return { icon: 'clock', label: t('Running schedule', 'Ran schedule'), sub: name };
+			if (action === 'update' || action === 'edit') return { icon: 'clock', label: t('Updating schedule', 'Updated schedule'), sub: name };
+			return { icon: 'clock', label: t('Scheduling', 'Scheduled'), sub: name };
+		}
+		case 'browser_navigate': {
+			const raw = pick(a, 'url') || plain(detail);
+			const url = raw ? safeUrl(raw) : null;
+			return { icon: 'monitor', label: t('Opening', 'Opened'), sub: raw ? shortUrl(raw) : '', ...(url ? { url } : {}) };
+		}
+		case 'browser_click':
+			return { icon: 'monitor', label: t('Clicking', 'Clicked'), sub: clip(pick(a, 'element', 'text', 'ref', 'selector')) };
+		case 'browser_type':
+			return { icon: 'monitor', label: t('Typing', 'Typed'), sub: clip(pick(a, 'text'), 50) };
+		case 'browser_press':
+			return { icon: 'monitor', label: t('Pressing', 'Pressed'), sub: pick(a, 'key') };
+		case 'browser_scroll':
+			return { icon: 'monitor', label: t('Scrolling', 'Scrolled'), sub: pick(a, 'direction') };
+		case 'browser_back':
+			return { icon: 'monitor', label: t('Going back', 'Went back'), sub: '' };
+		case 'browser_snapshot':
+		case 'browser_vision':
+		case 'browser_get_images':
+			return { icon: 'eye', label: t('Looking at the page', 'Looked at the page'), sub: '' };
+		case 'browser_console':
+			return { icon: 'monitor', label: t('Checking the page console', 'Checked the page console'), sub: '' };
+		case 'vision_analyze':
+			return { icon: 'eye', label: t('Looking at an image', 'Looked at an image'), sub: '' };
+		case 'image_generate':
+			return { icon: 'image', label: t('Making an image', 'Made an image'), sub: clip(pick(a, 'prompt'), 60) };
+		default:
+			if (tool.startsWith('browser_')) {
+				const what = tool.slice(8).replace(/_/g, ' ');
+				return { icon: 'monitor', label: `Browser: ${what}`, sub: '' };
+			}
+			return null;
+	}
+}
+
 export function stepView(s: StepLike): StepView | null {
 	const running = s.state === 'running';
-	const a = args(s.detail);
+	const a = looseArgs(s.detail);
 	const ct = connectorToolInfo(s.tool);
+	let v: StepView | null = null;
 	if (ct && s.tool) {
-		return {
-			icon: ct.icon,
-			label: running ? ct.doing : ct.done,
-			sub: s.tool.includes('__') ? '' : connectorSub(s.tool, a)
-		};
+		v = { icon: ct.icon, label: running ? ct.doing : ct.done, sub: s.tool.includes('__') ? '' : connectorSub(s.tool, a) };
+	} else if (s.tool) {
+		v = toolView(s.tool, running, a, s.detail);
 	}
-	switch (s.tool) {
-		case 'web_search': {
-			const q = str(a?.query) || (a ? '' : firstLine(s.detail));
-			return { icon: 'search', label: running ? 'Searching the web' : 'Searched the web', sub: q };
+	if (!v) return null;
+	if (looksJson(v.sub)) v.sub = '';
+	const note = running ? '' : resultNote(s.result);
+	if (note) v.note = note;
+	return v;
+}
+
+/** What one step counts as in the findings summary (null: not counted). */
+function tallyKey(s: StepLike, a: Record<string, unknown> | null): [string, number] | null {
+	const tool = s.tool ?? '';
+	if (connectorToolInfo(tool)) return ['app', 1];
+	switch (tool) {
+		case 'web_search':
+		case 'search_files':
+			return ['search', 1];
+		case 'fetch_url':
+		case 'web_fetch':
+		case 'browser_navigate':
+			return ['page', 1];
+		case 'web_extract': {
+			const list = Array.isArray(a?.urls) ? a.urls.length : Array.isArray(a?._urls) ? (a._urls as unknown[]).length : 0;
+			return ['page', Math.max(1, list)];
 		}
-		case 'fetch_url': {
-			const raw = str(a?.url) || (a ? '' : firstLine(s.detail));
-			const url = safeUrl(raw);
-			return { icon: 'globe', label: running ? 'Reading' : 'Read', sub: raw ? shortUrl(raw) : '', ...(url ? { url } : {}) };
-		}
-		case 'create_file': {
-			const name = str(a?.filename) || (a ? '' : firstLine(s.detail));
-			return { icon: 'file', label: running ? 'Creating file' : 'Created file', sub: name };
+		case 'write_file':
+		case 'create_file':
+		case 'patch':
+		case 'edit_file':
+			return ['written', 1];
+		case 'read_file':
+			return ['opened', 1];
+		case 'terminal':
+		case 'shell':
+		case 'bash':
+		case 'execute_code':
+			return ['command', 1];
+		case 'delegate_task':
+			return ['helper', Math.max(1, helperGoals(a).length)];
+		case 'cronjob':
+		case 'cronjob_manage':
+		case 'schedule_cronjob': {
+			const action = pick(a, 'action').toLowerCase();
+			return !action || action === 'create' || action === 'add' ? ['schedule', 1] : null;
 		}
 		default:
 			return null;
 	}
+}
+
+const TALLY: [key: string, one: string, many: string][] = [
+	['search', 'search', 'searches'],
+	['page', 'page read', 'pages read'],
+	['written', 'file written', 'files written'],
+	['opened', 'file opened', 'files opened'],
+	['command', 'command run', 'commands run'],
+	['helper', 'helper', 'helpers'],
+	['schedule', 'schedule set', 'schedules set'],
+	['app', 'app action', 'app actions']
+];
+
+/** Short phrases for a findings card, e.g. ["12 searches", "3 pages read", "2 files written"]. */
+export function stepTally(steps: readonly StepLike[]): string[] {
+	const counts = new Map<string, number>();
+	for (const s of steps) {
+		if (s.state === 'error') continue;
+		const k = tallyKey(s, looseArgs(s.detail));
+		if (k) counts.set(k[0], (counts.get(k[0]) ?? 0) + k[1]);
+	}
+	return TALLY.filter(([k]) => counts.get(k)).map(([k, one, many]) => n(counts.get(k)!, one, many));
+}
+
+/** "12 searches · 3 pages read · 2 files written" (empty when nothing countable happened). */
+export function summarizeSteps(steps: readonly StepLike[]): string {
+	return stepTally(steps).join(' · ');
 }

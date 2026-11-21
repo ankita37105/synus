@@ -35,6 +35,11 @@ import type {
 	FleetClaim,
 	FleetPlan,
 	CreateNodeBody,
+	Digest,
+	FollowupAgentBody,
+	Mission,
+	MissionBody,
+	ThreadSettings,
 	DoctorCheck,
 	DoctorReport,
 	DoctorStatus,
@@ -302,6 +307,35 @@ export const api = {
 		request<void>(`/api/tasks/${encodeURIComponent(taskId)}/agents/resume-all`, { method: 'POST', body: {} }),
 	stopAllAgents: (taskId: string) =>
 		request<void>(`/api/tasks/${encodeURIComponent(taskId)}/agents/stop-all`, { method: 'POST', body: {} }),
+	/** message a helper after it finished: starts a new run on the same chat (autonomy contract 4.2) */
+	followupAgent: (taskId: string, agentId: string, b: FollowupAgentBody) =>
+		request<{ task_id: string }>(agentPath(taskId, agentId, 'followup'), { method: 'POST', body: b }),
+
+	// ---- missions, per-chat settings, digest, unread (docs/autonomy-contract.md 4.2) ----
+	mission: async (threadId: string) =>
+		(await request<{ mission: Mission | null }>(`/api/threads/${encodeURIComponent(threadId)}/mission`))?.mission ?? null,
+	setMission: async (threadId: string, b: MissionBody) =>
+		(await request<{ mission: Mission | null }>(`/api/threads/${encodeURIComponent(threadId)}/mission`, { method: 'PUT', body: b }))
+			?.mission ?? null,
+	threadSettings: async (threadId: string): Promise<ThreadSettings> => {
+		const r = await request<{ settings?: Partial<ThreadSettings> }>(`/api/threads/${encodeURIComponent(threadId)}/settings`);
+		return { bypass: r?.settings?.bypass === true };
+	},
+	setThreadSettings: async (threadId: string, b: ThreadSettings): Promise<ThreadSettings> => {
+		const r = await request<{ settings?: Partial<ThreadSettings> }>(`/api/threads/${encodeURIComponent(threadId)}/settings`, {
+			method: 'PUT',
+			body: { bypass: !!b.bypass }
+		});
+		return { bypass: (r?.settings?.bypass ?? b.bypass) === true };
+	},
+	markSeen: (threadId: string, seq: number) =>
+		request<void>(`/api/threads/${encodeURIComponent(threadId)}/seen`, { method: 'PUT', body: { seq } }),
+	digest: async (threadId: string, since: number): Promise<Digest> => {
+		const r = await request<Partial<Digest>>(`/api/threads/${encodeURIComponent(threadId)}/digest?since=${Math.max(0, Math.floor(since) || 0)}`);
+		return { since: r?.since ?? since, items: r?.items ?? [], needs_you: r?.needs_you ?? [], mission: r?.mission ?? null };
+	},
+	unread: async (): Promise<Record<string, number>> =>
+		(await request<{ threads?: Record<string, number> }>('/api/unread'))?.threads ?? {},
 
 	schedules: async () =>
 		(await request<{ schedules: Schedule[] }>('/api/schedules')).schedules ?? [],
@@ -391,7 +425,20 @@ const get = (o: Record<string, unknown>, dotted: string): unknown => {
 	return cur;
 };
 
-export function configFromValues(values: Record<string, unknown> | undefined): AgentConfig {
+/** Helpers at once (delegation.max_concurrent_children): 1..32, default 16. */
+export const HELPERS_MIN = 1;
+export const HELPERS_MAX = 32;
+export const HELPERS_DEFAULT = 16;
+export type AgentDelegationConfig = { max_concurrent_children: number };
+export type AgentConfigWithHelpers = AgentConfig & { delegation: AgentDelegationConfig };
+export type AgentConfigPatchWithHelpers = AgentConfigPatch & { delegation?: Partial<AgentDelegationConfig> };
+
+function helpersFrom(raw: unknown): number {
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= HELPERS_MIN && n <= HELPERS_MAX ? n : HELPERS_DEFAULT;
+}
+
+export function configFromValues(values: Record<string, unknown> | undefined): AgentConfigWithHelpers {
 	const v = values ?? {};
 	const mode = get(v, 'approvals.mode');
 	const platforms: Partial<Record<GatewayPlatform, AgentPlatformConfig>> = {};
@@ -404,11 +451,12 @@ export function configFromValues(values: Record<string, unknown> | undefined): A
 			cron: get(v, 'approvals.cron_mode') === 'deny' ? 'deny' : 'queue_to_chat'
 		},
 		disabled_toolsets: ((get(v, 'disabled_toolsets') as unknown[]) ?? []).map(String),
-		platforms
+		platforms,
+		delegation: { max_concurrent_children: helpersFrom(get(v, 'delegation.max_concurrent_children')) }
 	};
 }
 
-export function patchToValues(patch: AgentConfigPatch): Record<string, unknown> {
+export function patchToValues(patch: AgentConfigPatchWithHelpers): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
 	const a = patch.approvals;
 	if (a) {
@@ -417,6 +465,8 @@ export function patchToValues(patch: AgentConfigPatch): Record<string, unknown> 
 		if (a.allow_always !== undefined) out['approvals.allow_always'] = a.allow_always;
 		if (a.cron !== undefined) out['approvals.cron_mode'] = a.cron;
 	}
+	const kids = patch.delegation?.max_concurrent_children;
+	if (kids !== undefined) out['delegation.max_concurrent_children'] = kids;
 	if (patch.disabled_toolsets) out.disabled_toolsets = patch.disabled_toolsets;
 	for (const [p, v] of Object.entries(patch.platforms ?? {})) {
 		if (v?.enabled !== undefined) out[`platforms.${p}.enabled`] = v.enabled;

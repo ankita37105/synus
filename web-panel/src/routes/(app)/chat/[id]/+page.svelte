@@ -2,6 +2,8 @@
 	// agent panel bookkeeping that outlives a chat switch: the
 	// "needs you" questions already announced ("taskId/agentId/approvalId")
 	const notified = new Set<string>();
+	// the first chat opened in this page load asks the hub for unread counts itself
+	let coldChecked = false;
 </script>
 
 <script lang="ts">
@@ -33,7 +35,11 @@
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import AgentsPanel from '$lib/components/agents/AgentsPanel.svelte';
 	import AgentDetail from '$lib/components/agents/AgentDetail.svelte';
-	import type { SubAgent } from '$lib/api/types';
+	import type { Digest, SubAgent } from '$lib/api/types';
+	import { missions, threadSettings } from '$lib/state/missions.svelte';
+	import { unread } from '$lib/state/unread.svelte';
+	import MissionBar from '$lib/components/MissionBar.svelte';
+	import DigestCard from '$lib/components/DigestCard.svelte';
 
 	const id = $derived(page.params.id ?? '');
 	const thread = $derived(app.threads.find((t) => t.id === id));
@@ -63,7 +69,17 @@
 	// files: the agent's creations show as download cards under its reply; the panel lists everything
 	let loadedFiles = $state<FileInfo[]>([]);
 	let filesOpen = $state(false);
-	const fileCount = $derived(new Set([...loadedFiles.map((f) => f.id), ...live.filesOfThread(id).map((f) => f.id)]).size);
+	// chat files plus files helpers wrote that reached the hub (FilesPanel lists both)
+	const fileCount = $derived(
+		new Set([
+			...loadedFiles.map((f) => f.id),
+			...live.filesOfThread(id).map((f) => f.id),
+			...agents
+				.tasksWithAgents(id)
+				.flatMap((tid) => agents.list(tid))
+				.flatMap((a) => (a.files ?? []).filter((f) => f.action === 'written' && f.file_id).map((f) => f.file_id!))
+		]).size
+	);
 	const repliedTasks = $derived(new Set(messages.filter((m) => m.role === 'assistant' && m.task_id && m.content.trim()).map((m) => m.task_id!)));
 	// A message sent while a task runs joins that task: its timeline shows once, under the first
 	// message, and its files once, under its last reply.
@@ -339,6 +355,87 @@
 		});
 	}
 
+	// ---- mission, Bypass, "while you were away" (docs/autonomy-contract.md section 5) ----
+	const mission = $derived(missions.get(id));
+	const bypass = $derived(threadSettings.isBypass(id));
+	$effect(() => {
+		const threadId = id;
+		if (!threadId) return;
+		untrack(() => {
+			if (!(threadId in missions.byThread)) void missions.load(threadId);
+			if (!(threadId in threadSettings.bypass)) void threadSettings.load(threadId);
+		});
+		return () => {
+			if (unread.active === threadId) unread.active = null;
+		};
+	});
+
+	// "While you were away": once per chat visit, when the hub counts unread finished tasks here.
+	// The chat is marked read only after that check (and once the bottom is in view); the card
+	// stays on screen until dismissed or the chat changes.
+	let digest = $state<Digest | null>(null);
+	let digestLimit = $state(5);
+	/** the chat whose unread check finished (marking read waits for it) */
+	let checked = $state('');
+	$effect(() => {
+		const threadId = id;
+		if (!threadId) return;
+		untrack(() => {
+			digest = null;
+			checked = '';
+			const known = unread.count(threadId);
+			// the first chat of a page load may open before the sidebar fetched the counts
+			const count: Promise<number> =
+				known > 0 || coldChecked
+					? Promise.resolve(known)
+					: api
+							.unread()
+							.then((m) => m[threadId] ?? 0)
+							.catch(() => 0);
+			coldChecked = true;
+			void count.then((n) => {
+				if (id !== threadId) return;
+				checked = threadId;
+				if (n <= 0) return;
+				digestLimit = Math.min(n, 8);
+				void api
+					.digest(threadId, unread.seenSeq(threadId))
+					.then((d) => {
+						if (id === threadId) digest = d;
+					})
+					.catch(() => {});
+			});
+		});
+	});
+	// the bottom of the conversation came into view: the chat counts as read from now on
+	let bottom = $state<HTMLDivElement | null>(null);
+	$effect(() => {
+		const el = bottom;
+		const root = scroller;
+		const threadId = id;
+		if (!el || !root || checked !== threadId || typeof IntersectionObserver === 'undefined') return;
+		const io = new IntersectionObserver(
+			(entries) => {
+				if (!entries.some((e) => e.isIntersecting) || loading || id !== threadId) return;
+				unread.active = threadId;
+				void unread.markRead(threadId);
+			},
+			{ root, threshold: 0 }
+		);
+		io.observe(el);
+		return () => io.disconnect();
+	});
+	function openTask(taskId: string) {
+		const el = scroller?.querySelector(`[data-task-anchor="${CSS.escape(taskId)}"]`);
+		if (el) {
+			stick = false;
+			el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		}
+	}
+
+	const headBtn =
+		'pressable inline-flex h-7 items-center gap-1.5 rounded-full border border-border px-2.5 text-xs text-muted hover:border-border-strong hover:bg-hover hover:text-fg';
+
 	let composer = $state<Composer | null>(null);
 	onMount(() => {
 		composer?.focus();
@@ -362,26 +459,43 @@
 	{:else}
 	<header class="flex h-10 shrink-0 items-center justify-between gap-3 px-5 md:h-12 md:px-6">
 		<h1 class="min-w-0 truncate text-label text-muted">{thread?.title || 'Chat'}</h1>
-		<span class="inline-flex shrink-0 items-center gap-3 text-sm text-subtle">
-			<button type="button" class="pressable inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-muted hover:bg-hover hover:text-fg" data-testid="files-button" onclick={() => (filesOpen = true)}>
-				<Icon name="file" size={13} /> Files{#if fileCount}<span class="text-xs text-subtle" data-testid="files-count">{fileCount}</span>{/if}
-			</button>
-			{#if agentTotal}
-				<button type="button" class="pressable inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 hover:bg-hover hover:text-fg {panelShown ? 'bg-raised text-fg' : 'text-muted'}" aria-pressed={panelShown} data-testid="agents-button" onclick={toggleAgents}>
-					{#if waitingAgents.length}<Dot state="waiting" size={7} />{:else}<Icon name="users" size={13} />{/if} Agents<span class="text-xs text-subtle tabular-nums">{agentTotal}</span>
-				</button>
-			{/if}
-			{#if project}<span class="inline-flex items-center gap-1.5"><Icon name="folder" size={13} /> {project.name}</span>{/if}
+		<span class="inline-flex shrink-0 items-center gap-1.5 text-xs text-subtle">
+			{#if project}<span class="hidden items-center gap-1.5 px-1 sm:inline-flex"><Icon name="folder" size={12} /> {project.name}</span>{/if}
 			{#if onCloud}
-				<span class="hidden items-center gap-2 sm:inline-flex"><Icon name="globe" size={13} /> Synus cloud</span>
+				<span class="hidden items-center gap-1.5 px-1 sm:inline-flex"><Icon name="globe" size={12} /> Synus cloud</span>
 			{:else if node}
-				<span class="hidden items-center gap-2 sm:inline-flex">
-					<Dot state={node.status === 'online' ? 'done' : 'idle'} size={7} label={node.status === 'online' ? 'Server online:' : 'Server offline:'} />
+				<span class="hidden items-center gap-1.5 px-1 sm:inline-flex">
+					<Dot state={node.status === 'online' ? 'done' : 'idle'} size={6} label={node.status === 'online' ? 'Server online:' : 'Server offline:'} />
 					{node.name}
 				</span>
 			{/if}
+			<button
+				type="button"
+				class={headBtn}
+				aria-pressed={prefs.detail === 'all'}
+				title={prefs.detail === 'all' ? 'Showing every step. Click to show key findings only.' : 'Showing key findings. Click to show every step.'}
+				data-testid="detail-toggle"
+				onclick={() => prefs.setDetail(prefs.detail === 'all' ? 'key' : 'all')}
+			>
+				<Icon name="layers" size={12} /> {prefs.detail === 'all' ? 'All steps' : 'Key findings'}
+			</button>
+			<button type="button" class={headBtn} data-testid="files-button" onclick={() => (filesOpen = true)}>
+				<Icon name="file" size={12} /> Files{#if fileCount}<span class="text-subtle tabular-nums" data-testid="files-count">{fileCount}</span>{/if}
+			</button>
+			{#if agentTotal}
+				<button type="button" class="{headBtn} {panelShown ? 'border-border-strong bg-raised !text-fg' : ''}" aria-pressed={panelShown} data-testid="agents-button" onclick={toggleAgents}>
+					{#if waitingAgents.length}<Dot state="waiting" size={6} />{:else}<Icon name="users" size={12} />{/if} Agents<span class="text-subtle tabular-nums">{agentTotal}</span>
+				</button>
+			{/if}
 		</span>
 	</header>
+	{#if bypass}
+		<div class="flex shrink-0 items-center justify-between gap-3 border-b border-waiting bg-waiting-soft px-5 py-1 text-xs md:px-6" role="status" data-testid="bypass-banner">
+			<span class="inline-flex min-w-0 items-center gap-2 text-fg"><Icon name="shield" size={12} /><span class="truncate">Bypass is on: commands run without asking</span></span>
+			<button type="button" class="pressable shrink-0 rounded-full px-2 py-0.5 text-fg underline-offset-2 hover:underline disabled:opacity-50" disabled={!!threadSettings.busy[id]} onclick={() => threadSettings.setBypass(id, false)} data-testid="bypass-off">Turn off</button>
+		</div>
+	{/if}
+	{#if mission}<MissionBar threadId={id} {running} onreply={() => composer?.focus()} />{/if}
 
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<div bind:this={scroller} {onscroll} tabindex="0" role="region" aria-label="Conversation" class="min-h-0 flex-1 overflow-y-auto">
@@ -395,7 +509,7 @@
 					{#if m.role === 'user'}
 						<MessageBubble message={m} />
 						{#if m.task_id && firstUserOfTask.get(m.task_id) === m.id}
-							<TaskBlock taskId={m.task_id} />
+							<div data-task-anchor={m.task_id}><TaskBlock taskId={m.task_id} /></div>
 							<!-- no reply yet (still running, stopped or failed): show what was created so far -->
 							{#if !repliedTasks.has(m.task_id) && (live.files[m.task_id]?.length ?? 0) > 0}
 								<div class="space-y-2" data-testid="file-cards">
@@ -416,9 +530,13 @@
 						{/if}
 					{/if}
 				{/each}
-				{#each orphanTasks as t (t.id)}<TaskBlock taskId={t.id} />{/each}
+				{#each orphanTasks as t (t.id)}<div data-task-anchor={t.id}><TaskBlock taskId={t.id} /></div>{/each}
 				<PlanLanes threadId={id} />
+				{#if digest}
+					<DigestCard {digest} limit={digestLimit} onopen={openTask} onreply={() => composer?.focus()} ondismiss={() => (digest = null)} />
+				{/if}
 			{/if}
+			<div bind:this={bottom} class="h-px" aria-hidden="true"></div>
 		</div>
 	</div>
 
@@ -448,6 +566,7 @@
 				bind:this={composer}
 				projectLocked
 				projectId={thread?.project_id ?? null}
+				threadId={id}
 				{threadNodeId}
 				{running}
 				onsend={send}

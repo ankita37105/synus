@@ -30,9 +30,9 @@ test('subagent task shows steps, 2 subagents, an approval; approve -> done', asy
 
 	// the sidebar Activity badge reflects the waiting task
 	await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /Activity/ })).toContainText('1');
-	await page.getByRole('button', { name: 'Approve' }).click();
+	await page.getByRole('button', { name: 'Allow once' }).click();
 	await expect(page.getByText('Approved', { exact: true })).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Allow once' })).toHaveCount(0);
 
 	// finishes: publish step, final streamed reply, collapsed "Thought for"
 	// (the ~1.6 s "Publishing with nginx" step is transient; assert on the final task state instead)

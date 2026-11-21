@@ -4,12 +4,12 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="color-scheme" content="dark light" />
-		<meta name="theme-color" content="#0a0a0a" />
+		<meta name="theme-color" content="#131211" />
 		<meta name="description" content="Synus is a free web app for running your own AI agent. Chat on Synus with your own model key, or connect your own server." />
 		<meta name="application-name" content="Synus" />
 		<meta name="apple-mobile-web-app-title" content="Synus" />
 		<link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
-		<link rel="mask-icon" href="%sveltekit.assets%/favicon.svg" color="#2f7bff" />
+		<link rel="mask-icon" href="%sveltekit.assets%/favicon.svg" color="#fa7500" />
 		<link rel="manifest" href="%sveltekit.assets%/site.webmanifest" />
 		<meta property="og:type" content="website" />
 		<meta property="og:site_name" content="Synus" />
@@ -27,7 +27,7 @@
 				if (t === 'light' || t === 'dark') {
 					document.documentElement.setAttribute('data-theme', t);
 					var m = document.querySelector('meta[name="theme-color"]');
-					if (m) m.setAttribute('content', t === 'light' ? '#ffffff' : '#0a0a0a');
+					if (m) m.setAttribute('content', t === 'light' ? '#f9f8f7' : '#131211');
 				}
 			} catch (e) {}
 		</script>

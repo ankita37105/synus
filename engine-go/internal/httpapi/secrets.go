@@ -571,16 +571,33 @@ func (s *server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []modelEntry{}
-	if s.cloud != nil {
-		for _, e := range list {
-			if e.Storage == "hub" {
-				out = append(out, autoModelEntry) // Auto routes among hub-stored keys
-				break
+	// Auto routes among hub-stored keys, in Synus cloud and on servers that use
+	// the hub LLM proxy: listed when the user has a hub key and either runs.
+	for _, e := range list {
+		if e.Storage == "hub" {
+			if s.cloud != nil || s.hasProxyServer(r.Context(), userID) {
+				out = append(out, autoModelEntry)
 			}
+			break
 		}
 	}
 	out = append(out, s.poolModelEntries(r.Context(), userID)...)
 	writeJSON(w, http.StatusOK, map[string]any{"models": append(out, list...)})
+}
+
+// hasProxyServer reports whether one of the user's servers can use hub-stored
+// keys through the hub LLM proxy (so Auto works on server chats).
+func (s *server) hasProxyServer(ctx context.Context, userID string) bool {
+	nodes, err := s.deps.Store.ListNodes(ctx, userID)
+	if err != nil {
+		return false
+	}
+	for _, n := range nodes {
+		if wire.HasCap(n.Caps, wire.CapHubLLM) {
+			return true
+		}
+	}
+	return false
 }
 
 // listModels lists the user's selectable models (hubOnly: hub-stored keys
