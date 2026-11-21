@@ -22,8 +22,8 @@
 	<div
 		{role}
 		class="pointer-events-auto flex max-w-md items-start gap-3 rounded-lg border border-border-strong bg-raised py-2.5 pl-3.5 pr-2 text-sm shadow-pop"
-		in:fly={{ y: 12, duration: dur(180) }}
-		out:fly={{ y: 8, duration: dur(140) }}
+		in:fly={{ y: -12, duration: dur(180) }}
+		out:fly={{ y: -8, duration: dur(140) }}
 		onmouseenter={() => toast.pause(t.id)}
 		onmouseleave={() => toast.resume(t.id)}
 		onfocusin={() => toast.pause(t.id)}
@@ -44,7 +44,7 @@
 <div
 	use:portal
 	data-keep-live
-	class="pointer-events-none fixed inset-x-0 bottom-4 z-[60] flex flex-col items-center gap-2 px-4"
+	class="pointer-events-none fixed inset-x-0 top-3 z-[60] flex flex-col items-center gap-2 px-4"
 >
 	<div role="status" aria-live="polite" class="flex flex-col items-center gap-2">
 		{#each calm as t (t.id)}{@render card(t, undefined)}{/each}

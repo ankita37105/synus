@@ -20,7 +20,7 @@
 	import Composer from '$lib/components/Composer.svelte';
 	import type { SendPayload } from '$lib/api/types';
 	import MessageBubble from '$lib/components/MessageBubble.svelte';
-	import TaskBlock from '$lib/components/TaskBlock.svelte';
+	import TaskBlock, { missionCycle } from '$lib/components/TaskBlock.svelte';
 	import PlanLanes from '$lib/components/PlanLanes.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
@@ -272,9 +272,12 @@
 		tasks.filter(
 			(t) =>
 				!(t.parent_task_id && live.tasks[t.parent_task_id]) &&
-				!messages.some((m) => m.role === 'user' && m.task_id === t.id)
+				!messages.some((m) => m.role === 'user' && m.task_id === t.id) &&
+				!(missionCycle(t.title) != null && repliedTasks.has(t.id))
 		)
 	);
+	/** a mission cycle's reply is shown by its compact TaskBlock (one line + report), in place, once */
+	const isCycleReply = (m: { task_id?: string | null }) => !!m.task_id && missionCycle(live.tasks[m.task_id]?.title) != null;
 	const lastAssistantId = $derived([...messages].reverse().find((m) => m.role === 'assistant')?.id);
 	const lastUser = $derived([...messages].reverse().find((m) => m.role === 'user'));
 
@@ -447,6 +450,21 @@
 
 <svelte:head><title>{thread?.title ?? 'Chat'} · Synus</title></svelte:head>
 
+<!-- files a run made: the first few as cards, the rest behind the Files panel (no wall of cards) -->
+{#snippet fileStack(files: FileInfo[])}
+	{#each files.slice(0, 3) as f (f.id)}<FileCard file={f} />{/each}
+	{#if files.length > 3}
+		<button
+			type="button"
+			class="label w-full rounded-card border border-border px-3.5 py-2 text-left text-muted transition-colors hover:bg-surface hover:text-fg"
+			data-testid="more-files"
+			onclick={() => (filesOpen = true)}
+		>
+			+{files.length - 3} more files · open Files
+		</button>
+	{/if}
+{/snippet}
+
 <div class="flex h-full">
 <div class="flex h-full min-w-0 flex-1 flex-col">
 	<TaskAnnouncer {tasks} />
@@ -513,8 +531,15 @@
 							<!-- no reply yet (still running, stopped or failed): show what was created so far -->
 							{#if !repliedTasks.has(m.task_id) && (live.files[m.task_id]?.length ?? 0) > 0}
 								<div class="space-y-2" data-testid="file-cards">
-									{#each live.files[m.task_id] ?? [] as f (f.id)}<FileCard file={f} />{/each}
+									{@render fileStack(live.files[m.task_id] ?? [])}
 								</div>
+							{/if}
+						{/if}
+					{:else if isCycleReply(m)}
+						{#if lastReplyOfTask.get(m.task_id!) === m.id}
+							<div data-task-anchor={m.task_id}><TaskBlock taskId={m.task_id!} /></div>
+							{#if (live.files[m.task_id!]?.length ?? 0) > 0}
+								<div class="space-y-2" data-testid="file-cards">{@render fileStack(live.files[m.task_id!] ?? [])}</div>
 							{/if}
 						{/if}
 					{:else}
@@ -525,7 +550,7 @@
 						/>
 						{#if m.task_id && lastReplyOfTask.get(m.task_id) === m.id && (live.files[m.task_id]?.length ?? 0) > 0}
 							<div class="space-y-2" data-testid="file-cards">
-								{#each live.files[m.task_id] ?? [] as f (f.id)}<FileCard file={f} />{/each}
+								{@render fileStack(live.files[m.task_id] ?? [])}
 							</div>
 						{/if}
 					{/if}

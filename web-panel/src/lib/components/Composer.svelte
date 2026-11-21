@@ -306,7 +306,7 @@
 		</p>
 	{/if}
 	<div
-		class="composer-island island relative transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong {bypassOn ? 'is-bypass' : ''} {large ? 'p-2' : 'p-1.5'}"
+		class="composer-island island relative z-20 transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong {bypassOn ? 'is-bypass' : ''} {large ? 'p-2' : 'p-1.5'}"
 		data-testid="composer"
 	>
 		{#if attachments.length}
@@ -535,7 +535,7 @@
 							aria-label="Turn on Bypass"
 							tabindex="-1"
 							data-testid="bypass-confirm"
-							class="absolute bottom-full left-0 z-30 mb-2 w-72 rounded-card border border-border-strong bg-raised p-3 text-sm shadow-[var(--pop-shadow)]"
+							class="absolute bottom-full right-0 z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-card border border-border-strong bg-raised p-3 text-sm shadow-[var(--pop-shadow)]"
 							onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); bypassAsk = false; } }}
 						>
 							<p class="text-fg">Run every command without asking? Dangerous commands are still blocked.</p>

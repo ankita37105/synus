@@ -839,17 +839,23 @@ export function registerAgentsMock(ctx: AgentsMockCtx): AgentsMockCtx {
 		const t = run?.task ?? ctx.getTask?.(uid, taskId);
 		if (!t) return err(ctx, 404, 'task_not_found', 'Task not found.');
 		if (t.node_id === 'cloud') return err(ctx, 409, 'not_supported', 'Tasks on Synus cloud have no helpers.');
-		if (!run || !ctx.startTask) return err(ctx, 409, 'not_supported', 'Only the SEO demo task has helpers in the mock.');
-		const d = agentOf(run, aid);
-		if (d instanceof Response) return d;
-		if (!isFinal(d.a.status)) return err(ctx, 409, 'agent_running', 'This helper is still working. Send it a message instead.');
+		if (!ctx.startTask) return err(ctx, 409, 'not_supported', 'Follow-ups are not available in this mock.');
+		// like the real hub, work from what the page sends; the in-memory demo run is gone after a reload
+		let d: DemoAgent | undefined;
+		if (run) {
+			const got = agentOf(run, aid);
+			if (got instanceof Response) return got;
+			if (!isFinal(got.a.status)) return err(ctx, 409, 'agent_running', 'This helper is still working. Send it a message instead.');
+			d = got;
+		}
 		const text = typeof body.text === 'string' ? body.text.trim() : '';
 		if (!text || new TextEncoder().encode(text).length > 16384) return err(ctx, 400, 'invalid_text', 'Write a message (up to 16 KB).');
 		log(taskId, 'followup', body, aid);
-		const name = (typeof body.name === 'string' && body.name) || d.a.name;
-		const files: string[] = Array.isArray(body.files) ? body.files.map(String) : d.a.files.filter((f) => f.action === 'written').map((f) => f.path);
-		const task = ctx.startTask(uid, run.threadId, `Follow-up · ${name}`);
-		void runFollowup(ctx, uid, task, run.threadId, { name, text, summary: String(body.summary || d.a.summary || ''), files });
+		const name = (typeof body.name === 'string' && body.name) || d?.a.name || 'Helper';
+		const files: string[] = Array.isArray(body.files) ? body.files.map(String) : (d?.a.files ?? []).filter((f) => f.action === 'written').map((f) => f.path);
+		const threadId = run?.threadId ?? (t as { thread_id?: string }).thread_id ?? '';
+		const task = ctx.startTask(uid, threadId, `Follow-up · ${name}`);
+		void runFollowup(ctx, uid, task, threadId, { name, text, summary: String(body.summary || d?.a.summary || ''), files });
 		return json(202, { task_id: task.id });
 	});
 
