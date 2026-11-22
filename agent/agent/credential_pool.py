@@ -524,7 +524,13 @@ def custom_provider_pool_key_candidates(
     # must not inherit them (R2-M1), nor borrow a sibling's by URL.
     from agent.custom_entry_pool import custom_entry_for_endpoint
     match = custom_entry_for_endpoint(base_url, provider_name, config)
-    return _pool_keys_for_custom_entry(*match) if match else []
+    if not match:
+        return []
+    keys = _pool_keys_for_custom_entry(*match)
+    legacy = f"{CUSTOM_POOL_PREFIX}{match[0]}"
+    if legacy in keys and _custom_name_ambiguous([e for n, e in _iter_custom_providers(config) if n == match[0]]):
+        keys.remove(legacy)  # SYNUS: a shared display name owns no pool (_custom_name_ambiguous)
+    return keys
 
 
 def get_custom_provider_pool_key(base_url: Optional[str], provider_name: Optional[str] = None) -> Optional[str]:
@@ -553,7 +559,16 @@ def _get_custom_provider_config(pool_key: str) -> Optional[dict[str, Any]]:
     if not pool_key.startswith(CUSTOM_POOL_PREFIX):
         return None
     suffix = pool_key[len(CUSTOM_POOL_PREFIX):]
-    return next((entry for norm_name, entry in _iter_custom_providers() if norm_name == suffix), None)
+    matches = [entry for norm_name, entry in _iter_custom_providers() if norm_name == suffix]
+    return None if _custom_name_ambiguous(matches) else (matches[0] if matches else None)
+
+
+def _custom_name_ambiguous(entries: list) -> bool:
+    """SYNUS: entries sharing one display name with different credentials (synus-link's per-task hub
+    routes are all "synus-hub" at one URL, each with its own task token) cannot own one legacy
+    ``custom:<name>`` pool: seeding or leasing it would hand every concurrent run the first task's
+    token, which dies with that task (HTTP 403 "that task is not running" in the other run)."""
+    return len({(str(e.get("api_key") or "").strip(), _norm_url(e.get("base_url"))) for e in entries}) > 1
 
 
 def get_pool_strategy(provider: str) -> str:
@@ -707,8 +722,12 @@ def resolve_runtime_pool_key(provider: Optional[str], base_url: Optional[str]) -
             # Named/exact custom runtimes are keyed by identity: search the
             # configured candidates by identity before endpoint so a sibling
             # sharing the URL cannot lend its pool.
-            for normalized_name, entry in _iter_custom_providers():
+            entries = list(_iter_custom_providers())
+            for normalized_name, entry in entries:
                 for candidate in _pool_keys_for_custom_entry(normalized_name, entry):
+                    if candidate == f"{CUSTOM_POOL_PREFIX}{normalized_name}" and _custom_name_ambiguous(
+                            [e for n, e in entries if n == normalized_name]):
+                        continue  # SYNUS: a shared display name owns no pool
                     if _accepts(candidate):
                         return candidate
     except Exception:

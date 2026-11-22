@@ -91,10 +91,13 @@ def test_files_read_and_other_tasks_and_time_window(tmp_path):
     assert [p.rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for p in ev["files_read"]] == ["input.txt"]
 
 
-def test_write_log_kept_with_guard_off_and_dropped_on_forget(monkeypatch):
+def test_write_log_kept_with_guard_off_and_dropped_on_discard(monkeypatch):
     monkeypatch.setenv("HERMES_DISABLE_FILE_STATE_GUARD", "1")
     reg = file_state.get_registry()
     reg.note_write("t", "/x/a.txt", mtime=1.0)
     assert file_state.writes_for_task("t") == ["/x/a.txt"]
+    # SYNUS: forget_task (turn-end cleanup) parks the log until the completion is reported.
     reg.forget_task("t")
+    assert file_state.writes_for_task("t") == ["/x/a.txt"]
+    file_state.discard_task_activity("t")
     assert file_state.writes_for_task("t") == []

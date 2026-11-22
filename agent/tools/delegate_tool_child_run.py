@@ -1242,6 +1242,12 @@ class _ChildRun:
 
         _detach_child(self.parent_agent, child)
 
+        # SYNUS: subagent.complete has been emitted (files_written/read); the child's turn-end
+        # cleanup_vm -> forget_task parked those logs for it, so release them now.
+        if self.child_task_id:
+            with _quiet(None):
+                file_state.discard_task_activity(self.child_task_id)
+
         # Close tool resources (terminal sandboxes, browser daemons, background
         # processes, httpx clients) so subagent subprocesses don't outlive the delegation.
         if not close_deferred:

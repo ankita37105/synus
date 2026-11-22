@@ -345,7 +345,7 @@ def get_compatible_custom_providers(
 
     compatible: list[dict[str, Any]] = []
     seen_provider_keys: set = set()
-    seen_name_url_pairs: set = set()
+    seen_name_url_pairs: dict = {}  # (name, url, model) -> provider_key of the first entry
     for entry in candidates:
         if entry is None:
             continue
@@ -355,13 +355,17 @@ def get_compatible_custom_providers(
         pair = (name, base_url, _norm(entry, "model"))
         if provider_key and provider_key in seen_provider_keys:
             continue
-        if name and base_url and pair in seen_name_url_pairs:
+        # SYNUS: two distinct ``providers:`` keys sharing name/URL/model are distinct routes (synus-link's
+        # per-task hub routes, each with its own token), not a legacy-vs-v12 duplicate: dropping the second
+        # resolved every concurrent run to the first task's route and token.
+        first_key = seen_name_url_pairs.get(pair)
+        if name and base_url and pair in seen_name_url_pairs and not (first_key and provider_key and first_key != provider_key):
             continue
         compatible.append(entry)
         if provider_key:
             seen_provider_keys.add(provider_key)
         if name and base_url:
-            seen_name_url_pairs.add(pair)
+            seen_name_url_pairs.setdefault(pair, provider_key)
     return compatible
 
 

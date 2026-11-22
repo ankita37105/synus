@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/synus/link/internal/vault"
 )
 
@@ -165,4 +167,67 @@ func TestHubLLMScopedKeepsOnlyDefaultLegacyEntry(t *testing.T) {
 		t.Fatal("legacy entry rewritten for a non-default key")
 	}
 	_ = c
+}
+
+// Two tasks run at once on one node with hub-routed keys. Each gets its own per-task route with its
+// own scoped token; neither becomes the agent's default, neither carries a header naming the other,
+// and finishing (dropping) task A leaves task B's route exactly as it was.
+func TestHubLLMConcurrentTaskRoutesStayIsolated(t *testing.T) {
+	e, _ := newHubEnv(t)
+	const tokA, tokB = "snl_s.task-a-token", "snl_s.task-b-token"
+	runA := RunData{TaskID: "task-ca", Model: ModelSel{SecretID: "hubk1", Model: "claude-x"}, LLMToken: tokA}
+	runB := RunData{TaskID: "task-cb", Model: ModelSel{SecretID: "hubk1", Model: "claude-x"}, LLMToken: tokB}
+	for _, d := range []RunData{runA, runB} {
+		if err := e.h.ensureTaskProvider(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type entry struct {
+		APIKey       string            `yaml:"api_key"`
+		ExtraHeaders map[string]string `yaml:"extra_headers"`
+	}
+	read := func() (map[string]entry, string) {
+		raw, err := os.ReadFile(e.vault.ConfigFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			Model     map[string]any   `yaml:"model"`
+			Providers map[string]entry `yaml:"providers"`
+		}
+		if err := yaml.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		def, _ := cfg.Model["provider"].(string)
+		if strings.HasPrefix(strings.TrimPrefix(def, "custom:"), vault.ProviderName(vault.TaskRouteIDPrefix)) {
+			t.Fatalf("model.provider is a per-task route %q:\n%s", def, raw)
+		}
+		return cfg.Providers, string(raw)
+	}
+	nameA, nameB := vault.ProviderName(taskProviderID("task-ca")), vault.ProviderName(taskProviderID("task-cb"))
+	providers, raw := read()
+	if providers[nameA].APIKey != tokA || providers[nameB].APIKey != tokB {
+		t.Fatalf("each task route must hold its own token:\n%s", raw)
+	}
+	for name, p := range providers {
+		if len(p.ExtraHeaders) != 0 {
+			t.Fatalf("task route %s carries headers %v (shared URL: the agent would apply them to every run)", name, p.ExtraHeaders)
+		}
+	}
+
+	e.h.dropTaskProvider("task-ca") // A finishes while B is still running
+	providers, raw = read()
+	if _, ok := providers[nameA]; ok || strings.Contains(raw, tokA) {
+		t.Fatalf("task A's route/token must be gone:\n%s", raw)
+	}
+	if providers[nameB].APIKey != tokB {
+		t.Fatalf("task B's route must survive task A's cleanup:\n%s", raw)
+	}
+	if e.h.taskProvider(runB) != taskProviderID("task-cb") {
+		t.Fatalf("run B must keep its own route, got %q", e.h.taskProvider(runB))
+	}
+	e.h.dropTaskProvider("task-cb")
+	if _, raw = read(); strings.Contains(raw, tokB) {
+		t.Fatalf("task B's token must be gone after it finishes:\n%s", raw)
+	}
 }

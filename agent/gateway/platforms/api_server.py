@@ -2100,6 +2100,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             provider, target_model=target_model, required=required)
         if provider_runtime:
             _apply_runtime_agent_overrides(runtime_kwargs, provider_runtime)
+            # SYNUS: the provider's runtime replaces the default route's identity whole. Keeping the
+            # default's requested_provider / credential_pool (skipped above when None) made a run, its
+            # delegated children and its auxiliary calls resolve pools and headers by another task's
+            # per-task route, whose token dies with that task.
+            runtime_kwargs["requested_provider"] = _clean_request_string(provider)
+            runtime_kwargs["credential_pool"] = provider_runtime.get("credential_pool")
         return bool(provider_runtime)
 
     def _recover_or_record_model(self, model: str, runtime_kwargs: dict[str, Any], gateway_session_key) -> str:
@@ -2225,7 +2231,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         try:
             runtime_kwargs = _resolve_runtime_agent_kwargs()
         except RuntimeError as exc:
-            raise _ProviderAuthResolutionError(str(exc)) from exc
+            # SYNUS: a run naming its own provider needs no default route (the node may have none:
+            # per-task routes never serve as one); _select_agent_runtime resolves it, required.
+            if not _clean_request_string(requested_provider) or confirmed_runtime_lock:
+                raise _ProviderAuthResolutionError(str(exc)) from exc
+            runtime_kwargs = {}
         # A fallback-provider runtime carries its own ``model``: pop it (overrides config, and
         # must not collide with the ``**runtime_kwargs`` spread).
         model = runtime_kwargs.pop("model", None) or _resolve_gateway_model()

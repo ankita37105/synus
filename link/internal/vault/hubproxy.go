@@ -62,9 +62,14 @@ func (v *Vault) putHubProxy(id, baseURL, llmToken, model string) error {
 		if model != "" {
 			mapSet(entry, "model", strNode(model))
 		}
-		hdr := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		mapSet(hdr, HubSecretHeader, strNode(id))
-		mapSet(entry, "extra_headers", hdr)
+		// A per-task route sends no X-Synus-Secret-Id: its scoped token alone names the key (the hub
+		// ignores "tk_<own task>"). Every hub route shares one base URL and the agent looks extra
+		// headers up by URL, so a header here would hand concurrent runs the first task's id.
+		if !IsTaskRouteID(id) {
+			hdr := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			mapSet(hdr, HubSecretHeader, strNode(id))
+			mapSet(entry, "extra_headers", hdr)
+		}
 		providers := providersMap(root, true)
 		mapSet(providers, ProviderName(id), entry)
 		// A per-task route ("tk_<task>") carries a token that dies with its task: never make it the

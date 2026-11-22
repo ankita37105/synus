@@ -109,10 +109,14 @@ func TestScopedTokenRunUsesTaskProviderAndSealedFallback(t *testing.T) {
 	if strings.Contains(string(cfg), "fallback_providers") {
 		t.Errorf("the shared config.yaml chain must not be written per run: %s", cfg)
 	}
-	for _, want := range []string{vault.ProviderName("tk_task-p1"), "api_key: " + scoped, "X-Synus-Secret-Id: tk_task-p1"} {
+	for _, want := range []string{vault.ProviderName("tk_task-p1"), "api_key: " + scoped} {
 		if !strings.Contains(s, want) {
 			t.Errorf("config.yaml lacks %q:\n%s", want, s)
 		}
+	}
+	// The scoped token names the key; a per-task route carries no secret-id header (putHubProxy).
+	if strings.Contains(s, "X-Synus-Secret-Id") {
+		t.Errorf("a per-task route must not carry X-Synus-Secret-Id:\n%s", s)
 	}
 	if strings.Contains(s, vault.ProviderRef("hubk8")) {
 		t.Errorf("a hub-stored member must not become a fallback entry:\n%s", s)

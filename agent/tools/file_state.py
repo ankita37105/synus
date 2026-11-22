@@ -25,6 +25,8 @@ ReadStamp = tuple[float, float, bool]
 # Bounded so long sessions don't accumulate unbounded state.
 _MAX_PATHS_PER_AGENT = 4096
 _MAX_GLOBAL_WRITERS = 4096
+# SYNUS: finished tasks whose read/write activity is kept until the delegation reports it.
+_MAX_RETIRED_TASKS = 256
 
 
 def _disabled() -> bool:
@@ -75,6 +77,9 @@ class FileStateRegistry:
         # cannot tell a written file from a read one. Kept even with the guard off (observability).
         self._task_writes: dict[str, dict[str, float]] = defaultdict(dict)
         self._task_reads: dict[str, dict[str, float]] = defaultdict(dict)
+        # SYNUS: forget_task runs at every turn end (cleanup_vm), BEFORE the delegation emits the
+        # helper's subagent.complete; the activity logs are parked here until discard_task_activity.
+        self._retired_activity: dict[str, tuple[dict[str, float], dict[str, float]]] = {}
         self._path_locks: dict[str, threading.Lock] = {}
         self._path_lock_users: dict[str, int] = {}
         self._meta_lock = threading.Lock()  # guards _path_locks
@@ -219,17 +224,27 @@ class FileStateRegistry:
     def _since(entries: Optional[dict[str, float]], since_ts: float) -> list[str]:
         return [p for p, ts in sorted((entries or {}).items(), key=lambda kv: kv[1]) if ts >= since_ts]
 
+    def _activity(self, task_id: str, idx: int) -> dict[str, float]:
+        """SYNUS: caller holds ``_state_lock``; retired (forgotten) entries merged under live ones."""
+        live = (self._task_writes, self._task_reads)[idx].get(task_id) or {}
+        retired = self._retired_activity.get(task_id)
+        if not retired:
+            return live
+        merged = dict(retired[idx])
+        merged.update(live)
+        return merged
+
     def writes_for_task(self, task_id: str, since_ts: float = 0.0) -> list[str]:
         """SYNUS: every path ``task_id`` wrote at or after ``since_ts``, oldest first, even
-        when another agent wrote the same path later."""
+        when another agent wrote the same path later or the task was already forgotten."""
         with self._state_lock:
-            return self._since(self._task_writes.get(task_id), since_ts)
+            return self._since(self._activity(task_id, 0), since_ts)
 
     def reads_for_task(self, task_id: str, since_ts: float = 0.0) -> list[str]:
         """SYNUS: paths ``task_id`` actually read (read_file / search) at or after
         ``since_ts``, oldest first; unlike ``known_reads`` this excludes write-only paths."""
         with self._state_lock:
-            return self._since(self._task_reads.get(task_id), since_ts)
+            return self._since(self._activity(task_id, 1), since_ts)
 
     def forget_task(self, task_id: str) -> None:
         """Release read stamps and writer claims owned by a task after its lifecycle ends.
@@ -239,14 +254,29 @@ class FileStateRegistry:
         same scratch path as "modified by sibling subagent" hours after the writer exited."""
         with self._state_lock:
             self._reads.pop(task_id, None)
-            self._task_writes.pop(task_id, None)
-            self._task_reads.pop(task_id, None)
+            # SYNUS: park the activity logs (not stale-guard state) so the helper's completion
+            # event can still list its files; bounded, and dropped by discard_task_activity.
+            writes = self._task_writes.pop(task_id, None) or {}
+            reads = self._task_reads.pop(task_id, None) or {}
+            if writes or reads:
+                old_w, old_r = self._retired_activity.pop(task_id, ({}, {}))
+                self._retired_activity[task_id] = ({**old_w, **writes}, {**old_r, **reads})
+                while len(self._retired_activity) > _MAX_RETIRED_TASKS:
+                    self._retired_activity.pop(next(iter(self._retired_activity)))
             for p in [p for p, (writer_tid, _ts) in self._last_writer.items() if writer_tid == task_id]:
                 del self._last_writer[p]
+
+    def discard_task_activity(self, task_id: str) -> None:
+        """SYNUS: drop a task's read/write activity logs (live and retired) once reported."""
+        with self._state_lock:
+            self._task_writes.pop(task_id, None)
+            self._task_reads.pop(task_id, None)
+            self._retired_activity.pop(task_id, None)
 
     def clear(self) -> None:
         """Reset all state. Intended for tests only."""
         with self._state_lock:
+            self._retired_activity.clear()
             self._reads.clear()
             self._last_writer.clear()
             self._task_writes.clear()
@@ -296,9 +326,14 @@ def reads_for_task(task_id: str, since_ts: float = 0.0) -> list[str]:
     return _registry.reads_for_task(task_id, since_ts)
 
 
+def discard_task_activity(task_id: str) -> None:
+    _registry.discard_task_activity(task_id)
+
+
 __all__ = [
     "FileStateRegistry",
     "check_stale",
+    "discard_task_activity",
     "get_registry",
     "known_reads",
     "lock_path",

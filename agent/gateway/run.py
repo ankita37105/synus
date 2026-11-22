@@ -2333,6 +2333,10 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "request_overrides": runtime.get("request_overrides")}
 
 
+# SYNUS: synus-link names its per-task hub routes "synus-" + hex("tk_<task id>") (link vault.ProviderName).
+_SYNUS_TASK_ROUTE_PREFIX = "synus-" + b"tk_".hex()
+
+
 def _first_named_provider_runtime(primary_provider: str, primary_model: str) -> Optional[tuple]:
     """Synus nodes (F1): ``model.provider`` may be unset while synus-link has written named
     ``providers:`` entries. Instead of failing every run before its own per-request ``provider`` is
@@ -2348,6 +2352,8 @@ def _first_named_provider_runtime(primary_provider: str, primary_model: str) -> 
     for name, entry in providers.items():
         if not isinstance(entry, dict) or entry.get("enabled") is False:
             continue
+        if str(name).lower().startswith(_SYNUS_TASK_ROUTE_PREFIX):
+            continue  # SYNUS: another task's route (its token dies with that task) is never a default
         entry_model = str(entry.get("model") or entry.get("default_model") or "").strip()
         try:
             runtime = resolve_runtime_provider(requested=str(name), target_model=primary_model or entry_model or None)
