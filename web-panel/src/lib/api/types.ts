@@ -1056,3 +1056,82 @@ export interface FleetView {
 	servers: FleetServer[];
 	tasks: FleetTask[];
 }
+
+// ---- shared memory (docs/autonomy-contract.md section 7) ----
+export type MemoryKind = 'fact' | 'decision' | 'result' | 'file' | 'preference' | 'note';
+export const MEMORY_KINDS: MemoryKind[] = ['fact', 'decision', 'result', 'file', 'preference', 'note'];
+
+export interface Memory {
+	id: string;
+	text: string;
+	kind: MemoryKind;
+	tags: string[];
+	/** 1 (minor) to 5 (key) */
+	importance: number;
+	project_id?: string | null;
+	project_name?: string;
+	node_id?: string | null;
+	node_name?: string;
+	task_id?: string | null;
+	thread_id?: string | null;
+	agent_id?: string | null;
+	source?: string;
+	/** search score when the list came from a query */
+	score?: number;
+	/** true once the hub has an embedding for it (semantic search) */
+	embedded: boolean;
+	/** unix ms */
+	created_at: number;
+	updated_at?: number;
+	valid_from?: number;
+	/** unix ms after which the memory is no longer current (superseded); absent = current */
+	valid_to?: number;
+	superseded_by?: string;
+}
+
+export interface MemEntity {
+	id: string;
+	name: string;
+	type: string;
+	aliases?: string[];
+	summary?: string;
+	updated_at?: number;
+}
+
+export interface MemEdge {
+	id?: string;
+	src: string;
+	dst: string;
+	rel: string;
+	memory_id?: string | null;
+	created_at?: number;
+	/** temporal facts: no longer true after this time (unix ms); absent = still true */
+	valid_until?: number | null;
+}
+
+export interface MemoryFilters {
+	kind?: MemoryKind | '';
+	project?: string;
+	server?: string;
+	/** 1-100, hub default 50 */
+	limit?: number;
+	/** unix ms: only memories created before this (paging) */
+	before?: number;
+}
+
+export interface MemoryGraph {
+	entity: MemEntity | null;
+	entities: MemEntity[];
+	edges: MemEdge[];
+	memories: Memory[];
+}
+
+export interface Note {
+	id: string;
+	board_id?: string;
+	/** "main", a helper's name, or "you" */
+	author: string;
+	text: string;
+	/** unix ms */
+	created_at: number;
+}

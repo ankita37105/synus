@@ -187,7 +187,8 @@ func (s *Store) DeleteThread(ctx context.Context, userID, threadID string) error
 				return err
 			}
 		}
-		return nil
+		// The thread's shared memories (with their graph rows) and notes boards.
+		return deleteThreadMemory(ctx, tx, userID, threadID)
 	})
 	return mapErr("delete thread", err)
 }

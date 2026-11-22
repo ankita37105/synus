@@ -20,6 +20,8 @@ _HERMES_CORE_TOOLS = [
     "text_to_speech",
     "todo_list", "memory",
     "session_search",
+    # Synus shared memory + team notes (hub; check_fn needs a hub route). Helpers keep them: notes are how they share.
+    "synus_memory_search", "synus_memory_save", "synus_notes_read", "synus_notes_add",
     "clarify",
     "execute_code", "delegate_task",
     "cronjob_manage",
@@ -125,6 +127,10 @@ TOOLSETS = {
     "memory": _ts("Persistent memory across sessions (personal notes + user profile)", ["memory"]),
     "context_engine": _ts("Runtime tools exposed by the active context engine"),
     "session_search": _ts("Search and recall past conversations with summarization", ["session_search"]),
+    "synus_memory": _ts(
+        "Synus shared memory across all the user's servers, and the team notes board of a mission/task",
+        ["synus_memory_search", "synus_memory_save", "synus_notes_read", "synus_notes_add"],
+    ),
     "connections": _ts("Remote connector discovery, execution, and account authorization", ["manage_connections"]),
     "project": _ts("Desktop Projects — create/switch named workspaces (GUI sessions only)", ["desktop_project"]),
     "bot_room": _ts("Verified text-only Group Chat turn capabilities"),

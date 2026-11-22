@@ -795,3 +795,53 @@ The hub LLM proxy daily counter lives in the database, table `llm_usage_daily(us
 
 ### Spreading work across servers
 The run context lists up to 100 servers with capacity (`free_slots`). SYNUS.md tells the server agent to split big jobs with `synus-delegate --target auto|tag:<t>|<server>` (many at once) and to use local helpers inside each.
+
+## Shared memory (v1.2): one memory per user across all servers and agents
+Design: `docs/autonomy-contract.md` section 7. Code: `engine-go/internal/memory` (service),
+`internal/store/memory.go` + pg migration `024_shared_memory.sql`, routes in `internal/httpapi/memory.go`.
+A store without shared memory answers `503 memory_unavailable` on every route below.
+
+### Memory object
+`{id, project_id?, thread_id?, node_id?, agent_id?, task_id?, kind, text, tags:[], importance 1-5, source, valid_from, valid_to?, superseded_by?, created_at, updated_at}`
+(times unix ms). `kind` ∈ `fact|decision|result|file|preference|note` (default `fact`); `source` ∈
+`agent|task_summary|mission_report|web`. Text <= 4000 chars. Saving the same normalised text (or a
+vector at cosine >= 0.95) again does not add a row: the existing one is touched and returned as a duplicate.
+Embeddings: the hub's local 384-dim embedder (`internal/embed`), no model key needed; extraction of
+entities/relations uses a cheap model of the user's hub-stored key when there is one.
+
+### Node API (the agent calls it)
+Auth: the hub LLM proxy tokens, never the node token — the run's scoped token `snl_s.<claims>.<sig>` (task
+from the claims; live, or finished < 10 min ago) or the node's legacy LLM token `snl_<hash>.<sig>` (task, when
+needed, in `X-Synus-Task-Id`), as `Authorization: Bearer` or `x-api-key`. Node, task, thread and project of a
+write come from the token. 600 calls per server per minute (`429 rate_limited`).
+
+| Method | Path | Body | Reply |
+|---|---|---|---|
+| POST | `/api/node/memory/search` | `{query, k?<=20, project_id?, kinds?:[]}` | `{memories:[{id,text,kind,score,node,task_id,agent?,created_at}], entities:[{name,type,summary}], partial}` |
+| POST | `/api/node/memory/add` | `{text, kind?, tags?, importance?, agent?}` | `201 {id, duplicate}` |
+| GET | `/api/node/notes/{board}` | — | `{board, notes:[{id,board_id,author,text,created_at}]}` |
+| POST | `/api/node/notes/{board}` | `{text, author?}` | `201 {id}` |
+
+Search answers within 800 ms with what is ready (`partial:true` when cut short). `agent` is an optional id of the
+agent/helper that wrote the memory (<= 64 chars). `{board}` is the run's notes board (mission thread id when the
+run's root task is in a mission, else the root task id), `current`, or any task/thread id of the run's own
+chain; anything else is `403 board_not_allowed`. Notes need a task (`400 task_required`); note text <= 2000 chars,
+author defaults to the server name.
+Errors: `401 unauthorized`, `403 task_not_active|task_not_on_node|account_suspended`, `400 query_required|invalid_memory|invalid_note|invalid_json`, `413 body_too_large` (64 KB).
+
+### User API (session auth, owner-scoped)
+| Method | Path | Reply |
+|---|---|---|
+| GET | `/api/memory?q=&kind=a,b&project=&server=&before=<ms>&limit=<=100` | `{memories:[memory + node_name, project_name, embedded], partial}` — newest first, or ranked when `q` is set |
+| DELETE | `/api/memory/{id}` | `204` / `404 not_found` |
+| GET | `/api/memory/entities?q=&limit=` | `{entities:[{id,name,type,aliases,summary,updated_at}]}` |
+| GET | `/api/memory/graph?entity=&limit=` | `{entity, entities, edges:[{... valid_until}], memories}` (`400 entity_required`, `404`) |
+| GET | `/api/notes/{board}` | `{board, notes}` — board = one of the user's thread or task ids, else `404` |
+| POST | `/api/notes/{board}` `{text}` | `201 {id}` (author `you`) |
+
+### What the hub saves and what a run gets
+- Every stored `task_summary` event becomes a `result` memory; every accepted mission report a `result` (report/done)
+  or `note` (block) memory, prefixed `Task "<title>": `. The agent's `synus` memory plugin saves its own memories and
+  final answer through the node API.
+- `run.context.memory`: the top 8 shared memories first (`source` = provenance such as `decision, server alpha, 2026-11-20`),
+  then the message / task-summary recall (`message` / `task_summary`), deduplicated by text, <= 12 snippets, ~6 KB total.

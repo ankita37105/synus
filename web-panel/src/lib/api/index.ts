@@ -38,8 +38,13 @@ import type {
 	CreateNodeBody,
 	Digest,
 	FollowupAgentBody,
+	MemEntity,
+	Memory,
+	MemoryFilters,
+	MemoryGraph,
 	Mission,
 	MissionBody,
+	Note,
 	ThreadSettings,
 	DoctorCheck,
 	DoctorReport,
@@ -342,6 +347,33 @@ export const api = {
 	},
 	unread: async (): Promise<Record<string, number>> =>
 		(await request<{ threads?: Record<string, number> }>('/api/unread'))?.threads ?? {},
+
+	// ---- shared memory and team notes (docs/autonomy-contract.md 7.3 user API) ----
+	memory: async (q = '', f: MemoryFilters = {}): Promise<Memory[]> => {
+		const p = new URLSearchParams();
+		if (q.trim()) p.set('q', q.trim());
+		if (f.kind) p.set('kind', f.kind);
+		if (f.project) p.set('project', f.project);
+		if (f.server) p.set('server', f.server);
+		if (f.limit && f.limit > 0) p.set('limit', String(Math.min(100, Math.floor(f.limit))));
+		if (f.before && f.before > 0) p.set('before', String(Math.floor(f.before)));
+		const qs = p.toString();
+		return (await request<{ memories?: Memory[] }>(`/api/memory${qs ? `?${qs}` : ''}`))?.memories ?? [];
+	},
+	deleteMemory: (id: string) => request<void>(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+	memoryEntities: async (q = ''): Promise<MemEntity[]> =>
+		(await request<{ entities?: MemEntity[] }>(`/api/memory/entities${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`))
+			?.entities ?? [],
+	memoryGraph: async (entity: string): Promise<MemoryGraph> => {
+		const r = await request<Partial<MemoryGraph>>(`/api/memory/graph?entity=${encodeURIComponent(entity)}`);
+		return { entity: r?.entity ?? null, entities: r?.entities ?? [], edges: r?.edges ?? [], memories: r?.memories ?? [] };
+	},
+	/** the live notes board of a mission thread or root task (helpers share findings here) */
+	notes: async (board: string): Promise<Note[]> =>
+		(await request<{ notes?: Note[] }>(`/api/notes/${encodeURIComponent(board)}`))?.notes ?? [],
+	/** add a note to a board as "you"; the hub answers 201 {id} */
+	addNote: async (board: string, text: string): Promise<string> =>
+		(await request<{ id?: string }>(`/api/notes/${encodeURIComponent(board)}`, { method: 'POST', body: { text } }))?.id ?? '',
 
 	schedules: async () =>
 		(await request<{ schedules: Schedule[] }>('/api/schedules')).schedules ?? [],

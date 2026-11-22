@@ -386,6 +386,7 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 			MissionReport(context.Context, string, contracts.Task, json.RawMessage) bool
 		}); ok && x.MissionReport(ctx, c.userID, task, in.Payload) {
 			h.relayEvent(ctx, c, task, in.Kind, in.Payload)
+			h.memorizeReport(ctx, c.userID, task, in.Payload) // shared memory (memory_hook.go)
 		}
 	default:
 		log.Printf("linkhub: node %s sent unknown event kind %q", c.nodeID, in.Kind)
@@ -532,6 +533,7 @@ func (h *Hub) storeSummary(ctx context.Context, c *conn, task contracts.Task, pa
 	if x := h.hdl(); x != nil {
 		x.TaskSummary(ctx, c.userID, t)
 	}
+	h.memorize(ctx, c.userID, t, "task_summary", "result", summary) // shared memory (memory_hook.go)
 }
 
 // helloEvery bounds how often one connection's hello frames are processed.

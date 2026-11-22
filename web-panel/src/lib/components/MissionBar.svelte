@@ -30,6 +30,7 @@
 	import Dot from './Dot.svelte';
 	import Icon from './Icon.svelte';
 	import { needConnector } from '$lib/util/needs';
+	import TeamNotes from './memory/TeamNotes.svelte';
 
 	interface Props {
 		threadId: string;
@@ -108,6 +109,7 @@
 				{/each}
 			</ul>
 		{/if}
+		<TeamNotes board={threadId} />
 		{#if open && m.last_report}
 			<p class="mx-auto w-full max-w-col whitespace-pre-line pb-2 text-sm text-muted" data-testid="mission-report">
 				<span class="text-subtle">Last report:</span> {m.last_report.length > 600 ? `${m.last_report.slice(0, 599)}…` : m.last_report}

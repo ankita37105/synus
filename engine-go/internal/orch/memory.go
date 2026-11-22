@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/synus/hub/internal/contracts"
@@ -60,11 +61,12 @@ func keywordQuery(text string) string {
 const maxContextServers = 100
 
 // BuildContext assembles run.context for a user: the most relevant memory
-// (messages and task summaries of ANY server/thread, capped ~6 KB), the project
+// (shared memories, then messages and task summaries of ANY server/thread,
+// deduplicated and capped ~6 KB), the project
 // and the user's servers. exclude lists chunk ids already present in the run's
 // own message history.
 func (o *Orch) BuildContext(ctx context.Context, userID, query, projectID string, exclude map[string]bool) wire.RunContext {
-	rc := wire.RunContext{Memory: o.recall(ctx, userID, query, exclude), Servers: []wire.ServerRef{}}
+	rc := wire.RunContext{Memory: o.mergedRecall(ctx, userID, query, exclude), Servers: []wire.ServerRef{}}
 	if projectID != "" {
 		if p, err := o.st.GetProject(ctx, userID, projectID); err == nil {
 			rc.Project = &wire.ProjectRef{ID: p.ID, Name: p.Name, Slug: p.Slug}
@@ -90,6 +92,122 @@ func (o *Orch) BuildContext(ctx context.Context, userID, query, projectID string
 	return rc
 }
 
+// sharedMemoryK is how many shared memories (docs/autonomy-contract.md 7) a run gets.
+const sharedMemoryK = 8
+
+// MemoryHit is one result of the shared memory search (docs/autonomy-contract.md 7.1):
+// the memory text plus its provenance. The hub wiring adapts the memory package's
+// snippets to it.
+type MemoryHit struct {
+	Kind      string // fact|decision|result|file|preference|note
+	Text      string
+	Node      string    // name of the server that wrote it ("" = unknown / web)
+	CreatedAt time.Time // zero = unknown
+}
+
+// MemorySearcher is the shared memory store: top-k memories of a user for a query.
+type MemorySearcher interface {
+	Search(ctx context.Context, userID, query string, k int) ([]MemoryHit, error)
+}
+
+// SetMemorySearcher adds the shared memory to BuildContext (merged ahead of the
+// message/summary recall); nil (default) keeps that recall only.
+func (o *Orch) SetMemorySearcher(m MemorySearcher) { o.memSearch = m }
+
+// mergedRecall is run.context.memory: the shared memories first (with
+// provenance), then the message/task-summary recall, deduplicated by text and
+// packed into one memoryBudgetBytes budget (at most memorySearchK snippets).
+func (o *Orch) mergedRecall(ctx context.Context, userID, query string, exclude map[string]bool) []wire.MemorySnippet {
+	out := []wire.MemorySnippet{}
+	seen := map[string]bool{}
+	used := 0
+	// add packs one snippet; false = the budget or the count is exhausted.
+	add := func(sn wire.MemorySnippet) bool {
+		key := dedupeKey(sn.Text)
+		if key == "" || seen[key] {
+			return true
+		}
+		if used+len(sn.Text) > memoryBudgetBytes {
+			// Keep what fits of the first overflowing snippet, then stop.
+			if room := memoryBudgetBytes - used; room > 200 {
+				sn.Text = cutBytes(sn.Text, room)
+				used += len(sn.Text)
+				out = append(out, sn)
+			}
+			return false
+		}
+		seen[key] = true
+		used += len(sn.Text)
+		out = append(out, sn)
+		return len(out) < memorySearchK
+	}
+	for _, sn := range o.sharedRecall(ctx, userID, query) {
+		if !add(sn) {
+			return out
+		}
+	}
+	for _, sn := range o.recall(ctx, userID, query, exclude) {
+		if !add(sn) {
+			break
+		}
+	}
+	return out
+}
+
+// dedupeKey normalizes snippet text for duplicate detection (case and
+// whitespace insensitive).
+func dedupeKey(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// sharedRecall returns the top shared memories for query with provenance in Source
+// ("decision, server alpha, 2026-11-20"), or nil when there is no searcher, it fails
+// or finds nothing (mergedRecall then has only the message/summary recall).
+func (o *Orch) sharedRecall(ctx context.Context, userID, query string) []wire.MemorySnippet {
+	if o.memSearch == nil || strings.TrimSpace(query) == "" {
+		return nil
+	}
+	hits, err := o.memSearch.Search(ctx, userID, clip(query, queryMaxRunes), sharedMemoryK)
+	if err != nil {
+		log.Printf("orch: shared memory search: %v", err)
+		return nil
+	}
+	var out []wire.MemorySnippet
+	used := 0
+	for _, h := range hits {
+		text := clip(h.Text, snippetMaxRunes)
+		if text == "" {
+			continue
+		}
+		if used+len(text) > memoryBudgetBytes {
+			break
+		}
+		used += len(text)
+		out = append(out, wire.MemorySnippet{Source: memoryProvenance(h), Text: text})
+		if len(out) == sharedMemoryK {
+			break
+		}
+	}
+	return out
+}
+
+// memoryProvenance renders "kind, server NAME, YYYY-MM-DD" (missing parts left out).
+func memoryProvenance(h MemoryHit) string {
+	parts := []string{}
+	if k := strings.TrimSpace(h.Kind); k != "" {
+		parts = append(parts, k)
+	} else {
+		parts = append(parts, "memory")
+	}
+	if n := strings.TrimSpace(h.Node); n != "" {
+		parts = append(parts, "server "+clip(n, 40))
+	}
+	if !h.CreatedAt.IsZero() {
+		parts = append(parts, h.CreatedAt.UTC().Format("2006-01-02"))
+	}
+	return strings.Join(parts, ", ")
+}
+
 // recall runs the hybrid memory search (vectors when an embedder works,
 // full-text otherwise) and packs the hits into the byte budget.
 func (o *Orch) recall(ctx context.Context, userID, query string, exclude map[string]bool) []wire.MemorySnippet {
@@ -98,7 +216,7 @@ func (o *Orch) recall(ctx context.Context, userID, query string, exclude map[str
 	if q == "" {
 		return out
 	}
-	emb := o.embed(ctx, clip(query, queryMaxRunes))
+	emb := o.embedWithin(ctx, clip(query, queryMaxRunes), recallEmbedBudget)
 	chunks, err := o.st.HybridSearch(ctx, userID, q, emb, memorySearchK+len(exclude))
 	if err != nil {
 		log.Printf("orch: memory search: %v", err)
@@ -145,6 +263,29 @@ func cutBytes(s string, n int) string {
 }
 
 func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
+
+// recallEmbedBudget caps the wait for the recall query's embedding in
+// BuildContext: past it (a slow or saturated embedder) the recall is FTS only,
+// so starting a run never waits on the model.
+const recallEmbedBudget = 300 * time.Millisecond
+
+// embedWithin is embed with a time budget: nil when the vector is not ready
+// within d (an embedder that ignores ctx finishes in the background).
+func (o *Orch) embedWithin(ctx context.Context, text string, d time.Duration) []float32 {
+	if o.emb == nil || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	ectx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	ch := make(chan []float32, 1)
+	go func() { ch <- o.embed(ectx, text) }()
+	select {
+	case v := <-ch:
+		return v
+	case <-ectx.Done():
+		return nil
+	}
+}
 
 // embed returns the query vector, or nil when there is no embedder or it fails
 // (memory then runs on full-text only).

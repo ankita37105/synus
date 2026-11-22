@@ -1,0 +1,6 @@
+name: synus
+version: 1.0.0
+kind: exclusive
+description: "Synus shared memory: one memory across all the user's servers and agents, kept on the Synus hub."
+config_keys:
+  - memory.synus

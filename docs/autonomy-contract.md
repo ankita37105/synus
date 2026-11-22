@@ -198,3 +198,87 @@ fleet caps (8 children, 16 lanes, 4 parallel), and UI lists without virtualizati
 - Types: `NodeCapacity {max_runs, running, queued, max_helpers, helpers_running}` on the node object
   as `capacity?`; `Project.max_parallel?`; `GET /api/fleet` → `{servers:[{id,name,status,capacity}],
   tasks:[{id,thread_id,project_id,node_id,title,status,agents_running,agents_total,needs_you}]}`.
+
+## 7. Shared memory (one brain per user across all servers and agents) — v1.2
+
+Problem: every server runs its own Hermes with its own MEMORY.md / session search, so 10 servers =
+10 separate memories. Goal: one user-scoped memory on the hub that every agent on every server reads
+before acting and writes to while working; plus a live notes board per task/mission for helpers.
+
+### 7.1 Store (hub; sqlite + pg, next free migration; no new service)
+- `memories(id, user_id, project_id, thread_id, node_id, task_id, agent_id, kind, text, tags jsonb,
+  importance smallint 1-5, source, created_at, updated_at, embedding)`; kind ∈ fact|decision|result|
+  file|preference|note. `embedding`: pgvector `vector` column when the extension exists (create
+  extension if allowed), else a `bytea`/BLOB float32 array scored in Go (cosine, brute force capped by
+  recency + FTS prefilter). Always also full-text indexed (pg tsvector / sqlite fts5).
+- `mem_entities(id, user_id, name, type, aliases jsonb, summary, updated_at)`,
+  `mem_edges(id, user_id, src, dst, rel, memory_id, created_at, valid_until)` (temporal facts).
+- `notes(id, user_id, board_id, author, text, created_at)`; board_id = mission thread id or root task id.
+- Dedup: same user + near-identical text (normalised hash, or cosine ≥ 0.95) updates instead of insert.
+
+### 7.2 Embeddings + extraction (hub) — as built (`engine-go/internal/memory`)
+- Embeddings: the hub's local embedder `internal/embed` (384-dim; all-MiniLM-L6-v2 ONNX when
+  `SYNUS_MODEL_PATH` points at the model, else the deterministic hash fallback). No user key and no
+  API cost. Add waits at most 250 ms for the vector (so cosine dedup applies), else it is queued;
+  a backfill loop embeds rows saved without one. Search embeds the query for at most 400 ms, else
+  runs on full-text only.
+- Extraction: after a `result`/`decision`/`fact` memory is saved, a background worker asks a cheap
+  model of the user's hub-stored key for entities and relations (mem_entities/mem_edges); max 60
+  calls per user per hour, skipped when the user has no key.
+- Dedup (store): same user + same normalised text (case, whitespace, trailing punctuation ignored)
+  or cosine >= 0.95 with the same embed model -> no new row; the existing one is touched and
+  `{id, duplicate:true}` returned.
+- Search budget: a node search answers within 800 ms (`memory.SearchBudget`) with whatever is ready
+  (`partial:true` when cut short); the user search gets 3 s.
+- Hub writes (linkhub `memory_hook.go` -> httpapi `memoryHook`): every stored `task_summary` event
+  is saved as a `result` memory (source `task_summary`) and every accepted mission report as
+  `result` (report/done) or `note` (block) (source `mission_report`), text prefixed
+  `Task "<title>": `. The agent plugin also saves its final answer (7.4); identical text dedupes.
+- Run context: `run.context.memory` = the top 8 shared memories (Source = provenance, e.g.
+  `decision, server alpha, 2026-11-20`) FIRST, then the older message / task-summary recall
+  (Source `message` / `task_summary`), deduplicated by text, at most 12 snippets in one ~6 KB budget.
+
+### 7.3 Node API (agent -> hub) — as built (`engine-go/internal/httpapi/memory.go`)
+Auth: the same tokens the hub LLM proxy accepts, in `Authorization: Bearer` or `x-api-key` — the
+per-run scoped token `snl_s.<claims>.<sig>` (user, node, task from the claims; the task must be live
+on that node or finished < 10 min ago, so the agent can save its final summary) or the node's
+legacy LLM token `snl_<hash>.<sig>` (user and node from the node row; task, when needed, from
+`X-Synus-Task-Id`, checked to be on that node). Never the node token. Provenance (node, task,
+thread, project) always comes from the token, never the body. 600 calls per node per minute (429).
+Errors: 401 `unauthorized`, 403 `task_not_active` / `task_not_on_node` / `account_suspended` /
+`board_not_allowed`, 400 `query_required` / `invalid_memory` / `invalid_note` / `task_required`,
+503 `memory_unavailable` (store without shared memory).
+
+| Method | Path | Body | Reply |
+|---|---|---|---|
+| POST | `/api/node/memory/search` | `{query, k?<=20, project_id?, kinds?}` | `{memories:[{id,text,kind,score,node,task_id,agent?,created_at}], entities:[{name,type,summary}], partial}` |
+| POST | `/api/node/memory/add` | `{text, kind, tags?, importance?1-5, agent?}` | 201 `{id, duplicate}` |
+| GET | `/api/node/notes/{board}` | — | `{board, notes:[{id,board_id,author,text,created_at}]}` |
+| POST | `/api/node/notes/{board}` | `{text, author?}` (author default = server name) | 201 `{id}` |
+
+`agent` = optional free-form id of the agent/helper that wrote it (<= 64 chars, stored as `agent_id`).
+`{board}` = the run's board (mission thread id when the root task's thread has a mission, else the
+root task id), `current`, or any task/thread id of the run's own ancestor chain (resolved to the
+board). Limits: text <= 4000 chars (memory) / 2000 (note); kind default `fact`; times are unix ms.
+
+User API (session auth, owner-scoped; 503 `memory_unavailable` without shared memory):
+- `GET /api/memory?q=&kind=&project=&server=&before=&limit=` — browse (newest first) or, with `q`,
+  search; `{memories:[memory + node_name, project_name, embedded], partial}`; `kind` comma list,
+  `before` unix ms, `limit` <= 100 (default 50).
+- `DELETE /api/memory/{id}` — 204.
+- `GET /api/memory/entities?q=&limit=` — `{entities:[...]}`.
+- `GET /api/memory/graph?entity=&limit=` — `{entity, entities, edges:[... valid_until], memories}`.
+- `GET /api/notes/{board}` / `POST /api/notes/{board}` `{text}` — the panel's "Team notes"; board =
+  one of the user's thread or task ids (404 otherwise); user notes have author `you`.
+
+### 7.4 Agent (Hermes) — `synus` memory provider + tools
+- A Hermes memory provider plugin (use the existing provider interface) set as `memory.provider: synus`
+  in the overlay: prefetch = `memory/search` with the turn's text (top 6, ≤ 1.5 KB injected as
+  "Shared memory (all your servers)"), on task end = save the final summary as a `result` memory.
+- Tools for every agent and helper: `synus_memory_search(query)`, `synus_memory_save(text, kind)`,
+  `synus_notes_read()`, `synus_notes_add(text)` (board = current mission/root task, so helpers share findings live).
+- Local MEMORY.md stays as a cache; nothing breaks when the hub is unreachable (provider fails soft).
+
+### 7.5 Web
+- Memory page `/memory`: search box, filters (kind, project, server), entity chips, delete; a small
+  graph view of an entity's neighbours. Notes board shown inside MissionBar / helper page ("Team notes").

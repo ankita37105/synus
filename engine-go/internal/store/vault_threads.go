@@ -109,6 +109,10 @@ func (s *Store) DeleteThread(ctx context.Context, userID, threadID string) error
 	if err := s.deleteThreadAutonomy(ctx, userID, threadID); err != nil {
 		log.Printf("store: %v", err)
 	}
+	// The thread's shared memories and notes boards (control.db), same rule.
+	if err := s.deleteThreadMemory(ctx, userID, threadID); err != nil {
+		log.Printf("store: delete memory of thread %s: %v", threadID, err)
+	}
 	return nil
 }
 

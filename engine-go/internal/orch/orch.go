@@ -138,6 +138,9 @@ type Orch struct {
 	// model on server runs (httpapi: the GET /api/models listing).
 	autoSource AutoSource
 
+	// memSearch, when set, is the shared memory used for run.context.memory (memory.go).
+	memSearch MemorySearcher
+
 	mu         sync.Mutex
 	runOpts    map[string]RunOptions  // task id -> extras for its run frame (guarded by mu)
 	resultSent map[string]resultState // child task id -> delegate_result delivery state

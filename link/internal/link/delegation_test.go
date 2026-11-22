@@ -59,7 +59,9 @@ func TestRunContextIsPassedToTheAgent(t *testing.T) {
 	ins, _ := body["instructions"].(string)
 	for _, want := range []string{
 		"Work carefully", // the mode hint is kept
-		"Shared memory from your other sessions/servers:",
+		"Shared memory (all your servers):",
+		"Shared memory tools: synus_memory_search(query)",
+		"synus_notes_read before starting",
 		"The user prefers Stripe.",
 		"(thread: pricing)",
 		"Project: Landing page.",
@@ -103,7 +105,8 @@ func TestRunContextHostileValuesAreNeutralised(t *testing.T) {
 	if strings.Contains(ins, "bad\n") {
 		t.Errorf("project name must be single-line: %q", ins)
 	}
-	if len(ins) > 3<<10 {
+	// 2 KB snippet + task/tools lines + the untrusted fence (warning, delimiters, indent).
+	if strings.Count(ins, "AAAA") > maxSnippetBytes/4 || len(ins) > 3<<10+512+len(memoryToolsLine) {
 		t.Errorf("a snippet must be capped, got %d bytes", len(ins))
 	}
 	if dirExists(filepath.Join(root, "..", "..", "etc")) && dirExists(filepath.Join(root, "etc")) {

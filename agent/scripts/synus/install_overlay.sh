@@ -13,6 +13,8 @@
 #     clarify in platform_toolsets.api_server). Values the user already set are never changed.
 #   - copies helper scripts (backup.sh, uptime_check.sh) to $SYNUS_WORKDIR/bin
 #   - installs overlay CLIs (overlay/bin/*: synus-mission) to $SYNUS_WORKDIR/bin and ~/.local/bin
+#   - installs overlay plugins (overlay/plugins/*: the `synus` memory provider) to $SYNUS_HOME/plugins/;
+#     an existing config with no memory.provider gets memory.provider: synus
 #   - seeds SYNUS_GATEWAY_PLATFORMS= (empty) in $SYNUS_HOME/.env if absent; upserts API server settings (only when SYNUS_API_SERVER_KEY is set)
 #
 # Environment (all optional):
@@ -377,6 +379,18 @@ if isinstance(t_defer, list):
         ts["defer"] = [t for t in ts["defer"] if t != "delegate_task"]
         added.append("tools.tool_search.defer -delegate_task")
 
+# memory.provider: synus (shared memory across servers) when the config names no provider; a provider the
+# user picked is kept. memory.synus settings are added when missing.
+t_mem = tmpl.get("memory") or {}
+mem = section(cfg, "memory") if t_mem.get("provider") else None
+if mem is not None:
+    if not str(mem.get("provider") or "").strip():
+        mem["provider"] = t_mem["provider"]
+        added.append("memory.provider=%s" % t_mem["provider"])
+    if isinstance(t_mem.get("synus"), dict) and "synus" not in mem:
+        mem["synus"] = dict(t_mem["synus"])
+        added.append("memory.synus")
+
 if added:
     dump(cfg)
     print("install_overlay: config.yaml gained:", ", ".join(added))
@@ -414,6 +428,22 @@ if [ -d "$OVERLAY_SRC/bin" ]; then
   say "overlay CLIs -> $SYNUS_WORKDIR/bin${USER_BIN:+, $USER_BIN}"
 fi
 mkdir -p "$SYNUS_HOME/missions"; chmod 700 "$SYNUS_HOME/missions"
+
+# 5c. overlay plugins (overlay/plugins/<name>/, e.g. the `synus` shared-memory provider): replaced wholesale in
+#     $SYNUS_HOME/plugins/<name> (the agent's user plugin dir; upstream plugins/memory/ is closed to new providers).
+if [ -d "$OVERLAY_SRC/plugins" ]; then
+  mkdir -p "$SYNUS_HOME/plugins"
+  for plugin in "$OVERLAY_SRC"/plugins/*/; do
+    [ -f "$plugin/__init__.py" ] || continue
+    name="$(basename "$plugin")"
+    PSTAGE="$(mktemp -d "$SYNUS_HOME/plugins/.$name.XXXXXX")"
+    cp -a "$plugin." "$PSTAGE/"
+    rm -rf "$SYNUS_HOME/plugins/$name"
+    mv "$PSTAGE" "$SYNUS_HOME/plugins/$name"
+    chmod 755 "$SYNUS_HOME/plugins/$name"
+    say "plugin $name -> $SYNUS_HOME/plugins/$name"
+  done
+fi
 
 # 6. .env: messaging gateway stays off (G34), then API server settings (loopback only, key required)
 ENV_FILE="$SYNUS_HOME/.env"

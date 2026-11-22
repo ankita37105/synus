@@ -255,12 +255,30 @@ func buildFTSMatch(query string) string {
 			(r >= 'A' && r <= 'Z') ||
 			(r >= '0' && r <= '9'))
 	})
-	terms := make([]string, 0, len(fields))
+	terms := make([]string, 0, min(len(fields), maxFTSTerms))
+	seen := map[string]bool{}
 	for _, f := range fields {
 		if f == "" {
 			continue
 		}
+		if len(f) > maxFTSTermBytes {
+			f = f[:maxFTSTermBytes]
+		}
+		lf := strings.ToLower(f)
+		if seen[lf] {
+			continue
+		}
+		seen[lf] = true
 		terms = append(terms, `"`+f+`"`)
+		if len(terms) == maxFTSTerms {
+			break // an OR of hundreds of terms is a cheap way to burn CPU
+		}
 	}
 	return strings.Join(terms, " OR ")
 }
+
+// buildFTSMatch caps: distinct terms per query and bytes per term.
+const (
+	maxFTSTerms     = 32
+	maxFTSTermBytes = 64
+)

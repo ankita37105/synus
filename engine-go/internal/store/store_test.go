@@ -551,6 +551,21 @@ func TestBuildFTSMatch(t *testing.T) {
 			}
 		})
 	}
+	// Caps: duplicates (any case) once, at most maxFTSTerms terms, long terms clipped.
+	if got := buildFTSMatch("Go go GO rust"); got != `"Go" OR "rust"` {
+		t.Errorf("dedup: %q", got)
+	}
+	var many []string
+	for i := 0; i < 500; i++ {
+		many = append(many, fmt.Sprintf("w%d", i))
+	}
+	got := buildFTSMatch(strings.Join(many, " ") + " " + strings.Repeat("x", 5000))
+	if n := strings.Count(got, " OR ") + 1; n != maxFTSTerms {
+		t.Errorf("terms = %d, want %d", n, maxFTSTerms)
+	}
+	if got := buildFTSMatch(strings.Repeat("y", 5000)); len(got) != maxFTSTermBytes+2 {
+		t.Errorf("long term not clipped: %d bytes", len(got))
+	}
 }
 
 func TestHybridSearch_KeywordRanking(t *testing.T) {

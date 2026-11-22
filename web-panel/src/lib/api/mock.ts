@@ -31,6 +31,7 @@ import { registerSettingsMock } from './mock/settings';
 import { registerPoolsMock } from './mock/pools';
 import { registerAgentMock, type AgentMockState } from './mock/agent';
 import { registerMissionsMock, type MissionsMockStore } from './mock/missions';
+import { registerMemoryMock } from './mock/memory';
 import type {
 	AdminUser,
 	Agent,
@@ -1211,6 +1212,7 @@ const MODEL_LISTS: Record<string, string[]> = {
 	ollama: ['llama3.2', 'qwen2.5'],
 	custom: ['custom-model-1', 'custom-model-2']
 };
+registerMemoryMock({ route: (method, path, h) => route(method, path, true, h), json, fail }); // shared memory + notes (mock/memory.ts)
 // model pools (mock/pools.ts): GET/POST /api/pools, PUT/DELETE /api/pools/{id}, /test, /health
 const poolsMock = registerPoolsMock({
 	route: (method, path, h) => route(method, path, true, h),

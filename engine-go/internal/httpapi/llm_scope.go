@@ -114,8 +114,9 @@ const (
 // postFinishCalls counts model calls per task after it finished. Entries expire
 // with the grace window and are swept on use, so the map cannot grow unbounded.
 type postFinishCalls struct {
-	mu sync.Mutex
-	m  map[string]postFinishEntry
+	mu    sync.Mutex
+	m     map[string]postFinishEntry
+	limit int // calls per task; 0 = postFinishMaxCalls
 }
 
 type postFinishEntry struct {
@@ -136,7 +137,11 @@ func (p *postFinishCalls) take(id string, expiry, now time.Time) bool {
 		}
 	}
 	e := p.m[id]
-	if e.n >= postFinishMaxCalls {
+	limit := p.limit
+	if limit <= 0 {
+		limit = postFinishMaxCalls
+	}
+	if e.n >= limit {
 		return false
 	}
 	e.n++

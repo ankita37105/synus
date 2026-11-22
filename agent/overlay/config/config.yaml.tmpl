@@ -66,6 +66,15 @@ memory:
   memory_enabled: true
   user_profile_enabled: true
   memory_char_limit: 2200
+  # Shared memory across all the user's servers (docs/autonomy-contract.md 7.4): the `synus` provider
+  # lives in $SYNUS_HOME/plugins/synus (install_overlay.sh) and talks to the hub with the run's own hub
+  # token. Local MEMORY.md stays as a cache; when the hub is unreachable nothing is injected.
+  # save_results stays false: the hub already saves every task summary / mission report as a memory.
+  provider: synus
+  synus:
+    prefetch_k: 6
+    max_inject_chars: 1500
+    save_results: false
 
 # ----------------------------------------------------------------------------
 # Skills: overlay skills are read-only external dirs; agent-created skills still
