@@ -149,3 +149,70 @@ def test_polluted_history_is_scrubbed_on_the_wire(real_loop):
     assert ECHO_HISTORY_PLACEHOLDER in contents
     assert not any(isinstance(c, str) and "BYPASS-OK" in c for c in contents)
     assert json.loads(ONE)["exit_code"] == 0
+
+
+# Live 2026-11-22: the gateway returned an EARLIER turn's execute_code result as the final reply.
+STALE = ('{"status": "success", "output": "/home/synus/synus\\n0\\n", "exit_code": 0, "tool_calls_made": 1, '
+         '"duration_seconds": 0.11, "kernel": {"mode": "session", "reused": false, "execution_count": 1, '
+         '"state_reset": false}, "stdout_truncated": false, "stdout_bytes_captured": 20, '
+         '"stdout_bytes_total": 20}')
+
+
+def test_stale_execute_code_result_is_echo():
+    assert is_tool_echo(STALE)
+    assert is_tool_echo(STALE[: len(STALE) // 2])  # cut off mid-object
+    assert is_tool_echo('{"status": "success", "output": "/home/syn')
+    assert is_tool_echo(STALE + "\n" + STALE + STALE[:80])
+    assert is_tool_echo('{"output": "x", "kernel": {"mode": "session"}}')
+    assert not is_tool_echo("Checked the folder.\n\n" + STALE)
+    assert not is_tool_echo('{"status": "ok", "count": 2}')
+    assert not is_tool_echo('{"output": "a.txt", "mode": "fa')
+
+
+def test_echo_of_any_session_tool_result_whitespace_normalised():
+    tool = '{"content": "line one of the file\\nline two", "total_lines": 2}'
+    spaced = tool.replace(", ", ",\n   ")
+    assert is_tool_echo(spaced, [tool])
+    assert is_tool_echo(tool + "\n" + STALE[:60], [tool])
+    assert not is_tool_echo("Summary: " + tool, [tool])
+
+
+def test_scrub_compares_against_earlier_turns():
+    tool = '{"content": "line one of the file\\nline two", "total_lines": 2}'
+    wire = [
+        {"role": "user", "content": "read it"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "a", "type": "function",
+                                                               "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "a", "content": tool},
+        {"role": "assistant", "content": "It has two lines."},
+        {"role": "user", "content": "next cycle"},
+        {"role": "assistant", "content": tool},
+        {"role": "user", "content": "again"},
+        {"role": "assistant", "content": STALE},
+    ]
+    assert scrub_echo_history(wire) == 2
+    assert wire[5]["content"] == ECHO_HISTORY_PLACEHOLDER
+    assert wire[7]["content"] == ECHO_HISTORY_PLACEHOLDER
+    assert wire[3]["content"] == "It has two lines."
+
+
+def test_stale_echo_from_earlier_turn_is_retried(real_loop, tmp_path):
+    """No tool runs this turn; the reply repeats a tool result from history: the nudge retry runs."""
+    f = tmp_path / "a.txt"
+    f.write_text("some longer file content here\n", encoding="utf-8")
+    first = real_loop.run(_read_then(f, "It says some longer file content here."), "show a.txt")
+    assert first["final_response"] == "It says some longer file content here."
+    history = first["messages"]
+    old_tool = [m for m in history if m.get("role") == "tool"][-1]["content"]
+
+    from unittest.mock import MagicMock
+    agent = real_loop.agent
+    agent.client = MagicMock()
+    replies = [_response(old_tool), _response("Nothing new; the file is unchanged.")]
+    agent.client.chat.completions.create.side_effect = lambda **_kw: replies.pop(0)
+    result = agent.run_conversation("next cycle", conversation_history=history)
+
+    assert result["final_response"] == "Nothing new; the file is unchanged."
+    sent = _sent(agent)
+    assert len(sent) == 2
+    assert sent[1][-1]["content"] == ECHO_NUDGE_TEXT

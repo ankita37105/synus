@@ -7,6 +7,7 @@ import logging
 import contextvars
 import json
 import os
+import re
 import threading
 import time
 from tools.delegation_redaction import redact_child_result, redact_child_text
@@ -722,6 +723,53 @@ def _build_result_entry(
     return entry
 
 
+# SYNUS: some models behind OpenAI-compatible gateways run their own hosted "bash" instead of returning tool
+# calls; the helper then reports file work that never happened on this server. A completed helper with zero real
+# tool calls whose summary shows shell commands, or names a missing file under the agent home / working folder,
+# is failed with this code so the parent does not relay a false success.
+PROVIDER_SIDE_TOOLS_CODE = "provider_side_tools"
+PROVIDER_SIDE_TOOLS_MESSAGE = (
+    "This helper's model ran its commands on the provider's own servers, not on this server, so nothing was "
+    "done here. Retry with another model."
+)
+_SHELL_CLAIM_PATTERNS = tuple(re.compile(p) for p in (
+    r"\b(?:ba|z)?sh\s+-l?c\b",
+    r"\bmkdir\s+-p\b",
+    r"\bprintf\b[^\n]*?>>?\s*['\"]?[/~$\w]",
+    r"\becho\b[^\n]*?>>?\s*['\"]?[/~$]",
+    r"\bcat\s+(?:>>?\s*)?['\"]?(?:/|~/|[A-Za-z]:[\\/])",
+    r"\bcat\s*<<-?\s*['\"]?\w+",
+    r"\btouch\s+['\"]?(?:/|~/)",
+))
+_ABS_PATH_RE = re.compile(r"(?<![\w.:/\\~-])((?:[A-Za-z]:[\\/]|/)(?:[\w.@+-]+[\\/])*[\w.@+-]+)")
+
+
+def _norm_path(p: str) -> str:
+    return os.path.normcase(os.path.normpath(p))
+
+
+def _missing_claimed_paths(summary: str, roots: list[str]) -> list[str]:
+    """Absolute paths in ``summary`` that sit under one of ``roots`` but do not exist on disk."""
+    norm_roots = {r for r in (_norm_path(x) for x in roots if x) if os.path.dirname(r) != r}  # never "/" or "C:\"
+    missing = []
+    for raw in _ABS_PATH_RE.findall(summary):
+        path = raw.rstrip(".,;:")
+        norm = _norm_path(path)
+        under = any(norm == r or norm.startswith(r.rstrip(os.sep) + os.sep) for r in norm_roots)
+        if under and not os.path.exists(path):
+            missing.append(path)
+    return missing
+
+
+def provider_side_tools_suspected(summary: Any, tool_trace: Any, roots: list[str]) -> bool:
+    """True when a helper that made no real tool call still claims shell/file work in its summary."""
+    if tool_trace or not isinstance(summary, str) or not summary.strip():
+        return False
+    if any(p.search(summary) for p in _SHELL_CLAIM_PATTERNS):
+        return True
+    return bool(_missing_claimed_paths(summary, roots))
+
+
 def _is_image_url(ref: str) -> bool:
     return ref.startswith(("http://", "https://", "data:image/"))
 
@@ -1101,9 +1149,39 @@ class _ChildRun:
             touched["files_read"] = file_state.reads_for_task(self.child_task_id, self.wall_start)[:40]
         return touched
 
+    def _claim_roots(self) -> list[str]:
+        """SYNUS: where a helper's claimed files must live: agent home, Synus home, its working folder(s)."""
+        roots: list[str] = []
+        with _quiet(None):
+            roots.append(os.path.expanduser("~"))
+        with _quiet(None):
+            from hermes_constants import get_hermes_home
+            roots.append(str(get_hermes_home()))
+        with _quiet(None):
+            from tools.terminal_tool import get_session_cwd
+            for tid in (self.child_task_id, self.parent_task_id):
+                if tid:
+                    roots.append(get_session_cwd(tid) or "")
+        if self.worktree_info:
+            roots.append(self.worktree_info.get("path") or "")
+        return [r for r in roots if r]
+
+    def flag_provider_side_tools(self, entry: dict[str, Any]) -> None:
+        """SYNUS: fail a "completed" helper that made no real tool call but claims shell/file work (its model ran
+        tools on the provider's servers). The summary is kept for transparency."""
+        if entry.get("status") != "completed":
+            return
+        if not provider_side_tools_suspected(entry.get("summary"), entry.get("tool_trace"), self._claim_roots()):
+            return
+        entry.update(status="failed", exit_reason="error", error=PROVIDER_SIDE_TOOLS_MESSAGE,
+                     error_code=PROVIDER_SIDE_TOOLS_CODE)
+        logger.warning("[subagent-%s] provider-side tools suspected (model=%s): no real tool call, summary claims "
+                       "file/shell work", self.task_index, entry.get("model"))
+
     def emit_complete(self, result: dict[str, Any], entry: dict[str, Any], duration: float) -> None:
         """Fire ``subagent.complete`` with the per-branch observability payload (tokens, cost, files touched,
         tool-output tail); every field is optional and degrades gracefully on the client."""
+        self.flag_provider_side_tools(entry)  # SYNUS: before the early return, so the parent's entry is fixed too
         if not self.child_progress_cb:
             return
         child = self.child
@@ -1111,8 +1189,9 @@ class _ChildRun:
         entry.update(redact_child_result(entry, getattr(child, "_delegate_output_schema", None), force=False))
         summary = entry["summary"]
         touched = self._files_touched()
+        flagged = entry.get("error_code") == PROVIDER_SIDE_TOOLS_CODE
         complete_kwargs: dict[str, Any] = {
-            "preview": summary[:160] if summary else entry.get("error", ""),
+            "preview": entry["error"][:160] if flagged else (summary[:160] if summary else entry.get("error", "")),
             "status": entry["status"],
             "duration_seconds": duration,
             "summary": summary[:500] if summary else entry.get("error", ""),
@@ -1127,6 +1206,11 @@ class _ChildRun:
         if entry.get("failure_reason"):
             # Classified verdict rides the event so every surface glosses the failure the same way.
             complete_kwargs["failure_reason"] = entry["failure_reason"]
+        if entry.get("status") == "failed" and entry.get("error"):
+            complete_kwargs["error"] = entry["error"]  # SYNUS
+        if flagged:  # SYNUS: lets the UI name the model and offer a retry with another one
+            complete_kwargs["error_code"] = PROVIDER_SIDE_TOOLS_CODE
+            complete_kwargs["model"] = entry.get("model")
         _cost_usd = getattr(child, "session_estimated_cost_usd", None)
         if _cost_usd is not None:
             with _quiet(None):

@@ -649,13 +649,18 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 	return false
 }
 
-// toolResultKeys are the fields of the agent's tool-result JSON ({"output": ..., "exit_code": 0,
-// "error": null, "approval": ...}); toolResultStart finds where such an object may begin in a reply.
+// Tool-result echo rule (kept identical to agent/agent/synus_echo_reply.py). A JSON object in a
+// reply is an echoed tool result when it has "exit_code", or "output" with one of
+// toolResultMarkers, or (older shape) only toolResultKeys plus "returncode"/"stdout". An object cut
+// off by the end of the text counts when the keys it got to already match. Live 2026-11-22: a
+// gateway returned an earlier turn's execute_code result ({"status": "success", "output": ...,
+// "exit_code": 0, "kernel": {...}, ...}) as the final reply, and it became the mission report.
 var (
 	toolResultKeys = map[string]bool{"output": true, "exit_code": true, "error": true, "approval": true,
 		"status": true, "success": true, "stdout": true, "stderr": true, "truncated": true, "duration": true,
 		"returncode": true, "note": true, "warning": true}
-	toolResultStart = regexp.MustCompile(`\{\s*"(output|exit_code|stdout|returncode)"\s*:`)
+	toolResultMarkers = []string{"status", "error", "approval", "duration_seconds", "tool_calls_made", "kernel", "stdout_truncated"}
+	toolResultStart   = regexp.MustCompile(`\{\s*"`)
 )
 
 func isCommandTool(name string) bool {
@@ -666,8 +671,75 @@ func isCommandTool(name string) bool {
 	return false
 }
 
-// stripToolResultJSON removes tool-result JSON objects echoed into a reply (outside code fences)
-// and returns the remaining text, trimmed, and how many objects it removed.
+// scanJSONObject walks the object starting at s[0] == '{'. It returns the index just past the
+// matching '}' (-1 when the text ends first) and the top-level keys it saw.
+func scanJSONObject(s string) (int, map[string]bool) {
+	keys := map[string]bool{}
+	depth, inStr, esc, strStart := 0, false, false, 0
+	pending := "" // a depth-1 string that may turn out to be a key
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			switch {
+			case esc:
+				esc = false
+			case c == '\\':
+				esc = true
+			case c == '"':
+				inStr = false
+				if depth == 1 {
+					pending = s[strStart:i]
+				}
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr, strStart = true, i+1
+			continue
+		case ':':
+			if depth == 1 && pending != "" {
+				keys[pending] = true
+			}
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				return i + 1, keys
+			}
+		}
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+			pending = ""
+		}
+	}
+	return -1, keys
+}
+
+func isToolResultKeys(keys map[string]bool) bool {
+	if len(keys) == 0 {
+		return false
+	}
+	if keys["exit_code"] {
+		return true
+	}
+	if keys["output"] {
+		for _, m := range toolResultMarkers {
+			if keys[m] {
+				return true
+			}
+		}
+	}
+	for k := range keys {
+		if !toolResultKeys[k] {
+			return false
+		}
+	}
+	return keys["returncode"] || keys["stdout"]
+}
+
+// stripToolResultJSON removes tool-result JSON objects echoed into a reply (outside code fences),
+// including one cut off at the end, and returns the remaining text, trimmed, and how many it removed.
 func stripToolResultJSON(text string) (string, int) {
 	if !strings.Contains(text, "{") {
 		return text, 0
@@ -685,15 +757,28 @@ func stripToolResultJSON(text string) (string, int) {
 			pos = start + 1
 			continue
 		}
-		dec := json.NewDecoder(strings.NewReader(text[start:]))
-		var obj map[string]json.RawMessage
-		if err := dec.Decode(&obj); err != nil || !isToolResult(obj) {
+		end, keys := scanJSONObject(text[start:])
+		echo := false
+		if end < 0 {
+			echo = isToolResultKeys(keys) // truncated mid-object
+			end = len(text) - start
+		} else {
+			var obj map[string]json.RawMessage
+			if json.Unmarshal([]byte(text[start:start+end]), &obj) == nil {
+				got := make(map[string]bool, len(obj))
+				for k := range obj {
+					got[k] = true
+				}
+				echo = isToolResultKeys(got)
+			}
+		}
+		if !echo {
 			out.WriteString(text[pos : start+1])
 			pos = start + 1
 			continue
 		}
 		out.WriteString(text[pos:start])
-		pos = start + int(dec.InputOffset())
+		pos = start + end
 		n++
 	}
 	if n == 0 {
@@ -703,21 +788,17 @@ func stripToolResultJSON(text string) (string, int) {
 	return strings.TrimSpace(out.String()), n
 }
 
-func isToolResult(obj map[string]json.RawMessage) bool {
-	if len(obj) == 0 {
-		return false
+// scrubEchoText strips echoed tool results from a text bound for the hub (summary, mission
+// report); when nothing else was written it becomes a plain summary of the run.
+func scrubEchoText(text string, steps, commands int) string {
+	s, n := stripToolResultJSON(text)
+	if n == 0 {
+		return text
 	}
-	for k := range obj {
-		if !toolResultKeys[k] {
-			return false
-		}
+	if s == "" {
+		return plainRunSummary(steps, commands)
 	}
-	_, hasOut := obj["output"]
-	_, hasExit := obj["exit_code"]
-	_, hasErr := obj["error"]
-	_, hasStdout := obj["stdout"]
-	_, hasRC := obj["returncode"]
-	return hasExit || hasRC || hasStdout || (hasOut && hasErr)
+	return s
 }
 
 // finalReplyText cleans the run output and the streamed text of echoed tool results. When
@@ -799,11 +880,11 @@ func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
 	// The summary goes out before the final task_update so the hub has it when the task ends.
 	switch status {
 	case "done":
-		if sum := makeSummary(firstNonEmpty(output, streamed)); sum != "" {
+		if sum := makeSummary(scrubEchoText(firstNonEmpty(output, streamed), steps, commands)); sum != "" {
 			h.sendOrQueue(TypeEvent, event(t, KindTaskSummary, map[string]any{"summary": sum}))
 		}
 	case "failed":
-		if sum := makeSummary("Failed: " + firstNonEmpty(errMsg, "the run failed")); sum != "" {
+		if sum := makeSummary("Failed: " + firstNonEmpty(scrubEchoText(errMsg, steps, commands), "the run failed")); sum != "" {
 			h.sendOrQueue(TypeEvent, event(t, KindTaskSummary, map[string]any{"summary": sum}))
 		}
 	}

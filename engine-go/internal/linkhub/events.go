@@ -357,6 +357,9 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 	case wire.KindAgentSpawned, wire.KindAgentUpdated, wire.KindAgentStep, wire.KindAgentMessage, wire.KindAgentFinished:
 		h.relayEvent(ctx, c, task, in.Kind, in.Payload) // agents.go: agent panel
 		h.noteAgentEvent(task.ID, in.Kind, in.Payload)
+		if in.Kind == wire.KindAgentFinished {
+			h.noteToolSignal(ctx, c.userID, task, in.Payload) // agents.go: Auto trust marks
+		}
 	case wire.KindFile:
 		h.handleFileEvent(ctx, c, task, in.Payload) // files.go
 	case wire.KindStep:

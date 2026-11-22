@@ -13,6 +13,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/llm"
@@ -49,6 +50,26 @@ type AutoRosterDeps struct {
 	// that ran tool steps; optional: when nil, the Store's own ToolModels
 	// method is used if it has one.
 	ToolModels func(ctx context.Context, userID string) ([][2]string, error)
+	// ToolCounts gives the number of tool-running tasks per exact (key id,
+	// model); optional (the Store's ToolModelCounts when it has one).
+	ToolCounts func(ctx context.Context, userID string) (map[[2]string]int, error)
+	// Unreliable gives the user's "no real tool calls" marks per exact (key
+	// id, model) seen since the given time; optional (the Store's
+	// UnreliableToolModels when it has one).
+	Unreliable func(ctx context.Context, userID string, since time.Time) (map[[2]string]int, error)
+}
+
+// UnreliableWindow is how long an "unreliable tools" mark keeps a model out of Auto.
+const UnreliableWindow = 7 * 24 * time.Hour
+
+// toolCountLister and unreliableLister are the optional store methods behind
+// AutoRosterDeps.ToolCounts and AutoRosterDeps.Unreliable.
+type toolCountLister interface {
+	ToolModelCounts(ctx context.Context, userID string) (map[[2]string]int, error)
+}
+
+type unreliableLister interface {
+	UnreliableToolModels(ctx context.Context, userID string, since time.Time) (map[[2]string]int, error)
 }
 
 // toolModelLister is the optional store method behind AutoRosterDeps.ToolModels.
@@ -95,6 +116,12 @@ func (o *Orch) autoRosterFor(ctx context.Context, in ResolveIn, node contracts.N
 		Req: llm.AutoRequest{Text: in.Text, Images: in.Images, Mode: in.Mode}}
 	if tl, ok := o.st.(toolModelLister); ok {
 		d.ToolModels = tl.ToolModels
+	}
+	if tc, ok := o.st.(toolCountLister); ok {
+		d.ToolCounts = tc.ToolModelCounts
+	}
+	if ul, ok := o.st.(unreliableLister); ok {
+		d.Unreliable = ul.UnreliableToolModels
 	}
 	p, err := buildAutoPlan(ctx, d, in.UserID, node.ID)
 	if err != nil {
@@ -208,9 +235,10 @@ func buildAutoPlan(ctx context.Context, d AutoRosterDeps, userID, nodeID string)
 	return autoChoice{secret: mainSec, model: main.Model, roster: autoRoster(cands, main, allowed, AutoRosterMax)}, nil
 }
 
-// rankCandidates sets each candidate's trust rank (rankProven...) and drops
-// unknown model names while anything better exists. The result is sorted by
-// rank (stable).
+// rankCandidates sets each candidate's trust rank (rankProven...), drops
+// models marked as not making real tool calls (see unreliableMarks) and unknown
+// model names while anything better exists. The result is sorted by rank
+// (stable).
 func rankCandidates(ctx context.Context, d AutoRosterDeps, userID string, usable map[string]contracts.Secret, cands []llm.Candidate) []llm.Candidate {
 	tools := d.ToolModels
 	if tools == nil {
@@ -231,11 +259,29 @@ func rankCandidates(ctx context.Context, d AutoRosterDeps, userID string, usable
 			}
 		}
 	}
+	marked := unreliableMarks(ctx, d, userID)
 	defaults := map[string]string{}
 	for id, s := range usable {
 		if def := secretDefault(s); def != "" {
 			defaults[id] = llm.ModelKey(def)
 		}
+	}
+	// Marked models stay out unless nothing else can chat.
+	cleanExists := false
+	for _, c := range cands {
+		if !marked(c) && llm.ModelTier(c.Model) != llm.TierUnusable {
+			cleanExists = true
+			break
+		}
+	}
+	if cleanExists {
+		kept := cands[:0:0]
+		for _, c := range cands {
+			if !marked(c) {
+				kept = append(kept, c)
+			}
+		}
+		cands = kept
 	}
 	best := rankUnknown
 	for i := range cands {
@@ -262,6 +308,47 @@ func rankCandidates(ctx context.Context, d AutoRosterDeps, userID string, usable
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Rank < out[j].Rank })
 	return out
+}
+
+// unreliableMarks returns whether a candidate is marked as not making real
+// tool calls for this user: it has marks (exact key id and EXACT model id, or
+// a key-less mark of that exact id) seen within UnreliableWindow, and its
+// proven tool-task count for that exact id does not exceed them. Model ids are
+// not normalised here: two spellings can behave differently at one gateway.
+func unreliableMarks(ctx context.Context, d AutoRosterDeps, userID string) func(llm.Candidate) bool {
+	none := func(llm.Candidate) bool { return false }
+	ul := d.Unreliable
+	if ul == nil {
+		if x, ok := d.Store.(unreliableLister); ok {
+			ul = x.UnreliableToolModels
+		}
+	}
+	if ul == nil {
+		return none
+	}
+	marks, err := ul(ctx, userID, time.Now().Add(-UnreliableWindow))
+	if err != nil || len(marks) == 0 {
+		return none
+	}
+	tc := d.ToolCounts
+	if tc == nil {
+		if x, ok := d.Store.(toolCountLister); ok {
+			tc = x.ToolModelCounts
+		}
+	}
+	var counts map[[2]string]int
+	if tc != nil {
+		counts, _ = tc(ctx, userID)
+	}
+	return func(c llm.Candidate) bool {
+		m := strings.TrimSpace(c.Model)
+		u := marks[[2]string{c.SecretID, m}] + marks[[2]string{"", m}]
+		if u == 0 {
+			return false
+		}
+		p := counts[[2]string{c.SecretID, m}] + counts[[2]string{"", m}]
+		return p <= u
+	}
 }
 
 // secretDefault is the key's default model from its metadata ("" when none).

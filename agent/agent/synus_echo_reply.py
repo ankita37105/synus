@@ -5,8 +5,9 @@ byte-for-byte the tool-result JSON (``{"output": ..., "exit_code": 0, "error": n
 several concatenated). Stored in history, the next turn copied it again and it doubled every mission
 cycle. Three pieces:
 
-* ``is_tool_echo`` — the reply is nothing but tool-result JSON objects and/or text identical to a
-  tool result from the same turn (same shape rules as link/internal/link/runner.go).
+* ``is_tool_echo`` — the reply is nothing but tool-result JSON objects (the last possibly cut off)
+  and/or text equal to a tool result from anywhere in the session (same shape rules as
+  link/internal/link/runner.go).
 * ``fallback_reply`` — a short plain final message used when a retry still echoes.
 * ``scrub_echo_history`` — wire-copy pass replacing stored pure-echo assistant rows, so sessions
   that were already polluted stop feeding the loop.
@@ -15,34 +16,75 @@ cycle. Three pieces:
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Iterable, Optional
 
 ECHO_NUDGE_FLAG = "_synus_echo_nudge"
-ECHO_NUDGE_TEXT = "Write your answer in plain words; do not repeat tool output."
+ECHO_NUDGE_TEXT = ("Write your answer in plain words; do not repeat tool output. "
+                   "If a step is still open (such as a report command), run it first.")
 # Replaces a stored echo row on the wire: short, so even a model that copies it cannot grow it.
 ECHO_HISTORY_PLACEHOLDER = "(Earlier reply omitted: it only repeated tool output.)"
 
+# Tool-result echo rule (kept identical to link/internal/link/runner.go): an object with
+# "exit_code", or "output" with one of _TOOL_RESULT_MARKERS, or (older shape) only
+# _TOOL_RESULT_KEYS plus "returncode"/"stdout". An object cut off by the end of the text counts
+# when the keys it got to already match. Live 2026-11-22: a gateway returned an EARLIER turn's
+# execute_code result ({"status": "success", "output": ..., "kernel": {...}, ...}) as the reply.
 _TOOL_RESULT_KEYS = frozenset({
     "output", "exit_code", "error", "approval", "status", "success", "stdout", "stderr",
     "truncated", "duration", "returncode", "note", "warning",
 })
-_OBJECT_START = re.compile(r"\{")
+_TOOL_RESULT_MARKERS = frozenset({
+    "status", "error", "approval", "duration_seconds", "tool_calls_made", "kernel", "stdout_truncated",
+})
 _COMMAND_TOOLS = frozenset({"terminal", "shell", "bash", "execute_code", "process"})
 # A tool result shorter than this only counts as echoed when the whole reply equals it.
 _MIN_SUBSTRING_ECHO = 24
 
 
-def _is_tool_result_obj(obj: Any) -> bool:
-    if not isinstance(obj, dict) or not obj or not set(obj) <= _TOOL_RESULT_KEYS:
+def _is_tool_result_keys(keys: Iterable[str]) -> bool:
+    keys = set(keys)
+    if not keys:
         return False
-    return ("exit_code" in obj or "returncode" in obj or "stdout" in obj
-            or ("output" in obj and "error" in obj))
+    if "exit_code" in keys or ("output" in keys and keys & _TOOL_RESULT_MARKERS):
+        return True
+    return keys <= _TOOL_RESULT_KEYS and ("returncode" in keys or "stdout" in keys)
+
+
+def _scan_object(text: str, start: int) -> tuple[int, set]:
+    """Walk the object at ``text[start] == "{"``: (index past its ``}`` or -1 if cut off, top-level keys)."""
+    keys: set = set()
+    depth, in_str, esc, str_start, pending = 0, False, False, 0, None
+    for i in range(start, len(text)):
+        c = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+                if depth == 1:
+                    pending = text[str_start:i]
+            continue
+        if c == '"':
+            in_str, str_start = True, i + 1
+            continue
+        if c == ":" and depth == 1 and pending:
+            keys.add(pending)
+        elif c in "{[":
+            depth += 1
+        elif c in "}]":
+            depth -= 1
+            if depth == 0:
+                return i + 1, keys
+        if not c.isspace():
+            pending = None
+    return -1, keys
 
 
 def _only_tool_result_json(text: str) -> bool:
-    """True when ``text`` is one or more tool-result JSON objects separated only by whitespace."""
-    decoder = json.JSONDecoder()
+    """True when ``text`` is one or more tool-result JSON objects (the last may be cut off)
+    separated only by whitespace."""
     pos, n, end = 0, 0, len(text)
     while True:
         while pos < end and text[pos].isspace():
@@ -51,13 +93,20 @@ def _only_tool_result_json(text: str) -> bool:
             return n > 0
         if text[pos] != "{":
             return False
+        stop, keys = _scan_object(text, pos)
+        if stop < 0:
+            return _is_tool_result_keys(keys)
         try:
-            obj, pos = decoder.raw_decode(text, pos)
+            obj = json.loads(text[pos:stop])
         except ValueError:
             return False
-        if not _is_tool_result_obj(obj):
+        if not isinstance(obj, dict) or not _is_tool_result_keys(obj):
             return False
-        n += 1
+        pos, n = stop, n + 1
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _text_of(content: Any) -> Optional[str]:
@@ -70,27 +119,64 @@ def _text_of(content: Any) -> Optional[str]:
     return None
 
 
-def is_tool_echo(text: Any, tool_texts: Iterable[str] = ()) -> bool:
-    """The reply holds no prose: only tool-result JSON and/or verbatim tool results of this turn."""
+class _ToolIndex:
+    """Tool results of the session, whitespace-normalised, for echo lookups in linear time."""
+
+    def __init__(self, tool_texts: Iterable[str] = ()):
+        self.exact: set = set()
+        self.by_prefix: dict = {}
+        for t in tool_texts:
+            if not isinstance(t, str) or not (n := _norm(t)):
+                continue
+            self.exact.add(n)
+            if len(n) >= _MIN_SUBSTRING_ECHO:
+                self.by_prefix.setdefault(n[:_MIN_SUBSTRING_ECHO], set()).add(n)
+        self.by_prefix = {k: sorted(v, key=len, reverse=True) for k, v in self.by_prefix.items()}
+
+    def covers(self, body: str) -> bool:
+        """``body`` is only tool results of the session and/or tool-result JSON, back to back."""
+        if not self.exact:
+            return False
+        body = _norm(body)
+        if body in self.exact:
+            return True
+        pos, end, hits = 0, len(body), 0
+        while pos < end:
+            if body[pos] == " ":
+                pos += 1
+                continue
+            nxt = next((pos + len(t) for t in self.by_prefix.get(body[pos:pos + _MIN_SUBSTRING_ECHO], ())
+                        if body.startswith(t, pos)), -1)
+            if nxt >= 0:
+                hits += 1
+            elif body[pos] == "{":
+                stop, keys = _scan_object(body, pos)
+                if stop < 0:
+                    return hits > 0 and _is_tool_result_keys(keys)
+                try:
+                    obj = json.loads(body[pos:stop])
+                except ValueError:
+                    return False
+                if not isinstance(obj, dict) or not _is_tool_result_keys(obj):
+                    return False
+                nxt = stop
+            else:
+                return False
+            pos = nxt
+        return hits > 0
+
+
+def is_tool_echo(text: Any, tool_texts: Any = ()) -> bool:
+    """The reply holds no prose: only tool-result JSON and/or tool results from anywhere in the
+    session (whitespace-normalised). ``tool_texts`` is a list of tool result texts or a _ToolIndex."""
     body = _text_of(text)
     if not body or not body.strip():
         return False
     body = body.strip()
     if "{" in body and _only_tool_result_json(body):
         return True
-    tools = sorted({t.strip() for t in tool_texts if isinstance(t, str) and t.strip()}, key=len, reverse=True)
-    if not tools:
-        return False
-    if body in tools:
-        return True
-    rest = body
-    for t in tools:
-        if len(t) >= _MIN_SUBSTRING_ECHO:
-            rest = rest.replace(t, " ")
-    if rest == body:
-        return False
-    rest = rest.strip()
-    return not rest or ("{" in rest and _only_tool_result_json(rest))
+    index = tool_texts if isinstance(tool_texts, _ToolIndex) else _ToolIndex(tool_texts)
+    return index.covers(body)
 
 
 def _is_real_user_row(msg: dict) -> bool:
@@ -148,22 +234,15 @@ def scrub_echo_history(api_messages: list) -> int:
     """Replace stored pure-echo assistant replies in a wire copy (in place); returns how many.
 
     Only plain assistant rows (no tool calls) are touched; tool results stay intact. A row counts
-    as echo when it is tool-result JSON only, or repeats tool results given since the last user row.
+    as echo when it is tool-result JSON only, or repeats tool results from anywhere in the session
+    (a gateway may hand back a result from an earlier turn).
     """
+    rows = [m for m in api_messages if isinstance(m, dict)]
+    index = _ToolIndex(tool_texts_of(rows))
     replaced = 0
-    tool_texts: list[str] = []
-    for msg in api_messages:
-        if not isinstance(msg, dict):
-            continue
-        role = msg.get("role")
-        if role == "user":
-            tool_texts = []
-        elif role == "tool":
-            t = _text_of(msg.get("content"))
-            if t:
-                tool_texts.append(t)
-        elif role == "assistant" and not msg.get("tool_calls"):
-            if is_tool_echo(msg.get("content"), tool_texts):
+    for msg in rows:
+        if msg.get("role") == "assistant" and not msg.get("tool_calls"):
+            if is_tool_echo(msg.get("content"), index):
                 msg["content"] = ECHO_HISTORY_PLACEHOLDER
                 replaced += 1
     return replaced

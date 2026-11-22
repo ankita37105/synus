@@ -2,10 +2,13 @@ package linkhub
 
 import (
 	"container/list"
+	"context"
 	"encoding/json"
+	"log"
 	"sync"
 	"time"
 
+	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -93,6 +96,63 @@ func (h *Hub) PutAgent(taskID string, agent json.RawMessage) {
 // noteAgentEvent folds one relayed agent_* event into the book.
 func (h *Hub) noteAgentEvent(taskID, kind string, payload json.RawMessage) {
 	h.agentBook().note(taskID, kind, payload)
+}
+
+// CodeProviderSideTools is the agent_finished error_code of a helper whose
+// model "ran" tools at its gateway (hosted bash) instead of calling ours.
+const CodeProviderSideTools = "provider_side_tools"
+
+// toolMarker is the optional store method that records such a model
+// (store.Store / pg.Store MarkToolsUnreliable; read by orch Auto).
+type toolMarker interface {
+	MarkToolsUnreliable(ctx context.Context, userID, secretID, model, reason string) error
+}
+
+// noteToolSignal records an "unreliable tools" mark for the exact model of an
+// agent_finished event carrying error_code provider_side_tools. The key is the
+// event's secret_id, else the task's key when the model is the task's own,
+// else "" (that exact model id on any key).
+func (h *Hub) noteToolSignal(ctx context.Context, userID string, task contracts.Task, payload json.RawMessage) {
+	var in struct {
+		AgentID   string `json:"agent_id"`
+		ErrorCode string `json:"error_code"`
+		Model     string `json:"model"`
+		SecretID  string `json:"secret_id"`
+	}
+	if json.Unmarshal(payload, &in) != nil || in.ErrorCode != CodeProviderSideTools {
+		return
+	}
+	mk, ok := h.st.(toolMarker)
+	if !ok {
+		return
+	}
+	model := in.Model
+	if model == "" {
+		model = h.agentBook().modelOf(task.ID, in.AgentID)
+	}
+	if model == "" || len(model) > 256 {
+		return
+	}
+	secret := in.SecretID
+	if secret == "" && model == task.Model {
+		secret = task.ModelSecretID
+	}
+	if err := mk.MarkToolsUnreliable(ctx, userID, secret, model, in.ErrorCode); err != nil {
+		log.Printf("linkhub: record tool mark: %v", err)
+	}
+}
+
+// modelOf is the model of an agent snapshot in the book ("" when unknown).
+func (b *AgentBook) modelOf(taskID, agentID string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t := b.tasks[taskID]
+	if t == nil || t.agents[agentID] == nil {
+		return ""
+	}
+	var m string
+	_ = json.Unmarshal(t.agents[agentID].fields["model"], &m)
+	return m
 }
 
 // ---- book internals ----

@@ -326,3 +326,100 @@ func TestAutoRosterUnknownModelOnlyAsLastResort(t *testing.T) {
 		t.Fatalf("main = %+v %v", main, err)
 	}
 }
+
+type toolMarkStore interface {
+	MarkToolsUnreliable(ctx context.Context, userID, secretID, model, reason string) error
+}
+
+func (e *env) markTools(secret, model string) {
+	e.t.Helper()
+	if err := e.st.(toolMarkStore).MarkToolsUnreliable(e.ctx, e.user, secret, model, "provider_side_tools"); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) toolTask(id, node, secret, model string, steps int) {
+	e.t.Helper()
+	if _, err := e.st.CreateTask(e.ctx, contracts.Task{ID: id, UserID: e.user, ThreadID: "th", NodeID: node,
+		Status: contracts.TaskDone, Model: model, ModelSecretID: secret, StepsDone: steps}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// A model marked as not making real tool calls stays out of the main pick and
+// the roster even when it once ran a tool step; the other spelling of a marked
+// id (claude-opus-5.5 vs claude-opus-5-5) stays eligible.
+func TestAutoRosterUnreliableMarkExcludes(t *testing.T) {
+	e := newEnv(t)
+	n, src := liveKeys(e)
+	e.toolTask("t1", n.ID, "inferai", "gpt-6-sol", 1) // one real delegate_task call
+	e.toolTask("t2", n.ID, "apiclaw", "claude-opus-5.5", 3)
+	e.markTools("inferai", "gpt-6-sol")
+	e.markTools("apiclaw", "claude-opus-5-5")
+	for _, req := range []llm.AutoRequest{{Text: "hi"}, {Mode: "deep"}, {Text: "build me a website"}} {
+		main, roster, err := BuildAutoRoster(e.ctx, AutoRosterDeps{Store: e.st, HubModels: src, Req: req}, e.user, n.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if main.Model == "gpt-6-sol" || main.Model == "claude-opus-5-5" {
+			t.Fatalf("req %+v: marked main %+v", req, main)
+		}
+		has55 := false
+		for _, m := range roster {
+			if m.Model == "gpt-6-sol" || m.Model == "claude-opus-5-5" {
+				t.Fatalf("req %+v: marked model in roster %+v", req, roster)
+			}
+			if m.Model == "claude-opus-5.5" && m.SecretID == "apiclaw" {
+				has55 = true
+			}
+		}
+		if !has55 {
+			t.Fatalf("req %+v: roster lacks claude-opus-5.5: %+v", req, roster)
+		}
+	}
+	// The orchestrator hook reads the marks from its own store too.
+	pick, ok := e.o.autoRosterFor(e.ctx, ResolveIn{UserID: e.user, Model: "auto", Text: "hi"}, n)
+	if !ok || pick.model == "gpt-6-sol" || pick.model == "claude-opus-5-5" {
+		t.Fatalf("hook pick = %+v %v", pick.model, ok)
+	}
+	for _, m := range pick.roster {
+		if m.Model == "gpt-6-sol" || m.Model == "claude-opus-5-5" {
+			t.Fatalf("hook roster has marked model: %+v", pick.roster)
+		}
+	}
+}
+
+// Proven tool runs outnumbering the marks lift the exclusion.
+func TestAutoRosterUnreliableOutweighedByProven(t *testing.T) {
+	e := newEnv(t)
+	n, src := liveKeys(e)
+	e.toolTask("t1", n.ID, "inferai", "gpt-6-sol", 2)
+	e.toolTask("t2", n.ID, "inferai", "gpt-6-sol", 5)
+	e.markTools("inferai", "gpt-6-sol")
+	_, roster, err := BuildAutoRoster(e.ctx, AutoRosterDeps{Store: e.st, HubModels: src, Req: llm.AutoRequest{Mode: "deep"}}, e.user, n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range roster {
+		found = found || m.Model == "gpt-6-sol"
+	}
+	if !found {
+		t.Fatalf("gpt-6-sol (2 proven > 1 mark) missing from roster %+v", roster)
+	}
+}
+
+// A marked model is still used when nothing else exists.
+func TestAutoRosterUnreliableOnlyModelFallback(t *testing.T) {
+	e := newEnv(t)
+	n := e.setCaps(e.node("a", nodeOpt{noKey: true}), wire.CapHubLLM)
+	e.autoKey("inferai", `{"storage":"hub","provider":"openai","default_model":"gpt-6-sol"}`, "")
+	e.markTools("inferai", "gpt-6-sol")
+	src := func(context.Context, string) ([]llm.Candidate, error) {
+		return []llm.Candidate{llm.NewCandidate("inferai", "openai", "gpt-6-sol")}, nil
+	}
+	main, _, err := BuildAutoRoster(e.ctx, AutoRosterDeps{Store: e.st, HubModels: src, Req: llm.AutoRequest{Text: "hi"}}, e.user, n.ID)
+	if err != nil || main.Model != "gpt-6-sol" {
+		t.Fatalf("main = %+v %v", main, err)
+	}
+}

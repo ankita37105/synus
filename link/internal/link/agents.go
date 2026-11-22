@@ -429,7 +429,7 @@ func (h *Handler) closeStep(t *taskState, e *agentEntry, state string, elapsedMS
 }
 
 // finishAgent emits agent_finished after flushing what is pending.
-func (h *Handler) finishAgent(t *taskState, b *agentBook, e *agentEntry, status, summary, errMsg string) {
+func (h *Handler) finishAgent(t *taskState, b *agentBook, e *agentEntry, status, summary, errMsg string, extra ...string) {
 	if finalStatus(e.a.Status) {
 		return
 	}
@@ -455,6 +455,14 @@ func (h *Handler) finishAgent(t *taskState, b *agentBook, e *agentEntry, status,
 	}
 	if e.a.Error != "" {
 		p["error"] = e.a.Error
+	}
+	// extra = [error_code, model]: e.g. "provider_side_tools" lets the hub stop picking a model
+	// whose tools run on the provider's servers (Auto trust ranking).
+	if len(extra) > 0 && extra[0] != "" {
+		p["error_code"] = truncate(extra[0], 64)
+	}
+	if m := firstNonEmpty(append(extra[min(len(extra), 1):], e.a.Model)...); m != "" {
+		p["model"] = truncate(m, 128)
 	}
 	if e.a.CostUSD != nil {
 		p["cost_usd"] = *e.a.CostUSD
@@ -805,7 +813,7 @@ func (h *Handler) agentComplete(t *taskState, b *agentBook, e *agentEntry, ev he
 	if status == agentFailed {
 		errMsg = truncate(firstNonEmpty(ev.Str("error"), ev.Str("failure_reason"), raw, "the agent failed"), 500)
 	}
-	h.finishAgent(t, b, e, status, summary, errMsg)
+	h.finishAgent(t, b, e, status, summary, errMsg, ev.Str("error_code"), ev.Str("model"))
 }
 
 // reconcileWaiting puts a waiting subagent back to running once its approval is no longer open.

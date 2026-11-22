@@ -259,7 +259,11 @@ func (h *Handler) emitMissionReport(t *taskState) {
 	if !ok {
 		return
 	}
-	p := map[string]any{"kind": rep.Kind, "text": rep.Text}
+	// A gateway may hand back an earlier tool result as the model's text; it is no report.
+	t.mu.Lock()
+	steps, commands := t.stepsDone, t.commands
+	t.mu.Unlock()
+	p := map[string]any{"kind": rep.Kind, "text": scrubEchoText(rep.Text, steps, commands)}
 	if len(rep.Needs) > 0 {
 		p["needs"] = rep.Needs
 	}

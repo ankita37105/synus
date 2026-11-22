@@ -14,3 +14,4 @@ SQLite: each feature creates its own tables lazily in its own store file
 - 020 keyd lease registry (`keyd_leases`)
 - 021 missions (`thread_missions`, `thread_settings`, `thread_seen`)
 - 022 project max_parallel (`projects.max_parallel`) and hub LLM proxy daily usage (`llm_usage_daily`)
+- 023 Auto unreliable tool models (`model_tool_marks`)

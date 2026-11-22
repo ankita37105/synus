@@ -333,7 +333,9 @@ def finish_text_response(
     )
     _echo_replaced = False
     _turn_rows = current_turn_rows(messages)
-    if final_response and not _promoted and is_tool_echo(final_response, tool_texts_of(_turn_rows)):
+    # A gateway may return a tool result from an EARLIER turn (live 2026-11-22), so compare against all.
+    _session_rows = [m for m in messages if isinstance(m, dict)]
+    if final_response and not _promoted and is_tool_echo(final_response, tool_texts_of(_session_rows)):
         if not echo_retry_used(_turn_rows) and not getattr(agent, "_interrupt_requested", False):
             logger.warning(
                 "Final reply only echoes tool output (%d chars) - retrying once with a plain-words "
