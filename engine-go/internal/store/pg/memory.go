@@ -489,6 +489,7 @@ func purgeMemories(ctx context.Context, tx pgx.Tx, userID string, ids []string) 
 		gone[id] = true
 	}
 	deleted := 0
+	touched := map[string]bool{} // entities the deleted memories mentioned or linked
 	for _, id := range ids {
 		var validTo *int64
 		var succ string
@@ -502,6 +503,15 @@ func purgeMemories(ctx context.Context, tx pgx.Tx, userID string, ids []string) 
 		}
 		if gone[succ] {
 			succ = ""
+		}
+		ents, err := queryIDs(ctx, tx, `SELECT entity_id FROM mem_mentions WHERE user_id = $1 AND memory_id = $2
+			UNION SELECT src FROM mem_edges WHERE user_id = $1 AND memory_id = $2
+			UNION SELECT dst FROM mem_edges WHERE user_id = $1 AND memory_id = $2`, []any{userID, id})
+		if err != nil {
+			return 0, err
+		}
+		for _, e := range ents {
+			touched[e] = true
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM memories WHERE user_id = $1 AND id = $2`, userID, id); err != nil {
 			return 0, err
@@ -571,7 +581,38 @@ func purgeMemories(ctx context.Context, tx pgx.Tx, userID string, ids []string) 
 			return 0, err
 		}
 	}
+	if len(touched) > 0 {
+		list := make([]string, 0, len(touched))
+		for e := range touched {
+			list = append(list, e)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM mem_entities WHERE user_id = $1 AND id = ANY($2)`+orphanEntityCond, userID, list); err != nil {
+			return 0, err
+		}
+	}
 	return deleted, nil
+}
+
+// orphanEntityCond: no memory mentions the entity and no edge (current or
+// closed) touches it.
+const orphanEntityCond = ` AND NOT EXISTS (SELECT 1 FROM mem_mentions mm WHERE mm.entity_id = mem_entities.id)
+	AND NOT EXISTS (SELECT 1 FROM mem_edges s WHERE s.src = mem_entities.id)
+	AND NOT EXISTS (SELECT 1 FROM mem_edges d WHERE d.dst = mem_entities.id)`
+
+// orphanSweepGrace (ms): the one-off sweep leaves entities younger than this
+// alone (an extraction upserts an entity, then links its mention).
+const orphanSweepGrace = 10 * 60 * 1000
+
+var orphanSweepDone sync.Map // *Store -> struct{}
+
+// sweepOrphanEntities prunes, once per Store, the entities left behind by
+// deletes from before purgeMemories pruned them. Best effort.
+func (s *Store) sweepOrphanEntities(ctx context.Context) {
+	if _, loaded := orphanSweepDone.LoadOrStore(s, struct{}{}); loaded {
+		return
+	}
+	cutoff := time.Now().UnixMilli() - orphanSweepGrace
+	_, _ = s.pool.Exec(ctx, `DELETE FROM mem_entities WHERE updated_at < $1`+orphanEntityCond, cutoff)
 }
 
 // deleteThreadMemory removes a deleted thread's shared memories (purgeMemories)
@@ -743,6 +784,7 @@ func (s *Store) SearchEntities(ctx context.Context, userID, q string, limit int)
 	if err := validateUserID(userID); err != nil {
 		return nil, err
 	}
+	s.sweepOrphanEntities(ctx)
 	if limit <= 0 || limit > 200 {
 		limit = 20
 	}

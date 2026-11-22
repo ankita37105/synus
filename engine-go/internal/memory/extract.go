@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/llm"
 )
 
@@ -31,6 +32,7 @@ const (
 // chunk is one piece of a memory sent to the extractor.
 type chunk struct {
 	memoryID string
+	kind     string // the memory's kind
 	text     string
 }
 
@@ -72,6 +74,7 @@ Reply with ONE JSON object and nothing else:
 {"entities":[{"name":"...","type":"person|project|service|server|repo|file|tool|org|place|concept|other","summary":"one short sentence","aliases":["..."],"chunks":[1]}],
  "relations":[{"src":"entity name","rel":"snake_case_verb","dst":"entity name","chunk":1,"exclusive":false}]}
 Rules: only concrete, reusable things (projects, services, servers, repos, people, tools, settings); no generic words.
+Never make entities of file system paths, file names or the agents' own tool names (terminal, write_file, delegate_task, ...).
 "chunks"/"chunk" are the numbers of the notes the item comes from. Set "exclusive": true only when the
 relation can have a single current value for src (e.g. uses_database, hosted_on, deadline_is, owner_is),
 so a newer value replaces an older one. Return {"entities":[],"relations":[]} when there is nothing.`
@@ -149,6 +152,93 @@ func parseExtraction(reply string) (extraction, error) {
 		}
 	}
 	return extraction{Entities: ents, Relations: rels}, nil
+}
+
+// agentToolNames are the agents' own tool / command names: noise, not things
+// the user's work is about.
+var agentToolNames = map[string]bool{}
+
+func init() {
+	for _, n := range strings.Fields(`delegate_task terminal write_file read_file patch search_files execute_code
+		web_search web_extract send_message session_search skill_view skills_list skill_manage vision_analyze
+		image_generate text_to_speech todo clarify memory process cronjob mixture_of_agents shell bash
+		run_command list_files edit_file apply_patch str_replace_editor`) {
+		agentToolNames[n] = true
+	}
+}
+
+var (
+	// bareFileName: a bare file name ("par-1.txt"); not ".js"/".com", which name
+	// frameworks (Node.js) and domains.
+	bareFileName = regexp.MustCompile(`(?i)^[\w.-]+\.(txt|md|markdown|json|jsonl|ya?ml|toml|ini|cfg|conf|env|xml|csv|tsv|log|lock|py|go|ts|tsx|jsx|mjs|cjs|rs|rb|php|java|kt|swift|c|h|cc|cpp|hpp|cs|sh|bash|ps1|bat|sql|html?|css|scss|pdf|png|jpe?g|gif|svg|webp|mp[34]|wav|docx?|xlsx?|pptx?|zip|tar|gz|tgz|bin|exe|dll|so|db|sqlite)$`)
+	winPath      = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+	toolPrefix   = regexp.MustCompile(`^(browser|mcp)_[a-z0-9_]+$`)
+)
+
+// isToolName reports the agents' own tool names.
+func isToolName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return agentToolNames[n] || toolPrefix.MatchString(n)
+}
+
+// isFileRef reports raw file system paths and bare file names (URLs are not).
+func isFileRef(name string) bool {
+	n := strings.TrimSpace(name)
+	if strings.Contains(n, "://") {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(n, "/"), strings.HasPrefix(n, "~/"), strings.HasPrefix(n, "./"), strings.HasPrefix(n, "../"),
+		strings.Contains(n, `\`), winPath.MatchString(n), strings.Count(n, "/") >= 2:
+		return true
+	}
+	return bareFileName.MatchString(n)
+}
+
+// dropNoiseEntities removes entities (and the relations touching them) that
+// are the agents' tool names, or paths / file names outside a "file" memory.
+func dropNoiseEntities(x extraction, chunks []chunk) extraction {
+	fileChunk := func(i int) bool {
+		return i >= 1 && i <= len(chunks) && chunks[i-1].kind == contracts.MemFile
+	}
+	noise := func(name string, idx []int) bool {
+		if isToolName(name) {
+			return true
+		}
+		if !isFileRef(name) {
+			return false
+		}
+		if len(idx) == 0 && len(chunks) == 1 {
+			idx = []int{1}
+		}
+		for _, i := range idx {
+			if fileChunk(i) {
+				return false
+			}
+		}
+		return true
+	}
+	drop := map[string]bool{}
+	var ents []extEntity
+	for _, e := range x.Entities {
+		if noise(e.Name, e.Chunks) {
+			drop[strings.ToLower(e.Name)] = true
+			continue
+		}
+		ents = append(ents, e)
+	}
+	var rels []extRelation
+	for _, r := range x.Relations {
+		var idx []int
+		if r.Chunk > 0 {
+			idx = []int{r.Chunk}
+		}
+		if drop[strings.ToLower(r.Src)] || drop[strings.ToLower(r.Dst)] || noise(r.Src, idx) || noise(r.Dst, idx) {
+			continue
+		}
+		rels = append(rels, r)
+	}
+	return extraction{Entities: ents, Relations: rels}
 }
 
 func cleanName(s string) string {

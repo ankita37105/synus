@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -418,6 +419,63 @@ func RunMemory(t *testing.T, st MemoryStore) {
 		}
 	})
 
+	t.Run("delete_prunes_orphan_entities", func(t *testing.T) {
+		u, other := user(t), user(t)
+		a := mustAdd(t, contracts.Memory{UserID: u, Kind: contracts.MemFact, Text: "Atlas runs on hub-1"})
+		b := mustAdd(t, contracts.Memory{UserID: u, Kind: contracts.MemFact, Text: "Atlas is owned by Kim"})
+		atlas, _ := st.UpsertEntity(ctx, contracts.MemEntity{UserID: u, Name: "Atlas", Type: "project"})
+		host, _ := st.UpsertEntity(ctx, contracts.MemEntity{UserID: u, Name: "hub-1", Type: "server"})
+		kim, _ := st.UpsertEntity(ctx, contracts.MemEntity{UserID: u, Name: "Kim", Type: "person"})
+		// An entity with a closed edge of another memory survives (any validity).
+		old, _ := st.UpsertEntity(ctx, contracts.MemEntity{UserID: u, Name: "hub-0", Type: "server"})
+		// An entity never linked to a deleted memory is left alone.
+		loose, _ := st.UpsertEntity(ctx, contracts.MemEntity{UserID: u, Name: "loose", Type: "other"})
+		// Another user's same-named entity is untouched.
+		theirs, _ := st.UpsertEntity(ctx, contracts.MemEntity{UserID: other, Name: "Atlas", Type: "project"})
+		for _, l := range [][2]string{{a, atlas.ID}, {a, host.ID}, {b, atlas.ID}, {b, kim.ID}} {
+			if err := st.LinkMention(ctx, u, l[0], l[1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := st.AddEdge(ctx, contracts.MemEdge{UserID: u, Src: atlas.ID, Dst: host.ID, Rel: "runs_on", MemoryID: a}); err != nil {
+			t.Fatal(err)
+		}
+		closed, err := st.AddEdge(ctx, contracts.MemEdge{UserID: u, Src: atlas.ID, Dst: old.ID, Rel: "ran_on", MemoryID: b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.InvalidateEdge(ctx, u, closed, 0); err != nil {
+			t.Fatal(err)
+		}
+		has := func(uid, name string) bool {
+			es, _ := st.SearchEntities(ctx, uid, name, 5)
+			for _, e := range es {
+				if strings.EqualFold(e.Name, name) {
+					return true
+				}
+			}
+			return false
+		}
+		if err := st.DeleteMemory(ctx, u, a); err != nil {
+			t.Fatal(err)
+		}
+		if has(u, "hub-1") {
+			t.Fatal("hub-1 (only in the deleted memory) survived")
+		}
+		if !has(u, "Atlas") || !has(u, "Kim") || !has(u, "hub-0") {
+			t.Fatal("an entity still mentioned / on an edge was pruned")
+		}
+		if err := st.DeleteMemory(ctx, u, b); err != nil {
+			t.Fatal(err)
+		}
+		if has(u, "Atlas") || has(u, "Kim") || has(u, "hub-0") {
+			t.Fatal("entities of the deleted memories survived")
+		}
+		if !has(u, "loose") || !has(other, "Atlas") {
+			t.Fatalf("pruned an unrelated entity (%s / %s)", loose.ID, theirs.ID)
+		}
+	})
+
 	t.Run("supersede_trust", func(t *testing.T) {
 		u := user(t)
 		userFact := mustAdd(t, contracts.Memory{UserID: u, Kind: contracts.MemFact, Source: contracts.MemSourceWeb, Text: "Never deploy on Fridays"})
@@ -477,8 +535,12 @@ func RunMemory(t *testing.T, st MemoryStore) {
 		if _, edges, _ := st.Neighbours(ctx, u, ent.ID, 0, 0); len(edges) != 0 {
 			t.Fatalf("thread memory's edges survived: %+v", edges)
 		}
-		if e, _ := st.SearchEntities(ctx, u, "doomed", 1); len(e) != 1 || e[0].Summary != "" {
-			t.Fatalf("thread memory's summary survived: %+v", e)
+		// Both entities only came from the thread's memory: pruned with it.
+		if e, _ := st.SearchEntities(ctx, u, "doomed", 1); len(e) != 0 {
+			t.Fatalf("thread memory's orphan entity survived: %+v", e)
+		}
+		if e, _ := st.SearchEntities(ctx, u, "else", 1); len(e) != 0 {
+			t.Fatalf("thread memory's orphan edge endpoint survived: %+v", e)
 		}
 		if ns, _ := st.ListNotes(ctx, u, th.ID, 0); len(ns) != 0 {
 			t.Fatalf("thread notes survived: %+v", ns)

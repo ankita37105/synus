@@ -128,6 +128,7 @@ type Service struct {
 type job struct {
 	userID   string
 	memoryID string
+	kind     string // the memory's kind (extraction keeps file names only for MemFile)
 	text     string
 	embed    bool
 	extract  bool
@@ -272,7 +273,7 @@ func (s *Service) Add(ctx context.Context, m contracts.Memory) (string, bool, er
 	if dup {
 		return id, true, nil // already embedded / extracted when it was first saved
 	}
-	j := job{userID: m.UserID, memoryID: id, text: m.Text,
+	j := job{userID: m.UserID, memoryID: id, kind: m.Kind, text: m.Text,
 		embed:   s.emb != nil && m.Embedding == nil,
 		extract: s.cfg.Keys != nil && extractKind(m.Kind)}
 	if j.embed || j.extract {
@@ -911,7 +912,7 @@ func (s *Service) extractOnce(userID string, js []job) {
 			parts = parts[:maxChunksPerMem]
 		}
 		for _, p := range parts {
-			chunks = append(chunks, chunk{memoryID: j.memoryID, text: p})
+			chunks = append(chunks, chunk{memoryID: j.memoryID, kind: j.kind, text: p})
 		}
 	}
 	for len(chunks) > 0 && s.ctx.Err() == nil {
@@ -947,6 +948,7 @@ func (s *Service) extractOnce(userID string, js []job) {
 // exclusive (single-valued) relation closes the older edges and supersedes the
 // fact/preference memories they came from.
 func (s *Service) apply(ctx context.Context, userID string, chunks []chunk, x extraction) {
+	x = dropNoiseEntities(x, chunks)
 	memOf := func(i int) string {
 		if i >= 1 && i <= len(chunks) {
 			return chunks[i-1].memoryID

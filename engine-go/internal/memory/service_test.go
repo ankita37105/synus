@@ -281,3 +281,50 @@ func TestSplitChunksAndParse(t *testing.T) {
 		t.Fatal("want an error without JSON")
 	}
 }
+
+func TestExtract_DropsToolNamesPathsAndFileNames(t *testing.T) {
+	x, err := parseExtraction(`{"entities":[
+		{"name":"delegate_task","type":"tool","chunks":[1]},
+		{"name":"terminal","type":"tool","chunks":[1]},
+		{"name":"browser_navigate","type":"tool","chunks":[1]},
+		{"name":"/home/synus/.hermes/chats/abc123","type":"file","chunks":[1]},
+		{"name":"C:\\Users\\me\\notes","type":"file","chunks":[1]},
+		{"name":"par-1.txt","type":"file","chunks":[1]},
+		{"name":"report.pdf","type":"file","chunks":[2]},
+		{"name":"Postgres","type":"tool","chunks":[1]},
+		{"name":"Node.js","type":"tool","chunks":[1]},
+		{"name":"example.com","type":"service","chunks":[1]},
+		{"name":"synus/hub","type":"repo","chunks":[1]},
+		{"name":"https://github.com/a/b/c","type":"repo","chunks":[1]},
+		{"name":"BLUE-HERON-77","type":"concept","chunks":[1]}],
+	 "relations":[
+		{"src":"BLUE-HERON-77","rel":"saved_in","dst":"par-1.txt","chunk":1},
+		{"src":"Atlas","rel":"uses","dst":"write_file","chunk":1},
+		{"src":"Atlas","rel":"uses_database","dst":"Postgres","chunk":1},
+		{"src":"Atlas","rel":"has_report","dst":"report.pdf","chunk":2}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := []chunk{{memoryID: "m1", kind: contracts.MemFact, text: "a"}, {memoryID: "m2", kind: contracts.MemFile, text: "b"}}
+	x = dropNoiseEntities(x, chunks)
+	var names []string
+	for _, e := range x.Entities {
+		names = append(names, e.Name)
+	}
+	want := "report.pdf,Postgres,Node.js,example.com,synus/hub,https://github.com/a/b/c,BLUE-HERON-77"
+	if got := strings.Join(names, ","); got != want {
+		t.Fatalf("entities = %s\nwant %s", got, want)
+	}
+	var rels []string
+	for _, r := range x.Relations {
+		rels = append(rels, r.Src+">"+r.Dst)
+	}
+	if got := strings.Join(rels, ","); got != "Atlas>Postgres,Atlas>report.pdf" {
+		t.Fatalf("relations = %s", got)
+	}
+	// One chunk, no chunk numbers: the single memory's kind decides.
+	one := dropNoiseEntities(extraction{Entities: []extEntity{{Name: "par-1.txt"}}}, []chunk{{memoryID: "f", kind: contracts.MemFile}})
+	if len(one.Entities) != 1 {
+		t.Fatalf("file name in a file memory dropped: %+v", one)
+	}
+}
