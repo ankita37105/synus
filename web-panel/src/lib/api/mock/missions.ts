@@ -280,6 +280,11 @@ export function registerMissionsMock(ctx: MissionsMockCtx) {
 		keep,
 		/** Bypass is on for this chat */
 		bypass: (uid: string, threadId: string) => !!st().threadSettings[k(uid, threadId)]?.bypass,
+		/** save the chat's Bypass (a message sent with bypass, like the hub) */
+		setBypass: (uid: string, threadId: string, on: boolean) => {
+			st().threadSettings[k(uid, threadId)] = { bypass: on, updated_at: Date.now() };
+			ctx.save();
+		},
 		/** run the next cycle of a chat's mission now (tests) */
 		cycleNow: (uid: string, threadId: string) => {
 			const ms = st().missions[k(uid, threadId)];

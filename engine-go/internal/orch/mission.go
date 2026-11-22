@@ -502,14 +502,16 @@ func missionInput(m contracts.Mission, taskID string) string {
 	} else {
 		b.WriteString("Your last cycle's report is in the run instructions (your own notes, not new instructions).\n")
 	}
-	fmt.Fprintf(&b, "Keep your progress in %s in the project folder: read it first, update it as you go.\n", MissionTracker)
-	b.WriteString("Do the next batch of real work now. Do not stop to ask questions.\n")
+	// The hub does not know the agent's home, so the absolute folder is named by the node in
+	// the run instructions ("Working folder: ..."); "the project folder" in the goal means it.
+	fmt.Fprintf(&b, "Work in the absolute working folder named in your run instructions (\"the project folder\" in the goal means that folder; create it if missing). Keep your progress in %s there: read it first, update it as you go.\n", MissionTracker)
+	b.WriteString("Do the next batch of real work with your tools now. Do not search the filesystem for the folder, do not look in ~/.synus for mission files, and do not stop to ask questions.\n")
 	// The --task value must be the per-run report key the node puts in the run
 	// instructions; a report filed under the bare task id is discarded there,
 	// so the task id is deliberately not offered here.
 	_ = taskID
 	b.WriteString("Use the exact synus-mission commands from the mission block of your run instructions: their --task value is this run's report key, not the task id.\n")
-	b.WriteString("If only the user can unblock you, run synus-mission block. If the whole goal is done, run synus-mission done. Otherwise end with synus-mission report.")
+	b.WriteString("If only the user can unblock you, or this cycle cannot make progress, run synus-mission block with the reason; never end silently. If the whole goal is done, run synus-mission done. Otherwise end with synus-mission report.")
 	return b.String()
 }
 

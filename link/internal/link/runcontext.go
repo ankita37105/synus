@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -161,16 +162,67 @@ func runInstructions(mode, taskID, nodeID string, c *RunContext) string {
 // id lines (cron jobs record the thread they were made in), the Auto helper roster, the mission
 // block and the helper follow-up block.
 func runInstructionsFor(d RunData, nodeID string, roster []rosterModel) string {
+	return runInstructionsAt(d, nodeID, roster, "")
+}
+
+// runInstructionsAt is runInstructionsFor for an agent whose home is agentHome (the link's
+// Handler.Home, e.g. /home/synus/.synus; "" = the current user's ~/.synus). It also states the
+// run's absolute working folder.
+func runInstructionsAt(d RunData, nodeID string, roster []rosterModel, agentHome string) string {
 	var sb strings.Builder
 	sb.WriteString(runInstructions(d.Mode, d.TaskID, nodeID, d.Context))
+	dir, isProject := runWorkFolder(d, agentHome)
+	addWorkFolderLine(&sb, dir, isProject)
 	addIDLines(&sb, d.ThreadID, d.TaskID)
 	addRosterBlock(&sb, roster)
-	addMissionBlock(&sb, d.Mission, firstNonEmpty(d.reportKey, d.TaskID))
+	addMissionBlock(&sb, d.Mission, firstNonEmpty(d.reportKey, d.TaskID), dir)
 	addFollowUpBlock(&sb, d.FollowUp)
 	return strings.TrimRight(sb.String(), "\n")
 }
 
 var idLineRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+
+// chatDirRe is a thread id that is safe as one path segment (no leading dot, no colon or slash).
+var chatDirRe = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
+
+// runWorkFolder is the run's absolute working folder (forward slashes, trailing slash): the
+// project directory for a project chat, else ~/synus/chats/<thread id>/ of the agent user; ""
+// when neither is known. The link runs with ProtectHome and cannot create the chat folder
+// (project dirs go through the privileged apply spool), so the agent is told to mkdir it.
+func runWorkFolder(d RunData, agentHome string) (dir string, isProject bool) {
+	if p := projectWorkDir(d, agentHome); p != "" {
+		return filepath.ToSlash(p) + "/", true
+	}
+	if !chatDirRe.MatchString(d.ThreadID) {
+		return "", false
+	}
+	home := ""
+	if agentHome != "" {
+		home = filepath.Dir(filepath.Clean(agentHome))
+	} else if h, err := os.UserHomeDir(); err == nil {
+		home = h
+	}
+	if home == "" {
+		return "", false
+	}
+	return filepath.ToSlash(filepath.Join(home, "synus", "chats", d.ThreadID)) + "/", false
+}
+
+// addWorkFolderLine names the absolute working folder; "the project folder" in the user's words
+// means this folder.
+func addWorkFolderLine(sb *strings.Builder, dir string, isProject bool) {
+	if dir == "" {
+		return
+	}
+	if sb.Len() > 0 {
+		sb.WriteString("\n\n")
+	}
+	fmt.Fprintf(sb, "Working folder: %s\n", dir)
+	if !isProject {
+		fmt.Fprintf(sb, "(This chat's own folder: `mkdir -p %s` if missing.)\n", dir)
+	}
+	sb.WriteString("\"The project folder\" in the user's words means this folder. Work there with absolute paths; do not search the filesystem for another one.")
+}
 
 // addIDLines writes "Thread id: <id>" and "Task id: <id>", each on its own line (the agent's cron
 // bridge reads the thread line when a job is created).
@@ -224,7 +276,8 @@ func cleanTracker(p string) string {
 
 // addMissionBlock tells a mission cycle what it is working towards and how to report back.
 // taskID is the run's report key (task id plus nonce) the agent must pass as --task.
-func addMissionBlock(sb *strings.Builder, m *RunMission, taskID string) {
+// dir is the run's absolute working folder ("" when unknown).
+func addMissionBlock(sb *strings.Builder, m *RunMission, taskID, dir string) {
 	if m == nil {
 		return
 	}
@@ -248,8 +301,13 @@ func addMissionBlock(sb *strings.Builder, m *RunMission, taskID string) {
 	if last := strings.TrimSpace(keepText(clipRunes(m.LastReport, maxMissionText))); last != "" {
 		writeUntrusted(sb, "last cycle's report", last)
 	}
-	fmt.Fprintf(sb, "Tracker: %s in the project directory. Read it first; keep it current (done, next, blocked).\n", tracker)
-	sb.WriteString("Do the next batch of real work now; do not stop at a plan. End the cycle with exactly one of:\n")
+	if dir != "" {
+		fmt.Fprintf(sb, "Working folder: %s (files the goal names go here).\nTracker: %s%s. Read it first (create it if missing); keep it current (done, next, blocked).\n", dir, dir, tracker)
+	} else {
+		fmt.Fprintf(sb, "Tracker: %s in the working folder. Read it first (create it if missing); keep it current (done, next, blocked).\n", tracker)
+	}
+	sb.WriteString("Do the next batch of real work with your tools now; do not stop at a plan. Do not search the filesystem for the folder, and never look in ~/.synus for mission files: the report goes only through synus-mission.\n")
+	sb.WriteString("If this cycle cannot make progress, run synus-mission block with the reason instead of ending silently. End the cycle with exactly one of:\n")
 	fmt.Fprintf(sb, "- `synus-mission report --task %s \"<what got done, with numbers and file names>\"`\n", task)
 	fmt.Fprintf(sb, "- `synus-mission block --task %s \"<why you are stuck>\" --need \"<what the user must do>\"` when only the user can unblock you\n", task)
 	fmt.Fprintf(sb, "- `synus-mission done --task %s \"<final result>\"` when the goal is fully met\n", task)

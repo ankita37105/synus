@@ -136,7 +136,7 @@ func TestRunInstructionsForAutonomyBlocks(t *testing.T) {
 	got := runInstructionsFor(d, "node-1", []rosterModel{{Provider: "custom:synus-ab", Model: "claude-opus-5-5", Tier: "strong", Label: "Claude Opus 5.5"}})
 	for _, want := range []string{
 		"\nThread id: thr-9\n", "\nTask id: task-9", "Cycle 3.", "Grow the newsletter to 1000 readers", "Wrote 2 posts.",
-		"Tracker: TRACKER.md", "synus-mission report --task task-9", "synus-mission block --task task-9", "synus-mission done --task task-9",
+		"Working folder: ", "synus/chats/thr-9/TRACKER.md. Read it first", "never look in ~/.synus", "run synus-mission block with the reason", "synus-mission report --task task-9", "synus-mission block --task task-9", "synus-mission done --task task-9",
 		`strong: Claude Opus 5.5 (model "claude-opus-5-5", provider "custom:synus-ab")`,
 		"for Researcher, a helper that already finished", "find 10 leads", "Found 7 leads.", "- leads.csv",
 	} {
@@ -313,5 +313,41 @@ func TestCronRunCarriesOriginThread(t *testing.T) {
 	ackRun(t, e, c, seen[len(seen)-1], "task-1", "thr-run")
 	if cleanOriginThread("bad thread\n") != "" || cleanOriginThread(" thr-1 ") != "thr-1" {
 		t.Fatal("cleanOriginThread")
+	}
+}
+
+func TestRunInstructionsWorkingFolder(t *testing.T) {
+	vaultLabelsFn = func(ctx context.Context) []vaultLabel { return nil }
+	t.Cleanup(func() { vaultLabelsFn = defaultVaultLabels })
+	t.Setenv(ProjectsDirEnv, "")
+	home := filepath.Join(t.TempDir(), "synus")
+	agentHome := filepath.Join(home, ".synus")
+	slash := filepath.ToSlash(home)
+
+	// Quick chat: a per-chat folder the agent must mkdir, named in the mission block too.
+	d := RunData{TaskID: "task-1", ThreadID: "thr-1", reportKey: "task-1.k1",
+		Mission: &RunMission{Goal: "append lines to mission-test.csv in the project folder", Cycle: 1}}
+	got := runInstructionsAt(d, "n1", nil, agentHome)
+	chat := slash + "/synus/chats/thr-1/"
+	for _, want := range []string{"Working folder: " + chat + "\n", "mkdir -p " + chat, `"The project folder"`,
+		"Tracker: " + chat + "TRACKER.md.", "Do not search the filesystem", "never look in ~/.synus",
+		"run synus-mission block with the reason", "synus-mission report --task task-1.k1"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
+	}
+
+	// Project chat: the project directory, no mkdir hint.
+	d = RunData{TaskID: "task-2", ThreadID: "thr-2", Context: &RunContext{Project: &ProjectRef{Name: "Site", Slug: "site"}}}
+	got = runInstructionsAt(d, "n1", nil, agentHome)
+	if !strings.Contains(got, "Working folder: "+slash+"/synus/projects/site/\n") || strings.Contains(got, "mkdir -p") {
+		t.Fatalf("project folder:\n%s", got)
+	}
+
+	// Unsafe thread ids never become a path.
+	for _, id := range []string{"..", ".x", "a:b", "a/b", ""} {
+		if dir, _ := runWorkFolder(RunData{ThreadID: id}, agentHome); dir != "" {
+			t.Fatalf("%q -> %q", id, dir)
+		}
 	}
 }

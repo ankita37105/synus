@@ -50,6 +50,9 @@ type Candidate struct {
 	Model    string
 	// Vision reports that the model accepts images (see VisionCapable).
 	Vision bool
+	// Rank is the caller's trust class, lower first (PickAuto sorts by it
+	// before anything else). Zero for every candidate = no preference.
+	Rank int
 }
 
 // NewCandidate builds a Candidate with Vision filled in from the model name.
@@ -306,7 +309,8 @@ func VisionCapable(model string) bool {
 	return false
 }
 
-// PickAuto orders the usable candidates best-first for the request:
+// PickAuto orders the usable candidates best-first for the request, by
+// Candidate.Rank first, then:
 //   - images attached: models that can see images first;
 //   - complex requests (see AutoRequest.Complex): frontier, then strong, fast, tiny;
 //   - short chat: a fast (not tiny) model when there is one, otherwise the best.
@@ -376,6 +380,9 @@ func PickAuto(models []Candidate, req AutoRequest) []Candidate {
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		a, b := items[i], items[j]
+		if a.c.Rank != b.c.Rank {
+			return a.c.Rank < b.c.Rank
+		}
 		if req.Images && a.c.Vision != b.c.Vision {
 			return a.c.Vision
 		}
@@ -434,4 +441,100 @@ func FallbackChain(ordered []Candidate, max int) []Candidate {
 // isThinkingName reports a model whose name marks it as a thinking variant.
 func isThinkingName(model string) bool {
 	return strings.Contains(strings.ToLower(model), "thinking")
+}
+
+// ModelKey is a model id normalized so that two spellings of the same model
+// compare equal: lowercase, no "provider/" prefix or ":variant" suffix, and
+// "." / "_" / spaces turned into "-" ("apiclaw/claude-opus-5.5" and
+// "claude-opus-5-5" are both "claude-opus-5-5").
+func ModelKey(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	if i := strings.Index(m, ":"); i >= 0 {
+		m = m[:i]
+	}
+	return strings.Join(strings.FieldsFunc(m, func(r rune) bool { return notAlnum(r) }), "-")
+}
+
+var (
+	digitsRe    = regexp.MustCompile(`^\d+$`)
+	suffixTokRe = regexp.MustCompile(`^(\d+|\d+[bkm]|a\d+b|[vkmr]\d+|\d+[a-z]|mini|nano|pro|max|plus|turbo|flash|lite|preview|exp|experimental|latest|instruct|chat|codex|coder|thinking|think|reasoning|high|low|medium|fast|highspeed|air|airx|ultra|vision|vl|reasoner|long|opus|sonnet|haiku|free|omni)$`)
+	qwenRe      = regexp.MustCompile(`^qwen\d*$`)
+	kVerRe      = regexp.MustCompile(`^k\d+$`)
+	vrVerRe     = regexp.MustCompile(`^[vr]\d+$`)
+	glmVerRe    = regexp.MustCompile(`^\d+[a-z]?$`)
+	mVerRe      = regexp.MustCompile(`^m\d+$`)
+)
+
+// KnownModel reports whether the model id is a well-known family with a known
+// version pattern (claude opus/sonnet/haiku, gpt-4.x/4o/5.x, o1/o3/o4/o5,
+// gemini, qwen, kimi k*, deepseek, glm, minimax m*), every remaining word being
+// an ordinary variant word (mini, pro, preview, a date...). Exotic names such
+// as "gpt-6-sol" are not known: Auto uses them only when nothing else exists.
+func KnownModel(model string) bool {
+	toks := strings.Split(ModelKey(model), "-")
+	if len(toks) == 0 || toks[0] == "" || ModelTier(model) == TierUnusable {
+		return false
+	}
+	rest := func(from int) bool {
+		for _, t := range toks[from:] {
+			if !suffixTokRe.MatchString(t) {
+				return false
+			}
+		}
+		return true
+	}
+	has := func(ws ...string) bool {
+		for _, t := range toks {
+			for _, w := range ws {
+				if t == w {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	hasDigit := func(from int) bool {
+		for _, t := range toks[from:] {
+			if digitsRe.MatchString(t) {
+				return true
+			}
+		}
+		return false
+	}
+	f := toks[0]
+	switch {
+	case f == "claude":
+		return has("opus", "sonnet", "haiku") && hasDigit(1) && rest(1)
+	case f == "gpt" || f == "chatgpt":
+		if len(toks) < 2 {
+			return false
+		}
+		switch toks[1] {
+		case "4", "4o", "5", "41", "45":
+			return rest(2)
+		}
+		return false
+	case f == "o1" || f == "o3" || f == "o4" || f == "o5":
+		return rest(1)
+	case f == "gemini":
+		return len(toks) > 1 && digitsRe.MatchString(toks[1]) && rest(1)
+	case f == "qwq" || qwenRe.MatchString(f):
+		return rest(1)
+	case f == "kimi":
+		return len(toks) > 1 && (kVerRe.MatchString(toks[1]) || toks[1] == "latest") && rest(2)
+	case f == "deepseek":
+		if len(toks) < 2 {
+			return false
+		}
+		t := toks[1]
+		return (t == "chat" || t == "reasoner" || t == "coder" || vrVerRe.MatchString(t)) && rest(2)
+	case f == "glm":
+		return len(toks) > 1 && glmVerRe.MatchString(toks[1]) && rest(2)
+	case f == "minimax":
+		return len(toks) > 1 && (mVerRe.MatchString(toks[1]) || toks[1] == "text") && rest(2)
+	}
+	return false
 }

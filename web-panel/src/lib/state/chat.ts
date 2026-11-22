@@ -82,8 +82,9 @@ export async function startThread(p: SendPayload): Promise<string | null> {
 		});
 		threadId = thread.id;
 		app.threads = [thread, ...app.threads.filter((t) => t.id !== thread.id)];
-		// Bypass chosen on the new-chat page: set it before the first run so that run already uses it
-		if (p.bypass) await threadSettings.setBypass(thread.id, true);
+		// Bypass chosen on the new-chat page rides on the first message (the hub saves it before the run
+		// starts); show it on the chat right away
+		if (p.bypass !== undefined) threadSettings.bypass = { ...threadSettings.bypass, [thread.id]: p.bypass };
 		const { payload, uploaded } = await attach(thread.id, p);
 		let r;
 		try {
@@ -137,5 +138,7 @@ const body = (p: SendPayload) => ({
 	...(p.model ? { model: p.model } : {}),
 	mode: p.mode,
 	// Keep working: start a mission on this chat with this message as the goal (autonomy contract 4.2)
-	...(p.keepWorking ? { keep_working: true } : {})
+	...(p.keepWorking ? { keep_working: true } : {}),
+	// the chat's Bypass, saved before this message's run starts
+	...(p.bypass !== undefined ? { bypass: p.bypass } : {})
 });

@@ -561,3 +561,17 @@ func TestMissionBackoff(t *testing.T) {
 		}
 	}
 }
+
+func TestMissionInputNamesFolderRules(t *testing.T) {
+	in := missionInput(contracts.Mission{Goal: "append lines to mission-test.csv in the project folder", Cycle: 2, LastReport: "x"}, "task-42")
+	for _, want := range []string{"absolute working folder named in your run instructions", `"the project folder" in the goal means that folder`,
+		"TRACKER.md", "with your tools now", "Do not search the filesystem", "~/.synus", "cannot make progress, run synus-mission block",
+		"their --task value is this run's report key, not the task id"} {
+		if !strings.Contains(in, want) {
+			t.Fatalf("missing %q in:\n%s", want, in)
+		}
+	}
+	if strings.Contains(in, "task-42") {
+		t.Fatalf("task id offered: %s", in)
+	}
+}

@@ -337,12 +337,16 @@ async def execute_admission(authority, ref, row):
     # This drain, not the handler's unwind, releases the turn's crash marker (see below).
     event._turn_marker_handoff = True
     handed = False
+    bypass_tokens = None
     try:
         async with _admission_scope(authority, home, row, event, captured):
             if is_api:
                 # Committed media resolves under the owning profile's home, like admission did.
                 prepared = prepare_api_execution(authority, ref, row['payload'])
                 api_execution.set(prepared)
+                # SYNUS: the grant-verified Bypass POST /v1/runs parked for this admission.
+                from gateway.platforms.api_server_bypass_grant import bind_admitted_run_bypass
+                bypass_tokens = bind_admitted_run_bypass(row)
                 if isinstance(event.text, list):
                     # The durable transcript keeps the committed media references (the same
                     # ``[Image attached ...]`` hints native transports persist), not only the caption.
@@ -390,6 +394,9 @@ async def execute_admission(authority, ref, row):
             _take_post_delivery(authority, row['admission_id'], event.source, route)
         if not handed:
             await _release_turn_marker(authority, event)
+        if bypass_tokens is not None:
+            from tools.approval_context import reset_run_approval_bypass
+            reset_run_approval_bypass(bypass_tokens)
         executing_admission.reset(token)
         execution_result.reset(result_token)
         api_execution.reset(api_token)

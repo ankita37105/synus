@@ -122,3 +122,18 @@ def granted_approval_bypass(body, session_key, requested: tuple[bool, bool]) -> 
         logger.warning("POST /v1/runs: Bypass requested but %s; the run uses normal approvals", reason)
         return False, False
     return requested
+
+
+def bind_admitted_run_bypass(row) -> tuple | None:
+    """Bind the Bypass POST /v1/runs parked for this API admission (its request id is the run id)
+    for the executing turn -> reset tokens for ``reset_run_approval_bypass``, or None. Called by the
+    session drain right before the turn runs, in the context its executor threads copy."""
+    if not isinstance(row, dict) or row.get("principal_id") != "api":
+        return None
+    from tools.approval_context import set_run_approval_bypass, take_run_approval_bypass
+    approvals_off, subagent_auto = take_run_approval_bypass(row.get("request_id"))
+    if not (approvals_off or subagent_auto):
+        return None
+    logger.info("POST /v1/runs: Bypass active for run %s (approvals_off=%s, subagent_auto_approve=%s)",
+                row.get("request_id"), approvals_off, subagent_auto)
+    return set_run_approval_bypass(approvals_off=approvals_off, subagent_auto_approve=subagent_auto)

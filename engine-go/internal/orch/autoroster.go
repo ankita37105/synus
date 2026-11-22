@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 
 	"github.com/synus/hub/internal/contracts"
@@ -44,7 +45,28 @@ type AutoRosterDeps struct {
 	Scoped bool
 	// Req describes the message, for the main model's choice (llm.PickAuto).
 	Req llm.AutoRequest
+	// ToolModels lists the (key id, model) pairs of the user's earlier tasks
+	// that ran tool steps; optional: when nil, the Store's own ToolModels
+	// method is used if it has one.
+	ToolModels func(ctx context.Context, userID string) ([][2]string, error)
 }
+
+// toolModelLister is the optional store method behind AutoRosterDeps.ToolModels.
+type toolModelLister interface {
+	ToolModels(ctx context.Context, userID string) ([][2]string, error)
+}
+
+// Trust ranks of Auto candidates (llm.Candidate.Rank), best first. A model
+// that never drove a tool for this user can reply with made-up tool output
+// instead of calling tools, so Auto trusts, in order: models proven to call
+// tools here, each key's default model, well-known model families, and only
+// when nothing else exists, unknown names.
+const (
+	rankProven  = 0
+	rankDefault = 1
+	rankKnown   = 2
+	rankUnknown = 3
+)
 
 // BuildAutoRoster picks the main model and the helpers' roster (up to
 // AutoRosterMax models tagged strong/fast/cheap, varied vendors first) for an
@@ -71,6 +93,9 @@ func (o *Orch) autoRosterFor(ctx context.Context, in ResolveIn, node contracts.N
 	o.mu.Unlock()
 	d := AutoRosterDeps{Store: fixedNode{AutoRosterStore: o.st, node: node}, HubModels: src, Scoped: o.scope != nil,
 		Req: llm.AutoRequest{Text: in.Text, Images: in.Images, Mode: in.Mode}}
+	if tl, ok := o.st.(toolModelLister); ok {
+		d.ToolModels = tl.ToolModels
+	}
 	p, err := buildAutoPlan(ctx, d, in.UserID, node.ID)
 	if err != nil {
 		return autoChoice{}, false
@@ -160,7 +185,14 @@ func buildAutoPlan(ctx context.Context, d AutoRosterDeps, userID, nodeID string)
 	for _, s := range hubKeys {
 		add(s)
 	}
-	ordered := llm.PickAuto(cands, d.Req)
+	cands = rankCandidates(ctx, d, userID, usable, cands)
+	req := d.Req
+	if len(cands) > 0 && cands[0].Rank == rankDefault {
+		// No proven model: the main model is the default model of the key with
+		// the strongest family, whatever the message.
+		req.Mode = "deep"
+	}
+	ordered := llm.PickAuto(cands, req)
 	if len(ordered) == 0 {
 		return autoChoice{}, ErrNoAutoModel
 	}
@@ -174,6 +206,71 @@ func buildAutoPlan(ctx context.Context, d AutoRosterDeps, userID, nodeID string)
 		return !d.Scoped || !hubStored(s) || c.SecretID == mainSec.ID
 	}
 	return autoChoice{secret: mainSec, model: main.Model, roster: autoRoster(cands, main, allowed, AutoRosterMax)}, nil
+}
+
+// rankCandidates sets each candidate's trust rank (rankProven...) and drops
+// unknown model names while anything better exists. The result is sorted by
+// rank (stable).
+func rankCandidates(ctx context.Context, d AutoRosterDeps, userID string, usable map[string]contracts.Secret, cands []llm.Candidate) []llm.Candidate {
+	tools := d.ToolModels
+	if tools == nil {
+		if tl, ok := d.Store.(toolModelLister); ok {
+			tools = tl.ToolModels
+		}
+	}
+	proven := map[string]bool{}    // key id + model key
+	provenAny := map[string]bool{} // model key, tasks without a key id
+	if tools != nil {
+		if ps, err := tools(ctx, userID); err == nil {
+			for _, p := range ps {
+				if p[0] == "" {
+					provenAny[llm.ModelKey(p[1])] = true
+				} else {
+					proven[p[0]+"\x00"+llm.ModelKey(p[1])] = true
+				}
+			}
+		}
+	}
+	defaults := map[string]string{}
+	for id, s := range usable {
+		if def := secretDefault(s); def != "" {
+			defaults[id] = llm.ModelKey(def)
+		}
+	}
+	best := rankUnknown
+	for i := range cands {
+		k := llm.ModelKey(cands[i].Model)
+		switch {
+		case proven[cands[i].SecretID+"\x00"+k] || provenAny[k]:
+			cands[i].Rank = rankProven
+		case defaults[cands[i].SecretID] == k:
+			cands[i].Rank = rankDefault
+		case llm.KnownModel(cands[i].Model):
+			cands[i].Rank = rankKnown
+		default:
+			cands[i].Rank = rankUnknown
+		}
+		if cands[i].Rank < best && llm.ModelTier(cands[i].Model) != llm.TierUnusable {
+			best = cands[i].Rank
+		}
+	}
+	out := cands[:0:0]
+	for _, c := range cands {
+		if c.Rank < rankUnknown || best == rankUnknown {
+			out = append(out, c)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Rank < out[j].Rank })
+	return out
+}
+
+// secretDefault is the key's default model from its metadata ("" when none).
+func secretDefault(s contracts.Secret) string {
+	var meta struct {
+		DefaultModel string `json:"default_model"`
+	}
+	_ = json.Unmarshal(s.Meta, &meta)
+	return strings.TrimSpace(meta.DefaultModel)
 }
 
 // secretModels is a key's model list from its metadata: "models" (when the
@@ -307,12 +404,12 @@ func autoRoster(cands []llm.Candidate, main llm.Candidate, allowed func(llm.Cand
 		mainTier = TierStrong
 	}
 	var out []wire.RunModel
-	names := map[string]bool{}
+	names := map[string]bool{llm.ModelKey(main.Model): true} // one spelling per model
 	vendors := map[string]int{}
 	keys := map[string]int{}
 	taken := map[string]bool{}
 	put := func(c llm.Candidate, tier string) {
-		names[strings.Join(nameTokens(c.Model), "-")] = true
+		names[llm.ModelKey(c.Model)] = true
 		vendors[modelVendor(c)]++
 		keys[c.SecretID]++
 		taken[c.SecretID+"\x00"+c.Model] = true
@@ -332,7 +429,7 @@ func autoRoster(cands []llm.Candidate, main llm.Candidate, allowed func(llm.Cand
 			}
 			best := -1
 			for i, c := range byTier[tier] {
-				if taken[c.SecretID+"\x00"+c.Model] || names[strings.Join(nameTokens(c.Model), "-")] {
+				if taken[c.SecretID+"\x00"+c.Model] || names[llm.ModelKey(c.Model)] {
 					continue
 				}
 				if best < 0 {
@@ -340,6 +437,12 @@ func autoRoster(cands []llm.Candidate, main llm.Candidate, allowed func(llm.Cand
 					continue
 				}
 				b := byTier[tier][best]
+				if c.Rank != b.Rank { // proven, then default, then known models
+					if c.Rank < b.Rank {
+						best = i
+					}
+					continue
+				}
 				if vc, vb := vendors[modelVendor(c)], vendors[modelVendor(b)]; vc != vb {
 					if vc < vb {
 						best = i

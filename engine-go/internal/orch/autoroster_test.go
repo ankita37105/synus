@@ -86,9 +86,10 @@ func TestAutoRosterNodeKeysOnly(t *testing.T) {
 			t.Fatalf("roster[%d] = %+v, want %+v", i, roster[i], want[i])
 		}
 	}
-	// A short chat picks a fast main model.
+	// With no model proven on tools yet, even a short chat keeps the key's
+	// default model (the strongest family) as the main model.
 	main, _, err = BuildAutoRoster(e.ctx, AutoRosterDeps{Store: e.st, Req: llm.AutoRequest{Text: "hi"}}, e.user, n.ID)
-	if err != nil || main.Model != "claude-haiku-4-5" {
+	if err != nil || main.Model != "claude-opus-5-5" {
 		t.Fatalf("short chat main = %+v %v", main, err)
 	}
 }
@@ -207,5 +208,121 @@ func TestAutoRosterOrchHook(t *testing.T) {
 	}
 	if _, ok := e.o.autoRosterFor(e.ctx, ResolveIn{UserID: e.user, Model: "auto", SecretID: "sec-a"}, n); ok {
 		t.Fatal("a named key is not Auto")
+	}
+}
+
+// liveKeys mirrors the 2026-11-22 VPS setup: four custom OpenAI-compatible
+// gateways, one without a default model that lists an exotic "gpt-6-sol",
+// and listings with two spellings of the same model.
+func liveKeys(e *env) (contracts.Node, AutoSource) {
+	n := e.setCaps(e.node("a", nodeOpt{noKey: true}), wire.CapHubLLM)
+	e.autoKey("apiclaw", `{"storage":"hub","provider":"openai","default_model":"claude-opus-5.5"}`, "")
+	e.autoKey("kimitk", `{"storage":"hub","provider":"openai","default_model":"kimi-k3.1-pro"}`, "")
+	e.autoKey("tripln", `{"storage":"hub","provider":"openai","default_model":"MiniMax-M3"}`, "")
+	e.autoKey("inferai", `{"storage":"hub","provider":"openai"}`, "")
+	src := func(context.Context, string) ([]llm.Candidate, error) {
+		listed := map[string][]string{
+			"apiclaw": {"claude-opus-5.5", "apiclaw/claude-opus-5.5", "claude-opus-5-5", "gpt-5.5", "apiclaw/gpt-5.5", "claude-haiku-4.5"},
+			"kimitk":  {"kimi-k3.1-pro", "kimi-k3.1-mini"},
+			"tripln":  {"MiniMax-M3", "MiniMax-M3-highspeed"},
+			"inferai": {"gpt-6-sol", "sol-ultra-x", "gpt-5.5-mini", "gemini-3-pro"},
+		}
+		var cs []llm.Candidate
+		for _, id := range []string{"inferai", "apiclaw", "kimitk", "tripln"} {
+			for _, m := range listed[id] {
+				cs = append(cs, llm.NewCandidate(id, "openai", m))
+			}
+		}
+		return cs, nil
+	}
+	return n, src
+}
+
+func TestAutoRosterUnknownModelNeverChosenWithDefault(t *testing.T) {
+	e := newEnv(t)
+	n, src := liveKeys(e)
+	for _, req := range []llm.AutoRequest{{Text: "hi"}, {Mode: "deep"}, {Text: "build me a website"}, {Mode: "fast"}} {
+		main, roster, err := BuildAutoRoster(e.ctx, AutoRosterDeps{Store: e.st, HubModels: src, Req: req}, e.user, n.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if main.SecretID != "apiclaw" || llm.ModelKey(main.Model) != "claude-opus-5-5" {
+			t.Fatalf("req %+v: main = %+v, want apiclaw's default claude-opus-5.5", req, main)
+		}
+		for _, m := range roster {
+			if m.Model == "gpt-6-sol" || m.Model == "sol-ultra-x" {
+				t.Fatalf("req %+v: unknown model in roster %+v", req, roster)
+			}
+		}
+	}
+}
+
+func TestAutoRosterDuplicateSpellingsCollapsed(t *testing.T) {
+	e := newEnv(t)
+	n, src := liveKeys(e)
+	_, roster, err := BuildAutoRoster(e.ctx, AutoRosterDeps{Store: e.st, HubModels: src, Req: llm.AutoRequest{Mode: "deep"}}, e.user, n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, m := range roster {
+		k := llm.ModelKey(m.Model)
+		if seen[k] {
+			t.Fatalf("two spellings of %q in roster %+v", k, roster)
+		}
+		seen[k] = true
+	}
+	for _, want := range []string{"claude-opus-5-5", "kimi-k3-1-pro", "minimax-m3"} {
+		if !seen[want] {
+			t.Fatalf("roster lacks %s: %+v", want, roster)
+		}
+	}
+	if llm.ModelKey("apiclaw/claude-opus-5.5") != llm.ModelKey("claude-opus-5-5") {
+		t.Fatal("ModelKey does not unify spellings")
+	}
+}
+
+func TestAutoRosterProvenToolModelPreferred(t *testing.T) {
+	e := newEnv(t)
+	n, src := liveKeys(e)
+	task := func(id, secret, model string, steps int) {
+		t.Helper()
+		if _, err := e.st.CreateTask(e.ctx, contracts.Task{ID: id, UserID: e.user, ThreadID: "th", NodeID: n.ID,
+			Status: contracts.TaskDone, Model: model, ModelSecretID: secret, StepsDone: steps}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task("t1", "kimitk", "kimi-k3.1-pro", 4)
+	task("t2", "inferai", "gpt-6-sol", 0) // replied with fake tool output: not proven
+	for _, req := range []llm.AutoRequest{{Text: "hi"}, {Mode: "deep"}} {
+		main, roster, err := BuildAutoRoster(e.ctx, AutoRosterDeps{Store: e.st, HubModels: src, Req: req}, e.user, n.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if main != (wire.ModelSel{SecretID: "kimitk", Model: "kimi-k3.1-pro"}) {
+			t.Fatalf("req %+v: main = %+v, want the proven kimi-k3.1-pro", req, main)
+		}
+		if len(roster) == 0 || roster[0].Model != "kimi-k3.1-pro" {
+			t.Fatalf("roster = %+v", roster)
+		}
+	}
+	// The orchestrator hook reads the same history from its store.
+	pick, ok := e.o.autoRosterFor(e.ctx, ResolveIn{UserID: e.user, Model: "auto", Text: "hi"}, n)
+	if !ok || pick.model != "kimi-k3.1-pro" {
+		t.Fatalf("hook pick = %+v %v", pick.model, ok)
+	}
+}
+
+// An unknown model is still used when it is all there is.
+func TestAutoRosterUnknownModelOnlyAsLastResort(t *testing.T) {
+	e := newEnv(t)
+	n := e.setCaps(e.node("a", nodeOpt{noKey: true}), wire.CapHubLLM)
+	e.autoKey("inferai", `{"storage":"hub","provider":"openai"}`, "")
+	src := func(context.Context, string) ([]llm.Candidate, error) {
+		return []llm.Candidate{llm.NewCandidate("inferai", "openai", "gpt-6-sol")}, nil
+	}
+	main, _, err := BuildAutoRoster(e.ctx, AutoRosterDeps{Store: e.st, HubModels: src, Req: llm.AutoRequest{Mode: "deep"}}, e.user, n.ID)
+	if err != nil || main.Model != "gpt-6-sol" {
+		t.Fatalf("main = %+v %v", main, err)
 	}
 }

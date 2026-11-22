@@ -68,7 +68,7 @@
 	});
 	const missionOn = $derived(!!threadId && missions.isOn(threadId));
 	const keepOn = $derived(keepWorking || missionOn);
-	/** new chat (no thread yet): Bypass is kept here and set on the chat right after it is created */
+	/** new chat (no thread yet): Bypass is kept here and sent with the first message */
 	let bypassNew = $state(false);
 	const bypassOn = $derived(threadId ? threadSettings.isBypass(threadId) : bypassNew);
 	const bypassBusy = $derived(!!threadId && !!threadSettings.busy[threadId]);
@@ -260,7 +260,8 @@
 				mode: prefs.mode,
 				// only to start one: a message to a running mission steers it and must not replace its goal
 				...(keepWorking && !missionOn ? { keepWorking: true } : {}),
-				...(!threadId && bypassNew ? { bypass: true } : {}),
+				// a new chat's Bypass rides on its first message, so that run already uses it
+				...(!threadId ? { bypass: bypassNew } : {}),
 				...(attachments.length ? { files: [...attachments] } : {})
 			});
 			if (ok !== false) {

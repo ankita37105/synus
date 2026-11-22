@@ -171,9 +171,10 @@ func TestHubRun_AutoOnServerPicksAndBuildsRoster(t *testing.T) {
 			t.Fatalf("roster[%d] = %+v, want %+v", i, r.Roster[i], want[i])
 		}
 	}
-	// A short chat prefers a fast model for the main run.
+	// With no model proven on tools yet, a short chat still runs on the
+	// strongest key's default model (an unproven fast model may fake tool output).
 	r, err = e.o.ResolveServer(e.ctx, ResolveIn{UserID: e.user, NodeID: n.ID, Model: "auto", Mode: "fast", Text: "hi"})
-	if err != nil || r.Model != "claude-haiku-4-5" {
+	if err != nil || r.Model != "claude-opus-5-5" {
 		t.Fatalf("short chat = %s %v", r.Model, err)
 	}
 	// Scoped per-task tokens only allow the run's own key: the roster stays on it.

@@ -294,6 +294,8 @@ export interface SendMessageBody {
 	mode: Mode;
 	/** start (or keep) a mission on this chat with goal = content (docs/autonomy-contract.md 4.2) */
 	keep_working?: boolean;
+	/** save the chat's Bypass before this message's run starts */
+	bypass?: boolean;
 }
 
 // ---- missions, per-chat settings, digest, unread (docs/autonomy-contract.md) ----
@@ -460,7 +462,7 @@ export interface SendPayload {
 	files?: File[];
 	/** "Keep working": start or keep a mission with this message as the goal */
 	keepWorking?: boolean;
-	/** new chat only: turn Bypass on for the chat before its first run starts */
+	/** the chat's Bypass, saved by the hub before this message's run starts (sent on a new chat's first message) */
 	bypass?: boolean;
 }
 

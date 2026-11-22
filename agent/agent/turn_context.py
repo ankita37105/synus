@@ -1513,6 +1513,11 @@ def build_api_messages(
         # left intact for the native adapters (anthropic/bedrock rebuild signed blocks from it).
         api_messages.append(api_msg)
 
+    # SYNUS: stored replies that only echoed tool results (polluted sessions) go out as a short
+    # placeholder, so the model stops copying and doubling them. Durable history is untouched.
+    from agent.synus_echo_reply import scrub_echo_history
+    scrub_echo_history(api_messages)
+
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
     # images on this wire copy (vision.replay_recent_images; native image input only).
     from agent.image_replay import replay_for_agent

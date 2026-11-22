@@ -1452,6 +1452,8 @@ route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 	if (!t) return fail(404, 'not_found', 'Chat not found.');
 	const content = String(body.content ?? '').trim();
 	if (!content) return fail(400, 'empty_message', 'Write something first.');
+	// like the hub: bypass on the message is saved on the chat before its run starts
+	if (typeof body.bypass === 'boolean') missionsMock.setBypass(uid, t.id, body.bypass);
 	const proj = t.project_id ? S.projects.find((p) => p.id === t.project_id) : undefined;
 	const choice = !body.node_id || body.node_id === 'auto' ? 'auto' : String(body.node_id);
 	let n: Owned<SynusNode> | undefined;

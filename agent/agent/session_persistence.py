@@ -41,6 +41,7 @@ _EPHEMERAL_SCAFFOLDING_FLAGS = (
     "_pre_verify_synthetic",
     "_kanban_stop_synthetic",  # kanban worker stop-guard
     "_dropped_toolcall_nudge",  # internal retry instruction; must not replay as user context
+    "_synus_echo_nudge",  # SYNUS: tool-result echo retry pair (agent/synus_echo_reply.py)
 )
 
 _IMAGE_PART_TYPES = {"image", "image_url", "input_image"}

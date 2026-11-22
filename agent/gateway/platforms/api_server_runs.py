@@ -904,10 +904,17 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     admitted = await self._admit_to_live_bot_chat(session_id, user_message, turn_author) if selected_session_id else None
     _retarget_to_delivered_chat(self, launch, admitted)
     if admitted is None and getattr(self.gateway_runner, 'session_authority', None) is not None:
+        # SYNUS: the session FIFO's drain executes this turn, not _run_agent_sync, so the verified
+        # Bypass is parked for it under the run id (the admission's request id) BEFORE admission:
+        # the drain may start the turn before this handler resumes.
+        from tools.approval_context import drop_run_approval_bypass, hold_run_approval_bypass
+        approvals_off, subagent_auto = launch.approval_bypass
+        hold_run_approval_bypass(run_id, approvals_off=approvals_off, subagent_auto_approve=subagent_auto)
         refused = await _admit_run_to_authority(
             self, launch, run_id, session_history_delivery, _declared_selected,
             idempotency_scope, idempotency_key, _openai_error)
         if refused is not None:
+            drop_run_approval_bypass(run_id)
             return refused
     self._activate_admitted_request()
     if admitted is not None:
@@ -1218,6 +1225,8 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
         # On cancellation (/stop) the executor thread may still block on an approval
         # Event; unregistering releases it. Idempotent on normal completion.
         _unregister_approval_notify(run.approval_session_key)
+        from tools.approval_context import drop_run_approval_bypass
+        drop_run_approval_bypass(run_id)  # SYNUS: a turn that never drained must not keep its Bypass
         with suppress(Exception):
             loop.call_soon(run.put_event, None)  # close after the queued events
         _retire_live_run(self, run_id)

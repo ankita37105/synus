@@ -33,6 +33,7 @@ logger = logging.getLogger("agent.conversation_loop")
 _EPHEMERAL_SCAFFOLDING_FLAGS = (
     "_thinking_prefill", "_empty_recovery_synthetic", "_empty_terminal_sentinel",
     "_dropped_toolcall_nudge",
+    "_synus_echo_nudge",  # SYNUS: tool-result echo retry pair (agent/synus_echo_reply.py)
 )
 
 
@@ -323,7 +324,34 @@ def finish_text_response(
             partial_result(messages, api_call_count, user_response, error), "truncated", True,
         ))
 
+    # SYNUS: a reply that only echoes tool results (seen via OpenAI-compatible gateways) must not
+    # become history, or the next turn copies it and it doubles every mission cycle. Retry once
+    # with a plain-words nudge; if it still echoes, store a short plain summary instead.
+    from agent.synus_echo_reply import (
+        ECHO_HISTORY_PLACEHOLDER, ECHO_NUDGE_FLAG, ECHO_NUDGE_TEXT, current_turn_rows, echo_retry_used,
+        fallback_reply, is_tool_echo, tool_texts_of,
+    )
+    _echo_replaced = False
+    _turn_rows = current_turn_rows(messages)
+    if final_response and not _promoted and is_tool_echo(final_response, tool_texts_of(_turn_rows)):
+        if not echo_retry_used(_turn_rows) and not getattr(agent, "_interrupt_requested", False):
+            logger.warning(
+                "Final reply only echoes tool output (%d chars) - retrying once with a plain-words "
+                "nudge (model=%s provider=%s)", len(final_response), agent.model, agent.provider,
+            )
+            append_message(messages, {"role": "assistant", "content": ECHO_HISTORY_PLACEHOLDER,
+                                      ECHO_NUDGE_FLAG: True})
+            append_message(messages, {"role": "user", "content": ECHO_NUDGE_TEXT, ECHO_NUDGE_FLAG: True})
+            agent._session_messages = messages
+            final_response = None
+            return _verdict("continue")
+        final_response = fallback_reply(_turn_rows)
+        _echo_replaced = True
+        logger.warning("Final reply still echoes tool output - storing %r instead", final_response)
+
     final_msg = agent._build_assistant_message(assistant_message, finish_reason)
+    if _echo_replaced:  # SYNUS: see the echo guard above
+        final_msg["content"] = final_response
     if _promoted:
         # Replay sidecar only: ``content`` stays empty so the row is never mistaken for a
         # real reply; ``build_api_messages`` substitutes ``api_content`` on the wire.

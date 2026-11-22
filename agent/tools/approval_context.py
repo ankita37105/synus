@@ -9,6 +9,7 @@ import contextvars
 import logging
 import os
 import threading  # SYNUS: startup deny snapshot lock
+import time  # SYNUS: parked run Bypass TTL
 from agent.i18n import t
 from hermes_cli.config import cfg_get
 from utils import env_var_enabled, is_truthy_value
@@ -314,6 +315,47 @@ def reset_run_approval_bypass(tokens: tuple) -> None:
     off_token, sub_token = tokens
     _synus_run_subagent_auto_approve.reset(sub_token)
     _synus_run_approvals_off.reset(off_token)
+
+
+# SYNUS: grant-verified Bypass flags waiting for the turn that executes run *run_id*. Under session
+# authority POST /v1/runs does not run the turn itself: it admits it to the session FIFO and the
+# gateway's drain (gateway/session_ingress.py) executes it later, in another task and executor thread
+# where the handler's contextvars do not reach. The handler parks the flags here (memory only: a
+# turn recovered after a restart gets normal approvals) and the drain takes them, single use, for
+# the admission whose server-minted request id is that run id, binding the contextvars above for
+# the turn. Entries are dropped when the run ends; the TTL only bounds a leak.
+_PENDING_RUN_BYPASS_TTL_S = 24 * 3600.0
+_pending_run_bypass: dict[str, tuple[bool, bool, float]] = {}
+_pending_run_bypass_lock = threading.Lock()
+
+
+def hold_run_approval_bypass(run_id: str, *, approvals_off: bool, subagent_auto_approve: bool) -> None:
+    """SYNUS: park a verified Bypass for the turn that will execute *run_id* (see above)."""
+    if not run_id or not (approvals_off or subagent_auto_approve):
+        return
+    now = time.monotonic()
+    with _pending_run_bypass_lock:
+        for key in [k for k, (_, _, exp) in _pending_run_bypass.items() if exp <= now]:
+            del _pending_run_bypass[key]
+        _pending_run_bypass[run_id] = (bool(approvals_off), bool(subagent_auto_approve),
+                                       now + _PENDING_RUN_BYPASS_TTL_S)
+
+
+def take_run_approval_bypass(run_id) -> tuple[bool, bool]:
+    """SYNUS: ``(approvals_off, subagent_auto_approve)`` parked for *run_id*, removed (single use)."""
+    if not isinstance(run_id, str) or not run_id:
+        return False, False
+    with _pending_run_bypass_lock:
+        entry = _pending_run_bypass.pop(run_id, None)
+    if entry is None or entry[2] <= time.monotonic():
+        return False, False
+    return entry[0], entry[1]
+
+
+def drop_run_approval_bypass(run_id) -> None:
+    """SYNUS: forget a parked Bypass (run ended, refused, or executed elsewhere)."""
+    with _pending_run_bypass_lock:
+        _pending_run_bypass.pop(run_id, None)
 
 
 def run_approvals_off() -> bool:

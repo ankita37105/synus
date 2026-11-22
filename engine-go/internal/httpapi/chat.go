@@ -58,6 +58,9 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		// KeepWorking starts (or keeps) a mission with goal = content
 		// (docs/autonomy-contract.md 4.2). Missions run on servers only.
 		KeepWorking bool `json:"keep_working"`
+		// Bypass, when present, saves the chat's Bypass setting before the
+		// run starts, so the first message of a new chat already runs with it.
+		Bypass *bool `json:"bypass"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
@@ -87,6 +90,15 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not load thread")
 		return
+	}
+	if in.Bypass != nil {
+		// thread was loaded for this user above, so the setting is owner-checked.
+		if err := s.deps.Store.PutThreadSettings(r.Context(), contracts.ThreadSettings{
+			ThreadID: thread.ID, UserID: userID, Bypass: *in.Bypass,
+		}); err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not save chat settings")
+			return
+		}
 	}
 	var project *contracts.Project
 	if thread.ProjectID != "" {

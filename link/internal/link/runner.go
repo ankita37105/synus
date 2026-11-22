@@ -27,6 +27,7 @@ type taskState struct {
 	approvals map[string]pendingControl // approval_id / clarify_id -> what the agent is waiting for
 	stepTitle map[string]string
 	stepsDone int
+	commands  int // terminal tool calls that finished (the plain summary when a reply has no text)
 	sawDelta  bool
 	scrub     echoScrubber    // strips tool results a model echoed into its reply from the delta stream
 	text      strings.Builder // streamed text (bounded); the final-message fallback and summary source
@@ -133,7 +134,7 @@ func (h *Handler) handleRun(f Frame) {
 	if err == nil {
 		rr.Input = rulesNote(h.RulesFile) + rr.Input
 		// Auto roster: each helper model gets a provider route before the agent sees the list.
-		rr.Instructions = runInstructionsFor(d, h.NodeID, h.rosterProviders(d, rr.Provider))
+		rr.Instructions = runInstructionsAt(d, h.NodeID, h.rosterProviders(d, rr.Provider), h.Home)
 		// Bypass is applied per start call with a fresh grant (bypassgrant.go startAgentRun).
 	}
 	if err != nil {
@@ -566,6 +567,9 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 		t.mu.Lock()
 		title := firstNonEmpty(t.stepTitle[id], ev.Str("tool"))
 		t.stepsDone++
+		if isCommandTool(ev.Str("tool")) {
+			t.commands++
+		}
 		t.mu.Unlock()
 		h.sendStream(event(t, KindStep, map[string]any{
 			"step_id": id, "title": title, "state": state, "tool": ev.Str("tool"),
@@ -645,6 +649,106 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 	return false
 }
 
+// toolResultKeys are the fields of the agent's tool-result JSON ({"output": ..., "exit_code": 0,
+// "error": null, "approval": ...}); toolResultStart finds where such an object may begin in a reply.
+var (
+	toolResultKeys = map[string]bool{"output": true, "exit_code": true, "error": true, "approval": true,
+		"status": true, "success": true, "stdout": true, "stderr": true, "truncated": true, "duration": true,
+		"returncode": true, "note": true, "warning": true}
+	toolResultStart = regexp.MustCompile(`\{\s*"(output|exit_code|stdout|returncode)"\s*:`)
+)
+
+func isCommandTool(name string) bool {
+	switch name {
+	case "terminal", "shell", "bash", "execute_code", "process":
+		return true
+	}
+	return false
+}
+
+// stripToolResultJSON removes tool-result JSON objects echoed into a reply (outside code fences)
+// and returns the remaining text, trimmed, and how many objects it removed.
+func stripToolResultJSON(text string) (string, int) {
+	if !strings.Contains(text, "{") {
+		return text, 0
+	}
+	var out strings.Builder
+	n, pos := 0, 0
+	for pos < len(text) {
+		loc := toolResultStart.FindStringIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		start := pos + loc[0]
+		if strings.Count(text[:start], "```")%2 == 1 { // inside a code fence: quoted on purpose
+			out.WriteString(text[pos : start+1])
+			pos = start + 1
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(text[start:]))
+		var obj map[string]json.RawMessage
+		if err := dec.Decode(&obj); err != nil || !isToolResult(obj) {
+			out.WriteString(text[pos : start+1])
+			pos = start + 1
+			continue
+		}
+		out.WriteString(text[pos:start])
+		pos = start + int(dec.InputOffset())
+		n++
+	}
+	if n == 0 {
+		return text, 0
+	}
+	out.WriteString(text[pos:])
+	return strings.TrimSpace(out.String()), n
+}
+
+func isToolResult(obj map[string]json.RawMessage) bool {
+	if len(obj) == 0 {
+		return false
+	}
+	for k := range obj {
+		if !toolResultKeys[k] {
+			return false
+		}
+	}
+	_, hasOut := obj["output"]
+	_, hasExit := obj["exit_code"]
+	_, hasErr := obj["error"]
+	_, hasStdout := obj["stdout"]
+	_, hasRC := obj["returncode"]
+	return hasExit || hasRC || hasStdout || (hasOut && hasErr)
+}
+
+// finalReplyText cleans the run output and the streamed text of echoed tool results. When
+// nothing but tool results was written, both become a short plain summary of the run.
+func finalReplyText(output, streamed string, steps, commands int) (string, string) {
+	o, no := stripToolResultJSON(output)
+	s, ns := stripToolResultJSON(streamed)
+	if no+ns == 0 {
+		return output, streamed
+	}
+	if o == "" && s == "" {
+		sum := plainRunSummary(steps, commands)
+		return sum, sum
+	}
+	return o, s
+}
+
+func plainRunSummary(steps, commands int) string {
+	switch {
+	case commands == 1 && steps <= 1:
+		return "Ran 1 command."
+	case commands > 1 && steps <= commands:
+		return fmt.Sprintf("Ran %d commands.", commands)
+	case steps == 1:
+		return "Finished 1 step."
+	case steps > 1:
+		return fmt.Sprintf("Finished %d steps.", steps)
+	}
+	return "Done."
+}
+
 func stepID(ev hermes.Event) string {
 	return firstNonEmpty(ev.Str("tool_call_id"), fmt.Sprintf("%s-%d", ev.Str("tool"), ev.Seq))
 }
@@ -684,8 +788,14 @@ func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
 	}
 	saw := t.sawDelta
 	streamed := t.text.String()
+	steps, commands := t.stepsDone, t.commands
 	t.mu.Unlock()
 	output = scrubEchoedToolOutput(output)
+	// A model (or its OpenAI-compatible gateway) sometimes "answers" with the raw tool-result JSON
+	// it was given. That belongs in Show work, not the chat: keep its prose, else a plain summary.
+	if status == "done" {
+		output, streamed = finalReplyText(output, streamed, steps, commands)
+	}
 	// The summary goes out before the final task_update so the hub has it when the task ends.
 	switch status {
 	case "done":

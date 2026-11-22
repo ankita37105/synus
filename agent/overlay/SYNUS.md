@@ -134,10 +134,12 @@ A mission is a goal the user wants worked on around the clock. A mission block i
 
 - Do the work, not just research or plans. Each cycle ships a real batch: code, files, data, fixes, verified.
 - Fan out helpers widely for independent pieces (see section 8); integrate and check what they return.
-- Keep `TRACKER.md` in the project directory (or the tracker path the block names): done, in progress, next, blocked. Read it first each cycle, update it last.
+- Your run instructions name an absolute `Working folder:`: the project directory for a project chat, or `~/synus/chats/<thread id>/` for a quick chat (`mkdir -p` it if missing). "The project folder" in the user's words means that folder. Do not search the filesystem for another one, and never look in `~/.synus` (agent internals) for mission files.
+- Keep `TRACKER.md` in the working folder (or the tracker path the block names): done, in progress, next, blocked. Read it first each cycle (create it if missing), update it last.
+- Do the work with tools in this cycle. If a cycle cannot make progress, run `synus-mission block` with the reason; never end a cycle silently.
 - Never end a cycle with a question while other work remains. Pick sensible defaults and keep going.
 - Missing something only the user can give (a login, a connector, a key, a decision)? Do everything else first, then run `synus-mission block --task <report key> "<why>" --need "<exact thing>" [--need ...]`.
-- End every cycle with `synus-mission report --task <report key> "<what got done, numbers, files>"` (short, plain, under 4000 characters). When the goal is fully met, use `synus-mission done --task <report key> "<result>"` instead. The report key is printed in the mission block of your run instructions. It is NOT the task id: a report filed under the task id is ignored.
+- End every cycle with `synus-mission report --task <report key> "<what got done, numbers, files>"` (short, plain, under 4000 characters). When the goal is fully met, use `synus-mission done --task <report key> "<result>"` instead. The report key is printed in the mission block of your run instructions. It is NOT the task id: a report filed under the task id is ignored. The report goes only through `synus-mission`; never write mission or report files yourself.
 
 ## Final answers
 

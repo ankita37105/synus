@@ -65,6 +65,24 @@ describe('sending with server "auto"', () => {
 	});
 });
 
+describe('Bypass on a new chat', () => {
+	it('rides on the first message (no separate settings call before the run)', async () => {
+		hub(200);
+		expect(await startThread(payload({ bypass: true }))).toBe('t1');
+		expect(calls.find((c) => c.path.endsWith('/messages'))!.body).toMatchObject({ bypass: true });
+		expect(calls.some((c) => c.path.endsWith('/settings'))).toBe(false);
+	});
+
+	it('sends bypass false when off, and nothing when not given', async () => {
+		hub(200);
+		await startThread(payload({ bypass: false }));
+		expect(calls.find((c) => c.path.endsWith('/messages'))!.body).toMatchObject({ bypass: false });
+		hub(200);
+		await sendInThread('t1', payload());
+		expect(calls.find((c) => c.path.endsWith('/messages'))!.body).not.toHaveProperty('bypass');
+	});
+});
+
 describe('409 no_server_available', () => {
 	it('shows the inline notice (no toast) when replying in a thread', async () => {
 		hub(409);
