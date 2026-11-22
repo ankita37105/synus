@@ -2352,8 +2352,10 @@ def _first_named_provider_runtime(primary_provider: str, primary_model: str) -> 
     for name, entry in providers.items():
         if not isinstance(entry, dict) or entry.get("enabled") is False:
             continue
-        if str(name).lower().startswith(_SYNUS_TASK_ROUTE_PREFIX):
-            continue  # SYNUS: another task's route (its token dies with that task) is never a default
+        # SYNUS: a per-task route may serve as this placeholder default: every API run then applies
+        # its own provider (api_server request_provider replaces name, key and pool), so the placeholder
+        # is never used for a model call. Skipping task routes here left nodes with only task routes
+        # with no default at all and every run failed before its provider was applied (2026-11-22).
         entry_model = str(entry.get("model") or entry.get("default_model") or "").strip()
         try:
             runtime = resolve_runtime_provider(requested=str(name), target_model=primary_model or entry_model or None)
