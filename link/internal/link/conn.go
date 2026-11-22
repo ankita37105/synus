@@ -171,6 +171,36 @@ func (c *Client) runOnce(ctx context.Context) error {
 type resourcesPayload struct {
 	sysinfo.Resources
 	AgentHealth
+	// Capacity is the server's run and helper load (contract 6.1); the hub schedules by it.
+	// It is h.Capacity(): {max_runs, running, queued, max_helpers, helpers_running}.
+	Capacity *Capacity `json:"capacity,omitempty"`
+}
+
+// helpersRunning counts the helpers of this link's tasks that are working or waiting on a tool
+// (queued and paused helpers hold no agent slot).
+func (h *Handler) helpersRunning() int {
+	h.mu.Lock()
+	tasks := make([]*taskState, 0, len(h.tasks))
+	for _, t := range h.tasks {
+		tasks = append(tasks, t)
+	}
+	h.mu.Unlock()
+	n := 0
+	for _, t := range tasks {
+		v, ok := agentBooks.Load(t)
+		if !ok {
+			continue
+		}
+		b := v.(*agentBook)
+		b.mu.Lock()
+		for _, e := range b.agents {
+			if e.a.Status == agentRunning || e.a.Status == agentWaiting {
+				n++
+			}
+		}
+		b.mu.Unlock()
+	}
+	return n
 }
 
 func (c *Client) sample() resourcesPayload {
@@ -180,6 +210,8 @@ func (c *Client) sample() resourcesPayload {
 	}
 	if c.H != nil {
 		p.AgentHealth = c.H.agentHealth()
+		capa := c.H.Capacity()
+		p.Capacity = &capa
 	}
 	return p
 }

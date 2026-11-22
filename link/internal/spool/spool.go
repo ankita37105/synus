@@ -52,6 +52,10 @@ const (
 	// OpFixOutbox re-copies files the agent moved into its task outbox (Args {task}), so they take the
 	// outbox's setgid group and the link can read them (a mv keeps the agent's own group).
 	OpFixOutbox = "fix_outbox"
+	// OpExportFiles copies files a helper wrote in the agent home (which synus-link cannot read:
+	// ProtectHome) into blobs/helper-* for upload (Args {task, work_dir, paths, max, total};
+	// Result.Data = [{path, real, blob, size}]). The link removes each blob after the upload.
+	OpExportFiles = "export_files"
 	// Agent admin (U12): config.yaml keys and platform bot tokens.
 	OpAgentConfig   = "agent_config"   // Args {op:get|set, values}; Result.Data = reply
 	OpPlatformToken = "platform_token" // Args {secret_id, env, value, remove?}

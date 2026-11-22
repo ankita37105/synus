@@ -18,6 +18,12 @@ func TestNormalize(t *testing.T) {
 		{"empty goal", Request{Op: OpDelegate, Goal: "  "}, false},
 		{"goal too long", Request{Op: OpDelegate, Goal: strings.Repeat("a", MaxGoalBytes+1)}, false},
 		{"bad target", Request{Op: OpDelegate, Goal: "g", Target: "../x"}, false},
+		{"tag target", Request{Op: OpDelegate, Goal: "g", Target: "tag:web"}, true},
+		{"tag target dots", Request{Op: OpDelegate, Goal: "g", Target: "tag:gpu.a_1-x"}, true},
+		{"empty tag", Request{Op: OpDelegate, Goal: "g", Target: "tag:"}, false},
+		{"bad tag", Request{Op: OpDelegate, Goal: "g", Target: "tag:../x"}, false},
+		{"tag leading dash", Request{Op: OpDelegate, Goal: "g", Target: "tag:-web"}, false},
+		{"tag too long", Request{Op: OpDelegate, Goal: "g", Target: "tag:" + strings.Repeat("a", 33)}, false},
 		{"bad slug", Request{Op: OpDelegate, Goal: "g", ProjectSlug: "A b"}, false},
 		{"bad task", Request{Op: OpDelegate, Goal: "g", TaskID: "a b"}, false},
 		{"wait ok", Request{Op: OpWait, ChildID: "c-1"}, true},
@@ -34,6 +40,13 @@ func TestNormalize(t *testing.T) {
 				t.Error("target must default to auto")
 			}
 		})
+	}
+}
+
+func TestNormalizeTagTargetIsLowercased(t *testing.T) {
+	r := Request{Op: OpDelegate, Goal: "g", Target: " tag:Web "}
+	if err := r.Normalize(); err != nil || r.Target != "tag:web" {
+		t.Fatalf("target %q err %v", r.Target, err)
 	}
 }
 

@@ -11,7 +11,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByRole('button', { name: 'Sign up' }).click();
 	await expect(page).toHaveURL(/\/chat$/);
 	await page.goto('/chat?settings=models');
-	await page.getByLabel('Provider').selectOption('openrouter');
+	await page.getByLabel('Provider', { exact: true }).selectOption('openrouter');
 	await page.getByLabel('Label').fill('Gateway');
 	await page.getByLabel('API key').fill('sk-many-models-1234');
 	await page.getByRole('button', { name: 'Test key' }).click();
@@ -61,10 +61,10 @@ test('200 models: the menu scrolls, the last one can be selected, "Manage model 
 	await expect(menu).toHaveCount(0);
 	await expect(picker(page)).toHaveAccessibleName('Model: vendor-7/model-200');
 
-	// the pick is remembered: "Recently used" is on top the next time
+	// the pick is remembered: "Recent" is on top the next time
 	await picker(page).click();
 	const first = menu.locator('[role="group"]').first();
-	await expect(first.getByText('Recently used')).toBeVisible();
+	await expect(first.getByText('Recent', { exact: true })).toBeVisible();
 	await expect(first.getByRole('menuitemradio').first()).toHaveAttribute('data-model', 'vendor-7/model-200');
 	await expect(first.getByRole('menuitemradio').first()).toHaveAttribute('aria-checked', 'true');
 	await ctx.close();

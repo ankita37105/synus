@@ -293,6 +293,7 @@ func cmdRun(paths config.Paths, args []string) error {
 		Services:  svc,
 		Base:      ctx,
 	}
+	link.SweepBypassGrants() // no run start is in flight yet: any grant left over is stale
 	h.SetFiles(link.FileConfig{HubURL: hubURL.String(), NodeToken: st.NodeToken, HTTP: hc, OutboxRoot: outboxRoot(paths.Home)})
 	sampler := &sysinfo.Sampler{}
 	hu := &link.HostUpdater{Log: log, HubURL: hubURL.String(), NodeID: st.NodeID, NodeToken: st.NodeToken, HTTP: hc,

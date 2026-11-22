@@ -43,12 +43,11 @@ test.describe('accessibility', () => {
 		await page.keyboard.press('Enter');
 		await expect(page.locator('main#main')).toBeFocused();
 
-		// composer: visible focus indicator on the wrapper
+		// composer: visible focus indicator on the island (a ring drawn with box-shadow)
 		const message = page.getByLabel('Message');
 		await message.focus();
-		const wrapper = message.locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]');
-		await expect(wrapper).toHaveCSS('outline-style', 'solid');
-		await expect(wrapper).toHaveCSS('outline-width', '2px');
+		const wrapper = page.getByTestId('composer');
+		await expect.poll(() => wrapper.evaluate((e) => getComputedStyle(e).boxShadow)).toMatch(/0px 0px 0px 1px/);
 
 		// mode chips: a radio group with a roving tabindex and arrow-key selection
 		const group = page.getByRole('radiogroup', { name: 'Mode' });
@@ -174,14 +173,15 @@ test.describe('accessibility', () => {
 	test('light theme uses the accessible colour tokens', async ({ browser }) => {
 		const { ctx, page } = await signup(browser, 'a11y-light@example.com');
 		const token = (name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
-		expect(await token('--subtle')).toBe('#8a8a8a'); // dark
+		expect(await token('--subtle')).toBe('#8e8b87'); // dark
 		await page.getByRole('button', { name: 'Switch to light mode' }).click();
 		await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-		expect(await token('--subtle')).toBe('#666666');
-		expect(await token('--accent')).toBe('#1d66d9');
-		expect(await token('--st-error')).toBe('#c62828');
-		expect(await token('--st-waiting')).toBe('#b45309');
-		expect(await token('--st-done')).toBe('#15803d');
+		expect(await token('--subtle')).toBe('#6d6964');
+		expect(await token('--accent')).toBe('#b34d00');
+		expect(await token('--ring')).toBe('#b34d00'); // solid focus ring, 3:1 or better on the page
+		expect(await token('--st-error')).toBe('#c2362b');
+		expect(await token('--st-waiting')).toBe('#a15c07');
+		expect(await token('--st-done')).toBe('#2f7d4a');
 		await ctx.close();
 	});
 });

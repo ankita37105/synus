@@ -153,17 +153,33 @@ describe('resolveRun: Auto model', () => {
 		expect(r.secretId).toBe('h1');
 	});
 
-	it('is not the default when server keys are preferred, and not offered without a Synus key', () => {
+	it('is not the default when server keys are preferred, and is offered on a pinned server with its own key', () => {
 		const both = { ...base, models: [hubModel, nodeModel], secrets: [secret('h1', 'hub'), secret('n1', 'node', ['a'])], nodes: [node('a')] };
 		const r = resolveRun(both);
 		expect(r.auto).toBe(false);
 		expect(r.autoAvailable).toBe(true);
 		expect(r.selected?.secret_id).toBe('n1');
+		// the server holds a key: Auto picks from it (the hub builds the roster from server keys too)
 		const pinned = resolveRun({ ...both, pinnedNodeId: 'a', model: 'auto' });
-		expect(pinned.autoAvailable).toBe(false);
-		expect(pinned.auto).toBe(false);
-		expect(pinned.model).toBe('claude');
-		expect(pinned.secretId).toBe('n1');
+		expect(pinned.autoAvailable).toBe(true);
+		expect(pinned.auto).toBe(true);
+		expect(pinned.model).toBe('auto');
+		expect(pinned.secretId).toBe('');
+		expect(pinned.nodeId).toBe('auto');
+		expect(pinned.selected?.secret_id).toBe('n1');
+	});
+
+	it('is offered with only server keys when an online server holds one (server "Auto")', () => {
+		const only = { ...base, models: [nodeModel], secrets: [secret('n1', 'node', ['a'])], nodes: [node('a')] };
+		const r = resolveRun({ ...only, model: 'auto' });
+		expect(r.autoAvailable).toBe(true);
+		expect(r.auto).toBe(true);
+		expect(r.nodeId).toBe('auto');
+		// not the default: the server key is used as before
+		expect(resolveRun(only).auto).toBe(false);
+		// that server offline, or Synus cloud chosen: nothing for Auto to use
+		expect(resolveRun({ ...only, nodes: [node('a', 'offline')], model: 'auto' }).autoAvailable).toBe(false);
+		expect(resolveRun({ ...only, serverPref: 'cloud', model: 'auto' }).autoAvailable).toBe(false);
 	});
 
 	it('with nothing usable Auto is not chosen (the hint explains)', () => {
@@ -205,18 +221,40 @@ describe('resolveRun: Auto model on server chats', () => {
 		expect(r.nodeId).toBe('a');
 	});
 
-	it('is not offered on a server that cannot use the hub model proxy', () => {
+	it('is not offered on a server that has no key of its own and cannot use the hub model proxy', () => {
 		const r = resolveRun({ ...input, threadNodeId: 'b', model: 'auto' });
 		expect(r.autoAvailable).toBe(false);
 		expect(r.auto).toBe(false);
 		expect(r.nodeId).toBe('b');
 	});
 
-	it('is not offered without any Synus key', () => {
+	it('is offered on a server that holds its own key even without the hub model proxy', () => {
+		const own = [secret('h1', 'hub'), secret('n2', 'node', ['b'])];
+		const r = resolveRun({ ...input, secrets: own, models: [hubModel, { ...nodeModel, secret_id: 'n2' }], threadNodeId: 'b', model: 'auto' });
+		expect(r.autoAvailable).toBe(true);
+		expect(r.auto).toBe(true);
+		expect(r.model).toBe('auto');
+		expect(r.nodeId).toBe('b');
+	});
+
+	it('is offered with only server keys (no Synus key) and keeps the server', () => {
 		const r = resolveRun({ ...input, models: [nodeModel], secrets: [secret('n1', 'node', ['a'])], threadNodeId: 'a', model: 'auto' });
+		expect(r.autoAvailable).toBe(true);
+		expect(r.auto).toBe(true);
+		expect(r.model).toBe('auto');
+		expect(r.secretId).toBe('');
+		expect(r.nodeId).toBe('a');
+		expect(r.selected?.secret_id).toBe('n1');
+		// offline still offers it (the hub explains with no_server_ready)
+		const off = resolveRun({ ...input, models: [nodeModel], secrets: [secret('n1', 'node', ['a'])], nodes: [node('a', 'offline')], threadNodeId: 'a', model: 'auto' });
+		expect(off.autoAvailable).toBe(true);
+		expect(off.nodeId).toBe('a');
+	});
+
+	it('is not offered when neither Synus nor the server has a key', () => {
+		const r = resolveRun({ ...input, models: [nodeModel], secrets: [secret('n1', 'node', ['b'])], threadNodeId: 'a', model: 'auto' });
 		expect(r.autoAvailable).toBe(false);
-		expect(r.model).toBe('claude');
-		expect(r.secretId).toBe('n1');
+		expect(r.auto).toBe(false);
 	});
 
 	it('a concrete pick on the server still wins over Auto', () => {
@@ -261,7 +299,9 @@ describe('resolveRun: a chat that ran on a server', () => {
 		expect(r.nodeId).toBe('a');
 		expect(r.pinnedNode?.id).toBe('a');
 		expect(r.usable.map((m) => m.secret_id)).toEqual(['n1']);
-		expect(r.autoAvailable).toBe(false);
+		// the server holds a key, so Auto is offered (not chosen by default)
+		expect(r.autoAvailable).toBe(true);
+		expect(r.auto).toBe(false);
 	});
 
 	it('still sends the server when it is offline, so the hub can explain (no_server_ready)', () => {

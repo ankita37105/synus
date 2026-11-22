@@ -1,15 +1,12 @@
 <script lang="ts">
 	import DeleteAccount from '../../DeleteAccount.svelte';
+	import SettingsSection from '../SettingsSection.svelte';
 </script>
 
-<section aria-labelledby="adv-export">
-	<h3 id="adv-export" class="mb-3 text-label">Export your data</h3>
-	<p class="rounded-lg border border-dashed border-border px-4 py-5 text-sm text-muted">
-		Download your chats, projects and settings — coming next
-	</p>
-</section>
+<SettingsSection id="adv-export" title="Export your data" description="Download your chats, projects and settings.">
+	<p class="meta">Coming soon</p>
+</SettingsSection>
 
-<section class="mt-12 border-t border-border pt-8" aria-labelledby="danger-h" data-testid="danger-zone">
-	<h3 id="danger-h" class="mb-3 text-label text-danger">Danger zone</h3>
+<SettingsSection id="danger-h" testid="danger-zone" tone="danger" title="Delete account" description="Removes your account for good.">
 	<DeleteAccount />
-</section>
+</SettingsSection>

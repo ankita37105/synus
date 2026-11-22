@@ -16,7 +16,9 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,10 +29,30 @@ import (
 	"github.com/synus/hub/internal/wire"
 )
 
-// Limits from the contract.
+// Limits from the contract (autonomy-contract 6.2). The delegation limits can be
+// overridden at start-up with SYNUS_MAX_DELEGATION_DEPTH / SYNUS_MAX_ACTIVE_CHILDREN.
+var (
+	MaxDelegationDepth = envLimit("SYNUS_MAX_DELEGATION_DEPTH", 4, 1, 16)   // child depth below a top-level task
+	MaxActiveChildren  = envLimit("SYNUS_MAX_ACTIVE_CHILDREN", 64, 1, 1024) // concurrent (non-finished) children per parent
+)
+
+// envLimit reads a positive integer limit from the environment, clamped to
+// [lo, hi]; unset or invalid values give def.
+func envLimit(name string, def, lo, hi int) int {
+	v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
+	if err != nil || v <= 0 {
+		return def
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
 const (
-	MaxDelegationDepth   = 3    // child depth below a top-level task
-	MaxActiveChildren    = 8    // concurrent (non-finished) children per parent
 	MaxSummaryChars      = 2048 // task_summary cap (2 KB)
 	MaxGoalChars         = 8000
 	maxHistory           = 100
@@ -39,7 +61,7 @@ const (
 	defaultSummaryGrace  = 3 * time.Second
 	asyncTimeout         = 30 * time.Second
 	maxResultSentEntries = 10000
-	maxPumpIterations    = 64
+	maxPumpIterations    = 256
 	pumpTimeout          = 30 * time.Second
 	defaultAckRecheck    = 30 * time.Second
 )
@@ -281,9 +303,9 @@ func failMessage(err error) string {
 	return "could not start the task: " + clip(err.Error(), 300)
 }
 
-// pump starts the next queued task of the project when its lock is free. A task
-// that cannot be dispatched is failed and the next one is tried. It returns the
-// dispatch errors by task id.
+// pump starts queued tasks of the project while it has free run slots (its
+// max_parallel; the store's claim decides). A task that cannot be dispatched is
+// failed and the next one is tried. It returns the dispatch errors by task id.
 func (o *Orch) pump(ctx context.Context, userID, projectID string) map[string]error {
 	errs := map[string]error{}
 	for i := 0; i < maxPumpIterations; i++ {
@@ -308,10 +330,9 @@ func (o *Orch) pump(ctx context.Context, userID, projectID string) map[string]er
 			}
 		}
 		cancel()
-		if derr == nil {
-			return errs
-		}
-		// the lock is free again: try the next queued task
+		// Keep claiming until the store says no: on success the next free
+		// max_parallel slot (if any) takes the next queued task; on failure the
+		// slot is free again.
 	}
 	// More queued tasks than one pass handles: carry on in the background
 	// instead of leaving the rest stalled until the next post.
@@ -384,13 +405,14 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 		secretID = sec.ID
 	}
 	run := wire.RunData{TaskID: t.ID, ThreadID: t.ThreadID, Mode: t.Mode, Model: wire.ModelSel{SecretID: secretID, Model: t.Model}}
+	opts := o.runOptions(t.ID)
 	// Bypass is a per-chat switch for that chat's own runs. Delegated child
-	// tasks (another server, maybe another project, an agent-written goal)
+	// tasks (another server, maybe another project, an agent-written goal) and
+	// helper follow-ups (driven by the helper's agent-written goal and summary)
 	// keep asking for approvals.
-	if t.ThreadID != "" && t.ParentTaskID == "" {
+	if t.ThreadID != "" && t.ParentTaskID == "" && opts.FollowUp == nil && !IsFollowUpTask(t) {
 		run.Approvals = o.ThreadApprovals(ctx, t.UserID, t.ThreadID)
 	}
-	opts := o.runOptions(t.ID)
 	if len(opts.Models) > 0 {
 		run.Models = append([]wire.RunModel(nil), opts.Models...)
 	}

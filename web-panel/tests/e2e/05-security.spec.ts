@@ -78,7 +78,7 @@ test('sealed envelope: browser-generated id, full metadata, re-seal shows what t
 	// A new key: capture the id the browser POSTs (the mock only accepts an id that matches the envelope).
 	await page.getByLabel('Label').fill('Envelope test');
 	await page.getByLabel('API key').fill(API_KEY);
-	await page.getByLabel('Default model').fill('claude-test-1');
+	await page.getByRole('textbox', { name: 'Default model' }).fill('claude-test-1');
 	await page.getByRole('button', { name: 'Encrypt and save key' }).click();
 	await expect(page.getByText('Key saved and locked to your server.')).toBeVisible();
 
@@ -131,9 +131,9 @@ test('sealed envelope: browser-generated id, full metadata, re-seal shows what t
 
 test('custom provider: plain http base URLs are refused with a clear message', async ({ page }) => {
 	await page.goto('/chat?settings=models');
-	await page.getByLabel('Provider').selectOption('custom');
+	await page.getByLabel('Provider', { exact: true }).selectOption('custom');
 	await page.getByLabel('API key').fill('sk-custom-never-sent');
-	await page.getByLabel('Default model').fill('local-model');
+	await page.getByRole('textbox', { name: 'Default model' }).fill('local-model');
 	await page.getByLabel('Base URL').fill('http://llm.example.com/v1');
 	await page.getByRole('button', { name: 'Encrypt and save key' }).click();
 	await expect(page.getByRole('alert')).toContainText('must use https');

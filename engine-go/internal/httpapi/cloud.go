@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"regexp"
@@ -294,7 +295,7 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, f
 		client, model, secretID, fallbacks = pick.Client, pick.Model, pick.SecretID, pick.rest
 	}
 	if s.cloud.Active(userID) >= cloudagent.MaxPerUser {
-		writeErrCode(w, http.StatusTooManyRequests, "too_many_runs", "two cloud tasks are already running; wait for one to finish")
+		writeErrCode(w, http.StatusTooManyRequests, "too_many_runs", fmt.Sprintf("%d cloud tasks are already running; wait for one to finish", cloudagent.MaxPerUser))
 		return true
 	}
 
@@ -329,7 +330,7 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, f
 	if err := s.cloud.Start(in); err != nil {
 		s.failCloudTask(userID, task, "could not start the task")
 		if errors.Is(err, cloudagent.ErrBusy) {
-			writeErrCode(w, http.StatusTooManyRequests, "too_many_runs", "two cloud tasks are already running; wait for one to finish")
+			writeErrCode(w, http.StatusTooManyRequests, "too_many_runs", fmt.Sprintf("%d cloud tasks are already running; wait for one to finish", cloudagent.MaxPerUser))
 		} else {
 			writeErr(w, http.StatusInternalServerError, "could not start the task")
 		}

@@ -299,6 +299,7 @@ func New(deps Deps) http.Handler {
 	mux.Handle("GET /api/projects", s.auth(http.HandlerFunc(s.handleListProjects)))
 	mux.Handle("POST /api/projects", s.auth(http.HandlerFunc(s.handleCreateProject)))
 	mux.Handle("PUT /api/projects/{id}", s.auth(http.HandlerFunc(s.handleUpdateProject)))
+	mux.Handle("PATCH /api/projects/{id}", s.auth(http.HandlerFunc(s.handleUpdateProject)))
 	mux.Handle("DELETE /api/projects/{id}", s.auth(http.HandlerFunc(s.handleDeleteProject)))
 
 	// Nodes (user VPSes).
@@ -328,7 +329,8 @@ func New(deps Deps) http.Handler {
 	mux.Handle("GET /api/tasks", s.auth(http.HandlerFunc(s.handleListTasks)))
 	mux.Handle("POST /api/tasks/{id}/stop", s.auth(http.HandlerFunc(s.handleStopTask)))
 	mux.Handle("POST /api/tasks/{id}/respond", s.auth(http.HandlerFunc(s.handleRespondTask)))
-	s.registerAgents(mux) // agent panel: subagents of a task (agents.go)
+	s.registerAgents(mux)    // agent panel: subagents of a task (agents.go)
+	s.registerFleetView(mux) // GET /api/fleet: servers + live tasks (fleet_view.go)
 	mux.Handle("GET /api/schedules", s.auth(http.HandlerFunc(s.handleListSchedules)))
 	mux.Handle("POST /api/schedules/{id}/enable", s.auth(http.HandlerFunc(s.handleSetSchedule(true))))
 	mux.Handle("POST /api/schedules/{id}/disable", s.auth(http.HandlerFunc(s.handleSetSchedule(false))))

@@ -12,7 +12,7 @@ async function setup(browser: Browser, email: string) {
 	await page.getByRole('button', { name: 'Sign up' }).click();
 	await expect(page).toHaveURL(/\/chat$/);
 	await page.goto('/settings/models');
-	await page.getByLabel('Provider').selectOption('openai');
+	await page.getByLabel('Provider', { exact: true }).selectOption('openai');
 	await page.getByLabel('Label').fill('Files OpenAI');
 	await page.getByLabel('API key').fill('sk-files-E2E-1234');
 	await page.getByRole('button', { name: 'Test key' }).click();

@@ -9,11 +9,17 @@ package link
 // one message are merged so a long disconnect costs memory proportional to the text, not to the
 // number of chunks.
 
-const (
-	// maxBufferedStream bounds how many stream events wait for a reconnect (h.pending itself holds 256).
-	maxBufferedStream = 128
-	// maxMergedDelta bounds one merged delta so a flush stays well below the hub frame limit.
-	maxMergedDelta = 32 << 10
+// StreamBufferEnv overrides maxBufferedStream (contract 6.2: default 512, was 128).
+const StreamBufferEnv = "SYNUS_LINK_STREAM_BUFFER"
+
+// maxMergedDelta bounds one merged delta so a flush stays well below the hub frame limit.
+const maxMergedDelta = 32 << 10
+
+var (
+	// maxBufferedStream bounds how many stream events wait for a reconnect.
+	maxBufferedStream = rqInt(StreamBufferEnv, 512)
+	// maxPendingFrames bounds h.pending as a whole: the stream budget plus room for terminal frames.
+	maxPendingFrames = maxBufferedStream + 512
 )
 
 // streamEvent marks a droppable stream event in h.pending (it marshals as a plain JSON object).
@@ -53,7 +59,7 @@ func (h *Handler) bufferStream(ev map[string]any) {
 			}
 		}
 	}
-	if len(h.pending) < 256 {
+	if len(h.pending) < maxPendingFrames {
 		h.pending = append(h.pending, pendingFrame{TypeEvent, streamEvent(ev)})
 	}
 }

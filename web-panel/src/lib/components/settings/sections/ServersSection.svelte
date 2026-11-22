@@ -2,6 +2,8 @@
 	import { onMount } from 'svelte';
 	import ServersPanel from '../../ServersPanel.svelte';
 	import Switch from '../../agent/Switch.svelte';
+	import SettingsSection from '../SettingsSection.svelte';
+	import SettingsRow from '../SettingsRow.svelte';
 	import { api, settingsApi } from '$lib/api';
 	import type { FleetClaim } from '$lib/api/types';
 
@@ -45,31 +47,37 @@
 	}
 </script>
 
-<div class="mb-6 flex items-start justify-between gap-4 rounded-lg border border-border p-4">
-	<div class="min-w-0">
-		<p class="text-sm font-medium">Update my servers automatically</p>
-		<p class="mt-0.5 text-sm text-muted">Servers update themselves when a new version is out, never while they are working on something.</p>
-		{#if error}<p class="mt-1 text-sm text-danger" role="alert">{error}</p>{/if}
+<SettingsSection id="srv-updates" title="Updates" description="Keep the agent on your servers current.">
+	<div class="border-y border-border">
+		<SettingsRow label="Update my servers automatically" hint="Never while a server is working on something.">
+			{#snippet below()}
+				{#if error}<p class="mt-1 text-sm text-danger" role="alert">{error}</p>{/if}
+			{/snippet}
+			<Switch checked={auto} label="Update my servers automatically" disabled={!loaded || busy} onchange={change} />
+		</SettingsRow>
 	</div>
-	<Switch checked={auto} label="Update my servers automatically" disabled={!loaded || busy} onchange={change} />
-</div>
+</SettingsSection>
 
-<div class="mb-6 rounded-lg border border-border p-4" data-testid="fleet-intro">
-	<p class="text-sm font-medium">Working on many servers at once</p>
-	<p class="mt-0.5 text-sm text-muted">
-		Give each server tags (like “web” or “eu”) and the agent can do the same job on all of them in parallel, then bring the results back to one chat.
+<SettingsSection
+	id="srv-fleet"
+	testid="fleet-intro"
+	title="Many servers at once"
+	description="Tag servers (like “web” or “eu”) and the agent can run one job on all of them in parallel, then report back in one chat."
+>
+	<p class="max-w-xl text-sm text-muted">
 		If a server drops offline mid-way, its part moves once to another server with the same tag. Tasks that need the same site or database wait for each other.
 	</p>
 	{#if claims.length}
-		<ul class="mt-3 space-y-1 text-sm" data-testid="fleet-claims" aria-label="Resources in use">
+		<p class="meta mt-5 mb-1">In use now</p>
+		<ul class="divide-y divide-border border-y border-border text-sm" data-testid="fleet-claims" aria-label="Resources in use">
 			{#each claims as c (c.resource)}
-				<li class="flex items-center justify-between gap-3">
+				<li class="flex items-center justify-between gap-3 py-2.5">
 					<span class="min-w-0 truncate font-mono text-xs" style="letter-spacing:0">{c.resource}</span>
 					<span class="shrink-0 text-xs text-subtle">in use by {c.label || 'a task'}</span>
 				</li>
 			{/each}
 		</ul>
 	{/if}
-</div>
+</SettingsSection>
 
-<ServersPanel embedded />
+<div class="settings-block"><ServersPanel embedded /></div>

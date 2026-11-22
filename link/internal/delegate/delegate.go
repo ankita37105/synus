@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,6 +52,9 @@ const InstalledSocket = "/run/synus-link/link.sock"
 var (
 	idRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	// tagRe is the hub's server tag rule (engine-go contracts.NormalizeNodeFleet: lowercase
+	// a-z 0-9 _ . -, starting with a letter or digit, at most MaxTagChars).
+	tagRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,31}$`)
 
 	// ErrAuth is returned to peers that are not the agent user.
 	ErrAuth = errors.New("not allowed")
@@ -60,6 +64,9 @@ var (
 
 // ValidID reports whether s is a task or node id.
 func ValidID(s string) bool { return idRe.MatchString(s) }
+
+// ValidTag reports whether s is a server tag as the hub accepts it (lowercase).
+func ValidTag(s string) bool { return tagRe.MatchString(s) }
 
 // ValidSlug reports whether s is a project slug (lowercase, hyphens).
 func ValidSlug(s string) bool { return slugRe.MatchString(s) }
@@ -167,11 +174,19 @@ func (r *Request) Normalize() error {
 		if len(r.Goal) > MaxGoalBytes {
 			return fmt.Errorf("goal is too long (max %d bytes)", MaxGoalBytes)
 		}
+		r.Target = strings.TrimSpace(r.Target)
 		if r.Target == "" {
 			r.Target = "auto"
 		}
-		if r.Target != "auto" && !ValidID(r.Target) {
-			return errors.New("target must be \"auto\" or a server id")
+		if t, ok := strings.CutPrefix(r.Target, "tag:"); ok {
+			// "tag:web": the hub picks the least busy ready server with that tag.
+			t = strings.ToLower(strings.TrimSpace(t))
+			if !ValidTag(t) {
+				return errors.New("tag target must be tag:<name> with 1-32 characters: a-z, 0-9, dot, dash or underscore")
+			}
+			r.Target = "tag:" + t
+		} else if r.Target != "auto" && !ValidID(r.Target) {
+			return errors.New("target must be \"auto\", a server id or tag:<name>")
 		}
 		if r.ProjectSlug != "" && !ValidSlug(r.ProjectSlug) {
 			return errors.New("invalid project slug")
@@ -230,17 +245,32 @@ type Server struct {
 	// Auth decides whether the peer may talk to us (nil = everyone; only for tests).
 	Auth func(net.Conn) error
 	Log  *slog.Logger
-	// MaxConns bounds concurrent connections (default 16).
+	// MaxConns bounds concurrent connections (default DefaultMaxConns, env MaxConnsEnv).
+	// Waits (synus-delegate wait) hold a connection, so this bounds parallel delegations too.
 	MaxConns int
+}
+
+// DefaultMaxConns is the concurrent-connection cap when Server.MaxConns is unset (contract 6.2).
+const (
+	DefaultMaxConns = 128
+	MaxConnsEnv     = "SYNUS_DELEGATE_MAX_CONNS"
+)
+
+// maxConns is s.MaxConns, else SYNUS_DELEGATE_MAX_CONNS, else DefaultMaxConns.
+func (s *Server) maxConns() int {
+	if s.MaxConns > 0 {
+		return s.MaxConns
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(MaxConnsEnv))); err == nil && n > 0 {
+		return n
+	}
+	return DefaultMaxConns
 }
 
 // Serve accepts until ctx is done or the listener fails.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	go func() { <-ctx.Done(); _ = ln.Close() }()
-	limit := s.MaxConns
-	if limit <= 0 {
-		limit = 16
-	}
+	limit := s.maxConns()
 	slots := make(chan struct{}, limit)
 	for {
 		c, err := ln.Accept()
@@ -253,6 +283,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		select {
 		case slots <- struct{}{}:
 		default:
+			if s.Log != nil {
+				s.Log.Warn("delegation socket: all connection slots busy; refusing (raise "+MaxConnsEnv+")", "max_conns", limit)
+			}
 			s.write(c, Response{Error: ErrBusy.Error()})
 			_ = c.Close()
 			continue

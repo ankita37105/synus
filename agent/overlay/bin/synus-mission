@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """synus-mission: tell Synus how a mission cycle went.
 
-    synus-mission report --task <task_id> "<what got done>"
-    synus-mission block  --task <task_id> "<why>" --need "Connect Gmail" [--need ...]
-    synus-mission done   --task <task_id> "<final result>"
+    synus-mission report --task <report key> "<what got done>"
+    synus-mission block  --task <report key> "<why>" --need "Connect Gmail" [--need ...]
+    synus-mission done   --task <report key> "<final result>"
 
-Writes ~/.synus/missions/<task_id>.json (atomically) with
+The report key is printed in the mission block of the run instructions (task id plus a nonce);
+it is not the bare task id. Writes ~/.synus/missions/<report key>.json (atomically) with
 {"task_id", "kind", "text", "needs"}. synus-link reads it when the run ends and sends it to the hub.
 The last call wins, except that a later `report` never replaces a `block` or `done` already written
 for the same task. --task defaults to $SYNUS_TASK_ID. Exit codes: 0 written, 2 bad usage.
@@ -79,7 +80,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("kind", choices=KINDS)
     parser.add_argument("text", nargs="*", help="short plain text: what got done, numbers, files")
-    parser.add_argument("--task", default=os.environ.get("SYNUS_TASK_ID", ""), help="task id from the run header")
+    parser.add_argument(
+        "--task",
+        default=os.environ.get("SYNUS_TASK_ID", ""),
+        help="the report key from the mission block of your run instructions (not the task id)",
+    )
     parser.add_argument("--need", action="append", default=[], help="something only the user can give (repeatable)")
     try:
         args = parser.parse_intermixed_args(argv)  # text may come before or after --task/--need
@@ -88,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
 
     task = (args.task or "").strip()
     if not task:
-        return fail("--task is required (your task id is in the run header)")
+        return fail("--task is required (the report key is in the mission block of your run instructions)")
     if not TASK_RE.match(task):
         return fail("invalid task id (allowed: letters, digits, _ . : -, up to 128 chars)")
 

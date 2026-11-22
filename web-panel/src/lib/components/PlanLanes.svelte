@@ -13,7 +13,9 @@
 	import { toast } from '$lib/state/toast.svelte';
 	import Badge from './Badge.svelte';
 	import Button from './Button.svelte';
+	import Dot from './Dot.svelte';
 	import SubAgentCard from './SubAgentCard.svelte';
+	import VirtualList from './VirtualList.svelte';
 
 	interface Props {
 		threadId: string;
@@ -97,10 +99,43 @@
 			toast.err(e);
 		}
 	}
+
+	// many lanes: grouped by server past GROUP_AT, virtualized (compact rows) past VIRTUAL_AT
+	const GROUP_AT = 20;
+	const VIRTUAL_AT = 40;
+	const ROW_H = 40;
+	type LaneRow = { type: 'head'; key: string; label: string; count: number } | { type: 'lane'; key: string; lane: FleetLane };
+	const grouped = (p: FleetPlan) => p.lanes.length > GROUP_AT;
+	function laneRows(p: FleetPlan): LaneRow[] {
+		if (!grouped(p)) return p.lanes.map((l) => ({ type: 'lane', key: `l:${l.label}`, lane: l }));
+		const by = new Map<string, FleetLane[]>();
+		for (const l of p.lanes) {
+			const k = server(l) || 'Any server';
+			(by.get(k) ?? by.set(k, []).get(k)!).push(l);
+		}
+		const out: LaneRow[] = [];
+		for (const [k, lanes] of by) {
+			out.push({ type: 'head', key: `h:${k}`, label: k, count: lanes.length });
+			for (const l of lanes) out.push({ type: 'lane', key: `l:${l.label}`, lane: l });
+		}
+		return out;
+	}
 </script>
+
+{#snippet laneSide(p: FleetPlan, l: FleetLane, showServer: boolean)}
+	<span class="flex flex-wrap items-center justify-end gap-1.5">
+		{#if showServer && server(l)}<Badge>{server(l)}</Badge>{/if}
+		{#if l.attempt > 1}<span data-testid="lane-attempt"><Badge tone="warn">Attempt {l.attempt}</Badge></span>{/if}
+		<span class="text-xs text-subtle" data-testid="lane-status">{statusText(l)}</span>
+	</span>
+	{#if live(l)}
+		<Button variant="ghost" size="sm" label="Stop {l.label}" onclick={() => stop(p, l)}>Stop</Button>
+	{/if}
+{/snippet}
 
 {#each plans as p (p.id)}
 	{@const active = p.lanes.filter(live).length}
+	{@const rows = laneRows(p)}
 	<section class="rise space-y-2" aria-label="Work on {p.lanes.length} servers" data-testid="plan-lanes" data-plan={p.id}>
 		<div class="flex items-center justify-between gap-3">
 			<span class="eyebrow">
@@ -109,20 +144,41 @@
 			</span>
 			{#if active > 1}<Button variant="ghost" size="sm" onclick={() => stopAll(p)}>Stop all</Button>{/if}
 		</div>
-		{#each p.lanes as l (l.label)}
-			<div class="flex items-start gap-2" data-testid="lane" data-lane={l.label} data-status={l.status} data-attempt={l.attempt}>
-				<div class="min-w-0 flex-1"><SubAgentCard sub={sub(l)} onopen={openLane(l)} /></div>
-				<div class="flex shrink-0 flex-col items-end gap-1 pt-2.5">
-					<span class="flex flex-wrap items-center justify-end gap-1.5">
-						{#if server(l)}<Badge>{server(l)}</Badge>{/if}
-						{#if l.attempt > 1}<span data-testid="lane-attempt"><Badge tone="warn">Attempt {l.attempt}</Badge></span>{/if}
-						<span class="text-xs text-subtle" data-testid="lane-status">{statusText(l)}</span>
-					</span>
-					{#if live(l)}
-						<Button variant="ghost" size="sm" label="Stop {l.label}" onclick={() => stop(p, l)}>Stop</Button>
-					{/if}
-				</div>
+		{#if rows.length > VIRTUAL_AT}
+			<!-- many lanes: compact fixed-height rows, only the visible ones in the DOM -->
+			<div class="rounded-lg border border-border" style="height:min(60vh, {rows.length * ROW_H}px)" data-testid="lanes-virtual">
+				<VirtualList items={rows} itemHeight={ROW_H} overscan={8} key={(r) => r.key} label="Lanes">
+					{#snippet children(r: LaneRow)}
+						{#if r.type === 'head'}
+							<div class="flex items-end px-3 pb-1" style="height:{ROW_H}px"><span class="eyebrow">{r.label} <span class="tabular-nums text-subtle">{r.count}</span></span></div>
+						{:else}
+							{@const l = r.lane}
+							{@const open = openLane(l)}
+							<div class="flex items-center gap-2 border-t border-border px-3" style="height:{ROW_H}px" data-testid="lane" data-lane={l.label} data-status={l.status} data-attempt={l.attempt}>
+								<Dot state={l.status === 'failed' ? 'error' : live(l) ? (l.status === 'waiting' || l.waiting ? 'waiting' : 'running') : 'done'} />
+								{#if open}
+									<button type="button" class="pressable min-w-0 flex-1 truncate text-left text-sm hover:underline" title="Open in the agents panel" onclick={open}>{l.label}</button>
+								{:else}
+									<span class="min-w-0 flex-1 truncate text-sm" title={sub(l).text || l.label}>{l.label}</span>
+								{/if}
+								<div class="flex shrink-0 items-center gap-1.5">{@render laneSide(p, l, !grouped(p))}</div>
+							</div>
+						{/if}
+					{/snippet}
+				</VirtualList>
 			</div>
-		{/each}
+		{:else}
+			{#each rows as r (r.key)}
+				{#if r.type === 'head'}
+					<div class="eyebrow pt-1">{r.label} <span class="tabular-nums text-subtle">{r.count}</span></div>
+				{:else}
+					{@const l = r.lane}
+					<div class="flex items-start gap-2" data-testid="lane" data-lane={l.label} data-status={l.status} data-attempt={l.attempt}>
+						<div class="min-w-0 flex-1"><SubAgentCard sub={sub(l)} onopen={openLane(l)} /></div>
+						<div class="flex shrink-0 flex-col items-end gap-1 pt-2.5">{@render laneSide(p, l, !grouped(p))}</div>
+					</div>
+				{/if}
+			{/each}
+		{/if}
 	</section>
 {/each}

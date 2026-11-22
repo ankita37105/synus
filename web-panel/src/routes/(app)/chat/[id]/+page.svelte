@@ -312,6 +312,9 @@
 		stick = true;
 	});
 
+	/** smooth scrolling, unless the reader asked the OS for less motion */
+	const scrollBehavior = (): ScrollBehavior =>
+		typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
 	// Follow the stream unless the reader scrolled up.
 	const signature = $derived(
 		`${messages.length}:${messages.at(-1)?.content.length ?? 0}:${activeTasks.length}:${activeTasks.map((t) => (live.steps[t.id]?.length ?? 0) + (live.approvals[t.id]?.length ?? 0) + (live.subagents[t.id]?.length ?? 0)).join(',')}`
@@ -319,7 +322,7 @@
 	$effect(() => {
 		void signature;
 		if (!stick) return;
-		void tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }));
+		void tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight, behavior: scrollBehavior() }));
 	});
 	function onscroll() {
 		if (!scroller) return;
@@ -432,7 +435,7 @@
 		const el = scroller?.querySelector(`[data-task-anchor="${CSS.escape(taskId)}"]`);
 		if (el) {
 			stick = false;
-			el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+			el.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
 		}
 	}
 
@@ -493,23 +496,24 @@
 				aria-pressed={prefs.detail === 'all'}
 				title={prefs.detail === 'all' ? 'Showing every step. Click to show key findings only.' : 'Showing key findings. Click to show every step.'}
 				data-testid="detail-toggle"
+				aria-label={prefs.detail === 'all' ? 'All steps' : 'Key findings'}
 				onclick={() => prefs.setDetail(prefs.detail === 'all' ? 'key' : 'all')}
 			>
-				<Icon name="layers" size={12} /> {prefs.detail === 'all' ? 'All steps' : 'Key findings'}
+				<Icon name="layers" size={12} /> <span class="hidden sm:inline">{prefs.detail === 'all' ? 'All steps' : 'Key findings'}</span>
 			</button>
-			<button type="button" class={headBtn} data-testid="files-button" onclick={() => (filesOpen = true)}>
-				<Icon name="file" size={12} /> Files{#if fileCount}<span class="text-subtle tabular-nums" data-testid="files-count">{fileCount}</span>{/if}
+			<button type="button" class={headBtn} data-testid="files-button" aria-label={fileCount ? `Files, ${fileCount}` : 'Files'} onclick={() => (filesOpen = true)}>
+				<Icon name="file" size={12} /> <span class="hidden sm:inline">Files</span>{#if fileCount}<span class="text-subtle tabular-nums" data-testid="files-count">{fileCount}</span>{/if}
 			</button>
 			{#if agentTotal}
-				<button type="button" class="{headBtn} {panelShown ? 'border-border-strong bg-raised !text-fg' : ''}" aria-pressed={panelShown} data-testid="agents-button" onclick={toggleAgents}>
-					{#if waitingAgents.length}<Dot state="waiting" size={6} />{:else}<Icon name="users" size={12} />{/if} Agents<span class="text-subtle tabular-nums">{agentTotal}</span>
+				<button type="button" class="{headBtn} {panelShown ? 'border-border-strong bg-raised !text-fg' : ''}" aria-pressed={panelShown} data-testid="agents-button" aria-label="Agents, {agentTotal}" onclick={toggleAgents}>
+					{#if waitingAgents.length}<Dot state="waiting" size={6} />{:else}<Icon name="users" size={12} />{/if} <span class="hidden sm:inline">Agents</span><span class="text-subtle tabular-nums">{agentTotal}</span>
 				</button>
 			{/if}
 		</span>
 	</header>
 	{#if bypass}
 		<div class="flex shrink-0 items-center justify-between gap-3 border-b border-waiting bg-waiting-soft px-5 py-1 text-xs md:px-6" role="status" data-testid="bypass-banner">
-			<span class="inline-flex min-w-0 items-center gap-2 text-fg"><Icon name="shield" size={12} /><span class="truncate">Bypass is on: commands run without asking</span></span>
+			<span class="inline-flex min-w-0 items-start gap-2 text-fg"><Icon name="shield" size={12} class="mt-[2px] shrink-0" /><span class="min-w-0 break-words">Bypass is on: commands run without asking</span></span>
 			<button type="button" class="pressable shrink-0 rounded-full px-2 py-0.5 text-fg underline-offset-2 hover:underline disabled:opacity-50" disabled={!!threadSettings.busy[id]} onclick={() => threadSettings.setBypass(id, false)} data-testid="bypass-off">Turn off</button>
 		</div>
 	{/if}

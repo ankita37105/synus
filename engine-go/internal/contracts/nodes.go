@@ -60,6 +60,30 @@ type Node struct {
 	OS             string            // e.g. "ubuntu 24.04" (installer report)
 	Arch           string            // "amd64" | "arm64"
 	Caps           []string          // link capabilities from hello (see wire.Cap*)
+
+	// Capacity is the node's latest run/helper load from its heartbeat (contract 6.1). It is
+	// live state the link hub keeps in memory, never stored; nil = not reported or offline.
+	Capacity *NodeCapacity
+}
+
+// NodeCapacity is heartbeat.capacity (docs/autonomy-contract.md 6.1): the agent's concurrent-run
+// cap (0 = no cap), the runs started on it, the runs waiting in the link's queue, the helpers one
+// task may have and the helpers working now. It is node.capacity on the REST/event node object.
+type NodeCapacity struct {
+	MaxRuns        int `json:"max_runs"`
+	Running        int `json:"running"`
+	Queued         int `json:"queued"`
+	MaxHelpers     int `json:"max_helpers"`
+	HelpersRunning int `json:"helpers_running"`
+}
+
+// FreeRuns is max_runs - running - queued (negative when runs wait; a large number when the
+// agent has no cap).
+func (c NodeCapacity) FreeRuns() int {
+	if c.MaxRuns <= 0 {
+		return 1<<20 - c.Running - c.Queued
+	}
+	return c.MaxRuns - c.Running - c.Queued
 }
 
 // MaxInstallLogTail bounds Node.InstallLogTail (the stores keep the last bytes).
@@ -314,52 +338,7 @@ type TaskStore interface {
 	ClearTaskProject(ctx context.Context, userID, projectID string) error
 }
 
-// ---- Projects ----
-
-// Project statuses.
-const (
-	ProjectActive   = "active"
-	ProjectArchived = "archived"
-)
-
-// Project groups chats and tasks that live on one server at a time. NodeID ""
-// means "Auto": the hub pins a server when the first task starts. Slug is
-// immutable (the files live in ~/synus/projects/<slug>/ on the server).
-type Project struct {
-	ID        string
-	UserID    string
-	Name      string
-	Slug      string
-	NodeID    string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
-// ProjectPatch updates the non-nil fields. NodeID "" unpins (back to Auto).
-type ProjectPatch struct {
-	Name   *string
-	NodeID *string
-	Status *string
-}
-
-// ProjectStore persists projects.
-type ProjectStore interface {
-	// CreateProject inserts p; ErrConflict when the user already has that slug.
-	CreateProject(ctx context.Context, p Project) (Project, error)
-	GetProject(ctx context.Context, userID, projectID string) (Project, error)
-	GetProjectBySlug(ctx context.Context, userID, slug string) (Project, error)
-	// ListProjects returns the user's projects, newest first.
-	ListProjects(ctx context.Context, userID string) ([]Project, error)
-	// UpdateProject applies the patch. Changing the pinned node while a task of
-	// the project is running or waiting returns ErrProjectBusy.
-	UpdateProject(ctx context.Context, userID, projectID string, p ProjectPatch) (Project, error)
-	// PinProjectNode sets the node only if the project is still unpinned and
-	// returns the current row either way (the loser of a race sees the winner).
-	PinProjectNode(ctx context.Context, userID, projectID, nodeID string) (Project, error)
-	// DeleteProject removes the project and detaches its threads and tasks.
-	DeleteProject(ctx context.Context, userID, projectID string) error
-}
+// ---- Projects: see projects.go ----
 
 // ---- Schedules (mirror of what nodes report) ----
 

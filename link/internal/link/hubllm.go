@@ -35,7 +35,7 @@ type hubProviderMark struct {
 	at    time.Time
 }
 
-var hubProviders sync.Map // hubProviderKey -> hubProviderMark
+var hubProviders sync.Map  // hubProviderKey -> hubProviderMark
 var legacyRetired sync.Map // hubProviderKey -> struct{}: legacy entry already retired this process
 
 type hubProviderKey struct {

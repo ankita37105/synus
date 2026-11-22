@@ -52,7 +52,15 @@ type Node struct {
 	// Fleet routing metadata (user-chosen; omitted when empty).
 	Tags []string `json:"tags,omitempty"`
 	Role string   `json:"role,omitempty"`
+
+	// Capacity is the node's live run/helper load from its heartbeat (contract 6.1); omitted
+	// when the node has not reported one or is offline.
+	Capacity *NodeCapacity `json:"capacity,omitempty"`
 }
+
+// NodeCapacity is node.capacity and heartbeat.capacity:
+// {max_runs, running, queued, max_helpers, helpers_running}.
+type NodeCapacity = contracts.NodeCapacity
 
 // InstallOpts is node.install_opts and the `install_opts` request field of
 // POST /api/nodes, /api/nodes/join-token and /api/nodes/{id}/retry-install.
@@ -70,6 +78,10 @@ func NodeOf(n contracts.Node) Node {
 	if n.InstallOpts != (contracts.InstallOpts{}) {
 		o := n.InstallOpts
 		v.InstallOpts = &o
+	}
+	if n.Capacity != nil {
+		c := *n.Capacity
+		v.Capacity = &c
 	}
 	if !n.LastSeen.IsZero() {
 		ls := n.LastSeen.Unix()
@@ -398,18 +410,22 @@ func PubKeyFingerprint(pubB64 string) string {
 
 // Project is the contract `project` object.
 type Project struct {
-	ID        string  `json:"id"`
-	Name      string  `json:"name"`
-	Slug      string  `json:"slug"`
-	NodeID    *string `json:"node_id"`
-	Status    string  `json:"status"`
-	CreatedAt int64   `json:"created_at"`
-	UpdatedAt int64   `json:"updated_at"`
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	Slug   string  `json:"slug"`
+	NodeID *string `json:"node_id"`
+	Status string  `json:"status"`
+	// MaxParallel is how many of the project's tasks may run at once (1..32,
+	// docs/autonomy-contract.md 6.2).
+	MaxParallel int   `json:"max_parallel"`
+	CreatedAt   int64 `json:"created_at"`
+	UpdatedAt   int64 `json:"updated_at"`
 }
 
 // ProjectOf converts a stored project (empty node = null = Auto).
 func ProjectOf(p contracts.Project) Project {
-	v := Project{ID: p.ID, Name: p.Name, Slug: p.Slug, Status: p.Status, CreatedAt: p.CreatedAt.Unix(), UpdatedAt: p.UpdatedAt.Unix()}
+	v := Project{ID: p.ID, Name: p.Name, Slug: p.Slug, Status: p.Status, MaxParallel: contracts.ClampProjectMaxParallel(p.MaxParallel),
+		CreatedAt: p.CreatedAt.Unix(), UpdatedAt: p.UpdatedAt.Unix()}
 	if p.NodeID != "" {
 		n := p.NodeID
 		v.NodeID = &n
@@ -444,6 +460,10 @@ type ServerRef struct {
 	Status string   `json:"status"`
 	Tags   []string `json:"tags,omitempty"`
 	Role   string   `json:"role,omitempty"`
+	// FreeSlots is the hub's view of free run slots on the server (max_runs -
+	// running - queued from its heartbeat, floored at 0; contract 6.3); nil when
+	// unknown or the agent has no cap.
+	FreeSlots *int `json:"free_slots,omitempty"`
 }
 
 // Delegation frames. DelegateData is node -> hub; the other two are hub -> node.

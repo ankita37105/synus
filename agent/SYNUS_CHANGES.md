@@ -36,11 +36,23 @@ upstream test suite).
 | `gateway/run_turn.py`, `gateway/wake.py` | the virtual model name sent to an API server (proxy mode, wake) follows the brand |
 | `agent/anthropic_adapter.py`, `agent/auxiliary_client.py`, `agent/client_lifecycle.py` | provider app-attribution headers (`HTTP-Referer`, `X-Title`) and `User-Agent` |
 | `plugins/model-providers/{ai-gateway,fireworks,kimi-coding,opencode-zen}/__init__.py`, `plugins/image_gen/openrouter`, `plugins/video_gen/openrouter`, `plugins/web/perplexity/provider.py` | same attribution headers |
-| `gateway/platforms/api_server_runs.py`, `tools/approval_context.py`, `tools/approval_detection.py`, `tools/delegate_tool_config.py` | per-run Bypass (autonomy contract v1): `POST /v1/runs` accepts `approval_mode: "off"` and `subagent_auto_approve: true` for that run only, held in contextvars (never written to config, never leaks into other runs). Under it the root and its helpers get no approval prompts and soft parser-limit / malformed-exec prompts auto-approve; `approvals.deny` globs and catastrophic patterns (`rm -rf /`, `mkfs`, `dd of=/dev/sd*`, fork bombs, wiping `$HOME`) are still denied, including on commands too large for the parser |
+| `gateway/platforms/api_server_runs.py`, `gateway/platforms/api_server_bypass_grant.py` (new), `tools/approval_context.py`, `tools/approval_detection.py`, `tools/delegate_tool_config.py` | per-run Bypass (autonomy contract v1): `POST /v1/runs` accepts `approval_mode: "off"` and `subagent_auto_approve: true` for that run only, held in contextvars (never written to config, never leaks into other runs), and only with a valid `bypass_grant` from synus-link (contract below; the agent can read API_SERVER_KEY, so the key alone is not enough). Under it the root and its helpers get no approval prompts; `approvals.deny` globs, catastrophic patterns (`rm -rf /`, `mkfs`, `dd of=/dev/sd*`, fork bombs, wiping `$HOME`), parser-limit / malformed-exec payloads (blocked; the saved `blocked-scripts/*.sh` is the way forward) and self-edits of Synus settings are still denied |
+| `tools/approval_floors.py`, `tools/approval.py` | Bypass self-edit floor: while either Bypass flag is bound, a terminal command that writes / edits / moves / chmods / chowns `config.yaml`, `.env`, `SOUL.md`, `SYNUS.md`, the Hermes home dir itself or the approvals settings (sed -i, tee, `>`/`>>` targets, cp/mv/install/ln/rsync, python/perl/awk/node one-liners, find -exec, yq, `synus/hermes config set`, `... approvals`), and any execute_code script naming them (or over 128k chars), is hard-blocked (`bypass_self_edit: true`, never prompted or auto-approved). Text matching is best-effort; file ownership on the host is the durable control |
+| `tools/approval_context.py`, `tools/approval_floors.py`, `tools/approval.py` | `approvals.deny` is snapshotted per Hermes home when `tools.approval` is imported (process start); under a Bypass run the deny floor uses that copy unioned with the live list, so rewriting config.yaml mid-process cannot drop a rule. Hardline patterns are compiled constants, never read from disk |
 | `tools/delegate_tool_child_run.py`, `tools/file_state.py` | helper `files_written` lists the files the helper actually wrote: `file_state` keeps per-task read/write logs (`writes_for_task` / `reads_for_task`) and the child's `subagent.complete` reads them, on the success and the failed/stopped path (upstream used `writes_since("", t, [])`, which filtered on an empty path list, so it was always empty, and `files_read` included write-only paths) |
 | `gateway/platforms/api_server_subagents.py`, `gateway/platforms/api_server_runs.py`, `tools/delegate_tool_progress.py` | started `subagent.tool` events (children and grandchildren) carry `args`: the tool arguments, flat, secret-redacted, <= 1500 chars per value and 4000 in total, so the panel can title steps and list written files |
 | `tools/delegate_tool_routes.py`, `tools/delegate_tool.py` | per-task `model` / `provider` in `delegate_task` (the Auto roster from the run instructions) override the default backend's route for that task: names only (`^[A-Za-z0-9._:/@+-]{1,200}$`), resolved by the normal credential resolver against this server's config; a named provider drops the route's endpoint/key; profile routes and other backends ignore them |
 | `cron/` job creation, `cron/synus_bridge.py` | cron jobs record the Synus thread that created them (`synus_origin_thread`, from the run instructions "Thread id: …"); the `synus_run` record carries it as `origin_thread` so scheduled results land in that thread |
+
+### Bypass grant file contract (synus-link creates, agent reads)
+
+- Body field `bypass_grant`: the token, 32+ random bytes as lowercase hex (64-512 chars, even length). The run must also carry `X-Hermes-Session-Key`.
+- Directory: `$SYNUS_BYPASS_GRANT_DIR` in the agent's env, default `/run/synus-link/grants`; the agent needs search (x) permission on it and read permission on the file.
+- File name: `sha256(token ASCII bytes)` as lowercase hex, no extension.
+- File: regular file (opened with `O_NOFOLLOW|O_NONBLOCK`: no symlink, no FIFO), exactly one hard link, owner uid != the agent's euid, no group/world write bit (0644, or 0640 with the agent's group), <= 4096 bytes.
+- Content: JSON object `{"session_key": "<exact X-Hermes-Session-Key of the run>", "expires_at": <unix seconds, int or float>}`; must be unexpired at run start.
+- Single use: a token starts at most one Bypass run per agent process (remembered in memory until `expires_at`); the link should delete the file after the run starts or expires. Any failure ignores `approval_mode` / `subagent_auto_approve` with a warning and the run gets normal approvals. On a host without `O_NOFOLLOW`/euid (Windows) grants always fail closed.
+- Tests: `tests/synus/test_bypass_grant.py`, `tests/synus/test_run_bypass.py`.
 
 ## Synus overlay additions (autonomy round, no upstream files)
 
@@ -48,6 +60,12 @@ upstream test suite).
   adds it to existing configs that lack it, a value already set is kept. Same for `delegation.max_spawn_depth: 2`
   (helpers may run helpers) and `gateway.api_server.max_concurrent_runs` (template 24; the installer sizes it from
   memory, 4 per GB clamped to 8..64).
+- Scale round (contract 6.1/6.3): template also sets `delegation.orchestrator_enabled: true` (helpers at depth 1 may
+  delegate; depth 2 is the leaf floor). `install_overlay.sh` accepts `SYNUS_MAX_CONCURRENT_RUNS` (positive integer)
+  to override the memory sizing, logs the chosen value and why, and on re-runs logs that an existing value is kept.
+  Runs past the cap get 429 and queue in synus-link instead of failing. `overlay/SYNUS.md` gains "Big jobs across many
+  servers": `synus-delegate --target auto|tag:<t>|<server id>` many at once, then `synus-delegate wait --timeout 6h`
+  per child, local `delegate_task` helpers inside each server, nested helpers, and queued work is normal.
 - `overlay/bin/synus-mission` (new CLI): `synus-mission report|block|done --task <id> "<text>" [--need X]...` writes
   `~/.synus/missions/<task_id>.json` atomically (`{task_id, kind, text, needs}`, text <= 4000 chars, task id
   `^[A-Za-z0-9_.:-]{1,128}$`, `--task` defaults to `$SYNUS_TASK_ID`); a later `report` never replaces a `block`/`done`.

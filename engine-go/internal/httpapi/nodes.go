@@ -132,6 +132,9 @@ func (s *server) nodeView(n contracts.Node) wire.Node {
 	if s.deps.Link != nil && (n.Status == contracts.NodeStatusOnline) && !s.deps.Link.IsOnline(n.ID) {
 		v.Status = contracts.NodeStatusOffline
 	}
+	if c := s.nodeCapacity(n.ID); c != nil {
+		v.Capacity = c
+	}
 	return v
 }
 

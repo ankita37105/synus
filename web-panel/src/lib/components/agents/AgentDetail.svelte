@@ -246,7 +246,7 @@
 										rows="2"
 										aria-label="Your answer to {agent.name}"
 										placeholder="Type your answer"
-										class="min-h-[44px] w-full resize-none rounded-ctl border border-border bg-bg px-3 py-2 text-base text-fg placeholder:text-subtle focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+										class="min-h-[44px] w-full resize-none rounded-ctl border border-border bg-bg px-3 py-2 text-[16px] text-fg md:text-base placeholder:text-subtle focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
 										onkeydown={(e) => {
 											if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 												e.preventDefault();
@@ -275,7 +275,7 @@
 					{#if agent.summary}
 						<div class="rounded-card bg-surface px-4 py-3.5 text-base" data-testid="agent-summary"><Markdown source={agent.summary} /></div>
 					{:else if !final}
-						<p class="flex items-center gap-2.5 rounded-card bg-surface px-4 py-3 text-sm" data-testid="agent-live" aria-live="polite">
+						<p class="flex items-center gap-2.5 rounded-card bg-surface px-4 py-3 text-sm" data-testid="agent-live">
 							<Dot state={st.dot} pulse={st.pulse} size={7} />
 							<span class="min-w-0 flex-1 truncate {agent.status === 'running' ? 'shimmer' : 'text-muted'}">{liveLine}</span>
 						</p>
@@ -466,7 +466,7 @@
 								void send();
 							}
 						}}
-						class="max-h-40 min-h-[36px] w-full resize-none bg-transparent py-1.5 text-base text-fg placeholder:text-subtle focus:outline-none {msgWhy ? 'cursor-not-allowed opacity-60' : ''}"
+						class="max-h-40 min-h-[36px] w-full resize-none bg-transparent py-1.5 text-[16px] text-fg md:text-base placeholder:text-subtle focus:outline-none {msgWhy ? 'cursor-not-allowed opacity-60' : ''}"
 					></textarea>
 					<Button variant="primary" size="md" icon type="submit" label={mode === 'followup' ? 'Start follow-up' : 'Send message'} loading={sending} disabled={!!msgWhy || !draft.trim()}><Icon name="arrow-up" size={16} /></Button>
 				</div>

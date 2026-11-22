@@ -25,6 +25,7 @@ import { validateBaseUrl } from '$lib/util/url';
 import { urlPlaceholders } from '$lib/util/connectors';
 import { registerNodesMock } from './mock/nodes';
 import { registerFleetMock } from './mock/fleet';
+import { registerFleetViewMock } from './mock/fleetView';
 import { registerAgentsMock, runAgentsDemo } from './mock/agents';
 import { registerSettingsMock } from './mock/settings';
 import { registerPoolsMock } from './mock/pools';
@@ -389,7 +390,7 @@ async function runInstall(nodeId: string, uid: string, fromPhase: number) {
 		);
 	}
 	save();
-	emit(uid, 'node_status', { node: strip(n), phase: 'done', log_line: 'Synus agent is online' });
+	emit(uid, 'node_status', { node: nodeOut(n), phase: 'done', log_line: 'Synus agent is online' });
 }
 
 // ---- scripted task ----
@@ -932,7 +933,7 @@ route('PUT', '/api/agent', true, ({ uid, body }) => {
 	return json(200, S.agents[uid]);
 });
 
-route('GET', '/api/nodes', true, ({ uid }) => json(200, { nodes: mine(S.nodes, uid).map(strip) }));
+route('GET', '/api/nodes', true, ({ uid }) => json(200, { nodes: mine(S.nodes, uid).map(nodeOut) }));
 route('POST', '/api/nodes', true, async ({ uid, body }) => {
 	if (!installerStamped) return fail(503, 'installer_not_stamped', 'installer is not available');
 	const { name, host, port, username, auth } = body;
@@ -959,7 +960,7 @@ route('POST', '/api/nodes', true, async ({ uid, body }) => {
 	};
 	S.nodes.push(n);
 	save();
-	return json(202, { node: strip(n) });
+	return json(202, { node: nodeOut(n) });
 });
 route('POST', '/api/nodes/join-token', true, ({ uid, body }) => {
 	if (!installerStamped) return fail(503, 'installer_not_stamped', 'installer is not available');
@@ -986,7 +987,7 @@ route('POST', '/api/nodes/join-token', true, ({ uid, body }) => {
 	// pretend the user ran the command a few seconds later
 	setTimeout(() => void runInstall(n.id, uid, 1), 6000);
 	return json(200, {
-		node: strip(n),
+		node: nodeOut(n),
 		join_token: jt,
 		command: `curl -fsSL ${location.origin}/install.sh | sudo bash -s -- ${jt}`
 	});
@@ -999,17 +1000,17 @@ route('POST', '/api/nodes/([^/]+)/confirm-host', true, ({ uid, body, m }) => {
 	n.status = 'installing';
 	save();
 	void runInstall(n.id, uid, 0);
-	return json(202, { node: strip(n) });
+	return json(202, { node: nodeOut(n) });
 });
 route('POST', '/api/nodes/([^/]+)/update', true, ({ uid, m }) => {
 	const n = node(uid, m[1] as string);
 	if (!n) return fail(404, 'not_found', 'Server not found.');
 	n.status = 'updating';
-	emit(uid, 'node_status', { node: strip(n) });
+	emit(uid, 'node_status', { node: nodeOut(n) });
 	setTimeout(() => {
 		n.status = 'online';
 		n.agent_version = '0.1.1';
-		emit(uid, 'node_status', { node: strip(n), phase: 'done' });
+		emit(uid, 'node_status', { node: nodeOut(n), phase: 'done' });
 	}, 2500);
 	return json(202);
 });
@@ -1039,7 +1040,7 @@ registerNodesMock({
 		if (!n) return;
 		Object.assign(n, fields);
 		save();
-		emit(n.user_id, 'node_status', { node: strip(n) });
+		emit(n.user_id, 'node_status', { node: nodeOut(n) });
 	},
 	progress: (uid, id, phase, line) => {
 		const uids = uid ? [uid] : [S.nodes.find((x) => x.id === id)?.user_id ?? ''];
@@ -1050,6 +1051,7 @@ registerNodesMock({
 });
 // fleet plans and claims (mock/fleet.ts)
 registerFleetMock({ route: (method, path, h) => route(method, path, true, h), json, fail });
+registerFleetViewMock({ route: (method, path, h) => route(method, path, true, h), json, threads: (uid) => S.threads.filter((t) => t.user_id === uid) });
 // missions, per-chat Bypass, seen marks, digest and unread (mock/missions.ts)
 const missionsMock = registerMissionsMock({
 	route: (method, path, h) => route(method, path, true, h),
@@ -1319,6 +1321,17 @@ route('DELETE', '/api/secrets/([^/]+)', true, ({ uid, m }) => {
 });
 
 const OPEN = ['running', 'waiting'];
+/** a node as the hub sends it: online servers report how busy they are (contract 6.1) */
+function nodeOut(n: Owned<SynusNode>): SynusNode {
+	const out = strip(n) as SynusNode;
+	if (n.status !== 'online') return out;
+	const on = S.tasks.filter((t) => t.node_id === n.id);
+	const running = on.filter((t) => OPEN.includes(t.status)).length;
+	return {
+		...out,
+		capacity: { max_runs: 4, running: Math.min(4, running), queued: on.filter((t) => t.status === 'queued').length, max_helpers: 16, helpers_running: 0 }
+	};
+}
 /** is another task of this project running (queued ones wait their turn)? */
 function projectBusy(projectId: string, exceptTaskId?: string) {
 	const tids = new Set(S.threads.filter((x) => x.project_id === projectId).map((x) => x.id));
@@ -1364,18 +1377,24 @@ route('POST', '/api/projects', true, ({ uid, body }) => {
 	const taken = new Set(mine(S.projects, uid).map((p) => p.slug));
 	for (let i = 2; taken.has(slug); i++) slug = `${slugify(name)}-${i}`;
 	const now = new Date().toISOString();
-	const p: Owned<Project> = { id: rid('prj'), user_id: uid, name, slug, node_id: body.node_id ?? null, status: 'active', created_at: now, updated_at: now };
+	const p: Owned<Project> = { id: rid('prj'), user_id: uid, name, slug, node_id: body.node_id ?? null, status: 'active', max_parallel: 4, created_at: now, updated_at: now };
 	S.projects.push(p);
 	save();
 	return json(201, { project: strip(p) });
 });
-route('PUT', '/api/projects/([^/]+)', true, ({ uid, body, m }) => {
+// the hub accepts PATCH and PUT for project edits
+const updateProjectRoute: Handler = ({ uid, body, m }) => {
 	const p = S.projects.find((x) => x.id === m[1] && x.user_id === uid);
 	if (!p) return fail(404, 'not_found', 'Project not found.');
 	if ('name' in body) {
 		const name = String(body.name ?? '').trim();
 		if (!name || name.length > 80) return fail(400, 'invalid_name', 'Give the project a name (up to 80 characters).');
 		p.name = name;
+	}
+	if (body.max_parallel !== undefined) {
+		const n = Number(body.max_parallel);
+		if (!Number.isInteger(n) || n < 1 || n > 32) return fail(400, 'invalid_max_parallel', 'Pick a whole number from 1 to 32.');
+		p.max_parallel = n;
 	}
 	if (body.status !== undefined) {
 		if (body.status !== 'active' && body.status !== 'archived') return fail(400, 'invalid_status', 'Status must be active or archived.');
@@ -1389,7 +1408,9 @@ route('PUT', '/api/projects/([^/]+)', true, ({ uid, body, m }) => {
 	p.updated_at = new Date().toISOString();
 	save();
 	return json(200, { project: strip(p) });
-});
+};
+route('PUT', '/api/projects/([^/]+)', true, updateProjectRoute);
+route('PATCH', '/api/projects/([^/]+)', true, updateProjectRoute);
 route('DELETE', '/api/projects/([^/]+)', true, ({ uid, m }) => {
 	if (!S.projects.some((x) => x.id === m[1] && x.user_id === uid)) return fail(404, 'not_found', 'Project not found.');
 	S.projects = S.projects.filter((x) => x.id !== m[1]);
@@ -2068,7 +2089,7 @@ if (typeof window !== 'undefined') {
 			n.pubkey = k.publicKeyB64;
 			n.pubkey_fingerprint = await pubkeyFingerprint(k.publicKeyB64);
 			save();
-			emit(n.user_id, 'node_status', { node: strip(n) });
+			emit(n.user_id, 'node_status', { node: nodeOut(n) });
 		},
 		setAdmin(email: string, flag: boolean) {
 			const u = S.users.find((x) => x.email === email);
@@ -2157,7 +2178,7 @@ if (typeof window !== 'undefined') {
 			if (patch.install_phase !== undefined) n.install_phase = patch.install_phase;
 			if (patch.no_model_key !== undefined) patch.no_model_key ? noKeyNodes.add(nodeId) : noKeyNodes.delete(nodeId);
 			save();
-			emit(n.user_id, 'node_status', { node: strip(n) });
+			emit(n.user_id, 'node_status', { node: nodeOut(n) });
 		},
 		/** the bodies the panel POSTed to /api/tasks/{id}/respond */
 		responds: () => respondLog.slice(),
@@ -2167,7 +2188,7 @@ if (typeof window !== 'undefined') {
 			if (!n) throw new Error('no such node');
 			n.status = status;
 			save();
-			emit(n.user_id, 'node_status', { node: strip(n) });
+			emit(n.user_id, 'node_status', { node: nodeOut(n) });
 		},
 		/** simulate a hub whose installer has not been stamped (SSH + one-command connect fail) */
 		setInstallerStamped(v: boolean) {

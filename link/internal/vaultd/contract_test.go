@@ -115,7 +115,7 @@ func TestContractFixtures(t *testing.T) {
 			s = execNorm.Replace(s)
 		}
 		s = signFPRe.ReplaceAllString(s, `"sign_pub_fp":"AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH"`) // random per run
-		s = dateRe.ReplaceAllString(s, "") // volatile header from the Go test server
+		s = dateRe.ReplaceAllString(s, "")                                                          // volatile header from the Go test server
 		s = strings.ReplaceAll(s, `,}`, `}`)
 		var buf bytes.Buffer
 		if err := json.Indent(&buf, []byte(s), "      ", "  "); err != nil {

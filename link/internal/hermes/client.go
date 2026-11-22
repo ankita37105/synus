@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,10 @@ type RunRequest struct {
 	// overlay: gateway/platforms/api_server_runs.py _run_approval_bypass). Hard-line blocks still apply.
 	ApprovalMode        string `json:"approval_mode,omitempty"`
 	SubagentAutoApprove bool   `json:"subagent_auto_approve,omitempty"`
+	// BypassGrant is the one-run token the agent checks against the grant file synus-link wrote
+	// (link/internal/link/bypassgrant.go); without a matching grant the agent ignores the two
+	// fields above. Never set without them, never set them without it.
+	BypassGrant string `json:"bypass_grant,omitempty"`
 
 	// SessionKey is sent as X-Hermes-Session-Key (the Synus thread id): the agent keeps one
 	// conversation per key, so only the new input has to be sent once a session exists.
@@ -82,10 +87,47 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+	// RetryAfter is the answer's Retry-After header in seconds form (0 when absent).
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("agent api %d %s: %s", e.Status, e.Code, e.Message)
+}
+
+// IsBusy reports whether err is the agent saying "no room right now, try again": a 429 at its
+// concurrent-run cap (gateway.api_server.max_concurrent_runs, code rate_limit_exceeded) or a 503
+// while the gateway drains for a restart (gateway_draining). Such a start can be retried as is
+// (the Idempotency-Key is only recorded once a run is admitted).
+func IsBusy(err error) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	if ae.Status == http.StatusTooManyRequests || ae.Code == "rate_limit_exceeded" || ae.Code == "gateway_draining" {
+		return true
+	}
+	if ae.Status == http.StatusServiceUnavailable || ae.Status == http.StatusConflict {
+		m := strings.ToLower(ae.Message)
+		return strings.Contains(m, "too many concurrent") || strings.Contains(m, "at capacity") ||
+			strings.Contains(m, "draining") || strings.Contains(m, "busy")
+	}
+	return false
+}
+
+var maxRunsRe = regexp.MustCompile(`(?i)\(max (\d{1,6})\)`)
+
+// MaxRunsFrom returns the cap named in a busy answer ("Too many concurrent runs (max 24)"), or 0.
+func MaxRunsFrom(err error) int {
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return 0
+	}
+	if m := maxRunsRe.FindStringSubmatch(ae.Message); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return n
+	}
+	return 0
 }
 
 // Client talks to the agent API. Key is called per request so a rotated
@@ -136,6 +178,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 }
 
 // validHeaderValue accepts 1-128 visible ASCII characters (no spaces, no control characters).
+// ValidHeaderValue reports whether s is sent as a header (X-Hermes-Session-Key, Idempotency-Key);
+// an invalid value is left out of the request.
+func ValidHeaderValue(s string) bool { return validHeaderValue(s) }
+
 func validHeaderValue(s string) bool {
 	if s == "" || len(s) > 128 {
 		return false
@@ -156,7 +202,11 @@ func (c *Client) do(req *http.Request, out any) error {
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode/100 != 2 {
-		return parseAPIError(resp.StatusCode, data)
+		err := parseAPIError(resp.StatusCode, data)
+		if s, perr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); perr == nil && s > 0 && s <= 3600 {
+			err.(*APIError).RetryAfter = time.Duration(s) * time.Second
+		}
+		return err
 	}
 	if out != nil && len(data) > 0 {
 		return json.Unmarshal(data, out)

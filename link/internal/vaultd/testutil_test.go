@@ -48,7 +48,7 @@ type tenv struct {
 
 func newEnv(t *testing.T) *tenv {
 	t.Helper()
-	pinMem = 8 // fast argon2 in tests
+	pinMem = 8                   // fast argon2 in tests
 	trustConfirmRequired = false // tests that exercise the confirm gate switch it on
 	st, err := OpenStore(tempStoreDir(t))
 	if err != nil {

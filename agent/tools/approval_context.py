@@ -8,6 +8,7 @@ gate in :mod:`tools.approval`.
 import contextvars
 import logging
 import os
+import threading  # SYNUS: startup deny snapshot lock
 from agent.i18n import t
 from hermes_cli.config import cfg_get
 from utils import env_var_enabled, is_truthy_value
@@ -323,6 +324,65 @@ def run_approvals_off() -> bool:
 def run_subagent_auto_approve() -> bool:
     """SYNUS: True while the current run asked for ``subagent_auto_approve: true`` (or approvals off)."""
     return _synus_run_subagent_auto_approve.get() or _synus_run_approvals_off.get()
+
+
+def run_bypass_active() -> bool:
+    """SYNUS: True while either per-run Bypass flag is bound (approvals off or helper auto-approve)."""
+    return _synus_run_approvals_off.get() or _synus_run_subagent_auto_approve.get()
+
+
+# SYNUS: ``approvals.deny`` as it stood when this process started, per Hermes home. Under a Bypass
+# run the floors read the deny rules from here (plus any rules added on disk since — a union can only
+# add restrictions), so an agent that rewrites config.yaml mid-process cannot drop a deny rule. The
+# hardline (catastrophic) patterns are compiled constants in tools.approval_detection and are never
+# read from disk.
+_startup_deny_by_home: dict[str, tuple[str, ...]] = {}
+_startup_deny_lock = threading.Lock()
+
+
+def _home_key() -> str:
+    try:
+        from hermes_constants import get_hermes_home
+        return str(get_hermes_home())
+    except Exception:
+        return ""
+
+
+def _deny_list(cfg) -> tuple[str, ...]:
+    deny = (cfg or {}).get("deny") if isinstance(cfg, dict) else None
+    if not isinstance(deny, (list, tuple)):
+        return ()
+    return tuple(p for p in deny if isinstance(p, str) and p.strip())
+
+
+def snapshot_startup_approval_config() -> None:
+    """SYNUS: record this home's ``approvals.deny`` once (idempotent; called at tools.approval import)."""
+    key = _home_key()
+    with _startup_deny_lock:
+        if key in _startup_deny_by_home:
+            return
+    rules = _deny_list(_get_approval_config())
+    with _startup_deny_lock:
+        _startup_deny_by_home.setdefault(key, rules)
+
+
+def floor_deny_patterns() -> list:
+    """``approvals.deny`` globs for the unconditional floor. Outside a Bypass run: the live config, as
+    upstream. Under a Bypass run (SYNUS): the process-start copy unioned with the live list."""
+    try:
+        live = _deny_list(_get_approval_config())
+    except Exception:
+        live = ()
+    if not run_bypass_active():
+        return list(live)
+    key = _home_key()
+    with _startup_deny_lock:
+        cached = _startup_deny_by_home.get(key)
+    if cached is None:
+        # First sight of this home in a Bypass run: nothing older to trust, record what is there now.
+        with _startup_deny_lock:
+            cached = _startup_deny_by_home.setdefault(key, live)
+    return list(dict.fromkeys(cached + live))
 
 
 def _get_approval_mode() -> str:

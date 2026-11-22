@@ -71,6 +71,8 @@ export interface SynusNode {
 	/** fleet routing: tags and role the user gave this server (PATCH /api/nodes/{id} {tags, role}) */
 	tags?: string[];
 	role?: string;
+	/** how busy the server is (contract 6.1); absent on older hubs */
+	capacity?: NodeCapacity;
 }
 
 export type InstallPhase = 'connecting' | 'connecting_hub' | 'installing_deps' | 'installing_agent' | 'starting' | 'done';
@@ -218,6 +220,8 @@ export interface Project {
 	/** null = "Auto": the hub pins a server when the first task starts */
 	node_id: string | null;
 	status: 'active' | 'archived';
+	/** how many tasks of this project may run at once (contract 6.2); absent = hub default */
+	max_parallel?: number;
 	created_at: string | number;
 	updated_at: string | number;
 }
@@ -1006,4 +1010,47 @@ export interface AgentFinishedPayload {
 	tokens_out: number;
 	cost_usd?: number;
 	files: AgentFile[];
+}
+
+// ---- fleet view: every agent and task across servers and projects (GET /api/fleet) ----
+
+/** how busy one server is: runs (top-level tasks) and helpers (sub-agents) against its limits */
+export interface NodeCapacity {
+	max_runs: number;
+	running: number;
+	queued: number;
+	max_helpers: number;
+	helpers_running: number;
+}
+
+export interface FleetServer {
+	id: string;
+	name: string;
+	status: NodeStatus;
+	/** null when the server is offline or runs a link too old to report it */
+	capacity: NodeCapacity | null;
+}
+
+export interface FleetTask {
+	id: string;
+	thread_id: string;
+	/** null or "" = quick chat (no project) */
+	project_id: string | null;
+	/** "" while the task waits for a server */
+	node_id: string;
+	title: string;
+	status: TaskStatus;
+	/** helpers working now / helpers ever started for this task */
+	agents_running: number;
+	agents_total: number;
+	/** the task or one of its helpers is waiting for an answer or an approval */
+	needs_you: boolean;
+	/** optional extras the hub may send; the page copes without them */
+	project_name?: string;
+	updated_at?: number;
+}
+
+export interface FleetView {
+	servers: FleetServer[];
+	tasks: FleetTask[];
 }

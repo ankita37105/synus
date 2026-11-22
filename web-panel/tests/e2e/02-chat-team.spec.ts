@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { showAllSteps } from './helpers';
 
 test('subagent task shows steps, 2 subagents, an approval; approve -> done', async ({ page }) => {
 	await page.goto('/chat');
@@ -13,14 +14,17 @@ test('subagent task shows steps, 2 subagents, an approval; approve -> done', asy
 	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
 	await expect(page.getByText('Create a mobile game inspired by Tetris').first()).toBeVisible();
 
-	// steps stream in
+	// steps stream in (the chat shows key findings by default; "All steps" lists every step)
+	await showAllSteps(page);
 	await expect(page.getByText('Reading your request and planning the work').first()).toBeVisible({ timeout: 30_000 });
 
 	// exactly two subagents in team mode
 	const subs = page.getByTestId('task-agents').getByTestId('agent-pill');
 	await expect(subs).toHaveCount(2, { timeout: 30_000 });
-	await expect(subs.nth(0)).toContainText('Game engine');
-	await expect(subs.nth(1)).toContainText('Mobile UI');
+	// helpers are named "Agent 1", "Agent 2" in spawn order (their goals show in the agent panel)
+	await expect(subs.nth(0)).toHaveAttribute('data-agent-id', 'a1');
+	await expect(subs.nth(1)).toHaveAttribute('data-agent-id', 'a2');
+	await expect(subs.nth(0)).toContainText('Agent 1');
 
 	// approval gate: task waits for the user
 	await expect(page.getByText('Needs your approval')).toBeVisible({ timeout: 60_000 });

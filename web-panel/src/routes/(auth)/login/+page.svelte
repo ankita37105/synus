@@ -27,16 +27,18 @@
 
 <svelte:head><title>Log in · Synus</title></svelte:head>
 
-<h1 class="page-title">Welcome back</h1>
-<p class="mt-1 text-sm text-muted">Log in to pick up where your agent left off.</p>
+<header class="text-center">
+	<h1 class="text-title font-semibold tracking-tight">Welcome back</h1>
+	<p class="mt-2 text-sm text-muted">Log in to pick up where your agent left off.</p>
+</header>
 
 <form class="mt-8 space-y-4" onsubmit={submit}>
 	<Input label="Email" type="email" name="email" autocomplete="email" bind:value={email} required />
 	<Input label="Password" type="password" name="password" autocomplete="current-password" bind:value={password} required />
 	{#if error}<p class="text-sm text-danger" role="alert">{error}</p>{/if}
-	<Button type="submit" variant="primary" size="lg" class="w-full" loading={busy}>Log in</Button>
+	<Button type="submit" variant="primary" size="lg" class="!mt-6 w-full" loading={busy}>Log in</Button>
 </form>
 
-<p class="mt-6 text-sm text-muted">
-	New to Synus? <a href="/signup" class="text-fg underline-offset-4 hover:underline">Create an account</a>
+<p class="mt-8 text-center text-sm text-muted">
+	New to Synus? <a href="/signup" class="rounded-sm text-fg underline-offset-4 hover:underline">Create an account</a>
 </p>

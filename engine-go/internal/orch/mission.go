@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
@@ -183,6 +184,16 @@ func MissionBackoff(idle int) time.Duration {
 	return d
 }
 
+// FollowUpTitlePrefix starts the title of a helper follow-up task
+// (POST /api/tasks/{id}/agents/{agent_id}/followup).
+const FollowUpTitlePrefix = "Follow-up · "
+
+// IsFollowUpTask reports whether t is a helper follow-up run. Those never get
+// the chat's Bypass: their brief is the helper's agent-written goal/summary.
+func IsFollowUpTask(t contracts.Task) bool {
+	return t.ParentTaskID == "" && strings.HasPrefix(t.Title, FollowUpTitlePrefix)
+}
+
 // IsMissionTask reports whether t is a mission cycle task.
 func IsMissionTask(t contracts.Task) bool {
 	return t.ParentTaskID == "" && t.Prompt != "" && strings.HasPrefix(t.Title, MissionTitlePrefix)
@@ -253,20 +264,40 @@ func (o *Orch) runDueMission(ctx context.Context, m contracts.Mission, now time.
 	m = cur
 	seen := m.NextWakeAt
 	// Every write below first claims the row (compare-and-set on next_wake_at),
-	// so another hub process that read the same due row backs off.
-	rollMissionDay(&m, now) // a new UTC day resets the counter; saved below
-	if m.CyclesToday >= m.DailyCap && m.DailyCap > 0 {
-		wake := nextUTCDay(now).UnixMilli()
-		if o.claimMission(ctx, m, seen, wake) {
-			m.NextWakeAt = wake
-			o.saveMission(ctx, m, true)
-		}
-		return
-	}
+	// so another hub process that read the same due row backs off; full-row
+	// writes then go through updateMission (optimistic concurrency on updated_at).
 	if m.NodeID == "" || !o.link.IsOnline(m.NodeID) {
+		if o.missionNodeGone(ctx, m) {
+			// The server was deleted: wait for the user to pick another one.
+			if o.claimMission(ctx, m, seen, now.Add(missionTick).UnixMilli()) {
+				o.updateMission(ctx, m.UserID, m.ThreadID, func(x *contracts.Mission) bool {
+					if x.State != contracts.MissionActive {
+						return false
+					}
+					x.State, x.NextWakeAt, x.Needs = contracts.MissionBlocked, 0, []string{MissionNeedServer}
+					return true
+				})
+			}
+			return
+		}
 		// Not connected to this hub process (offline, or held by another one
 		// during a redeploy): only push the wake time, never the rest of the row.
 		o.claimMission(ctx, m, seen, now.Add(missionTick).UnixMilli())
+		return
+	}
+	rollMissionDay(&m, now) // a new UTC day resets the counter
+	if m.CyclesToday >= m.DailyCap && m.DailyCap > 0 {
+		wake := nextUTCDay(now).UnixMilli()
+		if o.claimMission(ctx, m, seen, wake) {
+			o.updateMission(ctx, m.UserID, m.ThreadID, func(x *contracts.Mission) bool {
+				if x.State != contracts.MissionActive {
+					return false
+				}
+				rollMissionDay(x, now)
+				x.NextWakeAt = wake
+				return true
+			})
+		}
 		return
 	}
 	if o.threadBusy(ctx, m.UserID, m.ThreadID) {
@@ -276,7 +307,23 @@ func (o *Orch) runDueMission(ctx context.Context, m contracts.Mission, now time.
 	if !o.claimMission(ctx, m, seen, now.Add(missionWatchdog).UnixMilli()) {
 		return
 	}
-	o.launchCycleLocked(ctx, m, now)
+	// Once claimed the cycle must be created and sent (or the mission
+	// rescheduled) even if the tick's context ends meanwhile.
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pumpTimeout)
+	defer cancel()
+	o.launchCycleLocked(lctx, m, now)
+}
+
+// MissionNeedServer is the need of a mission whose server was deleted.
+const MissionNeedServer = "Pick a server for this chat"
+
+// missionNodeGone reports whether the mission has no server or its server was deleted.
+func (o *Orch) missionNodeGone(ctx context.Context, m contracts.Mission) bool {
+	if m.NodeID == "" {
+		return true
+	}
+	_, err := o.st.GetNode(ctx, m.UserID, m.NodeID)
+	return errors.Is(err, contracts.ErrNotFound)
 }
 
 // claimMission is the compare-and-set on next_wake_at (false: leave it alone).
@@ -324,8 +371,10 @@ func (o *Orch) threadBusy(ctx context.Context, userID, threadID string) bool {
 func (o *Orch) launchCycleLocked(ctx context.Context, m contracts.Mission, now time.Time) {
 	thread, err := o.st.GetThread(ctx, m.UserID, m.ThreadID)
 	if errors.Is(err, contracts.ErrNotFound) {
-		m.State, m.NextWakeAt = contracts.MissionDone, 0
-		o.saveMission(ctx, m, true)
+		o.updateMission(ctx, m.UserID, m.ThreadID, func(x *contracts.Mission) bool {
+			x.State, x.NextWakeAt = contracts.MissionDone, 0
+			return true
+		})
 		return
 	}
 	if err != nil {
@@ -344,7 +393,16 @@ func (o *Orch) launchCycleLocked(ctx context.Context, m contracts.Mission, now t
 	// helpers the roster (contract 4.3); else the last run's model is kept.
 	var roster []wire.RunModel
 	if m.Auto {
-		if node, err := o.st.GetNode(ctx, m.UserID, m.NodeID); err == nil {
+		if node, err := o.st.GetNode(ctx, m.UserID, m.NodeID); errors.Is(err, contracts.ErrNotFound) {
+			o.updateMission(ctx, m.UserID, m.ThreadID, func(x *contracts.Mission) bool {
+				if x.State != contracts.MissionActive {
+					return false
+				}
+				x.State, x.NextWakeAt, x.Needs = contracts.MissionBlocked, 0, []string{MissionNeedServer}
+				return true
+			})
+			return
+		} else if err == nil {
 			if pick, ok := o.autoFor(ctx, ResolveIn{UserID: m.UserID, Model: llm.AutoModel, Text: m.Goal, Mode: mode}, node); ok {
 				model, secretID, roster = pick.model, pick.secret.ID, pick.roster
 			}
@@ -354,7 +412,11 @@ func (o *Orch) launchCycleLocked(ctx context.Context, m contracts.Mission, now t
 	m.CyclesToday++
 	m.NextWakeAt = now.Add(missionWatchdog).UnixMilli() // the finish hook reschedules sooner
 	if err := o.putMission(ctx, &m); err != nil {
-		log.Printf("orch: save mission %s: %v", m.ThreadID, err)
+		// errMissionChanged: the user (or another hub process) changed the
+		// mission since it was read; leave it to them.
+		if !errors.Is(err, errMissionChanged) {
+			log.Printf("orch: save mission %s: %v", m.ThreadID, err)
+		}
 		return
 	}
 	id := randomHex(16)
@@ -366,8 +428,13 @@ func (o *Orch) launchCycleLocked(ctx context.Context, m contracts.Mission, now t
 	})
 	if err != nil {
 		log.Printf("orch: create mission task for %s: %v", m.ThreadID, err)
-		m.NextWakeAt = now.Add(MissionBackoff(m.Idle)).UnixMilli()
-		o.saveMission(ctx, m, true)
+		o.updateMission(ctx, m.UserID, m.ThreadID, func(x *contracts.Mission) bool {
+			if x.State != contracts.MissionActive {
+				return false
+			}
+			x.NextWakeAt = now.Add(MissionBackoff(x.Idle)).UnixMilli()
+			return true
+		})
 		return
 	}
 	o.emitMission(ctx, m)
@@ -391,13 +458,21 @@ func (o *Orch) launchCycleLocked(ctx context.Context, m contracts.Mission, now t
 		delete(rt.applied, id)
 		rt.mu.Unlock()
 	} else {
-		// Launch marked the task failed. Try again after the backoff.
-		m.Idle++
-		m.NextWakeAt = now.Add(MissionBackoff(m.Idle)).UnixMilli()
-		if errors.Is(err, linkhub.ErrOffline) {
-			m.NextWakeAt = now.Add(missionTick).UnixMilli()
-		}
-		o.saveMission(ctx, m, true)
+		// Launch marked the task failed. Try again after the backoff; a server
+		// that just went offline is no idle cycle: look again next tick.
+		offline := errors.Is(err, linkhub.ErrOffline)
+		o.updateMission(ctx, m.UserID, m.ThreadID, func(x *contracts.Mission) bool {
+			if x.State != contracts.MissionActive {
+				return false
+			}
+			if offline {
+				x.NextWakeAt = now.Add(missionTick).UnixMilli()
+				return true
+			}
+			x.Idle++
+			x.NextWakeAt = now.Add(MissionBackoff(x.Idle)).UnixMilli()
+			return true
+		})
 	}
 }
 
@@ -429,9 +504,12 @@ func missionInput(m contracts.Mission, taskID string) string {
 	}
 	fmt.Fprintf(&b, "Keep your progress in %s in the project folder: read it first, update it as you go.\n", MissionTracker)
 	b.WriteString("Do the next batch of real work now. Do not stop to ask questions.\n")
-	fmt.Fprintf(&b, "If only the user can unblock you, run: synus-mission block --task %s \"<what you need>\" --need \"<thing>\"\n", taskID)
-	fmt.Fprintf(&b, "If the whole goal is done, run: synus-mission done --task %s \"<summary>\"\n", taskID)
-	fmt.Fprintf(&b, "Otherwise end with: synus-mission report --task %s \"<what changed in this batch>\"", taskID)
+	// The --task value must be the per-run report key the node puts in the run
+	// instructions; a report filed under the bare task id is discarded there,
+	// so the task id is deliberately not offered here.
+	_ = taskID
+	b.WriteString("Use the exact synus-mission commands from the mission block of your run instructions: their --task value is this run's report key, not the task id.\n")
+	b.WriteString("If only the user can unblock you, run synus-mission block. If the whole goal is done, run synus-mission done. Otherwise end with synus-mission report.")
 	return b.String()
 }
 
@@ -507,13 +585,14 @@ func (o *Orch) ResumeBlocked(ctx context.Context, userID, threadID string) {
 	rt := o.mrt()
 	rt.launchMu.Lock()
 	defer rt.launchMu.Unlock()
-	m, err := o.st.GetMission(ctx, userID, threadID)
-	if err != nil || m.State != contracts.MissionBlocked {
-		return
-	}
-	m.State, m.Needs, m.Idle = contracts.MissionActive, nil, 0
-	m.NextWakeAt = missionNow().Add(missionWatchdog).UnixMilli()
-	o.saveMission(ctx, m, true)
+	o.updateMission(ctx, userID, threadID, func(m *contracts.Mission) bool {
+		if m.State != contracts.MissionBlocked {
+			return false
+		}
+		m.State, m.Needs, m.Idle = contracts.MissionActive, nil, 0
+		m.NextWakeAt = missionNow().Add(missionWatchdog).UnixMilli()
+		return true
+	})
 }
 
 // UserStopped pauses the thread's active mission because the user stopped one
@@ -528,12 +607,13 @@ func (o *Orch) UserStopped(ctx context.Context, userID string, t contracts.Task)
 	rt := o.mrt()
 	rt.launchMu.Lock()
 	defer rt.launchMu.Unlock()
-	m, err := o.st.GetMission(ctx, userID, t.ThreadID)
-	if err != nil || m.State != contracts.MissionActive {
-		return
-	}
-	m.State, m.NextWakeAt = contracts.MissionPaused, 0
-	o.saveMission(ctx, m, true)
+	o.updateMission(ctx, userID, t.ThreadID, func(m *contracts.Mission) bool {
+		if m.State != contracts.MissionActive {
+			return false
+		}
+		m.State, m.NextWakeAt = contracts.MissionPaused, 0
+		return true
+	})
 }
 
 // SetMission applies a user change. Errors are *Error (status + code) or store errors.
@@ -560,68 +640,28 @@ func (o *Orch) SetMission(ctx context.Context, userID, threadID string, in Missi
 	rt.launchMu.Lock()
 	defer rt.launchMu.Unlock()
 
-	m, err := o.st.GetMission(ctx, userID, threadID)
-	if errors.Is(err, contracts.ErrNotFound) {
-		if in.State != contracts.MissionActive {
-			return contracts.Mission{}, errf(http.StatusNotFound, "no_mission", "this chat has no mission")
-		}
-		m = contracts.Mission{UserID: userID, ThreadID: threadID, DailyCap: contracts.DefaultMissionDailyCap}
-		err = nil
-	}
-	if err != nil {
-		return contracts.Mission{}, err
-	}
-	if in.Goal != nil {
-		if g := strings.TrimSpace(*in.Goal); g != "" {
-			if len([]rune(g)) > MaxGoalChars {
-				return contracts.Mission{}, errf(http.StatusBadRequest, "invalid_goal", "the goal is too long")
-			}
-			if g != m.Goal {
-				m.Goal, m.Idle = g, 0
-			}
-		}
-	}
-	if in.DailyCap != nil {
-		m.DailyCap = *in.DailyCap
-	}
-	if in.Auto != nil {
-		m.Auto = *in.Auto
-	}
 	now := missionNow()
-	switch in.State {
-	case contracts.MissionPaused, contracts.MissionDone:
-		m.State, m.NextWakeAt = in.State, 0
-		if err := o.putMission(ctx, &m); err != nil {
-			return contracts.Mission{}, err
+	var m contracts.Mission
+	for attempt := 1; ; attempt++ {
+		var retry bool
+		var rerr error
+		m, retry, rerr = o.setMissionOnce(ctx, userID, thread, in, now)
+		if retry && attempt < missionPutRetries {
+			continue // another writer changed the row: apply the change to the fresh one
 		}
+		if retry {
+			return contracts.Mission{}, errf(http.StatusConflict, "mission_busy", "the mission changed meanwhile; try again")
+		}
+		if rerr != nil {
+			return contracts.Mission{}, rerr
+		}
+		break
+	}
+	if m.State != contracts.MissionActive {
 		o.emitMission(ctx, m)
 		return m, nil
 	}
-
-	// active
-	if strings.TrimSpace(m.Goal) == "" {
-		return contracts.Mission{}, errf(http.StatusBadRequest, "goal_required", "Tell the agent what to keep working on")
-	}
-	node := o.missionNode(ctx, userID, thread, m.NodeID, in.NodeID)
-	if node == "" {
-		return contracts.Mission{}, errf(http.StatusConflict, "mission_needs_server", "Missions run on a server. Pick a server for this chat first.")
-	}
-	m.NodeID = node
-	m.State = contracts.MissionActive
-	m.Needs = nil
-	m.Idle = 0
-	rollMissionDay(&m, now)
-	if o.threadBusy(ctx, userID, threadID) {
-		// The running task's finish schedules the next cycle; this is the watchdog.
-		m.NextWakeAt = now.Add(missionWatchdog).UnixMilli()
-	} else {
-		// Due now: the scheduler (or the launch below) starts it.
-		m.NextWakeAt = now.UnixMilli()
-	}
-	if err := o.putMission(ctx, &m); err != nil {
-		return contracts.Mission{}, err
-	}
-	if m.NextWakeAt == now.UnixMilli() && o.link.IsOnline(node) && (m.DailyCap <= 0 || m.CyclesToday < m.DailyCap) {
+	if m.NextWakeAt == now.UnixMilli() && o.link.IsOnline(m.NodeID) && (m.DailyCap <= 0 || m.CyclesToday < m.DailyCap) {
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pumpTimeout)
 		// Claim it like the scheduler does, so another hub process that sees
 		// the row due does not start the same cycle.
@@ -636,6 +676,78 @@ func (o *Orch) SetMission(ctx context.Context, userID, threadID string, in Missi
 	}
 	o.emitMission(ctx, m)
 	return m, nil
+}
+
+// setMissionOnce reads the mission, applies the user change and stores it.
+// retry=true when another writer changed the row since it was read.
+func (o *Orch) setMissionOnce(ctx context.Context, userID string, thread contracts.Thread, in MissionUpdate, now time.Time) (contracts.Mission, bool, error) {
+	threadID := thread.ID
+	m, err := o.st.GetMission(ctx, userID, threadID)
+	if errors.Is(err, contracts.ErrNotFound) {
+		if in.State != contracts.MissionActive {
+			return contracts.Mission{}, false, errf(http.StatusNotFound, "no_mission", "this chat has no mission")
+		}
+		m = contracts.Mission{UserID: userID, ThreadID: threadID, DailyCap: contracts.DefaultMissionDailyCap}
+		err = nil
+	}
+	if err != nil {
+		return contracts.Mission{}, false, err
+	}
+	if in.Goal != nil {
+		if g := strings.TrimSpace(*in.Goal); g != "" {
+			if len([]rune(g)) > MaxGoalChars {
+				return contracts.Mission{}, false, errf(http.StatusBadRequest, "invalid_goal", "the goal is too long")
+			}
+			if g != m.Goal {
+				m.Goal, m.Idle = g, 0
+			}
+		}
+	}
+	if in.DailyCap != nil {
+		m.DailyCap = *in.DailyCap
+	}
+	if in.Auto != nil {
+		m.Auto = *in.Auto
+	}
+	switch in.State {
+	case contracts.MissionPaused, contracts.MissionDone:
+		m.State, m.NextWakeAt = in.State, 0
+		return o.putMissionTry(ctx, m)
+	}
+
+	// active
+	if strings.TrimSpace(m.Goal) == "" {
+		return contracts.Mission{}, false, errf(http.StatusBadRequest, "goal_required", "Tell the agent what to keep working on")
+	}
+	node := o.missionNode(ctx, userID, thread, m.NodeID, in.NodeID)
+	if node == "" {
+		return contracts.Mission{}, false, errf(http.StatusConflict, "mission_needs_server", "Missions run on a server. Pick a server for this chat first.")
+	}
+	m.NodeID = node
+	m.State = contracts.MissionActive
+	m.Needs = nil
+	m.Idle = 0
+	rollMissionDay(&m, now)
+	if o.threadBusy(ctx, userID, threadID) {
+		// The running task's finish schedules the next cycle; this is the watchdog.
+		m.NextWakeAt = now.Add(missionWatchdog).UnixMilli()
+	} else {
+		// Due now: the scheduler (or the launch in SetMission) starts it.
+		m.NextWakeAt = now.UnixMilli()
+	}
+	return o.putMissionTry(ctx, m)
+}
+
+// putMissionTry stores m; retry=true on an optimistic-concurrency conflict.
+func (o *Orch) putMissionTry(ctx context.Context, m contracts.Mission) (contracts.Mission, bool, error) {
+	err := o.putMission(ctx, &m)
+	if errors.Is(err, errMissionChanged) {
+		return contracts.Mission{}, true, nil
+	}
+	if err != nil {
+		return contracts.Mission{}, false, err
+	}
+	return m, false, nil
 }
 
 // missionNode picks the server of a mission: the requested one, the mission's,
@@ -662,15 +774,22 @@ func (o *Orch) missionNode(ctx context.Context, userID string, th contracts.Thre
 // ---- reports and finished tasks ----
 
 // MissionReport consumes a node's mission_report event for task t.
-func (o *Orch) MissionReport(ctx context.Context, userID string, t contracts.Task, payload json.RawMessage) {
+// Only mission cycle tasks may file one (IsMissionTask): any other run (a user
+// message, a follow-up, a helper) could otherwise block, finish or rewrite the
+// mission with agent-written text. ok=false when the report was ignored (the
+// link hub then does not show it either).
+func (o *Orch) MissionReport(ctx context.Context, userID string, t contracts.Task, payload json.RawMessage) (ok bool) {
+	if !IsMissionTask(t) {
+		return false
+	}
 	var rep wire.MissionReport
 	if err := json.Unmarshal(payload, &rep); err != nil {
-		return
+		return false
 	}
 	switch rep.Kind {
 	case wire.MissionReportReport, wire.MissionReportBlock, wire.MissionReportDone:
 	default:
-		return
+		return false
 	}
 	rep.TaskID = t.ID
 	rep.Text = clip(rep.Text, wire.MaxMissionReportChars)
@@ -689,6 +808,7 @@ func (o *Orch) MissionReport(ctx context.Context, userID string, t contracts.Tas
 		// Late report (after the finish was applied with the summary): correct it.
 		o.async(func(ctx context.Context) { o.applyLateReport(ctx, userID, t, rep) })
 	}
+	return true
 }
 
 func cleanNeeds(in []string) []string {
@@ -761,8 +881,7 @@ func (o *Orch) applyFinish(ctx context.Context, userID string, t contracts.Task,
 	rt := o.mrt()
 	rt.launchMu.Lock()
 	defer rt.launchMu.Unlock()
-	m, err := o.st.GetMission(ctx, userID, t.ThreadID)
-	if err != nil || m.State != contracts.MissionActive {
+	if m, err := o.st.GetMission(ctx, userID, t.ThreadID); err != nil || m.State != contracts.MissionActive {
 		return
 	}
 	now := missionNow()
@@ -772,33 +891,125 @@ func (o *Orch) applyFinish(ctx context.Context, userID string, t contracts.Task,
 	} else if cur, err := o.st.GetTask(ctx, userID, t.ID); err == nil {
 		text = clip(cur.Summary, wire.MaxMissionReportChars)
 	}
+	worked := kind != wire.MissionReportReport || o.cycleDidWork(ctx, userID, t)
 	// A user stop already paused the mission (UserStopped), so we only get here
 	// for stops the user did not ask for (agent restart, crash): those count as
 	// a failed cycle below and are retried after the backoff.
-	switch {
-	case kind == wire.MissionReportBlock:
-		m.State, m.NextWakeAt = contracts.MissionBlocked, 0
-		if rep != nil {
-			m.Needs = rep.Needs
+	o.updateMission(ctx, userID, t.ThreadID, func(m *contracts.Mission) bool {
+		if m.State != contracts.MissionActive {
+			return false
 		}
-		if text != "" {
-			m.LastReport = text
+		switch {
+		case kind == wire.MissionReportBlock:
+			m.State, m.NextWakeAt = contracts.MissionBlocked, 0
+			if rep != nil {
+				m.Needs = rep.Needs
+			}
+			if text != "" {
+				m.LastReport = text
+			}
+		case kind == wire.MissionReportDone:
+			m.State, m.NextWakeAt = contracts.MissionDone, 0
+			if text != "" {
+				m.LastReport = text
+			}
+		default:
+			// Productive: the task finished, said something new (not just
+			// different numbers or spacing) and changed something (a file or a
+			// write/terminal step). Else idle: back off, doubling up to 30 min.
+			if t.Status == contracts.TaskDone && text != "" && worked && normReport(text) != normReport(m.LastReport) {
+				m.Idle = 0
+			} else {
+				m.Idle++
+			}
+			if t.Status == contracts.TaskDone && text != "" {
+				m.LastReport = text
+			}
+			m.NextWakeAt = now.Add(MissionBackoff(m.Idle)).UnixMilli()
 		}
-	case kind == wire.MissionReportDone:
-		m.State, m.NextWakeAt = contracts.MissionDone, 0
-		if text != "" {
-			m.LastReport = text
+		return true
+	})
+}
+
+// normReport is a report reduced for the "nothing new" check: lowercase, every
+// run of digits one "0", every run of whitespace one space.
+func normReport(s string) string {
+	var b strings.Builder
+	digit, space := false, false
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		switch {
+		case unicode.IsDigit(r):
+			if !digit {
+				b.WriteByte('0')
+			}
+			digit, space = true, false
+		case unicode.IsSpace(r):
+			if !space {
+				b.WriteByte(' ')
+			}
+			digit, space = false, true
+		default:
+			b.WriteRune(r)
+			digit, space = false, false
 		}
-	default:
-		if text != "" && text != m.LastReport && t.Status == contracts.TaskDone {
-			m.Idle = 0
-			m.LastReport = text
-		} else {
-			m.Idle++
-		}
-		m.NextWakeAt = now.Add(MissionBackoff(m.Idle)).UnixMilli()
 	}
-	o.saveMission(ctx, m, true)
+	return b.String()
+}
+
+// cycleDidWork reports whether the task changed anything: a file event, or a
+// finished write/terminal step (its own or a helper's), in the stored events.
+func (o *Orch) cycleDidWork(ctx context.Context, userID string, t contracts.Task) bool {
+	evs, err := o.st.ThreadEvents(ctx, userID, contracts.EventQuery{
+		ThreadID: t.ThreadID, Kinds: []string{wire.KindFile, wire.KindStep, wire.KindAgentStep}, Limit: 1000,
+	})
+	if err != nil {
+		return true // unsure: do not slow the mission down
+	}
+	type step struct {
+		Tool  string `json:"tool"`
+		State string `json:"state"`
+	}
+	for _, e := range evs {
+		var p struct {
+			TaskID string `json:"task_id"`
+			step
+			Step *step `json:"step"`
+		}
+		if json.Unmarshal(e.Payload, &p) != nil || p.TaskID != t.ID {
+			continue
+		}
+		switch e.Kind {
+		case wire.KindFile:
+			return true
+		case wire.KindStep:
+			if p.State == "done" && workTool(p.Tool) {
+				return true
+			}
+		case wire.KindAgentStep:
+			if p.Step != nil && p.Step.State == "done" && workTool(p.Step.Tool) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// workTool: the agent tool writes files or runs commands.
+func workTool(tool string) bool {
+	t := strings.ToLower(strings.TrimSpace(tool))
+	if t == "" {
+		return false
+	}
+	switch t {
+	case "patch", "terminal", "execute_code", "process", "shell", "bash":
+		return true
+	}
+	for _, w := range []string{"write", "edit", "create_file", "terminal", "shell", "exec", "command"} {
+		if strings.Contains(t, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // applyLateReport handles a report that arrived after the finish was applied.
@@ -806,29 +1017,42 @@ func (o *Orch) applyLateReport(ctx context.Context, userID string, t contracts.T
 	rt := o.mrt()
 	rt.launchMu.Lock()
 	defer rt.launchMu.Unlock()
-	m, err := o.st.GetMission(ctx, userID, t.ThreadID)
-	if err != nil || m.State != contracts.MissionActive {
-		return
-	}
-	switch rep.Kind {
-	case wire.MissionReportBlock:
-		m.State, m.NextWakeAt, m.Needs = contracts.MissionBlocked, 0, rep.Needs
-	case wire.MissionReportDone:
-		m.State, m.NextWakeAt = contracts.MissionDone, 0
-	default:
-		if rep.Text == "" || rep.Text == m.LastReport {
-			return
+	worked := rep.Kind != wire.MissionReportReport || o.cycleDidWork(ctx, userID, t)
+	o.updateMission(ctx, userID, t.ThreadID, func(m *contracts.Mission) bool {
+		if m.State != contracts.MissionActive {
+			return false
 		}
-		m.Idle = 0
-	}
-	if rep.Text != "" {
-		m.LastReport = rep.Text
-	}
-	o.saveMission(ctx, m, true)
+		switch rep.Kind {
+		case wire.MissionReportBlock:
+			m.State, m.NextWakeAt, m.Needs = contracts.MissionBlocked, 0, rep.Needs
+		case wire.MissionReportDone:
+			m.State, m.NextWakeAt = contracts.MissionDone, 0
+		default:
+			if rep.Text == "" || rep.Text == m.LastReport {
+				return false
+			}
+			if worked && normReport(rep.Text) != normReport(m.LastReport) {
+				m.Idle = 0
+			}
+		}
+		if rep.Text != "" {
+			m.LastReport = rep.Text
+		}
+		return true
+	})
 }
 
 // ---- persistence ----
 
+// errMissionChanged: another writer (the user, another hub process) changed
+// the mission row since it was read (optimistic concurrency on updated_at).
+var errMissionChanged = errors.New("orch: mission changed meanwhile")
+
+// missionPutRetries bounds reload-and-reapply rounds on errMissionChanged.
+const missionPutRetries = 4
+
+// putMission stores m only if the row still carries the updated_at it was read
+// with (0 = a new mission); m.UpdatedAt becomes the new stamp.
 func (o *Orch) putMission(ctx context.Context, m *contracts.Mission) error {
 	if m.Needs == nil {
 		m.Needs = []string{}
@@ -836,19 +1060,49 @@ func (o *Orch) putMission(ctx context.Context, m *contracts.Mission) error {
 	if m.DailyCap <= 0 {
 		m.DailyCap = contracts.DefaultMissionDailyCap
 	}
-	m.UpdatedAt = missionNow().UnixMilli()
-	return o.st.PutMission(ctx, *m)
+	seen := m.UpdatedAt
+	stamp := missionNow().UnixMilli()
+	if stamp <= seen {
+		stamp = seen + 1 // always move, so a concurrent writer that read seen loses
+	}
+	m.UpdatedAt = stamp
+	ok, err := o.st.PutMissionIf(ctx, *m, seen)
+	if err == nil && !ok {
+		err = errMissionChanged
+	}
+	if err != nil {
+		m.UpdatedAt = seen
+	}
+	return err
 }
 
-// saveMission stores m and, when emit is set, tells the user's clients.
-func (o *Orch) saveMission(ctx context.Context, m contracts.Mission, emit bool) {
-	if err := o.putMission(ctx, &m); err != nil {
-		log.Printf("orch: save mission %s: %v", m.ThreadID, err)
-		return
+// updateMission loads the thread's mission, applies fn and stores it; when
+// another writer got there first it reloads and applies fn again. fn returns
+// false to leave the row alone. On success the clients are told.
+func (o *Orch) updateMission(ctx context.Context, userID, threadID string, fn func(m *contracts.Mission) bool) (contracts.Mission, bool) {
+	for attempt := 0; attempt < missionPutRetries; attempt++ {
+		m, err := o.st.GetMission(ctx, userID, threadID)
+		if err != nil {
+			if !errors.Is(err, contracts.ErrNotFound) {
+				log.Printf("orch: load mission %s: %v", threadID, err)
+			}
+			return contracts.Mission{}, false
+		}
+		if !fn(&m) {
+			return m, false
+		}
+		err = o.putMission(ctx, &m)
+		if err == nil {
+			o.emitMission(ctx, m)
+			return m, true
+		}
+		if !errors.Is(err, errMissionChanged) {
+			log.Printf("orch: save mission %s: %v", threadID, err)
+			return contracts.Mission{}, false
+		}
 	}
-	if emit {
-		o.emitMission(ctx, m)
-	}
+	log.Printf("orch: save mission %s: still changing after %d tries", threadID, missionPutRetries)
+	return contracts.Mission{}, false
 }
 
 func (o *Orch) emitMission(ctx context.Context, m contracts.Mission) {

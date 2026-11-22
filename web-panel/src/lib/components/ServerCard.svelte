@@ -10,6 +10,7 @@
 	import Icon from './Icon.svelte';
 	import VerifyServer from './VerifyServer.svelte';
 	import ServerRouting from './ServerRouting.svelte';
+	import CapacityBar, { capacityOf } from './CapacityBar.svelte';
 
 	interface Props {
 		node: SynusNode;
@@ -27,6 +28,7 @@
 	const updateFailed = $derived(Object.entries(nx.update_failed ?? {}));
 
 	const online = $derived(node.status === 'online');
+	const capacity = $derived(online ? capacityOf(node) : null);
 	const dot = $derived(
 		online ? (agentDown ? 'waiting' : 'done') : node.status === 'error' ? 'error' : node.status === 'offline' ? 'idle' : 'waiting'
 	);
@@ -100,6 +102,10 @@
 			{label}
 		</span>
 	</div>
+
+	{#if capacity}
+		<p class="mt-3 pl-[52px]" data-testid="server-capacity"><CapacityBar {capacity} compact /></p>
+	{/if}
 
 	{#if node.status === 'error' || failed}
 		<div class="mt-4 rounded-lg border border-border-strong p-3.5" data-testid="card-install-error">

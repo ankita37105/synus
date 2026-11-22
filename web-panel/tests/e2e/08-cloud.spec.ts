@@ -33,7 +33,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 	await expect(page.getByRole('button', { name: 'Encrypt and save key' })).toHaveCount(0);
 
 	// provider choices and the API style default to the provider
-	const provider = page.getByLabel('Provider');
+	const provider = page.getByLabel('Provider', { exact: true });
 	for (const p of ['OpenAI', 'Anthropic', 'OpenRouter', 'Google', 'xAI', 'Groq', 'DeepSeek', 'Mistral', 'Together', 'Fireworks', 'Ollama', 'Custom (OpenAI-compatible)'])
 		await expect(provider.getByRole('option', { name: p, exact: true })).toHaveCount(1);
 	await expect(page.getByLabel('API style')).toHaveValue('anthropic_messages');
@@ -168,9 +168,9 @@ test('an invalid base URL is refused for a custom Synus key, and a key cannot be
 	await page.goto('/chat?settings=models');
 	await page.getByRole('button', { name: 'Save key' }).click();
 	await expect(page.getByRole('alert')).toContainText('Paste your API key');
-	await page.getByLabel('Provider').selectOption('custom');
+	await page.getByLabel('Provider', { exact: true }).selectOption('custom');
 	await page.getByLabel('API key').fill('sk-custom-never-kept');
-	await page.getByLabel('Default model').fill('local-model');
+	await page.getByRole('textbox', { name: 'Default model' }).fill('local-model');
 	await page.getByLabel('Base URL').fill('http://llm.example.com/v1');
 	await page.getByRole('button', { name: 'Save key' }).click();
 	await expect(page.getByRole('alert')).toContainText('must use https');
@@ -189,7 +189,7 @@ test('with an unverified server: Synus keys still work and both kinds of key are
 	await page.goto('/chat?settings=models');
 	await expect(page.getByRole('radio', { name: /Use on Synus/ })).toBeChecked();
 	await page.getByLabel('API key').fill('sk-with-server-1234');
-	await page.getByLabel('Default model').fill('gpt-4.1');
+	await page.getByRole('textbox', { name: 'Default model' }).fill('gpt-4.1');
 	await page.getByRole('button', { name: 'Save key' }).click();
 	await expect(page.getByText('Key saved on Synus.')).toBeVisible();
 	await expect(page.locator('li', { hasText: 'Seeded' }).getByTestId('storage-badge')).toHaveText('Server');
@@ -197,7 +197,9 @@ test('with an unverified server: Synus keys still work and both kinds of key are
 	// the composer offers both kinds of key
 	await page.goto('/chat');
 	await page.getByRole('button', { name: /^Model:/ }).click();
-	await expect(page.getByRole('menuitemradio', { name: /Your server/ })).toBeVisible();
-	await expect(page.getByRole('menuitemradio', { name: /Synus cloud/ })).toBeVisible();
+	// one group per key: the server's key says where it lives, the Synus key is named after its provider
+	const menu = page.getByRole('menu');
+	await expect(menu.getByRole('group', { name: /Your server key/ })).toBeVisible();
+	await expect(menu.getByRole('group').filter({ hasNotText: 'Your server key' }).filter({ hasText: 'Anthropic' }).first()).toBeVisible();
 	await ctx.close();
 });

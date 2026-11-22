@@ -42,3 +42,10 @@ export async function expectNoSecretsInStorage(page: Page, secrets: string[]) {
 	expect(dump.length).toBeGreaterThan(50); // sanity: we really did read something
 	for (const s of secrets) expect(dump, `"${s}" leaked into browser storage`).not.toContain(s);
 }
+
+/** The chat shows key findings by default; switch it to "All steps" so every step is listed. */
+export async function showAllSteps(page: Page) {
+	const detail = page.getByTestId('detail-toggle');
+	if ((await detail.getAttribute('aria-pressed')) !== 'true') await detail.click();
+	await expect(detail).toHaveAttribute('aria-pressed', 'true');
+}

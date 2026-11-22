@@ -11,7 +11,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByRole('button', { name: 'Sign up' }).click();
 	await expect(page).toHaveURL(/\/chat$/);
 	await page.goto('/chat?settings=models');
-	await page.getByLabel('Provider').selectOption('openai');
+	await page.getByLabel('Provider', { exact: true }).selectOption('openai');
 	await page.getByLabel('Label').fill('Live OpenAI');
 	await page.getByLabel('API key').fill('sk-live-E2E-1234');
 	await page.getByRole('button', { name: 'Test key' }).click();
@@ -34,8 +34,8 @@ test('Auto model is pinned first, chosen by default, and the task shows which mo
 	await picker(page).click();
 	const menu = page.getByRole('menu');
 	const auto = menu.getByTestId('model-option-auto');
-	await expect(auto).toContainText('Auto model');
-	await expect(auto).toContainText('Picks the best of your models for each task');
+	await expect(auto).toContainText('Auto');
+	await expect(auto).toContainText('Picks the best model for each agent');
 	await expect(auto).toHaveAttribute('aria-checked', 'true');
 	// pinned first: before every key group
 	await expect(menu.getByRole('menuitemradio').first()).toHaveAttribute('data-model', 'auto');

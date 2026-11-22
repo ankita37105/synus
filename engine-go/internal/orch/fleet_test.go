@@ -292,7 +292,7 @@ func TestFleet_DepthAndLaneValidation(t *testing.T) {
 	e := newFleetEnv(t)
 	a := e.node("a", nodeOpt{})
 	e.tag(a, "", "web")
-	// A parent already at depth 3 cannot fan out (children would be depth 4).
+	// A parent already at MaxDelegationDepth cannot fan out.
 	p := e.parent
 	for i := 0; i < MaxDelegationDepth; i++ {
 		c, err := e.st.CreateTask(e.ctx, contracts.Task{UserID: e.user, ThreadID: p.ThreadID, NodeID: a.ID, Title: "d", Status: contracts.TaskRunning, ParentTaskID: p.ID, Mode: "fast"})
@@ -333,7 +333,11 @@ func TestFleet_ActiveChildLimitQueuesLanesNotErrors(t *testing.T) {
 		e.tag(nd, "", "web")
 		nodes = append(nodes, nd)
 	}
-	// 12 lanes, at most 8 children alive at once: the rest start as slots free up.
+	// 12 lanes, at most 8 children alive at once (limit lowered for the test; it
+	// is env-overridable): the rest start as slots free up.
+	old := MaxActiveChildren
+	MaxActiveChildren = 8
+	t.Cleanup(func() { MaxActiveChildren = old })
 	var live, peak atomic.Int32
 	seen := sync.Map{}
 	e.drive(func(tk contracts.Task) outcome {
@@ -366,7 +370,7 @@ func TestFleet_ActiveChildLimitQueuesLanesNotErrors(t *testing.T) {
 			t.Fatalf("lane %+v", l)
 		}
 	}
-	if peak.Load() > MaxActiveChildren {
+	if int(peak.Load()) > MaxActiveChildren {
 		t.Fatalf("%d children active at once, limit %d", peak.Load(), MaxActiveChildren)
 	}
 	_ = nodes

@@ -4,24 +4,22 @@
 	import AccountProtection from '../../vault/AccountProtection.svelte';
 	import RecoveryRequests from '../../vault/RecoveryRequests.svelte';
 	import SecurityVault from '../../vault/SecurityVault.svelte';
+	import SettingsSection from '../SettingsSection.svelte';
 </script>
 
-<section aria-labelledby="sessions-h">
-	<h3 id="sessions-h" class="mb-1 text-label">Active sessions</h3>
-	<p class="mb-4 text-sm text-muted">Devices that are logged in to your account. Revoke any you don’t recognise.</p>
+<SettingsSection id="sessions-h" title="Active sessions" description="Devices signed in to your account. Revoke any you don’t recognise.">
 	<SessionsList />
-</section>
+</SettingsSection>
 
 <RecoveryRequests />
 
-<div class="mt-12"><SecurityVault /></div>
+<SecurityVault />
 
 <AccountProtection />
 
-<section class="mt-12" aria-labelledby="sec-privacy">
-	<h3 id="sec-privacy" class="mb-3 text-label">Privacy</h3>
+<SettingsSection id="sec-privacy" title="Privacy" description="What Synus can and can’t see.">
 	<p class="flex max-w-xl items-start gap-2.5 text-sm text-muted">
-		<Icon name="lock" size={15} class="mt-[3px] text-subtle" />
-		Model keys and website logins are encrypted in your browser to your server’s public key. Synus stores only the ciphertext until your server confirms it, then deletes it. Nothing secret is kept in this browser.
+		<Icon name="lock" size={15} class="mt-[3px] shrink-0 text-subtle" />
+		Model keys and website logins are encrypted in your browser to your server’s public key. Synus keeps only the ciphertext until your server confirms it, then deletes it. Nothing secret stays in this browser.
 	</p>
-</section>
+</SettingsSection>

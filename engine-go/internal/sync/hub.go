@@ -15,9 +15,11 @@ import (
 )
 
 // sendBuffer bounds how many events may queue for a single connection before
-// the connection is considered slow and dropped. Keeping this small protects
-// the hub's memory footprint on the target 2 vCPU / 4 GB box.
-const sendBuffer = 128
+// the connection is considered slow and dropped (it then catches up by replaying
+// from its last seq_id on reconnect). 1024 absorbs the bursts of a 100+ agent
+// fleet (helper events, tool output) without needless reconnect/replay churn,
+// while still bounding per-connection memory.
+const sendBuffer = 1024
 
 // client is one live WebSocket connection subscribed to a user's event stream.
 type client struct {

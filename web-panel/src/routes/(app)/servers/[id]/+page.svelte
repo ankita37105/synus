@@ -17,6 +17,8 @@
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
 	import AddServerModal from '$lib/components/AddServerModal.svelte';
 	import VerifyServer from '$lib/components/VerifyServer.svelte';
+	import CapacityBar, { capacityOf } from '$lib/components/CapacityBar.svelte';
+	import { live } from '$lib/state/live.svelte';
 
 	const id = $derived(page.params.id ?? '');
 	const node = $derived(app.nodes.find((n) => n.id === id));
@@ -24,6 +26,10 @@
 	const online = $derived(node?.status === 'online');
 	const failure = $derived(installErrorText(nx?.install_error));
 	const pin = $derived(node ? pins.stateOf(node) : 'unverified');
+	const capacity = $derived(capacityOf(node));
+	// Tasks the link holds in its queue because every run slot on this server is taken.
+	const queuedHere = $derived(Object.values(live.tasks).filter((t) => t.node_id === id && t.status === 'queued'));
+	const threadTitle = (threadId: string) => app.threads.find((t) => t.id === threadId)?.title || 'Untitled chat';
 
 	const statusText: Record<string, string> = {
 		online: 'Online',
@@ -195,6 +201,10 @@
 				<dd data-testid="agent-health" class={nx.agent_ok === false && online ? 'text-danger' : ''}>{agentHealth}</dd>
 				<dt class="text-muted">Last seen</dt>
 				<dd>{online ? 'just now' : ago(node.last_seen)}</dd>
+				{#if capacity}
+					<dt class="text-muted">Capacity</dt>
+					<dd><CapacityBar {capacity} /></dd>
+				{/if}
 				{#if node.resources}
 					<dt class="text-muted">Resources</dt>
 					<dd class="tabular-nums">
@@ -202,6 +212,18 @@
 					</dd>
 				{/if}
 			</dl>
+			{#if queuedHere.length}
+				<ul class="mt-4 space-y-1 text-sm" aria-label="Waiting tasks" data-testid="queued-tasks">
+					{#each queuedHere.slice(0, 20) as t (t.id)}
+						<li class="flex min-w-0 items-center gap-2">
+							<Dot state="waiting" size={7} />
+							<a href="/chat/{t.thread_id}" class="truncate hover:underline">{t.title || threadTitle(t.thread_id)}</a>
+							<span class="shrink-0 text-muted">· Waiting for a free slot on {node.name}</span>
+						</li>
+					{/each}
+					{#if queuedHere.length > 20}<li class="meta">and {queuedHere.length - 20} more waiting</li>{/if}
+				</ul>
+			{/if}
 			<div class="mt-4 flex flex-wrap items-center gap-2">
 				<Button variant="secondary" size="sm" disabled={!online} onclick={() => (confirmRestart = true)}><Icon name="retry" size={14} /> Restart agent</Button>
 				<Button variant="ghost" size="sm" href="/servers/{node.id}/agent">Manage agent</Button>

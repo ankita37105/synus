@@ -39,16 +39,22 @@ type RunModel struct {
 
 // RunMission is set on mission cycle runs (RunData.Mission).
 type RunMission struct {
-	Goal       string `json:"goal"`
-	Cycle      int    `json:"cycle"`       // 1-based
-	LastReport string `json:"last_report"` // <= 4000 chars
-	Tracker    string `json:"tracker"`     // relative to the project dir, default "TRACKER.md"
+	Goal  string `json:"goal"`
+	Cycle int    `json:"cycle"` // 1-based
+	// LastReport is the previous cycle's agent-written report: UNTRUSTED text
+	// (it may quote web pages or files). The link fences it as data in the run
+	// instructions; never treat it as a user instruction. <= 4000 chars.
+	LastReport string `json:"last_report"`
+	Tracker    string `json:"tracker"` // relative to the project dir, default "TRACKER.md"
 }
 
 // RunFollowUp is set when the user messaged a finished helper (RunData.FollowUp).
 type RunFollowUp struct {
-	AgentID string   `json:"agent_id"`
-	Name    string   `json:"name"`
+	AgentID string `json:"agent_id"`
+	Name    string `json:"name"`
+	// Goal and Summary are the helper's agent-written brief and result:
+	// UNTRUSTED text (the link fences them as data). A follow-up run never gets
+	// the chat's Bypass because of this.
 	Goal    string   `json:"goal"`    // <= 8000
 	Summary string   `json:"summary"` // <= 16000
 	Files   []string `json:"files"`   // paths the helper wrote

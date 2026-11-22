@@ -76,6 +76,19 @@ func parseNodeField(raw json.RawMessage) (id string, present bool, ok bool) {
 	return s, true, true
 }
 
+// parseMaxParallel reads max_parallel: absent -> nil; an integer 1..32 -> the
+// value; anything else -> ok=false.
+func parseMaxParallel(raw json.RawMessage) (n *int, ok bool) {
+	if raw == nil {
+		return nil, true
+	}
+	var v int
+	if json.Unmarshal(raw, &v) != nil || v < contracts.ProjectMaxParallelMin || v > contracts.ProjectMaxParallelMax {
+		return nil, false
+	}
+	return &v, true
+}
+
 func (s *server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	ps, err := s.deps.Store.ListProjects(r.Context(), userIDFrom(r.Context()))
 	if err != nil {
@@ -92,8 +105,9 @@ func (s *server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	userID := userIDFrom(r.Context())
 	var in struct {
-		Name   string          `json:"name"`
-		NodeID json.RawMessage `json:"node_id"`
+		Name        string          `json:"name"`
+		NodeID      json.RawMessage `json:"node_id"`
+		MaxParallel json.RawMessage `json:"max_parallel"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
@@ -108,6 +122,15 @@ func (s *server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_node_id", "node_id must be a server id, \"auto\" or null")
 		return
 	}
+	maxPar, ok := parseMaxParallel(in.MaxParallel)
+	if !ok {
+		writeErrCode(w, http.StatusBadRequest, "invalid_max_parallel", "max_parallel must be a whole number from 1 to 32")
+		return
+	}
+	mp := contracts.ProjectMaxParallelDefault
+	if maxPar != nil {
+		mp = *maxPar
+	}
 	if nodeID != "" && !s.ownsNode(w, r, userID, nodeID) {
 		return
 	}
@@ -121,6 +144,7 @@ func (s *server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		}
 		p, err := s.deps.Store.CreateProject(r.Context(), contracts.Project{
 			ID: randomHex(16), UserID: userID, Name: name, Slug: slug, NodeID: nodeID, Status: contracts.ProjectActive,
+			MaxParallel: mp,
 		})
 		if errors.Is(err, contracts.ErrConflict) {
 			continue
@@ -159,9 +183,10 @@ func (s *server) ownsNode(w http.ResponseWriter, r *http.Request, userID, nodeID
 func (s *server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	userID := userIDFrom(r.Context())
 	var in struct {
-		Name   *string         `json:"name"`
-		NodeID json.RawMessage `json:"node_id"`
-		Status *string         `json:"status"`
+		Name        *string         `json:"name"`
+		NodeID      json.RawMessage `json:"node_id"`
+		Status      *string         `json:"status"`
+		MaxParallel json.RawMessage `json:"max_parallel"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
@@ -182,6 +207,12 @@ func (s *server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.Status = in.Status
 	}
+	maxPar, ok := parseMaxParallel(in.MaxParallel)
+	if !ok {
+		writeErrCode(w, http.StatusBadRequest, "invalid_max_parallel", "max_parallel must be a whole number from 1 to 32")
+		return
+	}
+	patch.MaxParallel = maxPar
 	nodeID, present, ok := parseNodeField(in.NodeID)
 	if !ok {
 		writeErrCode(w, http.StatusBadRequest, "invalid_node_id", "node_id must be a server id, \"auto\" or null")

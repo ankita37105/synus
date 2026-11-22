@@ -115,9 +115,19 @@ function mergeFiles(cur: AgentFile[], add: AgentFile[] | undefined): AgentFile[]
 }
 
 function upsertStep(list: AgentStep[], s: AgentStep): AgentStep[] {
-	const i = list.findIndex((x) => x.step_id === s.step_id);
-	const next = i >= 0 ? list.map((x, j) => (j === i ? { ...x, ...s } : x)) : [...list, s];
-	return next.length > MAX_STEPS ? next.slice(next.length - MAX_STEPS) : next;
+	// a step update is almost always for the newest step: search from the end
+	let i = -1;
+	for (let j = list.length - 1; j >= 0; j--) {
+		if (list[j]!.step_id === s.step_id) {
+			i = j;
+			break;
+		}
+	}
+	const start = i < 0 && list.length >= MAX_STEPS ? list.length - MAX_STEPS + 1 : 0;
+	const next = list.slice(start);
+	if (i >= 0) next[i - start] = { ...list[i]!, ...s };
+	else next.push(s);
+	return next;
 }
 
 const TASK_STATUS: Record<Task['status'], AgentStatus> = {
@@ -189,6 +199,8 @@ class AgentsState {
 	followups = $state<Record<string, string[]>>({});
 	/** agents seen through agent_* events or GET: their legacy subagent_delta is ignored */
 	private typed = new Set<string>();
+	/** "taskId/agentId" -> index in rows[taskId] (rows only ever append, so an index never moves) */
+	private idx = new Map<string, number>();
 
 	/** task_id -> agents in spawn order (includes kind:'task' rows derived from live.tasks) */
 	byTask = $derived.by(() => {
@@ -207,10 +219,12 @@ class AgentsState {
 		const children = Object.values(live.tasks)
 			.filter((t) => !!t.parent_task_id)
 			.sort((x, y) => ms(x.started_at) - ms(y.started_at));
+		const extra: Record<string, SubAgent[]> = {};
 		for (const child of children) {
 			const parent = child.parent_task_id as string;
-			out[parent] = [...(out[parent] ?? []), taskRow(child, parent)];
+			(extra[parent] ??= []).push(taskRow(child, parent));
 		}
+		for (const [parent, list] of Object.entries(extra)) out[parent] = out[parent] ? [...out[parent], ...list] : list;
 		return out;
 	});
 
@@ -234,7 +248,11 @@ class AgentsState {
 	}
 
 	get(taskId: string, agentId: string): SubAgent | undefined {
-		return (this.byTask[taskId] ?? []).find((a) => a.id === agentId);
+		const all = this.byTask[taskId] ?? [];
+		// hermes rows keep their index in byTask (task rows come after them): O(1) for the common case
+		const i = this.idx.get(key(taskId, agentId));
+		if (i !== undefined && all[i]?.id === agentId) return all[i];
+		return all.find((a) => a.id === agentId);
 	}
 
 	/** the log of one agent (oldest first, capped at 500 lines); kept after the agent finished */
@@ -318,15 +336,41 @@ class AgentsState {
 		return (this.rows[taskId]?.length ?? 0) + 1;
 	}
 
-	/** replace or append one hermes row */
+	/** index of a hermes row in rows[taskId], or -1 (O(1); rebuilt if rows were replaced elsewhere) */
+	private indexOf(taskId: string, agentId: string): number {
+		const list = this.rows[taskId];
+		if (!list) return -1;
+		const k = key(taskId, agentId);
+		const i = this.idx.get(k);
+		if (i !== undefined && list[i]?.id === agentId) return i;
+		const j = list.findIndex((x) => x.id === agentId);
+		if (j >= 0) this.idx.set(k, j);
+		else this.idx.delete(k);
+		return j;
+	}
+
+	/**
+	 * Replace or append one hermes row in place: one index write on the reactive array instead of
+	 * copying the whole list per event (300 helpers x many step events stays O(1) per event).
+	 */
 	private put(taskId: string, a: SubAgent) {
-		const list = this.rows[taskId] ?? [];
-		const i = list.findIndex((x) => x.id === a.id);
-		this.rows[taskId] = i >= 0 ? list.map((x, j) => (j === i ? a : x)) : [...list, a];
+		const list = this.rows[taskId];
+		if (!list) {
+			this.rows[taskId] = [a];
+			this.idx.set(key(taskId, a.id), 0);
+			return;
+		}
+		const i = this.indexOf(taskId, a.id);
+		if (i >= 0) list[i] = a;
+		else {
+			this.idx.set(key(taskId, a.id), list.length);
+			list.push(a);
+		}
 	}
 
 	private row(taskId: string, agentId: string): SubAgent | undefined {
-		return this.rows[taskId]?.find((a) => a.id === agentId);
+		const i = this.indexOf(taskId, agentId);
+		return i >= 0 ? this.rows[taskId]![i] : undefined;
 	}
 
 	/** the row to update, created minimal when unknown ("agent_updated for an unknown agent creates a minimal row") */
@@ -336,13 +380,17 @@ class AgentsState {
 
 	private addLog(taskId: string, agentId: string, line: AgentLogLine) {
 		const k = key(taskId, agentId);
-		const cur = this.logs[k] ?? [];
+		const cur = this.logs[k];
+		if (!cur) {
+			this.logs[k] = [line];
+			return;
+		}
+		// in place on the reactive array: no copy of up to 500 lines per streamed chunk
 		const last = cur[cur.length - 1];
-		let next: AgentLogLine[];
 		if (line.role === 'agent' && last?.role === 'agent' && last.text.length + line.text.length <= LOG_LINE_MAX && !/\n\s*$/.test(last.text))
-			next = [...cur.slice(0, -1), { ...last, text: last.text + line.text }];
-		else next = [...cur, line];
-		this.logs[k] = next.length > MAX_LOG ? next.slice(next.length - MAX_LOG) : next;
+			cur[cur.length - 1] = { ...last, text: last.text + line.text };
+		else cur.push(line);
+		if (cur.length > MAX_LOG) cur.splice(0, cur.length - MAX_LOG);
 	}
 
 	apply(ev: StoredEvent): void {
@@ -356,7 +404,7 @@ class AgentsState {
 				if (!agent?.id || !ID_RE.test(agent.id)) return;
 				const prev = this.row(taskId, agent.id);
 				const known = prev && this.typed.has(key(taskId, agent.id));
-				const n = normalize(agent, taskId, prev ? (this.rows[taskId]?.indexOf(prev) ?? 0) + 1 : this.nextN(taskId));
+				const n = normalize(agent, taskId, prev ? this.indexOf(taskId, prev.id) + 1 : this.nextN(taskId));
 				// a repeated spawn event (first sight came twice) keeps what we already streamed
 				if (known && prev) {
 					n.steps = n.steps.length ? n.steps : prev.steps;
@@ -468,6 +516,7 @@ class AgentsState {
 		this.supported = {};
 		this.followups = {};
 		this.typed.clear();
+		this.idx.clear();
 		agentsPanel.close();
 		agentsPanel.taskId = null;
 		agentsPanel.filter = 'all';
@@ -482,7 +531,7 @@ class AgentsState {
 			for (const raw of res.agents ?? []) {
 				if (!raw?.id || !ID_RE.test(raw.id) || raw.kind === 'task') continue;
 				const prev = this.row(taskId, raw.id);
-				const n = normalize(raw, taskId, prev ? (this.rows[taskId]?.indexOf(prev) ?? 0) + 1 : this.nextN(taskId));
+				const n = normalize(raw, taskId, prev ? this.indexOf(taskId, prev.id) + 1 : this.nextN(taskId));
 				if (prev) {
 					if (prev.steps.length >= n.steps.length) n.steps = prev.steps;
 					if (prev.output.length >= n.output.length) n.output = prev.output;

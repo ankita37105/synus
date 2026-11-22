@@ -1,5 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
-import { expectNoSecretsInStorage } from './helpers';
+import { expectNoSecretsInStorage, showAllSteps } from './helpers';
 
 const CONNECTOR_KEY = 'exa-E2E-SECRET-key-5e91c7d2';
 
@@ -199,7 +199,7 @@ test.describe('connectors', () => {
 		const row = page.getByTestId('connector-row').filter({ hasText: 'Google' });
 		await row.getByRole('button', { name: 'Make Google private' }).click();
 		const dialog = page.getByRole('dialog', { name: /Make Google private/ });
-		await expect(dialog.getByTestId('private-preview-note')).toContainText('Private Vault integration is coming');
+		await expect(dialog.getByTestId('private-preview-note')).toContainText('Synus cannot recover it');
 		const key = await dialog.getByLabel('Your key').inputValue();
 		expect(key).toMatch(/^[A-Za-z0-9+/]{43}=$/);
 		await expect(dialog.getByRole('button', { name: 'Make private' })).toBeDisabled(); // until the key is saved
@@ -334,6 +334,7 @@ test.describe('connectors', () => {
 		await page.getByLabel('Message').fill('Email Sam the weekly update');
 		await page.getByRole('button', { name: 'Send' }).click();
 		await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+		await showAllSteps(page); // key findings by default: list every step
 
 		// the Gmail search shows as a friendly step, not raw JSON
 		const step = page.getByTestId('step').filter({ hasText: 'Searched Gmail' });

@@ -252,14 +252,15 @@ func TestDelegate_ConcurrentRequestsRespectChildLimit(t *testing.T) { scenarioCh
 func scenarioChildLimit(t *testing.T, e *env) {
 	a := e.node("a", nodeOpt{})
 	parent := e.running(a, "")
-	for i := 0; i < 20; i++ {
+	n := MaxActiveChildren + 12
+	for i := 0; i < n; i++ {
 		raw, _ := json.Marshal(wire.DelegateData{TaskID: parent.ID, Goal: "c", Target: a.ID})
 		e.o.Delegate(e.ctx, e.user, a.ID, "f", raw)
 	}
 	e.o.Wait()
 	kids, _ := e.st.ListChildTasks(e.ctx, e.user, parent.ID)
 	if len(kids) != MaxActiveChildren {
-		t.Fatalf("%d children after 20 concurrent delegations, want %d", len(kids), MaxActiveChildren)
+		t.Fatalf("%d children after %d concurrent delegations, want %d", len(kids), n, MaxActiveChildren)
 	}
 }
 
@@ -310,11 +311,60 @@ func scenarioProjectRules(t *testing.T, e *env) {
 	if r := e.delegate(b, wire.DelegateData{TaskID: inProj.ID, Goal: "scratch", Target: a.ID}); !r.ok || e.task(r.ack.ChildTaskID).ProjectID != "" {
 		t.Fatalf("scratch delegation = %+v", r)
 	}
-	// Queued work in the project also blocks (FIFO is not jumped).
+	// Queued work of the same chat in the project also blocks (FIFO is not jumped).
 	e.finish(inProj.ID, contracts.TaskDone)
 	e.o.Wait()
-	e.st.CreateTask(e.ctx, contracts.Task{UserID: e.user, ThreadID: "q", NodeID: b.ID, ProjectID: pb.ID, Status: contracts.TaskQueued})
+	e.st.CreateTask(e.ctx, contracts.Task{UserID: e.user, ThreadID: parent.ThreadID, NodeID: b.ID, ProjectID: pb.ID, Status: contracts.TaskQueued})
 	wantRefused(t, e.delegate(a, wire.DelegateData{TaskID: parent.ID, Goal: "behind queue", ProjectSlug: "on-b"}), "project_busy")
+}
+
+// Project max_parallel: tasks of other chats share the project up to its limit;
+// a delegation that would exceed it is refused (never queued).
+func TestDelegate_ProjectMaxParallel(t *testing.T) {
+	e := newEnv(t)
+	a := e.node("a", nodeOpt{cpu: 1})
+	b := e.node("b", nodeOpt{cpu: 50})
+	parent := e.running(a, "")
+	pb := e.project("OnB", "on-b", b.ID)
+	limit := projectParallel(pb)
+	for i := 0; i < limit-1; i++ {
+		if _, err := e.st.CreateTask(e.ctx, contracts.Task{UserID: e.user, ThreadID: "other-" + string(rune('a'+i)), NodeID: b.ID,
+			ProjectID: pb.ID, Status: contracts.TaskRunning, Prompt: "busy"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One slot left: the delegation takes it.
+	if r := e.delegate(a, wire.DelegateData{TaskID: parent.ID, Goal: "last slot", ProjectSlug: "on-b"}); !r.ok {
+		t.Fatalf("delegation with a free slot: %+v", r)
+	}
+	// Full now (and the chat has a task there): refused.
+	wantRefused(t, e.delegate(a, wire.DelegateData{TaskID: parent.ID, Goal: "over", ProjectSlug: "on-b"}), "project_busy")
+	// A full project refuses another chat's parent too.
+	other := e.running(a, "")
+	wantRefused(t, e.delegate(a, wire.DelegateData{TaskID: other.ID, Goal: "over", ProjectSlug: "on-b"}), "project_busy")
+}
+
+func TestProjectParallelDefaults(t *testing.T) {
+	for _, c := range []struct{ in, want int }{{0, 4}, {-1, 1}, {1, 1}, {10, 10}, {99, 32}} {
+		if got := projectParallel(contracts.Project{MaxParallel: c.in}); got != c.want {
+			t.Fatalf("projectParallel(%d) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}
+
+func TestLimitEnvOverride(t *testing.T) {
+	t.Setenv("SYNUS_TEST_LIMIT", "200")
+	if got := envLimit("SYNUS_TEST_LIMIT", 64, 1, 128); got != 128 {
+		t.Fatalf("clamped = %d", got)
+	}
+	t.Setenv("SYNUS_TEST_LIMIT", "x")
+	if got := envLimit("SYNUS_TEST_LIMIT", 64, 1, 128); got != 64 {
+		t.Fatalf("invalid = %d", got)
+	}
+	t.Setenv("SYNUS_TEST_LIMIT", "12")
+	if got := envLimit("SYNUS_TEST_LIMIT", 64, 1, 128); got != 12 {
+		t.Fatalf("set = %d", got)
+	}
 }
 
 // ---- results ----

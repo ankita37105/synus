@@ -7,6 +7,8 @@
 	// is final. Status changes are announced politely, one sentence each.
 	import { tick } from 'svelte';
 	import type { AgentStatus, SubAgent } from '$lib/api/types';
+	import type { DotState } from './meta';
+	import VirtualList from '../VirtualList.svelte';
 	import { agents, agentsPanel, type AgentFilter } from '$lib/state/agents.svelte';
 	import { app } from '$lib/state/app.svelte';
 	import { live } from '$lib/state/live.svelte';
@@ -60,9 +62,19 @@
 	]);
 	const shown = $derived(agents.list(taskId, agentsPanel.filter).filter((a) => matches(a, query)));
 	type FlatItem =
-		| { type: 'head'; key: string; status: AgentStatus; count: number; first: boolean }
+		| { type: 'head'; key: string; label: string; dot: DotState; count: number; first: boolean }
 		| { type: 'agent'; key: string; agent: SubAgent; firstInGroup: boolean; lastInGroup: boolean };
-	// long lists (hundreds of helpers) render in pages: the first PAGE agents, then "Show more"
+	// past GROUP_AT agents with helpers-of-helpers or delegated tasks, group by who started them
+	// (parent agent / server) instead of by status; past VIRTUAL_AT the list view renders only the
+	// rows on screen (VirtualList); the grid keeps paging (cards have no fixed height)
+	const GROUP_AT = 20;
+	const VIRTUAL_AT = 40;
+	const ROW_H = 52;
+	let userGroup = $state<'status' | 'owner' | null>(null);
+	const canOwner = $derived(shown.length > GROUP_AT && shown.some((a) => !!a.parent_id || a.kind === 'task'));
+	const groupBy = $derived(canOwner ? (userGroup ?? 'owner') : 'status');
+	const virtual = $derived(view === 'list' && shown.length > VIRTUAL_AT);
+	// long grids (hundreds of helpers) render in pages: the first PAGE agents, then "Show more"
 	const PAGE = 120;
 	let limit = $state(PAGE);
 	$effect(() => {
@@ -70,21 +82,55 @@
 		void agentsPanel.filter;
 		limit = PAGE;
 	});
+	const RANK = new Map(STATUS_ORDER.map((s, i) => [s, i]));
+	const nodeName = (id: string | undefined) => (id ? app.nodes.find((n) => n.id === id)?.name : undefined);
+	/** one pass, O(n): the groups of the current list in display order */
+	const groupsOf = $derived.by(() => {
+		const groups = new Map<string, { label: string; dot: DotState; items: SubAgent[] }>();
+		if (groupBy === 'status') {
+			for (const s of STATUS_ORDER) groups.set(s, { label: STATUS[s].label, dot: STATUS[s].dot, items: [] });
+			for (const a of shown) groups.get(a.status)?.items.push(a);
+		} else {
+			const byId = new Map(all.map((a) => [a.id, a]));
+			for (const a of shown) {
+				let k: string;
+				let label: string;
+				if (a.kind === 'task') {
+					const node = live.tasks[a.id]?.node_id;
+					k = `n:${node ?? ''}`;
+					label = nodeName(node) ? `Delegated on ${nodeName(node)}` : 'Delegated tasks';
+				} else if (a.parent_id && byId.has(a.parent_id)) {
+					k = `p:${a.parent_id}`;
+					label = `Started by ${byId.get(a.parent_id)!.name}`;
+				} else {
+					k = 'root';
+					label = `Started by ${app.agentName}`;
+				}
+				let g = groups.get(k);
+				if (!g) groups.set(k, (g = { label, dot: 'idle', items: [] }));
+				g.items.push(a);
+			}
+			for (const g of groups.values()) {
+				g.items.sort((x, y) => (RANK.get(x.status) ?? 9) - (RANK.get(y.status) ?? 9));
+				const top = g.items[0]?.status;
+				g.dot = top ? STATUS[top].dot : 'idle';
+			}
+		}
+		return [...groups.entries()].filter(([, g]) => g.items.length);
+	});
 	const flat = $derived.by(() => {
 		const out: FlatItem[] = [];
-		let budget = limit;
-		for (const s of STATUS_ORDER) {
+		let budget = virtual ? Infinity : limit;
+		for (const [k, g] of groupsOf) {
 			if (budget <= 0) break;
-			const all = shown.filter((a) => a.status === s);
-			if (!all.length) continue;
-			const items = all.slice(0, budget);
+			const items = budget === Infinity ? g.items : g.items.slice(0, budget);
 			budget -= items.length;
-			out.push({ type: 'head', key: `h:${s}`, status: s, count: all.length, first: !out.length });
+			out.push({ type: 'head', key: `h:${k}`, label: g.label, dot: g.dot, count: g.items.length, first: !out.length });
 			items.forEach((a, i) => out.push({ type: 'agent', key: `a:${a.id}`, agent: a, firstInGroup: i === 0, lastInGroup: i === items.length - 1 }));
 		}
 		return out;
 	});
-	const hiddenCount = $derived(Math.max(0, shown.length - limit));
+	const hiddenCount = $derived(virtual ? 0 : Math.max(0, shown.length - limit));
 	const usage = $derived(
 		[sum.tokens_in + sum.tokens_out ? `${fmtTokens(sum.tokens_in + sum.tokens_out)} tokens` : '', sum.cost_usd ? fmtCost(sum.cost_usd) : ''].filter(Boolean).join(' · ')
 	);
@@ -173,6 +219,31 @@
 
 	const title = $derived(task?.title ? (task.title.length > 70 ? `${task.title.slice(0, 69)}…` : task.title) : 'This task');
 </script>
+
+{#snippet row(a: SubAgent)}
+	{@const st = STATUS[a.status]}
+	{@const nFiles = a.files.filter((f) => f.action === 'written').length}
+	<button
+		type="button"
+		class="pressable flex h-full w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-surface {selected === a.id ? 'bg-surface' : ''}"
+		aria-current={selected === a.id ? 'true' : undefined}
+		aria-label="{a.name}: {st.label}"
+		onclick={() => select(a)}
+	>
+		<AgentFace id={a.id} name={a.name} status={a.status} size={24} cut="var(--bg)" />
+		<span class="min-w-0 flex-1">
+			<span class="flex items-center gap-2">
+				<span class="truncate text-sm font-medium">{a.name}</span>
+				{#if a.status === 'waiting'}<span class="text-xs text-waiting">Needs you</span>{/if}
+			</span>
+			<span class="block truncate text-xs {a.status === 'running' ? 'shimmer' : a.status === 'failed' ? 'text-danger' : a.status === 'done' ? 'text-muted' : 'text-subtle'}" title={a.goal || undefined}>
+				{plainStatus(a)}
+			</span>
+		</span>
+		{#if nFiles}<span class="inline-flex shrink-0 items-center gap-0.5 text-xs tabular-nums text-subtle" title="{nFiles} {nFiles === 1 ? 'file' : 'files'} written"><Icon name="file" size={11} />{nFiles}</span>{/if}
+		<span class="shrink-0 text-xs tabular-nums text-subtle">{isFinal(a.status) && a.started_at ? duration(elapsedMs(a, Date.now())) : st.label}</span>
+	</button>
+{/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
@@ -276,10 +347,21 @@
 							type="search"
 							bind:value={query}
 							placeholder="Search"
-							class="h-7 w-32 rounded-full border border-border bg-transparent pl-7 pr-2.5 text-sm text-fg placeholder:text-subtle focus:w-44 focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+							class="h-7 w-32 rounded-full border border-border bg-transparent pl-7 pr-2.5 text-[16px] text-fg md:text-sm placeholder:text-subtle focus:w-44 focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
 							data-testid="agents-search"
 						/>
 					</label>
+					{#if canOwner}
+						<button
+							type="button"
+							class="pressable inline-flex h-7 items-center whitespace-nowrap rounded-full px-2.5 text-xs text-muted hover:bg-hover hover:text-fg"
+							title={groupBy === 'owner' ? 'Grouped by who started them. Group by status instead.' : 'Grouped by status. Group by who started them instead.'}
+							data-testid="agents-group"
+							onclick={() => (userGroup = groupBy === 'owner' ? 'status' : 'owner')}
+						>
+							{groupBy === 'owner' ? 'By owner' : 'By status'}
+						</button>
+					{/if}
 					<div class="inline-flex rounded-full border border-border p-0.5" role="group" aria-label="View">
 						<button type="button" class="grid h-6 w-6 place-items-center rounded-full {view === 'grid' ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}" aria-pressed={view === 'grid'} title="Cards" aria-label="Show as cards" onclick={() => (userView = 'grid')}>
 							<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>
@@ -301,6 +383,23 @@
 					<p class="py-8 text-center text-sm text-muted" data-testid="agents-none-match">
 						No agents match{query ? ` "${query}"` : ''}. <button type="button" class="text-accent hover:underline" onclick={() => { query = ''; agentsPanel.filter = 'all'; }}>Show all</button>
 					</p>
+				{:else if virtual}
+					<!-- hundreds of helpers: only the rows on screen are in the DOM (fixed row height) -->
+					<div class="h-full min-h-[240px]" data-testid="agents-virtual" style="max-height:{flat.length * ROW_H}px">
+						<VirtualList items={flat} itemHeight={ROW_H} overscan={8} key={(it) => it.key} label="Agents">
+							{#snippet children(item: FlatItem)}
+								{#if item.type === 'head'}
+									<div class="flex items-end pb-1.5" style="height:{ROW_H}px">
+										<h3 class="eyebrow flex items-center gap-1.5"><Dot state={item.dot} pulse={false} size={6} /> {item.label} <span class="tabular-nums">{item.count}</span></h3>
+									</div>
+								{:else}
+									<div style="height:{ROW_H}px" class="overflow-hidden border-x border-b border-border {item.firstInGroup ? 'rounded-t-lg border-t' : ''} {item.lastInGroup ? 'rounded-b-lg' : ''}" data-agent-id={item.agent.id} data-testid="agent-row" data-status={item.agent.status}>
+										{@render row(item.agent)}
+									</div>
+								{/if}
+							{/snippet}
+						</VirtualList>
+					</div>
 				{:else}
 					<!-- one flat keyed list (headers + agents) so a card that changes status moves instead of remounting -->
 					<ul
@@ -313,41 +412,19 @@
 							{#if item.type === 'head'}
 								<li class="col-span-full {item.first ? '' : 'mt-3'} {view === 'list' ? 'mb-1.5' : ''}">
 									<h3 class="eyebrow flex items-center gap-1.5">
-										<Dot state={STATUS[item.status].dot} pulse={false} size={6} /> {STATUS[item.status].label} <span class="tabular-nums">{item.count}</span>
+										<Dot state={item.dot} pulse={false} size={6} /> {item.label} <span class="tabular-nums">{item.count}</span>
 									</h3>
 								</li>
 							{:else if view === 'grid'}
 								<li><AgentCard agent={item.agent} selected={selected === item.agent.id} onselect={() => select(item.agent)} /></li>
 							{:else}
-								{@const a = item.agent}
-								{@const st = STATUS[a.status]}
-								{@const nFiles = a.files.filter((f) => f.action === 'written').length}
 								<li
-									data-agent-id={a.id}
+									data-agent-id={item.agent.id}
 									data-testid="agent-row"
-									data-status={a.status}
+									data-status={item.agent.status}
 									class="overflow-hidden border-x border-b border-border {item.firstInGroup ? 'rounded-t-lg border-t' : ''} {item.lastInGroup ? 'rounded-b-lg' : ''}"
 								>
-									<button
-										type="button"
-										class="pressable flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-surface {selected === a.id ? 'bg-surface' : ''}"
-										aria-current={selected === a.id ? 'true' : undefined}
-										aria-label="{a.name}: {st.label}"
-										onclick={() => select(a)}
-									>
-										<AgentFace id={a.id} name={a.name} status={a.status} size={24} cut="var(--bg)" />
-										<span class="min-w-0 flex-1">
-											<span class="flex items-center gap-2">
-												<span class="truncate text-sm font-medium">{a.name}</span>
-												{#if a.status === 'waiting'}<span class="text-xs text-waiting">Needs you</span>{/if}
-											</span>
-											<span class="block truncate text-xs {a.status === 'running' ? 'shimmer' : a.status === 'failed' ? 'text-danger' : a.status === 'done' ? 'text-muted' : 'text-subtle'}" title={a.goal || undefined}>
-												{plainStatus(a)}
-											</span>
-										</span>
-										{#if nFiles}<span class="inline-flex shrink-0 items-center gap-0.5 text-xs tabular-nums text-subtle" title="{nFiles} {nFiles === 1 ? 'file' : 'files'} written"><Icon name="file" size={11} />{nFiles}</span>{/if}
-										<span class="shrink-0 text-xs tabular-nums text-subtle">{isFinal(a.status) && a.started_at ? duration(elapsedMs(a, Date.now())) : st.label}</span>
-									</button>
+									{@render row(item.agent)}
 								</li>
 							{/if}
 						{/each}

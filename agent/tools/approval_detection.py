@@ -362,45 +362,13 @@ def _check_sudo_stdin_guard(command: str) -> tuple:
     return (False, None)
 
 
-def _synus_run_bypass_active() -> bool:
-    """SYNUS: True inside a /v1/runs run that asked for ``approval_mode: "off"``."""
-    from tools.approval_context import run_approvals_off
-    return run_approvals_off()
-
-
-def _synus_raw_hardline_scan(command: str) -> tuple:
-    """SYNUS: catastrophic-pattern scan for a command too large for the variant parser. Scans the
-    raw lowered text with every hardline rule, quote-masked ones included (over-blocking quoted
-    prose is the safe side), so a bypass run still never runs ``rm -rf /`` hidden in a huge command.
-    Every separator also becomes a command start, and quotes/backslashes are dropped in a second
-    variant, so ``x; rm -rf /`` and ``"rm" -rf "/"`` are caught without the tokenizer. Each variant
-    is also run through the detector's normalization (``${IFS}`` collapse, home folding to ``~``,
-    ANSI/NFKC, line continuations), so ``rm${IFS}-rf${IFS}/`` or ``rm -rf /home/<user>`` padded past
-    the parser limit is still caught."""
-    variants: list[str] = []
-    for base in (command, _normalize_command_for_detection(command)):
-        lowered = base.lower()
-        split = re.sub(r"[;&|(){}`]", "\n", lowered)
-        unquoted = re.sub(r"[\"'\\]", "", split)
-        variants.extend((lowered, split, unquoted))
-        # Normalize after the splits too: dropping quotes/backslashes can expose a home path or ${IFS}.
-        variants.append(_normalize_command_for_detection(unquoted).lower())
-    for variant in variants:
-        for pattern_re, description, _quote_masked in HARDLINE_PATTERNS_COMPILED:
-            if pattern_re.search(variant):
-                return (True, description)
-    return (False, None)
-
-
 def detect_hardline_command(command: str) -> tuple:
     """Check hardline patterns (NEVER bypassable, even in YOLO) -> (is_hardline, description)."""
-    # SYNUS: under a per-run bypass (POST /v1/runs approval_mode "off") the parser-limit and
-    # malformed-payload verdicts are "could not parse", not "catastrophic": they fall through to
-    # the catastrophic pattern scan instead of blocking. Outside a bypass run nothing changes.
-    soft_verdicts_pass = _synus_run_bypass_active()
+    # SYNUS: the parser-limit and malformed-payload verdicts block under a per-run Bypass too. A
+    # raw-text fallback scan cannot see `bash -c '<cmd>'` / `sh -c` / `eval` payloads, so an
+    # oversized or unparseable command is never auto-approved; _save_blocked_payload hands the
+    # model a script file to run through the normal pipeline instead.
     if _command_parser_limit_exceeded(command):
-        if soft_verdicts_pass:
-            return _synus_raw_hardline_scan(command)
         return (True, _PARSER_LIMIT_DESCRIPTION)
     # The malformed-quoting verdict needs the author's quote state. Normalization strips escapes
     # (`\"` -> `"`), so a shell-valid pattern like `grep -o "[^\"]*"` lexed as unterminated and was
@@ -408,11 +376,7 @@ def detect_hardline_command(command: str) -> tuple:
     # benign grep). Only quoted newlines are masked: they are data, and masking keeps quoting intact.
     _, malformed_grep = _grep_safe_detection_variant(_mask_quoted_newlines(command))
     if malformed_grep:
-        if not soft_verdicts_pass:
-            return (True, _MALFORMED_EXEC_DESCRIPTION)
-        # SYNUS: malformed quoting can hide text from the variant parser; scan it raw as well.
-        if (raw_verdict := _synus_raw_hardline_scan(command))[0]:
-            return raw_verdict
+        return (True, _MALFORMED_EXEC_DESCRIPTION)
     for command_variant in _command_detection_variants(command):
         variant_lower = command_variant.lower()
         masked_lower: str | None = None

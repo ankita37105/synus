@@ -36,6 +36,9 @@ func RunProjects(t *testing.T, st contracts.Store) {
 	t.Run("TaskFields", func(t *testing.T) { taskFields(t, st, user(t), user(t)) })
 	t.Run("ProjectLockQueue", func(t *testing.T) { lockQueue(t, st, user(t)) })
 	t.Run("ProjectLockRace", func(t *testing.T) { lockRace(t, st, user(t)) })
+	t.Run("ProjectParallel", func(t *testing.T) { projectParallel(t, st, user(t)) })
+	t.Run("ProjectParallelRace", func(t *testing.T) { projectParallelRace(t, st, user(t)) })
+	t.Run("LLMUsage", func(t *testing.T) { llmUsage(t, st, user(t), user(t)) })
 	t.Run("MemorySearch", func(t *testing.T) { memory(t, st, user(t), user(t)) })
 	t.Run("ReviewFixes", func(t *testing.T) { reviewFixes(t, st, user(t)) })
 }
@@ -382,5 +385,135 @@ func memory(t *testing.T, st contracts.Store, a, b string) {
 	}
 	if none, err := st.HybridSearch(ctx, a, "   ", nil, 5); err != nil || len(none) != 0 {
 		t.Fatalf("blank query = %v %v", none, err)
+	}
+}
+
+// projectParallel: tasks in different threads of one project run together up
+// to max_parallel; the same thread stays one-at-a-time (contract 6.2).
+func projectParallel(t *testing.T, st contracts.Store, uid string) {
+	ctx := context.Background()
+	p := mustProject(t, st, uid, "Par", "par", "n1")
+	if p.MaxParallel != contracts.ProjectMaxParallelDefault {
+		t.Fatalf("new project max_parallel = %d, want %d", p.MaxParallel, contracts.ProjectMaxParallelDefault)
+	}
+	if g, _ := st.GetProject(ctx, uid, p.ID); g.MaxParallel != contracts.ProjectMaxParallelDefault {
+		t.Fatalf("stored max_parallel = %d", g.MaxParallel)
+	}
+	two := 2
+	up, err := st.UpdateProject(ctx, uid, p.ID, contracts.ProjectPatch{MaxParallel: &two})
+	if err != nil || up.MaxParallel != 2 {
+		t.Fatalf("patch max_parallel = %+v %v", up, err)
+	}
+	for _, c := range []struct{ in, want int }{{0, contracts.ProjectMaxParallelDefault}, {-5, 1}, {99, 32}, {32, 32}} {
+		v := c.in
+		if got, err := st.UpdateProject(ctx, uid, p.ID, contracts.ProjectPatch{MaxParallel: &v}); err != nil || got.MaxParallel != c.want {
+			t.Fatalf("patch %d = %d %v, want %d", c.in, got.MaxParallel, err, c.want)
+		}
+	}
+	if _, err := st.UpdateProject(ctx, uid, p.ID, contracts.ProjectPatch{MaxParallel: &two}); err != nil {
+		t.Fatal(err)
+	}
+
+	a1 := mustTask(t, st, contracts.Task{UserID: uid, ThreadID: "ta", NodeID: "n1", ProjectID: p.ID})
+	a2 := mustTask(t, st, contracts.Task{UserID: uid, ThreadID: "ta", NodeID: "n1", ProjectID: p.ID})
+	b1 := mustTask(t, st, contracts.Task{UserID: uid, ThreadID: "tb", NodeID: "n1", ProjectID: p.ID})
+	c1 := mustTask(t, st, contracts.Task{UserID: uid, ThreadID: "tc", NodeID: "n1", ProjectID: p.ID})
+
+	claim := func(want string) {
+		t.Helper()
+		g, ok, err := st.ClaimNextProjectTask(ctx, uid, p.ID)
+		if want == "" {
+			if ok || err != nil {
+				t.Fatalf("claimed %+v (err %v), want nothing", g, err)
+			}
+			return
+		}
+		if err != nil || !ok || g.ID != want || g.Status != contracts.TaskRunning {
+			t.Fatalf("claim = %+v ok=%v err=%v, want %s", g, ok, err, want)
+		}
+	}
+	claim(a1.ID) // thread ta
+	claim(b1.ID) // a2 is skipped: same thread as the running a1
+	claim("")    // max_parallel 2 reached (c1 waits)
+	setStatus(t, st, uid, b1.ID, contracts.TaskDone)
+	claim(c1.ID) // a free slot; a2 still blocked by its thread
+	claim("")
+	setStatus(t, st, uid, a1.ID, contracts.TaskWaiting) // waiting keeps its thread and slot
+	claim("")
+	setStatus(t, st, uid, a1.ID, contracts.TaskDone)
+	claim(a2.ID) // thread free again, FIFO
+	claim("")
+
+	// Another user's project id never claims, whatever its parallelism.
+	other := mustProject(t, st, uid, "Par2", "par2", "n1")
+	mustTask(t, st, contracts.Task{UserID: uid, ThreadID: "x", NodeID: "n1", ProjectID: other.ID})
+	if _, ok, _ := st.ClaimNextProjectTask(ctx, "someone-else", other.ID); ok {
+		t.Fatal("claimed across users")
+	}
+}
+
+// projectParallelRace: concurrent claims never exceed max_parallel nor run two
+// tasks of one thread.
+func projectParallelRace(t *testing.T, st contracts.Store, uid string) {
+	ctx := context.Background()
+	p := mustProject(t, st, uid, "PRace", "prace", "n1")
+	three := 3
+	if _, err := st.UpdateProject(ctx, uid, p.ID, contracts.ProjectPatch{MaxParallel: &three}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		mustTask(t, st, contracts.Task{UserID: uid, ThreadID: fmt.Sprintf("t%d", i%5), NodeID: "n1", ProjectID: p.ID})
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 24; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, _ = st.ClaimNextProjectTask(ctx, uid, p.ID)
+		}()
+	}
+	wg.Wait()
+	run, _ := st.ListProjectTasks(ctx, uid, p.ID, contracts.TaskRunning)
+	if len(run) != 3 {
+		t.Fatalf("%d running tasks, want 3", len(run))
+	}
+	seen := map[string]bool{}
+	for _, r := range run {
+		if seen[r.ThreadID] {
+			t.Fatalf("two running tasks in thread %s", r.ThreadID)
+		}
+		seen[r.ThreadID] = true
+	}
+}
+
+// llmUsage: the persisted LLM proxy counter adds up per user and day.
+func llmUsage(t *testing.T, st contracts.Store, a, b string) {
+	ctx := context.Background()
+	us, ok := st.(contracts.LLMUsageStore)
+	if !ok {
+		t.Fatal("store does not implement contracts.LLMUsageStore")
+	}
+	for i, want := range []int64{1, 2, 3} {
+		if n, err := us.IncrLLMUsage(ctx, a, "2026-11-21", 1); err != nil || n != want {
+			t.Fatalf("incr %d = %d %v, want %d", i, n, err, want)
+		}
+	}
+	if n, err := us.IncrLLMUsage(ctx, a, "2026-11-21", 10); err != nil || n != 13 {
+		t.Fatalf("incr by 10 = %d %v", n, err)
+	}
+	if n, _ := us.IncrLLMUsage(ctx, a, "2026-11-22", 1); n != 1 {
+		t.Fatalf("new day = %d, want 1", n)
+	}
+	if n, _ := us.IncrLLMUsage(ctx, b, "2026-11-21", 1); n != 1 {
+		t.Fatalf("other user = %d, want 1", n)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _ = us.IncrLLMUsage(ctx, b, "2026-11-23", 1) }()
+	}
+	wg.Wait()
+	if n, _ := us.IncrLLMUsage(ctx, b, "2026-11-23", 0); n != 20 {
+		t.Fatalf("concurrent incr total = %d, want 20", n)
 	}
 }

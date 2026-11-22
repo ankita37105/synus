@@ -38,6 +38,10 @@ type taskState struct {
 	// reportKey is the synus-mission --task value of a mission cycle (task id + nonce, mission.go);
 	// "" for other runs, which never read a mission report.
 	reportKey string
+	// bypass: the run frame asked for Bypass permissions (approvals "bypass"). grantPath is the
+	// grant file a start call holds right now (bypassgrant.go; "" otherwise, guarded by mu).
+	bypass    bool
+	grantPath string
 
 	cancel func() // stops the task's helpers (outbox watcher) when it ends
 }
@@ -130,9 +134,7 @@ func (h *Handler) handleRun(f Frame) {
 		rr.Input = rulesNote(h.RulesFile) + rr.Input
 		// Auto roster: each helper model gets a provider route before the agent sees the list.
 		rr.Instructions = runInstructionsFor(d, h.NodeID, h.rosterProviders(d, rr.Provider))
-		if bypassOn(d) {
-			applyBypass(&rr) // approval_mode:"off" + subagent_auto_approve for this run only
-		}
+		// Bypass is applied per start call with a fresh grant (bypassgrant.go startAgentRun).
 	}
 	if err != nil {
 		h.ack(f, err, nil)
@@ -143,7 +145,7 @@ func (h *Handler) handleRun(f Frame) {
 		taskID: d.TaskID, threadID: d.ThreadID, mode: d.Mode, model: d.Model.Model,
 		messageID: "m_" + d.TaskID,
 		approvals: map[string]pendingControl{}, stepTitle: map[string]string{}, lastSeq: -1,
-		workDir: projectWorkDir(d, h.Home), reportKey: d.reportKey,
+		workDir: projectWorkDir(d, h.Home), reportKey: d.reportKey, bypass: bypassOn(d),
 	}
 	h.ensureProjectDir(d.Context)
 	h.mu.Lock()
@@ -173,15 +175,23 @@ func (h *Handler) handleRun(f Frame) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(h.base(), 30*time.Second)
-	runID, err := h.Agent.StartRun(ctx, rr)
-	cancel()
+	// An agent at capacity queues the run here instead of failing it (runqueue.go).
+	runID, acked, stopped, err := h.startRun(f, t, rr)
+	if stopped {
+		h.Log.Info("queued run stopped before it started", "task_id", d.TaskID)
+		h.sendOrQueue(TypeEvent, h.taskEvent(t, "stopped", ""))
+		h.dropTask(d.TaskID)
+		h.maybeRestartAgent()
+		return
+	}
 	if err != nil {
 		h.dropTask(d.TaskID)
 		defer h.maybeRestartAgent()
 		msg := "could not start the run on the agent: " + err.Error()
 		h.Log.Warn("run start failed", "task_id", d.TaskID, "error", err)
-		h.ack(f, errors.New(msg), nil)
+		if !acked {
+			h.ack(f, errors.New(msg), nil)
+		}
 		h.sendOrQueue(TypeEvent, h.taskEvent(t, "failed", msg))
 		return
 	}
@@ -193,8 +203,10 @@ func (h *Handler) handleRun(f Frame) {
 		Mode: d.Mode, Model: d.Model.Model, MessageID: t.messageID, StartedAt: time.Now().Unix(),
 		WorkDir: t.workDir, ReportKey: t.reportKey})
 	h.startTaskAux(t)
-	h.Log.Info("run started", "task_id", d.TaskID, "run_id", runID, "mode", d.Mode)
-	h.ack(f, nil, map[string]any{"run_id": runID})
+	h.Log.Info("run started", "task_id", d.TaskID, "run_id", runID, "mode", d.Mode, "was_queued", acked)
+	if !acked {
+		h.ack(f, nil, map[string]any{"run_id": runID})
+	}
 	if stopEarly {
 		// A stop arrived while the run was being admitted; apply it now.
 		sctx, scancel := context.WithTimeout(h.base(), 15*time.Second)
@@ -206,6 +218,7 @@ func (h *Handler) handleRun(f Frame) {
 }
 
 func (h *Handler) dropTask(id string) {
+	defer h.kickRunQueue() // a slot may be free now: start the next waiting run (runqueue.go)
 	defer h.dropTaskProvider(id)
 	h.mu.Lock()
 	t := h.tasks[id]
@@ -713,8 +726,11 @@ func (h *Handler) handleStop(f Frame) {
 	t.stopping = true
 	runID := t.runID
 	t.mu.Unlock()
+	t.dropBypassGrant() // a start call in flight loses its Bypass grant at once
 	if runID == "" {
-		// Still being admitted by the agent: handleRun applies the stop as soon as it has a run id.
+		// Waiting for a free slot: leave the queue now (handleRun reports it stopped). Otherwise
+		// still being admitted by the agent: handleRun applies the stop as soon as it has a run id.
+		h.dequeueStopped(d.TaskID)
 		h.ack(f, nil, nil)
 		return
 	}

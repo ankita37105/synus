@@ -182,10 +182,10 @@ func opSessionCapture(ctx context.Context, d *Daemon, _ Peer, args json.RawMessa
 			"storage_state": json.RawMessage(stJSON), "captured_at": captured})
 		// Sibling payload: the origin travels inside the sealed bytes (the hub relays them opaquely).
 		syncM := map[string]any{"origin": origin, "storage_state": json.RawMessage(stJSON)}
-			if itemID != "" {
-				syncM["item_id"] = itemID // sealed: only sibling servers learn which account it belongs to
-			}
-			syncPT, _ := json.Marshal(syncM)
+		if itemID != "" {
+			syncM["item_id"] = itemID // sealed: only sibling servers learn which account it belongs to
+		}
+		syncPT, _ := json.Marshal(syncM)
 		defer zero(syncPT)
 		var to []map[string]string
 		for _, n := range roster.Nodes {

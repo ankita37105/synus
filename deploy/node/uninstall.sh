@@ -38,6 +38,7 @@ VAULT_BROWSER_STATE="/var/lib/synus-vault-browser"
 VAULT_BROWSER_DIR="/opt/synus-vault-browser"
 INBOX="/var/lib/synus-inbox"
 OUTBOX="/var/lib/synus-outbox"
+MISSIONS="/var/lib/synus-missions"
 ETC_DIR="/etc/synus"
 INSTALL_LOG="/var/log/synus-install.log"
 SWAPFILE="/swapfile.synus"
@@ -194,7 +195,7 @@ main() {
   # The vault's own browser: its profiles (cookies of logged-in sites) and the root-owned Chromium copy.
   pkill -u "$VAULT_BROWSER_USER" >/dev/null 2>&1 || true
   rm -rf "$VAULT_BROWSER_STATE" "$VAULT_BROWSER_DIR" "${VAULT_BROWSER_DIR}.new"
-  rm -rf "$LINK_STATE" "$SPOOL" "$CRON_DECISIONS" "$INBOX" "$OUTBOX" "$ETC_DIR"   # rm -rf never follows symlinks (also drops proxy.env)
+  rm -rf "$LINK_STATE" "$SPOOL" "$CRON_DECISIONS" "$INBOX" "$OUTBOX" "$MISSIONS" "$ETC_DIR"   # rm -rf never follows symlinks (also drops proxy.env)
   # The root broker's queue, grants and used-approval records (files it wrote in /etc/synus-managed stay).
   rm -rf /var/spool/synus-broker /var/lib/synus-broker
 

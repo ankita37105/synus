@@ -12,14 +12,14 @@
 </script>
 
 <span
-	class="flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-raised text-muted"
+	class="flex shrink-0 items-center justify-center overflow-hidden rounded-card border border-border bg-raised text-fg-2"
 	style="width:{size}px;height:{size}px"
 	aria-hidden="true"
 	data-testid="connector-icon"
 >
 	{#if url && !failed}
-		<img src={url} alt="" loading="lazy" referrerpolicy="no-referrer" class="h-full w-full object-contain p-1.5" onerror={() => (failed = true)} />
+		<img src={url} alt="" loading="lazy" referrerpolicy="no-referrer" class="h-full w-full object-contain p-[18%]" onerror={() => (failed = true)} />
 	{:else}
-		<span class="text-xs font-semibold tracking-normal">{monogram(name)}</span>
+		<span class="font-mono text-xs font-semibold" style="letter-spacing:0">{monogram(name)}</span>
 	{/if}
 </span>

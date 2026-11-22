@@ -217,3 +217,27 @@ func TestThreadEventsFilterAndLimit(t *testing.T) {
 		t.Fatalf("all threads since = %+v", evs)
 	}
 }
+
+func TestMissionPutIfOptimistic(t *testing.T) {
+	st, uid := newMissionStore(t)
+	ctx := context.Background()
+	m := contracts.Mission{ThreadID: "th1", UserID: uid, Goal: "g", State: contracts.MissionActive, UpdatedAt: 100}
+	if ok, err := st.PutMissionIf(ctx, m, 0); err != nil || !ok {
+		t.Fatalf("insert: %v %v", ok, err)
+	}
+	// A second "new mission" writer loses.
+	if ok, err := st.PutMissionIf(ctx, m, 0); err != nil || ok {
+		t.Fatalf("second insert: %v %v", ok, err)
+	}
+	m.Goal, m.UpdatedAt = "g2", 101
+	if ok, err := st.PutMissionIf(ctx, m, 100); err != nil || !ok {
+		t.Fatalf("update: %v %v", ok, err)
+	}
+	m.Goal, m.UpdatedAt = "stale", 102
+	if ok, err := st.PutMissionIf(ctx, m, 100); err != nil || ok {
+		t.Fatalf("stale update: %v %v", ok, err)
+	}
+	if got, _ := st.GetMission(ctx, uid, "th1"); got.Goal != "g2" || got.UpdatedAt != 101 {
+		t.Fatalf("got %+v", got)
+	}
+}

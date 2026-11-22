@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -105,7 +106,7 @@ func (o *Orch) delegate(ctx context.Context, userID, nodeID, frameID string, d w
 		return
 	}
 	if depth+1 > MaxDelegationDepth {
-		deny(errf(http.StatusConflict, "delegation_depth", "delegation depth limit (3) reached"))
+		deny(errf(http.StatusConflict, "delegation_depth", fmt.Sprintf("delegation depth limit (%d) reached", MaxDelegationDepth)))
 		return
 	}
 
@@ -143,7 +144,7 @@ func (o *Orch) createChild(ctx context.Context, userID string, parent contracts.
 		return contracts.Task{}, errf(http.StatusInternalServerError, "internal", "could not load child tasks")
 	}
 	if len(kids) >= MaxActiveChildren {
-		return contracts.Task{}, errf(http.StatusConflict, "too_many_children", "at most 8 delegated tasks may run at once")
+		return contracts.Task{}, errf(http.StatusConflict, "too_many_children", fmt.Sprintf("at most %d delegated tasks may run at once", MaxActiveChildren))
 	}
 
 	// "tag:web" picks the best ready server with that tag (resolved below).
@@ -214,17 +215,12 @@ func (o *Orch) createChild(ctx context.Context, userID string, parent contracts.
 
 	projectID := ""
 	if proj != nil {
-		// The child would hold the project lock; never queue behind the parent
-		// (it may be waiting for this very child) or behind other work.
-		if _, busy, err := o.st.ActiveProjectTask(ctx, userID, proj.ID); err != nil {
-			return contracts.Task{}, errf(http.StatusInternalServerError, "internal", "could not check the project lock")
-		} else if busy {
-			return contracts.Task{}, errf(http.StatusConflict, "project_busy", "another task is running in that project")
-		}
-		if q, err := o.st.ListProjectTasks(ctx, userID, proj.ID, contracts.TaskQueued); err != nil {
-			return contracts.Task{}, errf(http.StatusInternalServerError, "internal", "could not check the project queue")
-		} else if len(q) > 0 {
-			return contracts.Task{}, errf(http.StatusConflict, "project_busy", "other tasks are queued in that project")
+		// The child takes one of the project's max_parallel slots and must start
+		// now: never queue behind the parent (it may be waiting for this very
+		// child), behind work in the same thread (one at a time per thread), or
+		// behind a full project.
+		if perr := o.projectHasRoom(ctx, userID, *proj, parent.ThreadID); perr != nil {
+			return contracts.Task{}, perr
 		}
 		projectID = proj.ID
 	}
@@ -238,6 +234,38 @@ func (o *Orch) createChild(ctx context.Context, userID string, parent contracts.
 		return contracts.Task{}, errf(http.StatusInternalServerError, "internal", "could not create the child task")
 	}
 	return child, nil
+}
+
+// projectParallel is the number of tasks that may run at once in p
+// (autonomy-contract 6.2: default 4, 1..32).
+func projectParallel(p contracts.Project) int {
+	return contracts.ClampProjectMaxParallel(p.MaxParallel)
+}
+
+// projectHasRoom says whether a delegated child (in threadID) could start in p
+// right now: a free max_parallel slot and nothing active or queued in the same
+// thread. It answers project_busy otherwise.
+func (o *Orch) projectHasRoom(ctx context.Context, userID string, p contracts.Project, threadID string) *Error {
+	taken := 0
+	for _, st := range []string{contracts.TaskRunning, contracts.TaskWaiting, contracts.TaskQueued} {
+		ts, err := o.st.ListProjectTasks(ctx, userID, p.ID, st)
+		if err != nil {
+			return errf(http.StatusInternalServerError, "internal", "could not check the project lock")
+		}
+		for _, t := range ts {
+			if t.ThreadID == threadID {
+				if st == contracts.TaskQueued {
+					return errf(http.StatusConflict, "project_busy", "other tasks are queued in that project")
+				}
+				return errf(http.StatusConflict, "project_busy", "another task of this chat is running in that project")
+			}
+		}
+		taken += len(ts)
+	}
+	if limit := projectParallel(p); taken >= limit {
+		return errf(http.StatusConflict, "project_busy", fmt.Sprintf("that project already runs %d tasks at once (its limit)", limit))
+	}
+	return nil
 }
 
 // ---- results ----

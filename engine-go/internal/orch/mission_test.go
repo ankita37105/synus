@@ -62,6 +62,16 @@ func (e *env) finishMission(id, status string, report *wire.MissionReport) {
 	e.o.MissionTaskFinished(e.ctx, e.user, ft)
 }
 
+// didWork stores a finished write step of task id (what the link hub persists),
+// so the cycle counts as productive.
+func (e *env) didWork(thread, id string) {
+	e.t.Helper()
+	raw, _ := json.Marshal(map[string]any{"task_id": id, "step_id": "s1", "title": "write", "state": "done", "tool": "write_file"})
+	if _, err := e.st.AppendEvent(e.ctx, e.user, contracts.SyncEvent{ThreadID: thread, Kind: wire.KindStep, Payload: raw, CreatedAt: time.Now().UTC()}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func (e *env) missionEvents() int {
 	e.link.mu.Lock()
 	defer e.link.mu.Unlock()
@@ -94,7 +104,8 @@ func TestMission_StartLaunchesFirstCycle(t *testing.T) {
 	if len(cyc) != 1 || cyc[0].Title != "Mission · cycle 1" {
 		t.Fatalf("cycle tasks: %+v", cyc)
 	}
-	if !strings.Contains(cyc[0].Prompt, "Grow abc.com traffic") || !strings.Contains(cyc[0].Prompt, "synus-mission report --task "+cyc[0].ID) {
+	// The task id is not offered as the --task value (the node's per-run report key is).
+	if !strings.Contains(cyc[0].Prompt, "Grow abc.com traffic") || strings.Contains(cyc[0].Prompt, cyc[0].ID) || !strings.Contains(cyc[0].Prompt, "synus-mission report") {
 		t.Fatalf("cycle input: %q", cyc[0].Prompt)
 	}
 	if e.link.count(wire.FrameRun) != 1 {
@@ -125,6 +136,7 @@ func TestMission_ReportBackoffAndScheduler(t *testing.T) {
 		t.Fatal(err)
 	}
 	c1 := e.cycleTasks(th.ID)[0]
+	e.didWork(th.ID, c1.ID)
 	e.finishMission(c1.ID, contracts.TaskDone, &wire.MissionReport{Kind: "report", Text: "wrote 3 posts"})
 	eventually(t, "report applied", func() bool { return e.mission(th.ID).LastReport == "wrote 3 posts" })
 	m := e.mission(th.ID)
@@ -151,11 +163,101 @@ func TestMission_ReportBackoffAndScheduler(t *testing.T) {
 	if rm, _, ok := e.o.MissionRunFor(e.ctx, cyc[0]); !ok || rm.LastReport != "wrote 3 posts" {
 		t.Fatalf("mission block: %+v", rm)
 	}
-	// Same report again: idle -> 4 min backoff.
-	e.finishMission(cyc[0].ID, contracts.TaskDone, &wire.MissionReport{Kind: "report", Text: "wrote 3 posts"})
+	// Same report (other numbers, spacing, case) again, even with work: idle -> 4 min backoff.
+	e.didWork(th.ID, cyc[0].ID)
+	e.finishMission(cyc[0].ID, contracts.TaskDone, &wire.MissionReport{Kind: "report", Text: "Wrote  12 posts"})
 	eventually(t, "idle", func() bool { return e.mission(th.ID).Idle == 1 })
 	if m := e.mission(th.ID); m.NextWakeAt != now.Add(4*time.Minute).UnixMilli() {
 		t.Fatalf("idle backoff: %+v", m)
+	}
+	// A new report but no file and no write/terminal step: idle too (8 min).
+	*now = now.Add(5 * time.Minute)
+	e.o.missionTickOnce()
+	cyc = e.cycleTasks(th.ID)
+	if len(cyc) != 3 {
+		t.Fatalf("cycle 3: %d", len(cyc))
+	}
+	e.finishMission(cyc[0].ID, contracts.TaskDone, &wire.MissionReport{Kind: "report", Text: "checked the analytics, nothing changed"})
+	eventually(t, "idle 2", func() bool { return e.mission(th.ID).Idle == 2 })
+	if m := e.mission(th.ID); m.NextWakeAt != now.Add(8*time.Minute).UnixMilli() || m.LastReport != "checked the analytics, nothing changed" {
+		t.Fatalf("idle without work: %+v", m)
+	}
+}
+
+func TestMission_NormReport(t *testing.T) {
+	if normReport("Wrote 3 posts\n\n today") != normReport("wrote 41 posts today") {
+		t.Fatal("digits/spacing/case should not count as new")
+	}
+	if normReport("wrote posts") == normReport("fixed the sitemap") {
+		t.Fatal("different reports compared equal")
+	}
+	for tool, want := range map[string]bool{"write_file": true, "patch": true, "terminal": true, "execute_code": true, "read_file": false, "web_search": false, "": false} {
+		if workTool(tool) != want {
+			t.Errorf("workTool(%q) = %v", tool, !want)
+		}
+	}
+}
+
+// Only a mission cycle task may file a mission report.
+func TestMission_ReportFromOtherTaskIgnored(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	user := e.chatIn(th, n, "", "hi")
+	raw, _ := json.Marshal(wire.MissionReport{Kind: "done", Text: "all done"})
+	if e.o.MissionReport(e.ctx, e.user, e.task(user.ID), raw) {
+		t.Fatal("report from a non-mission task accepted")
+	}
+	e.finishMission(user.ID, contracts.TaskDone, nil)
+	e.o.Wait()
+	if m := e.mission(th.ID); m.State != contracts.MissionActive {
+		t.Fatalf("mission after a foreign report: %+v", m)
+	}
+}
+
+// A mission whose server was deleted waits for the user to pick another one.
+func TestMission_NodeDeletedBlocks(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{offline: true})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteNode(e.ctx, e.user, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(time.Second)
+	e.o.missionTickOnce()
+	m := e.mission(th.ID)
+	if m.State != contracts.MissionBlocked || len(m.Needs) != 1 || m.Needs[0] != MissionNeedServer || m.NextWakeAt != 0 {
+		t.Fatalf("after node deleted: %+v", m)
+	}
+}
+
+// A writer that read an older row loses (optimistic concurrency on updated_at).
+func TestMission_StaleWriteLoses(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{offline: true})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	stale := e.mission(th.ID)
+	if _, err := e.o.SetMission(e.ctx, e.user, th.ID, MissionUpdate{State: contracts.MissionPaused}); err != nil {
+		t.Fatal(err)
+	}
+	stale.Goal = "other"
+	if err := e.o.putMission(e.ctx, &stale); err != errMissionChanged {
+		t.Fatalf("stale put = %v", err)
+	}
+	if m := e.mission(th.ID); m.State != contracts.MissionPaused || m.Goal != "goal" {
+		t.Fatalf("stale write landed: %+v", m)
 	}
 }
 

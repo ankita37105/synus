@@ -124,6 +124,7 @@
 				<div bind:this={scroller} class="min-h-0 flex-1 overflow-y-auto px-5 py-6 md:px-8 md:py-8">
 					<div class="mx-auto max-w-2xl">
 						<p class="mb-8 text-sm text-muted">{def.blurb}</p>
+						<div class="settings-body">
 						{#key def.id}
 							{#await loading}
 								<div class="flex justify-center py-16 text-subtle"><Spinner size={18} /></div>
@@ -134,9 +135,28 @@
 								<p class="text-sm text-danger" role="alert">Could not load this section. Check your connection and try again.</p>
 							{/await}
 						{/key}
+						</div>
 					</div>
 				</div>
 			</section>
 		</div>
 	</div>
 {/if}
+
+<style>
+	/* Every top-level block in a section pane is split from the one above by a hairline and
+	   even spacing (this also evens out blocks from shared components that bring their own mt-12). */
+	.settings-body > :global(section),
+	.settings-body > :global(.settings-block) {
+		margin-top: 2rem;
+		padding-top: 2rem;
+		border-top: 1px solid var(--border);
+	}
+	.settings-body > :global(section:first-child),
+	.settings-body > :global(.settings-block:first-child),
+	.settings-body > :global(:first-child:empty + section) {
+		margin-top: 0;
+		padding-top: 0;
+		border-top: 0;
+	}
+</style>

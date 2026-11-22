@@ -62,7 +62,7 @@
 		<header class="mb-2 flex items-center justify-between gap-3">
 			<h2 class="text-label text-fg">While you were away</h2>
 			{#if ondismiss}
-				<button type="button" class="pressable rounded-full p-1 text-subtle hover:bg-hover hover:text-fg" aria-label="Dismiss" onclick={ondismiss}>
+				<button type="button" class="pressable inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-subtle hover:bg-hover hover:text-fg" aria-label="Dismiss" onclick={ondismiss}>
 					<Icon name="x" size={13} />
 				</button>
 			{/if}

@@ -62,11 +62,23 @@ func (s *Store) GetMission(ctx context.Context, userID, threadID string) (contra
 // PutMission upserts a mission (CreatedAt kept from the first insert).
 // ErrNotFound when the thread does not exist.
 func (s *Store) PutMission(ctx context.Context, m contracts.Mission) error {
+	_, err := s.putMission(ctx, m, false, 0)
+	return err
+}
+
+// PutMissionIf upserts a mission unless another writer changed it since it
+// was read with updated_at seenUpdatedAt (ok=false then), so hub replicas do
+// not overwrite each other's mission changes.
+func (s *Store) PutMissionIf(ctx context.Context, m contracts.Mission, seenUpdatedAt int64) (bool, error) {
+	return s.putMission(ctx, m, true, seenUpdatedAt)
+}
+
+func (s *Store) putMission(ctx context.Context, m contracts.Mission, cond bool, seen int64) (bool, error) {
 	if err := validateUserID(m.UserID); err != nil {
-		return err
+		return false, err
 	}
 	if m.ThreadID == "" {
-		return errors.New("store: put mission: thread id is required")
+		return false, errors.New("store: put mission: thread id is required")
 	}
 	if m.UpdatedAt == 0 {
 		m.UpdatedAt = time.Now().UnixMilli()
@@ -80,7 +92,15 @@ func (s *Store) PutMission(ctx context.Context, m contracts.Mission) error {
 	if m.State == "" {
 		m.State = contracts.MissionActive
 	}
-	_, err := s.pool.Exec(ctx,
+	where := ""
+	args := []any{m.UserID, m.ThreadID, m.NodeID, m.Goal, m.State, m.Cycle, m.CyclesToday, m.Day,
+		m.DailyCap, m.NextWakeAt, m.Idle, m.LastReport, missionNeedsJSON(m.Needs), m.Auto,
+		m.CreatedAt, m.UpdatedAt}
+	if cond {
+		where = ` WHERE thread_missions.updated_at = $17`
+		args = append(args, seen)
+	}
+	tag, err := s.pool.Exec(ctx,
 		`INSERT INTO thread_missions(`+missionCols+`)
 		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16)
 		 ON CONFLICT (user_id, thread_id) DO UPDATE SET
@@ -88,11 +108,11 @@ func (s *Store) PutMission(ctx context.Context, m contracts.Mission) error {
 		   cycle = EXCLUDED.cycle, cycles_today = EXCLUDED.cycles_today, day = EXCLUDED.day,
 		   daily_cap = EXCLUDED.daily_cap, next_wake_at = EXCLUDED.next_wake_at,
 		   idle = EXCLUDED.idle, last_report = EXCLUDED.last_report, needs = EXCLUDED.needs,
-		   auto = EXCLUDED.auto, updated_at = EXCLUDED.updated_at`,
-		m.UserID, m.ThreadID, m.NodeID, m.Goal, m.State, m.Cycle, m.CyclesToday, m.Day,
-		m.DailyCap, m.NextWakeAt, m.Idle, m.LastReport, missionNeedsJSON(m.Needs), m.Auto,
-		m.CreatedAt, m.UpdatedAt)
-	return mapErr("put mission", err)
+		   auto = EXCLUDED.auto, updated_at = EXCLUDED.updated_at`+where, args...)
+	if err != nil {
+		return false, mapErr("put mission", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // ClaimMission is a compare-and-set on next_wake_at of an active mission, so

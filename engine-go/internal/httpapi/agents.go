@@ -581,6 +581,8 @@ func (s *server) handleFollowupAgent(w http.ResponseWriter, r *http.Request) {
 	lctx, unlockThread := s.orch.LockThread(r.Context(), userID, thread.ID)
 	defer unlockThread()
 	r = r.WithContext(lctx)
+	// The user wrote in the chat: a blocked mission there was waiting for that.
+	s.orch.ResumeBlocked(r.Context(), userID, thread.ID)
 
 	// The chat is still working: hand the message to the running task.
 	_, cur, steered, err := s.orch.Steer(r.Context(), userID, thread.ID, t.NodeID, "About "+name+": "+in.Text)
@@ -610,7 +612,7 @@ func (s *server) handleFollowupAgent(w http.ResponseWriter, r *http.Request) {
 		mode = "fast"
 	}
 	nt, err := s.deps.Store.CreateTask(r.Context(), contracts.Task{
-		UserID: userID, ID: randomHex(16), ThreadID: thread.ID, NodeID: t.NodeID, Title: taskTitle("Follow-up · " + name),
+		UserID: userID, ID: randomHex(16), ThreadID: thread.ID, NodeID: t.NodeID, Title: taskTitle(orch.FollowUpTitlePrefix + name),
 		Status: contracts.TaskQueued, Mode: mode, Model: t.Model, ProjectID: t.ProjectID, ModelSecretID: t.ModelSecretID,
 	})
 	if err != nil {

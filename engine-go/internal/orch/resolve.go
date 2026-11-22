@@ -323,9 +323,7 @@ func (o *Orch) autoPick(ctx context.Context, in ResolveIn) (Resolved, error) {
 		return Resolved{}, errf(http.StatusInternalServerError, "internal", "could not load server load")
 	}
 	var (
-		best         Resolved
-		score        float64
-		found        bool
+		cands        []candidate
 		modelMissing bool
 		closest      *Error
 	)
@@ -357,17 +355,19 @@ func (o *Orch) autoPick(ctx context.Context, in ResolveIn) (Resolved, error) {
 			continue // no usable key there
 		}
 		if _, merr := o.modelFor(ctx, in, sec); merr != nil {
-			if _, ok := o.autoFor(ctx, in, n); !ok || !hubStored(sec) {
+			if _, ok := o.autoFor(ctx, in, n); !ok {
 				modelMissing = true // no model requested and this key has no default
 				continue
 			}
 		}
-		sc := LoadScore(n.Resources, running[n.ID])
-		if !found || sc < score {
-			best, score, found = Resolved{Node: n, Secret: sec}, sc, true
+		cd := candidate{res: Resolved{Node: n, Secret: sec}, load: LoadScore(n.Resources, running[n.ID])}
+		cd.capa, cd.known = o.capacityOf(n.ID)
+		if !cd.known {
+			cd.capa = contracts.NodeCapacity{MaxRuns: defaultAgentRuns, Running: running[n.ID]}
 		}
+		cands = append(cands, cd)
 	}
-	if !found {
+	if len(cands) == 0 {
 		if modelMissing {
 			return Resolved{}, errf(http.StatusBadRequest, "model_required", "choose a model")
 		}
@@ -380,7 +380,63 @@ func (o *Orch) autoPick(ctx context.Context, in ResolveIn) (Resolved, error) {
 		}
 		return Resolved{}, errNoServer()
 	}
-	return best, nil
+	return pickCandidate(cands).res, nil
+}
+
+// defaultAgentRuns is the agent's concurrent-run cap assumed for a server whose link reports no
+// capacity (the agent's own default; contract 6.1).
+const defaultAgentRuns = 10
+
+// candidate is a server autoPick may choose.
+type candidate struct {
+	res   Resolved
+	load  float64 // LoadScore
+	capa  contracts.NodeCapacity
+	known bool // capa came from the node's heartbeat
+}
+
+// capacityLink is the optional part of Link that reports heartbeat capacity (*linkhub.Hub).
+type capacityLink interface {
+	Capacity(nodeID string) (contracts.NodeCapacity, bool)
+}
+
+// capacityOf is the node's live heartbeat capacity, if the link hub knows it.
+func (o *Orch) capacityOf(nodeID string) (contracts.NodeCapacity, bool) {
+	if cl, ok := o.link.(capacityLink); ok {
+		return cl.Capacity(nodeID)
+	}
+	return contracts.NodeCapacity{}, false
+}
+
+// pickCandidate chooses among ready servers (docs/autonomy-contract.md 6.2). When any of them
+// reports capacity: a server with a free run slot beats a full one (its runs would wait in the
+// link's queue), then more free slots (max_runs - running - queued) win, then the lower load
+// score. Servers without a report count as the agent default cap minus their running tasks.
+// When none reports capacity the lowest load score wins, as before. Ties keep the list order.
+func pickCandidate(cands []candidate) candidate {
+	anyKnown := false
+	for _, c := range cands {
+		anyKnown = anyKnown || c.known
+	}
+	better := func(a, b candidate) bool {
+		if anyKnown {
+			fa, fb := a.capa.FreeRuns(), b.capa.FreeRuns()
+			if (fa > 0) != (fb > 0) {
+				return fa > 0
+			}
+			if fa != fb {
+				return fa > fb
+			}
+		}
+		return a.load < b.load
+	}
+	best := cands[0]
+	for _, c := range cands[1:] {
+		if better(c, best) {
+			best = c
+		}
+	}
+	return best
 }
 
 // ThreadServer is the server a quick-chat thread is tied to: the server of its
@@ -442,7 +498,7 @@ func isAuto(model string) bool { return strings.EqualFold(strings.TrimSpace(mode
 func (o *Orch) chooseModel(ctx context.Context, in ResolveIn, res *Resolved) error {
 	// Auto picks among hub-stored keys when the run goes through the hub LLM
 	// proxy anyway; a key the user locked to the server keeps its default model.
-	if isAuto(in.Model) && in.SecretID == "" && (res.Secret.ID == "" || hubStored(res.Secret)) {
+	if isAuto(in.Model) && in.SecretID == "" {
 		if pick, ok := o.autoFor(ctx, in, res.Node); ok {
 			res.Secret, res.Model, res.Auto, res.Roster = pick.secret, pick.model, true, pick.roster
 			return nil
@@ -462,105 +518,12 @@ type autoChoice struct {
 	roster []wire.RunModel
 }
 
-// autoCandidates is the user's hub-stored model list (AutoSource or the keys'
-// default models).
-func (o *Orch) autoCandidates(ctx context.Context, userID string) []llm.Candidate {
-	o.mu.Lock()
-	src := o.autoSource
-	o.mu.Unlock()
-	if src != nil {
-		cs, err := src(ctx, userID)
-		if err == nil && len(cs) > 0 {
-			return cs
-		}
-	}
-	secs, err := o.st.ListSecrets(ctx, userID)
-	if err != nil {
-		return nil
-	}
-	var out []llm.Candidate
-	for _, s := range secs {
-		if s.Kind != "model" || !hubStored(s) {
-			continue
-		}
-		if m := DefaultModel(s); m != "" {
-			out = append(out, llm.NewCandidate(s.ID, "", m))
-		}
-	}
-	return out
-}
-
 // autoFor picks the main model and the helpers' roster for a run on node from
-// the user's hub-stored keys. ok=false when Auto is not possible there (no
-// hub keys, or the server cannot use the hub LLM proxy): the caller then falls
-// back to the key's default model.
+// the user's hub-stored keys (when the server can use the hub LLM proxy) and
+// the keys sealed on the server (autoRosterFor). ok=false when nothing is
+// usable there: the caller then falls back to the key's default model.
 func (o *Orch) autoFor(ctx context.Context, in ResolveIn, node contracts.Node) (autoChoice, bool) {
-	if !isAuto(in.Model) || in.SecretID != "" || !canProxy(node) {
-		return autoChoice{}, false
-	}
-	cands := o.autoCandidates(ctx, in.UserID)
-	if len(cands) == 0 {
-		return autoChoice{}, false
-	}
-	secrets := map[string]*contracts.Secret{}
-	usable := func(id string) *contracts.Secret {
-		if s, ok := secrets[id]; ok {
-			return s
-		}
-		var out *contracts.Secret
-		if sec, err := o.st.GetSecret(ctx, in.UserID, id); err == nil && sec.Kind == "model" && hubStored(sec) {
-			out = &sec
-		}
-		secrets[id] = out
-		return out
-	}
-	ordered := llm.PickAuto(cands, llm.AutoRequest{Text: in.Text, Images: in.Images, Mode: in.Mode})
-	var main *llm.Candidate
-	var mainSec *contracts.Secret
-	for i := range ordered {
-		if s := usable(ordered[i].SecretID); s != nil {
-			main, mainSec = &ordered[i], s
-			break
-		}
-	}
-	if main == nil {
-		return autoChoice{}, false
-	}
-	// Helpers: with per-task scoped LLM tokens a run may only use its own key,
-	// so the roster stays on the main key; without them any hub key works.
-	allowed := func(c llm.Candidate) bool {
-		if usable(c.SecretID) == nil {
-			return false
-		}
-		return o.scope == nil || c.SecretID == mainSec.ID
-	}
-	return autoChoice{secret: *mainSec, model: main.Model, roster: buildRoster(cands, allowed)}, true
-}
-
-// buildRoster picks up to one model per tier (strong, fast, cheap) from the
-// candidates, best first.
-func buildRoster(cands []llm.Candidate, allowed func(llm.Candidate) bool) []wire.RunModel {
-	ordered := llm.PickAuto(cands, llm.AutoRequest{Mode: "deep"}) // frontier first
-	var out []wire.RunModel
-	seen := map[string]bool{}
-	take := func(tier string, match func(llm.Tier) bool) {
-		for _, c := range ordered {
-			k := c.SecretID + "\x00" + c.Model
-			if seen[k] || !match(llm.ModelTier(c.Model)) || !allowed(c) {
-				continue
-			}
-			seen[k] = true
-			out = append(out, wire.RunModel{SecretID: c.SecretID, Model: c.Model, Tier: tier, Label: ModelLabel(c.Model)})
-			return
-		}
-	}
-	take(TierStrong, func(t llm.Tier) bool { return t == llm.TierFrontier || t == llm.TierStrong })
-	take(TierFast, func(t llm.Tier) bool { return t == llm.TierFast })
-	take(TierCheap, func(t llm.Tier) bool { return t == llm.TierTiny })
-	if len(out) > maxRoster {
-		out = out[:maxRoster]
-	}
-	return out
+	return o.autoRosterFor(ctx, in, node)
 }
 
 // ModelLabel is a human name for a model id: "anthropic/claude-opus-5-5" ->

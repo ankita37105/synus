@@ -106,6 +106,18 @@ func ApplyJob(ctx context.Context, home, spoolDir string, j spool.Job) spool.Res
 	if res, ok := applyAdminJob(home, j); ok { // admin.go: agent config and platform tokens
 		return res
 	}
+	if j.Op == spool.OpExportFiles { // helperexport.go: helper files for upload
+		var a exportArgs
+		if err := json.Unmarshal(j.Args, &a); err != nil {
+			return spool.Result{Error: "invalid export_files payload"}
+		}
+		out, err := ExportHelperFiles(home, spoolDir, a)
+		if err != nil {
+			return spool.Result{Error: err.Error()}
+		}
+		data, _ := json.Marshal(out)
+		return spool.Result{OK: true, Data: data}
+	}
 	err := applyJob(ctx, home, spoolDir, j)
 	if err != nil {
 		return spool.Result{Error: err.Error()}

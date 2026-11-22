@@ -38,11 +38,18 @@ const (
 // bypassOn reports whether the run asks for Bypass permissions.
 func bypassOn(d RunData) bool { return strings.TrimSpace(d.Approvals) == ApprovalsBypass }
 
-// applyBypass sets the /v1/runs body fields approval_mode:"off" and subagent_auto_approve:true.
-// Reports whether both were set (always, now that hermes.RunRequest carries them).
-func applyBypass(rr *hermes.RunRequest) bool {
+// applyBypass sets the /v1/runs body fields approval_mode:"off", subagent_auto_approve:true and
+// bypass_grant:<token>. The fields are only ever sent together with a grant token (the agent
+// checks it against the grant file, bypassgrant.go); without one nothing is set and it reports
+// false.
+func applyBypass(rr *hermes.RunRequest, grant string) bool {
+	if grant == "" {
+		rr.ApprovalMode, rr.SubagentAutoApprove, rr.BypassGrant = "", false, ""
+		return false
+	}
 	rr.ApprovalMode = "off"
 	rr.SubagentAutoApprove = true
+	rr.BypassGrant = grant
 	return true
 }
 
@@ -198,9 +205,16 @@ func takeMissionReport(dir, key, taskID string) (MissionReport, bool, error) {
 		}
 		return MissionReport{}, false, err
 	}
-	f, err := os.Open(path)
+	// O_NOFOLLOW|O_NONBLOCK (unix) and a type check on the open descriptor: a symlink or FIFO
+	// swapped in after the Lstat can neither redirect nor hang this read.
+	f, err := os.OpenFile(path, os.O_RDONLY|openReadFlags, 0)
 	if err != nil {
 		return MissionReport{}, false, err
+	}
+	if ofi, err := f.Stat(); err != nil || !ofi.Mode().IsRegular() {
+		f.Close()
+		_ = os.Remove(path)
+		return MissionReport{}, false, errors.New("mission report is not a regular file")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxMissionFile+1))
 	f.Close()

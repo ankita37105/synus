@@ -145,15 +145,26 @@ func (s *Store) GetMission(ctx context.Context, userID, threadID string) (contra
 
 // PutMission upserts a mission (CreatedAt kept from the first insert).
 func (s *Store) PutMission(ctx context.Context, m contracts.Mission) error {
+	_, err := s.putMission(ctx, m, false, 0)
+	return err
+}
+
+// PutMissionIf upserts a mission unless another writer changed it since it
+// was read with updated_at seenUpdatedAt (ok=false then).
+func (s *Store) PutMissionIf(ctx context.Context, m contracts.Mission, seenUpdatedAt int64) (bool, error) {
+	return s.putMission(ctx, m, true, seenUpdatedAt)
+}
+
+func (s *Store) putMission(ctx context.Context, m contracts.Mission, cond bool, seen int64) (bool, error) {
 	if err := validateUserID(m.UserID); err != nil {
-		return err
+		return false, err
 	}
 	if m.ThreadID == "" {
-		return fmt.Errorf("store: put mission: thread id is required")
+		return false, fmt.Errorf("store: put mission: thread id is required")
 	}
 	db, err := s.mdb(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	now := time.Now().UnixMilli()
 	if m.UpdatedAt == 0 {
@@ -172,21 +183,30 @@ func (s *Store) PutMission(ctx context.Context, m contracts.Mission) error {
 	if m.Auto {
 		auto = 1
 	}
-	_, err = db.ExecContext(ctx,
+	where := ""
+	args := []any{m.UserID, m.ThreadID, m.NodeID, m.Goal, m.State, m.Cycle, m.CyclesToday, m.Day,
+		m.DailyCap, m.NextWakeAt, m.Idle, m.LastReport, encodeNeeds(m.Needs), auto,
+		m.CreatedAt, m.UpdatedAt}
+	if cond {
+		where = ` WHERE thread_missions.updated_at = ?`
+		args = append(args, seen)
+	}
+	res, err := db.ExecContext(ctx,
 		`INSERT INTO thread_missions(`+missionCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(user_id, thread_id) DO UPDATE SET
 		   node_id=excluded.node_id, goal=excluded.goal, state=excluded.state,
 		   cycle=excluded.cycle, cycles_today=excluded.cycles_today, day=excluded.day,
 		   daily_cap=excluded.daily_cap, next_wake_at=excluded.next_wake_at,
 		   idle=excluded.idle, last_report=excluded.last_report, needs=excluded.needs,
-		   auto=excluded.auto, updated_at=excluded.updated_at`,
-		m.UserID, m.ThreadID, m.NodeID, m.Goal, m.State, m.Cycle, m.CyclesToday, m.Day,
-		m.DailyCap, m.NextWakeAt, m.Idle, m.LastReport, encodeNeeds(m.Needs), auto,
-		m.CreatedAt, m.UpdatedAt)
+		   auto=excluded.auto, updated_at=excluded.updated_at`+where, args...)
 	if err != nil {
-		return fmt.Errorf("store: put mission: %w", err)
+		return false, fmt.Errorf("store: put mission: %w", err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: put mission: %w", err)
+	}
+	return n == 1, nil
 }
 
 // ClaimMission is a compare-and-set on next_wake_at of an active mission.

@@ -91,7 +91,26 @@ type resIn struct {
 	DiskTotalGB float64 `json:"disk_total_gb"`
 	// v3.3: agent health; nil AgentOK = not reported (older link).
 	AgentOK *bool `json:"agent_ok"`
+	// v1.1 scale round (contract 6.1): run/helper load; nil = older link.
+	Capacity *contracts.NodeCapacity `json:"capacity"`
 }
+
+// capacity clamps a reported capacity to sane bounds (a link must not claim absurd numbers
+// to attract or repel work).
+func (r resIn) capacity() (contracts.NodeCapacity, bool) {
+	if r.Capacity == nil {
+		return contracts.NodeCapacity{}, false
+	}
+	b := func(v int) int { return min(max(v, 0), maxCapacityCount) }
+	c := *r.Capacity
+	return contracts.NodeCapacity{
+		MaxRuns: b(c.MaxRuns), Running: b(c.Running), Queued: b(c.Queued),
+		MaxHelpers: b(c.MaxHelpers), HelpersRunning: b(c.HelpersRunning),
+	}, true
+}
+
+// maxCapacityCount bounds each heartbeat capacity count.
+const maxCapacityCount = 1 << 16
 
 func (r resIn) res() contracts.NodeResources {
 	return contracts.NodeResources{
@@ -130,6 +149,9 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
 			rr := r.res()
 			p.Resources = &rr
 			p.AgentOK = r.AgentOK
+			if capa, ok := r.capacity(); ok {
+				h.setCapacity(c, capa)
+			}
 		}
 	}
 	if v := clip(in.LinkVersion, 64); v != "" {
@@ -200,6 +222,15 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, data json.RawMessage) {
 }
 
 func (h *Hub) handleResources(ctx context.Context, c *conn, data json.RawMessage) {
+	var r resIn
+	if err := json.Unmarshal(data, &r); err != nil {
+		return
+	}
+	// Capacity is in-memory and changes with every run, so it is kept from every heartbeat;
+	// only the store write below is throttled.
+	if capa, ok := r.capacity(); ok {
+		h.setCapacity(c, capa)
+	}
 	c.mu.Lock()
 	if time.Since(c.lastRes) < resourceEvery {
 		c.mu.Unlock()
@@ -207,10 +238,6 @@ func (h *Hub) handleResources(ctx context.Context, c *conn, data json.RawMessage
 	}
 	c.lastRes = time.Now()
 	c.mu.Unlock()
-	var r resIn
-	if err := json.Unmarshal(data, &r); err != nil {
-		return
-	}
 	rr := r.res()
 	now := time.Now().UTC()
 	_, _ = h.st.UpdateNode(ctx, c.userID, c.nodeID, contracts.NodePatch{Resources: &rr, LastSeen: &now, AgentOK: r.AgentOK})
@@ -347,12 +374,14 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 		h.storeMessage(ctx, c, task, in.Payload)
 	case wire.KindTaskSummary:
 		h.storeSummary(ctx, c, task, in.Payload)
-	case wire.KindMissionReport: // autonomy contract 1: relayed, and consumed by orch/mission.go
-		h.relayEvent(ctx, c, task, in.Kind, in.Payload)
+	case wire.KindMissionReport: // autonomy contract 1: consumed by orch/mission.go, then relayed
+		// Only a mission cycle task may report (orch.IsMissionTask); the
+		// handler says whether it took the report, and an ignored one is not
+		// shown either (any other run could otherwise fake mission state).
 		if x, ok := h.hdl().(interface {
-			MissionReport(context.Context, string, contracts.Task, json.RawMessage)
-		}); ok {
-			x.MissionReport(ctx, c.userID, task, in.Payload)
+			MissionReport(context.Context, string, contracts.Task, json.RawMessage) bool
+		}); ok && x.MissionReport(ctx, c.userID, task, in.Payload) {
+			h.relayEvent(ctx, c, task, in.Kind, in.Payload)
 		}
 	default:
 		log.Printf("linkhub: node %s sent unknown event kind %q", c.nodeID, in.Kind)
@@ -508,7 +537,7 @@ var helloEvery = 10 * time.Second
 
 const (
 	maxPendingDelta = 16 << 10 // flush a message's pending text once it reaches this size
-	maxPendingKeys  = 64       // pending (task, message) buffers per connection
+	maxPendingKeys  = 512      // pending (task, message) buffers per connection
 )
 
 // deltaFlushEvery is how long streamed text may wait before it is persisted.

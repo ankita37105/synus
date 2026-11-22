@@ -75,6 +75,9 @@ type Hub struct {
 	// offlineAt marks the last disconnect per node while its grace timer runs;
 	// a reconnect deletes it, which cancels the pending task reconcile.
 	offlineAt map[string]time.Time
+	// capacity is each connected node's latest heartbeat capacity (contract 6.1); in memory
+	// only, dropped when the node's connection ends.
+	capacity map[string]contracts.NodeCapacity
 
 	handler   atomic.Pointer[handlerBox]
 	helloHook atomic.Pointer[HelloHook]
@@ -100,7 +103,7 @@ func New(st contracts.Store, opt Options) *Hub {
 		opt.OfflineGrace = 2 * time.Minute
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Hub{st: st, opt: opt, conns: make(map[string]*conn), dropped: map[string]time.Time{}, offlineAt: map[string]time.Time{}, bgCtx: ctx, bgCancel: cancel}
+	return &Hub{st: st, opt: opt, conns: make(map[string]*conn), dropped: map[string]time.Time{}, offlineAt: map[string]time.Time{}, capacity: map[string]contracts.NodeCapacity{}, bgCtx: ctx, bgCancel: cancel}
 }
 
 // Close drops every connection and waits for background work.
@@ -124,6 +127,25 @@ func (h *Hub) IsOnline(nodeID string) bool {
 	defer h.mu.Unlock()
 	_, ok := h.conns[nodeID]
 	return ok
+}
+
+// Capacity is the node's latest heartbeat capacity (contract 6.1). ok is false when the node
+// is offline or its link has not reported one (older link).
+func (h *Hub) Capacity(nodeID string) (contracts.NodeCapacity, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, ok := h.capacity[nodeID]
+	return c, ok
+}
+
+// setCapacity records a heartbeat's capacity for the connection's node, if c is still the
+// node's live connection (a replaced connection must not overwrite the new one's load).
+func (h *Hub) setCapacity(c *conn, capa contracts.NodeCapacity) {
+	h.mu.Lock()
+	if h.conns[c.nodeID] == c {
+		h.capacity[c.nodeID] = capa
+	}
+	h.mu.Unlock()
 }
 
 func (h *Hub) get(nodeID string) *conn {
@@ -231,6 +253,9 @@ func (h *Hub) EmitNodeStatus(ctx context.Context, userID, nodeID, phase, logLine
 	n, err := h.st.GetNode(ctx, userID, nodeID)
 	if err != nil {
 		return
+	}
+	if capa, ok := h.Capacity(nodeID); ok {
+		n.Capacity = &capa
 	}
 	p := map[string]any{"node": wire.NodeOf(n)}
 	if phase != "" {
@@ -437,6 +462,7 @@ func (h *Hub) ServeNode(w http.ResponseWriter, r *http.Request, node contracts.N
 	current := h.conns[node.ID] == c
 	if current {
 		delete(h.conns, node.ID)
+		delete(h.capacity, node.ID) // an offline server has no free slots to offer
 	}
 	h.mu.Unlock()
 	c.failAcks()

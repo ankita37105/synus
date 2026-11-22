@@ -39,7 +39,8 @@ type options struct {
 	river    bool
 }
 
-// WithMaxConns caps the pool size (default: pgx default, max(4, NumCPU)).
+// WithMaxConns caps the pool size (default: pgx default, max(4, NumCPU)); it
+// overrides any pool_max_conns in the URL. The hub passes SYNUS_PG_MAX_CONNS (32).
 func WithMaxConns(n int32) Option { return func(o *options) { o.maxConns = n } }
 
 // WithRiverMigrations also applies the River job-queue migrations on Open.

@@ -58,7 +58,7 @@ Install progress arrives as sync events `node_status` (see below).
 
 ## Secrets (BYOK model keys + Env vault)
 `secret = {id, kind:"model"|"env", label, meta, nodes:[node_id], created_at, updated_at}`
-- `kind=model` meta: `{provider:"openai"|"anthropic"|"openrouter"|"google"|"xai"|"groq"|"deepseek"|"mistral"|"custom", base_url?, default_model?}`; sealed plaintext = the API key string.
+- `kind=model` meta: `{provider:"openai"|"anthropic"|"openrouter"|"google"|"xai"|"groq"|"deepseek"|"mistral"|"custom", base_url?, default_model?, models?}`; sealed plaintext = the API key string. `models` (up to 200 model ids) lists what a key sealed on a server offers, so Auto can build the helpers' roster from it (ignored for hub-stored keys).
 - `kind=env` meta: `{site_url, note?}`; sealed plaintext = JSON `{"username":"...","password":"...","extra":"..."}`.
 
 | Method | Path | Body | Result |
@@ -735,3 +735,63 @@ Helpers: up to 16 in parallel by default (`delegation.max_concurrent_children`, 
 
 ### Auto on servers
 Chat model `auto` on a node run with hub-stored keys: the main model is chosen with `llm.PickAuto`, and `run.models` carries up to 3 hub-stored models tagged strong/fast/cheap so helpers can use the right one per task.
+
+## Scale (v1.1): capacity, run queue, Fleet, raised limits
+Full contract: `docs/autonomy-contract.md` section 6 (binding). User help: `docs/help/scaling.md`.
+
+### Server capacity (heartbeat)
+- The install sets the agent's `gateway.api_server.max_concurrent_runs` from RAM: `clamp(RAM_GB*4, 8, 64)` (template default 24). Overlay: `delegation.max_spawn_depth: 2` (helpers may start their own helpers), `delegation.max_concurrent_children: 16`.
+- The link heartbeat gains `capacity: {max_runs, running, queued, max_helpers, helpers_running}`:
+  - `max_runs`: the agent's concurrent-run cap (`0` = no cap). Read from the agent's `config.yaml`; if it cannot be read, the last cap the agent named in a busy answer, else `SYNUS_AGENT_MAX_RUNS`.
+  - `running`: runs this link has started (or is starting) on the agent. `queued`: runs waiting on this link for a free slot.
+  - `max_helpers`: helpers one task may have tracked (`SYNUS_MAX_HELPERS_PER_TASK`, default 256). `helpers_running`: helpers working or waiting on a tool, all tasks.
+- The hub exposes it on the node object as `capacity?: NodeCapacity` (absent for older links).
+- `synus-agent.service` has `MemoryHigh=90%` (soft): one runaway job slows down instead of killing the box.
+
+### Run queue (queue instead of fail)
+A 429 from the agent's `POST /v1/runs` (at `max_concurrent_runs`), or a 503 while it drains for a restart, never fails the task:
+- The run joins a FIFO queue on the link; a new run never overtakes runs already waiting.
+- The task status is `queued` with text `"Waiting for a free slot on <server>"`.
+- The head of the queue is retried whenever a run on that server ends, and every 15 s.
+- After 6 h of waiting the task fails with a clear message.
+- Link env: `SYNUS_RUN_QUEUE_RETRY` (Go duration, default `15s`), `SYNUS_RUN_QUEUE_MAX_WAIT` (default `6h`), `SYNUS_RUN_QUEUE_MAX` (waiting runs per server, default 2000).
+
+### Hub scheduling
+- Server choice ("auto") scores free capacity first (`max_runs - running - queued`), then CPU/memory. A full server is skipped for new chats and missions when another ready server has room. Without `capacity` the old load score applies.
+- `project.max_parallel` (default 4, allowed 1..32): tasks in different chats (threads) of one project may run together up to this number; one chat stays one task at a time (a new message steers or queues). The project stays pinned to its server. Set it with `POST /api/projects` or `PUT`/`PATCH /api/projects/{id}` (`{max_parallel?}`); out of range gives `400`. Every `project` object carries `max_parallel`. This replaces the old one-task-per-project lock.
+
+### Fleet: GET /api/fleet
+`s.auth`, the caller's own servers and tasks only.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | /api/fleet | `{servers:[{id, name, status, capacity}], tasks:[{id, thread_id, project_id, node_id, title, status, agents_running, agents_total, needs_you}]}` |
+
+`tasks` holds every running, queued or waiting task across all servers and projects; `needs_you` is true when the task waits on an approval or a question. The existing `/api/fleet/plans*` and `/api/fleet/claims` routes are unchanged.
+
+Web: the **Fleet** page `/fleet` lists all of them, grouped by server (capacity bar, for example `12/24 runs · 40 helpers`) or by project, with filters Needs you / Working / Queued / Done. The list is virtualized; clicking a row opens the chat or helper. `AgentsPanel`, the sidebar agent tree and `PlanLanes` virtualize long lists as well.
+
+### Raised limits
+| Limit | Was | Now | Override |
+|---|---|---|---|
+| Open sub-tasks per task (hub `MaxActiveChildren`) | 8 | 64 | `SYNUS_MAX_ACTIVE_CHILDREN` |
+| Sub-task depth (hub `MaxDelegationDepth`) | 3 | 4 | `SYNUS_MAX_DELEGATION_DEPTH` |
+| Helpers tracked per task (link and hub book) | 64 | 256 | `SYNUS_MAX_HELPERS_PER_TASK` |
+| Helpers in parallel per run (agent) | – | 16 (settable 1..32) | `delegation.max_concurrent_children` |
+| Helper depth (agent) | – | 2 (helpers may start helpers) | `delegation.max_spawn_depth` |
+| Fleet lanes per plan (`MaxFleetLanes`) | 16 | 128 | constant |
+| Fleet `max_parallel` default / clamp | 4 / 8 | 16 / 128 | per call |
+| Link delegate connections (`MaxConns`) | 16 | 128 | constant |
+| Cloud runs per user (`MaxPerUser`) | 2 | 8 | constant |
+| Hub LLM proxy calls per user per day | 5,000 | 50,000 | `SYNUS_NODE_LLM_DAILY_BUDGET` |
+| Hub LLM proxy calls per server per minute | 600 | 3,000 | constant |
+| Postgres pool `max_conns` | default | 32 (clamped 4..256) | `SYNUS_PG_MAX_CONNS` |
+| Link stream buffers / browser buffer | 64 / 128 | 512 / 1,024 | constant |
+
+`agent_step` sync events are coalesced to at most 4 per second per agent.
+
+### LLM budget persistence
+The hub LLM proxy daily counter lives in the database, table `llm_usage_daily(user_id, day, count)` (UTC day), so hub restarts and several hub replicas agree. Over budget gives `429` as before.
+
+### Spreading work across servers
+The run context lists up to 100 servers with capacity (`free_slots`). SYNUS.md tells the server agent to split big jobs with `synus-delegate --target auto|tag:<t>|<server>` (many at once) and to use local helpers inside each.

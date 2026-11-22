@@ -238,6 +238,8 @@ type fakeAgent struct {
 	jobsMu   sync.Mutex
 	jobs     []map[string]any
 	jobCalls chan string
+	// onStart, when set, sees each POST /v1/runs (body and request) before it is answered.
+	onStart func(body map[string]any, r *http.Request)
 }
 
 func newFakeAgent(t *testing.T, key string) *fakeAgent {
@@ -273,6 +275,12 @@ func newFakeAgent(t *testing.T, key string) *fakeAgent {
 		id := fmt.Sprintf("run_%d", a.next)
 		a.streams[id] = make(chan map[string]any, 64)
 		a.mu.Unlock()
+		a.mu.Lock()
+		hook := a.onStart
+		a.mu.Unlock()
+		if hook != nil {
+			hook(body, r)
+		}
 		body["_run_id"] = id
 		a.started <- body
 		w.WriteHeader(http.StatusAccepted)

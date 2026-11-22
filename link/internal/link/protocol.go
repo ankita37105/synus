@@ -212,6 +212,8 @@ type ServerRef struct {
 	// Tags and Role are the user's routing labels (fleet); empty on old hubs.
 	Tags []string `json:"tags,omitempty"`
 	Role string   `json:"role,omitempty"`
+	// FreeSlots is the hub's view of free run slots on the server (contract 6.3); nil = unknown.
+	FreeSlots *int `json:"free_slots,omitempty"`
 }
 
 // StopData is the payload of a stop frame.

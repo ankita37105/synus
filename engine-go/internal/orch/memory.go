@@ -56,6 +56,9 @@ func keywordQuery(text string) string {
 	return strings.Join(out, " ")
 }
 
+// maxContextServers caps run.context.servers (docs/autonomy-contract.md 6.3).
+const maxContextServers = 100
+
 // BuildContext assembles run.context for a user: the most relevant memory
 // (messages and task summaries of ANY server/thread, capped ~6 KB), the project
 // and the user's servers. exclude lists chunk ids already present in the run's
@@ -73,7 +76,15 @@ func (o *Orch) BuildContext(ctx context.Context, userID, query, projectID string
 			meta, _ = f.fs.ListNodeFleet(ctx, userID)
 		}
 		for _, n := range nodes {
-			rc.Servers = append(rc.Servers, wire.ServerRef{ID: n.ID, Name: n.Name, Status: n.Status, Tags: meta[n.ID].Tags, Role: meta[n.ID].Role})
+			if len(rc.Servers) >= maxContextServers {
+				break
+			}
+			ref := wire.ServerRef{ID: n.ID, Name: n.Name, Status: n.Status, Tags: meta[n.ID].Tags, Role: meta[n.ID].Role}
+			if c, ok := o.capacityOf(n.ID); ok && c.MaxRuns > 0 {
+				free := max(c.FreeRuns(), 0)
+				ref.FreeSlots = &free
+			}
+			rc.Servers = append(rc.Servers, ref)
 		}
 	}
 	return rc

@@ -163,8 +163,10 @@ func (s *Store) SetTaskSummary(ctx context.Context, userID, taskID, summary stri
 	return s.GetTask(ctx, userID, taskID)
 }
 
-// ClaimNextProjectTask starts the oldest queued task of the project when no
-// task of the project is running or waiting (the per-project lock).
+// ClaimNextProjectTask starts the oldest queued task of the project whose
+// thread has no running/waiting task, while fewer than the project's
+// max_parallel tasks are running or waiting (docs/autonomy-contract.md 6.2).
+// Tasks with an empty thread id never block each other.
 func (s *Store) ClaimNextProjectTask(ctx context.Context, userID, projectID string) (contracts.Task, bool, error) {
 	if projectID == "" {
 		return contracts.Task{}, false, nil
@@ -174,17 +176,31 @@ func (s *Store) ClaimNextProjectTask(ctx context.Context, userID, projectID stri
 		return contracts.Task{}, false, err
 	}
 	defer tx.Rollback()
+	maxPar := contracts.ProjectMaxParallelDefault
+	switch err := tx.QueryRowContext(ctx,
+		`SELECT max_parallel FROM projects WHERE id = ? AND user_id = ?`, projectID, userID).Scan(&maxPar); {
+	case errors.Is(err, sql.ErrNoRows):
+		// Detached / deleted project: keep the historic one-at-a-time lock.
+		maxPar = 1
+	case err != nil:
+		return contracts.Task{}, false, err
+	}
+	maxPar = contracts.ClampProjectMaxParallel(maxPar)
 	var active int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM tasks WHERE user_id = ? AND project_id = ? AND status IN ('running','waiting')`,
 		userID, projectID).Scan(&active); err != nil {
 		return contracts.Task{}, false, err
 	}
-	if active > 0 {
+	if active >= maxPar {
 		return contracts.Task{}, false, nil
 	}
 	t, err := scanTask(tx.QueryRowContext(ctx,
-		`SELECT `+taskCols+` FROM tasks WHERE user_id = ? AND project_id = ? AND status = 'queued' ORDER BY rowid ASC LIMIT 1`,
+		`SELECT `+taskCols+` FROM tasks q WHERE q.user_id = ? AND q.project_id = ? AND q.status = 'queued'
+		   AND (q.thread_id = '' OR NOT EXISTS (
+		     SELECT 1 FROM tasks a WHERE a.user_id = q.user_id AND a.project_id = q.project_id
+		       AND a.thread_id = q.thread_id AND a.status IN ('running','waiting')))
+		 ORDER BY q.rowid ASC LIMIT 1`,
 		userID, projectID))
 	if errors.Is(err, ErrNotFound) {
 		return contracts.Task{}, false, nil
@@ -192,8 +208,12 @@ func (s *Store) ClaimNextProjectTask(ctx context.Context, userID, projectID stri
 	if err != nil {
 		return contracts.Task{}, false, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = 'running' WHERE id = ? AND user_id = ?`, t.ID, userID); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE tasks SET status = 'running' WHERE id = ? AND user_id = ? AND status = 'queued'`, t.ID, userID)
+	if err != nil {
 		return contracts.Task{}, false, fmt.Errorf("store: claim task: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return contracts.Task{}, false, nil
 	}
 	if err := tx.Commit(); err != nil {
 		return contracts.Task{}, false, err

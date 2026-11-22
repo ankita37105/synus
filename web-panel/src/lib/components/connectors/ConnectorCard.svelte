@@ -2,7 +2,7 @@
 	// One tile in the "Add a connector" gallery (built-ins and catalog entries share it).
 	import Badge from '../Badge.svelte';
 	import Button from '../Button.svelte';
-	import Icon from '../Icon.svelte';
+	import Dot from '../Dot.svelte';
 	import ConnectorIcon from './ConnectorIcon.svelte';
 
 	interface Props {
@@ -34,12 +34,16 @@
 	const uid = `cc${Math.random().toString(36).slice(2, 9)}`;
 </script>
 
-<li class="flex flex-col gap-3 rounded-lg border border-border bg-surface p-4" data-testid={testid} data-name={name}>
+<li
+	class="flex flex-col gap-3 rounded-card border border-border bg-surface p-4 transition-colors duration-fast ease-out hover:border-border-strong"
+	data-testid={testid}
+	data-name={name}
+>
 	<div class="flex items-start gap-3">
 		<ConnectorIcon {name} {iconUrl} />
 		<div class="min-w-0 flex-1">
 			<h3 class="truncate text-label" id="{uid}-n">{name}</h3>
-			<Badge tone={connected ? 'ok' : 'neutral'}>{connected ? 'Connected' : badge}</Badge>
+			<div class="mt-1"><Badge tone={connected ? 'ok' : 'neutral'}>{connected ? 'Connected' : badge}</Badge></div>
 		</div>
 	</div>
 	<p class="line-clamp-2 flex-1 text-sm text-muted" id="{uid}-d">{description}</p>
@@ -47,7 +51,7 @@
 		<p class="text-sm text-subtle" id="{uid}-u">{unavailable}</p>
 	{/if}
 	{#if connected}
-		<p class="flex items-center gap-1.5 text-sm text-done"><Icon name="check" size={14} /> Ready to use</p>
+		<p class="flex items-center gap-2 text-sm text-done"><Dot state="done" size={6} /> Ready to use</p>
 	{:else}
 		<Button
 			variant="secondary"

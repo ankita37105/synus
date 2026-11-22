@@ -79,13 +79,19 @@ const (
 	maxAgentOutput     = 64 << 10               // output tail kept in the book
 	maxAgentListOutput = 16 << 10               // output tail per agent in a list ack
 	maxAgentStepBytes  = 2 << 10                // step detail
-	maxAgentsPerTask   = 64
 	maxAgentGoal       = 8000
 	maxAgentName       = 60
 	maxAgentRole       = 40
 	maxAgentContext    = 8000
 	agentControlWait   = 15 * time.Second
 )
+
+// MaxHelpersPerTaskEnv overrides maxAgentsPerTask (helpers tracked per task, default 256; contract 6.2).
+const MaxHelpersPerTaskEnv = "SYNUS_MAX_HELPERS_PER_TASK"
+
+// maxAgentsPerTask bounds the helpers one task's book tracks. 256 x the 16 KB list tail stays
+// well under the hub's 8 MiB frame limit.
+var maxAgentsPerTask = rqInt(MaxHelpersPerTaskEnv, 256)
 
 var (
 	agentIDRe    = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)

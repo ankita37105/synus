@@ -36,6 +36,7 @@ from tools.approval_floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
     _user_deny_block_result,
 )
+from tools.approval_floors import synus_bypass_code_block, synus_bypass_self_edit_block  # SYNUS
 from tools.approval_gateway_wait import _await_gateway_decision
 from tools.approval_provenance import allowlisted_result, preapproved_result
 from tools.approval_prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
@@ -1209,6 +1210,10 @@ def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
         if is_sudo_guess:
             logger.warning("Sudo stdin guard block: %s (command: %s)", sudo_guess_desc, command[:200])
             return _sudo_stdin_block_result(sudo_guess_desc)
+    # SYNUS: under a per-run Bypass, edits to Synus's own settings never run (see approval_floors).
+    self_edit = synus_bypass_self_edit_block(command)
+    if self_edit is not None:
+        return self_edit
     return _user_deny_block(command)
 
 
@@ -1365,6 +1370,10 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
         return _approved()
     if _should_skip_container_guards(env_type, has_host_access=has_host_access):
         return _approved()
+    # SYNUS: a Bypass run's script never touches Synus's own settings (checked before mode=off).
+    self_edit = synus_bypass_code_block(code)
+    if self_edit is not None:
+        return self_edit
     approval_mode = approval_context._get_approval_mode()
     if _yolo_active() or approval_mode == "off":
         return _approved()
@@ -1417,3 +1426,6 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
 
 # Load permanent allowlist from config on module import
 load_permanent_allowlist()
+
+# SYNUS: keep the process-start approvals.deny copy that Bypass runs read (see approval_context).
+approval_context.snapshot_startup_approval_config()

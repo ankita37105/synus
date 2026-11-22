@@ -14,6 +14,7 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
+	import CapacityBar, { capacityOf } from '$lib/components/CapacityBar.svelte';
 
 	let name = $state('');
 	let serverId = $state('auto');
@@ -32,6 +33,43 @@
 		return Object.values(live.tasks).some(
 			(t) => ids.has(t.thread_id) && (t.status === 'running' || t.status === 'waiting' || t.status === 'queued')
 		);
+	}
+
+	// Queued tasks of this project: the server is full and the link holds them until a slot frees.
+	function queuedCount(p: Project): number {
+		const ids = new Set(app.threads.filter((t) => t.project_id === p.id).map((t) => t.id));
+		return Object.values(live.tasks).filter((t) => ids.has(t.thread_id) && t.status === 'queued').length;
+	}
+
+	// ---- settings (max_parallel) ----
+	const DEFAULT_PARALLEL = 4;
+	const parallelOf = (p: Project) => p.max_parallel ?? DEFAULT_PARALLEL;
+	let editing = $state<Project | null>(null);
+	let parallel = $state('');
+	let settingsBusy = $state(false);
+	let settingsError = $state('');
+	function openSettings(p: Project) {
+		editing = p;
+		parallel = String(parallelOf(p));
+		settingsError = '';
+	}
+	async function saveSettings() {
+		const p = editing;
+		if (!p) return;
+		const n = Number(parallel.trim());
+		if (!Number.isInteger(n) || n < 1 || n > 32) return void (settingsError = 'Pick a whole number from 1 to 32.');
+		settingsBusy = true;
+		settingsError = '';
+		try {
+			await api.updateProject(p.id, { max_parallel: n });
+			await app.refreshProjects();
+			toast.ok(`${p.name} can now run ${n} chat${n === 1 ? '' : 's'} at once.`);
+			editing = null;
+		} catch (err) {
+			settingsError = errMessage(err);
+		} finally {
+			settingsBusy = false;
+		}
 	}
 
 	async function create(e: SubmitEvent) {
@@ -119,6 +157,8 @@
 {#snippet card(p: Project)}
 	{@const srv = serverOf(p)}
 	{@const isBusy = busy(p)}
+	{@const waiting = queuedCount(p)}
+	{@const cap = capacityOf(srv)}
 	<li class="rise rounded-xl border border-border p-5" data-testid="project-card" data-project={p.name}>
 		<div class="flex items-start gap-3">
 			<span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border text-muted"><Icon name="folder" size={18} /></span>
@@ -145,6 +185,16 @@
 				<span class="text-subtle">· picked when the first task starts</span>
 			{/if}
 		</p>
+		{#if srv && cap}
+			<p class="mt-2 pl-[22px]"><CapacityBar capacity={cap} compact /></p>
+		{/if}
+		{#if waiting > 0}
+			<p class="mt-2 flex items-center gap-2 text-sm text-waiting" data-testid="project-queued">
+				<Dot state="waiting" size={7} />
+				{waiting > 1 ? `${waiting} tasks waiting` : 'Waiting'} for a free slot on {srv?.name ?? 'its server'}
+			</p>
+		{/if}
+		<p class="meta mt-2" data-testid="project-parallel">{parallelOf(p)} chat{parallelOf(p) === 1 ? '' : 's'} can run at once</p>
 
 		<div class="mt-4 flex flex-wrap items-center gap-1 border-t border-border pt-3">
 			{#if p.status === 'active'}
@@ -152,6 +202,7 @@
 				<span title={isBusy ? 'A task is running. You can move this project when it finishes.' : ''}>
 					<Button variant="ghost" size="sm" label="Move {p.name} to another server" disabled={isBusy || app.nodes.length < 1} onclick={() => openMove(p)}>Move to another server</Button>
 				</span>
+				<Button variant="ghost" size="sm" label="Settings for {p.name}" onclick={() => openSettings(p)}>Settings</Button>
 				<Button variant="ghost" size="sm" label="Archive {p.name}" onclick={() => setStatus(p, 'archived')}>Archive</Button>
 			{:else}
 				<Button variant="ghost" size="sm" label="Restore {p.name}" onclick={() => setStatus(p, 'active')}>Restore</Button>
@@ -206,6 +257,22 @@
 	{#snippet footer()}
 		<Button variant="ghost" onclick={() => (moving = null)}>Cancel</Button>
 		<Button variant="primary" loading={moveBusy} disabled={!moveTo} onclick={move}>Move project</Button>
+	{/snippet}
+</Modal>
+
+<Modal open={!!editing} title="{editing?.name ?? 'Project'} settings" width="max-w-md" onclose={() => (editing = null)}>
+	<form onsubmit={(e) => { e.preventDefault(); void saveSettings(); }} autocomplete="off">
+		<Input
+			label="Chats that can run at once"
+			type="number"
+			bind:value={parallel}
+			hint="1 to 32. Different chats in this project work side by side up to this number; messages in one chat still run one at a time."
+			error={settingsError}
+		/>
+	</form>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (editing = null)}>Cancel</Button>
+		<Button variant="primary" loading={settingsBusy} onclick={saveSettings}>Save</Button>
 	{/snippet}
 </Modal>
 

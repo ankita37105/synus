@@ -14,7 +14,8 @@ import (
 // busQueue bounds how many events may wait to be published to the bus. When the
 // bus is slow or down the oldest guarantee is dropped, not the hub: affected
 // remote clients catch up by replaying from their last seq_id on reconnect.
-const busQueue = 1024
+// 8192 covers fleet-scale bursts across replicas.
+const busQueue = 8192
 
 // Bus is a cross-replica pub/sub transport, one logical channel per user. A
 // Valkey implementation is in valkey.go.

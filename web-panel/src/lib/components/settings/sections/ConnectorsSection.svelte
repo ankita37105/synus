@@ -35,6 +35,7 @@
 	import NodeLocalModal from '$lib/components/connectors/NodeLocalModal.svelte';
 	import ConnectorActivity from '$lib/components/connectors/ConnectorActivity.svelte';
 	import PrivateModeModal from '$lib/components/connectors/PrivateModeModal.svelte';
+	import SettingsSection from '../SettingsSection.svelte';
 	import { vault } from '$lib/vault/vault.svelte';
 	import { findConnectorDek } from '$lib/vault/connector';
 
@@ -192,8 +193,7 @@
 	const github = $derived(availOf('github'));
 </script>
 
-
-<div class="mb-6">
+<div class="mb-8">
 	<Segmented
 		label="Connectors view"
 		size="sm"
@@ -208,19 +208,17 @@
 {#if tab === 'activity'}
 	<ConnectorActivity {connectors} />
 {:else}
-<section>
-	<h2 class="text-label">Your connectors</h2>
-	<p class="mb-5 mt-1 max-w-xl text-sm text-muted">
-		Connect your accounts once. Your cloud agent and the agents on your servers can use them. Sign-in tokens stay on Synus and never reach your servers.
-	</p>
+<SettingsSection
+	id="conn-yours"
+	title="Your connectors"
+	description="Connect once and every agent can use it. Sign-in tokens stay on Synus and never reach your servers."
+>
 	{#if loading}
 		<div class="flex justify-center py-10 text-subtle"><Spinner size={18} /></div>
 	{:else if loadError}
 		<p class="text-sm text-danger" role="alert">{loadError}</p>
 	{:else if connectors.length === 0}
-		<p class="rounded-lg border border-dashed border-border px-4 py-6 text-center text-sm text-muted" data-testid="no-connectors">
-			Nothing connected yet. Pick one below.
-		</p>
+		<p class="border-y border-border py-4 text-sm text-muted" data-testid="no-connectors">Nothing connected yet. Pick one below.</p>
 	{:else}
 		<ul class="space-y-2" aria-label="Connected accounts" data-testid="connected-list">
 			{#each connectors as c (c.id)}
@@ -234,11 +232,9 @@
 			{/each}
 		</ul>
 	{/if}
-</section>
+</SettingsSection>
 
-<section class="mt-12">
-	<h2 class="text-label">Built in</h2>
-	<p class="mb-4 mt-1 max-w-xl text-sm text-muted">Sign in with one account. Sending, creating and uploading ask for your approval first.</p>
+<SettingsSection id="conn-builtin" title="Built in" description="Sign in once. Sending, creating and uploading ask you first.">
 	<ul class="grid gap-3 sm:grid-cols-2" aria-label="Built-in connectors">
 		<ConnectorCard
 			testid="builtin-card"
@@ -261,16 +257,16 @@
 			onaction={() => startBuiltin('github')}
 		/>
 	</ul>
-</section>
+</SettingsSection>
 
-<section class="mt-12">
-	<div class="mb-4 flex flex-wrap items-end justify-between gap-3">
-		<div>
-			<h2 class="text-label">Browse connectors</h2>
-			<p class="mt-1 max-w-xl text-sm text-muted">{catalog.length ? `${catalog.length} apps and servers` : 'Hosted MCP servers and ones that run on your server.'}</p>
-		</div>
+<SettingsSection
+	id="conn-browse"
+	title="Browse connectors"
+	description={catalog.length ? `${catalog.length} apps and servers` : 'Hosted MCP servers and ones that run on your server.'}
+>
+	{#snippet actions()}
 		<Button variant="secondary" size="sm" onclick={() => (customOpen = true)}><Icon name="plus" size={14} /> Add custom MCP server</Button>
-	</div>
+	{/snippet}
 
 	{#if catalogError}
 		<p class="text-sm text-danger" role="alert">{catalogError}</p>
@@ -306,8 +302,7 @@
 			</ul>
 		{/if}
 	{/if}
-</section>
-
+</SettingsSection>
 {/if}
 
 <ConnectModal entry={connectEntry} onclose={() => (connectEntry = null)} ondone={finished} />

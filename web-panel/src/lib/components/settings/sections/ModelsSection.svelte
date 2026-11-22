@@ -3,24 +3,23 @@
 	import DefaultModel from '../../models/DefaultModel.svelte';
 	import LoadBalancing from '../../models/LoadBalancing.svelte';
 	import ModelKeyForm from '../../ModelKeyForm.svelte';
+	import SettingsSection from '../SettingsSection.svelte';
 </script>
 
-<section>
-	<h3 class="text-label">Providers</h3>
-	<p class="mb-5 mt-1 max-w-xl text-sm text-muted">
-		Bring your own key from any provider. You can use it on Synus right away, with no server, or lock it to your own server so only that server can unlock it. Synus itself is free.
-	</p>
+<SettingsSection
+	id="models-providers"
+	title="Providers"
+	description="Bring a key from any provider. Use it right away, or lock it to one of your servers so only that server can read it."
+>
 	<ProviderList empty="No model keys yet. Add one below to start chatting." />
-</section>
+</SettingsSection>
 
-<section class="mt-12">
-	<h3 class="mb-5 text-label">Add provider key</h3>
+<SettingsSection id="models-add" title="Add provider key" description="Paste a key and pick where it can be used.">
 	<ModelKeyForm />
-</section>
+</SettingsSection>
 
-<section class="mt-12 max-w-xl">
-	<h3 class="mb-3 text-label">Default model</h3>
-	<DefaultModel />
-</section>
+<SettingsSection id="models-default" title="Default model" description="Applies to new chats.">
+	<div class="max-w-xl"><DefaultModel /></div>
+</SettingsSection>
 
 <LoadBalancing />

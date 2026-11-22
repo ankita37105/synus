@@ -16,13 +16,13 @@ Memory is shared across all your servers and Synus itself. Your messages and sho
 
 ## Queueing
 
-A project runs one task at a time. If you send another message while a task is running, the new task waits as **queued** and starts when the first one finishes. Quick chats don't queue.
+A project can run up to 4 tasks at once (one per chat; change it from 1 to 32 in the project settings). Inside one chat, a new message while a task runs steers it or waits as **queued**. If the server is full, tasks wait as "Waiting for a free slot" and start by themselves. See [How many agents can I run?](scaling.md).
 
 ## Handing work to another server
 
 While working, the agent can hand a sub-task to another of your servers, for example to run something in parallel. The sub-task shows up under the main task. When it finishes, its result goes back to the main task.
 
-Handing off work never moves the project. Limits: up to 8 open sub-tasks per task, and sub-tasks can go at most 3 levels deep.
+Handing off work never moves the project. Limits: up to 64 open sub-tasks per task, and sub-tasks can go at most 4 levels deep.
 
 ## Deleting a project
 

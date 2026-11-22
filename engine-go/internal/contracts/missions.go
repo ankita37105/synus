@@ -62,6 +62,11 @@ type MissionStore interface {
 	// first insert; UpdatedAt is set to now when zero; DailyCap <= 0 becomes
 	// DefaultMissionDailyCap.
 	PutMission(ctx context.Context, m Mission) error
+	// PutMissionIf is PutMission with optimistic concurrency: an existing row is
+	// only overwritten while its updated_at is still seenUpdatedAt (0 = the
+	// caller expects no row). ok=false when another writer changed it first;
+	// the caller then reloads and re-applies its change.
+	PutMissionIf(ctx context.Context, m Mission, seenUpdatedAt int64) (bool, error)
 	// DueMissions lists active missions with 0 < next_wake_at <= nowMs, oldest wake first.
 	DueMissions(ctx context.Context, nowMs int64, limit int) ([]Mission, error)
 	// ClaimMission moves an active mission's next_wake_at from seenWake to

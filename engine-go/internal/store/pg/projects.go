@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -9,16 +10,17 @@ import (
 	"github.com/synus/hub/internal/contracts"
 )
 
-const projectCols = `id, user_id, name, slug, node_id, status, created_at, updated_at`
+const projectCols = `id, user_id, name, slug, node_id, status, max_parallel, created_at, updated_at`
 
 func scanProject(r pgx.Row) (contracts.Project, error) {
 	var (
 		p      contracts.Project
 		cr, up time.Time
 	)
-	if err := r.Scan(&p.ID, &p.UserID, &p.Name, &p.Slug, &p.NodeID, &p.Status, &cr, &up); err != nil {
+	if err := r.Scan(&p.ID, &p.UserID, &p.Name, &p.Slug, &p.NodeID, &p.Status, &p.MaxParallel, &cr, &up); err != nil {
 		return contracts.Project{}, mapErr("scan project", err)
 	}
+	p.MaxParallel = contracts.ClampProjectMaxParallel(p.MaxParallel)
 	p.CreatedAt, p.UpdatedAt = cr.UTC(), up.UTC()
 	return p, nil
 }
@@ -45,11 +47,12 @@ func (s *Store) CreateProject(ctx context.Context, p contracts.Project) (contrac
 	if p.CreatedAt.IsZero() {
 		p.CreatedAt = time.Now()
 	}
+	p.MaxParallel = contracts.ClampProjectMaxParallel(p.MaxParallel)
 	p.CreatedAt = p.CreatedAt.UTC().Truncate(time.Second)
 	p.UpdatedAt = p.CreatedAt
 	if _, err := s.pool.Exec(ctx,
-		`INSERT INTO projects(`+projectCols+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-		p.ID, p.UserID, p.Name, p.Slug, p.NodeID, p.Status, p.CreatedAt, p.UpdatedAt); err != nil {
+		`INSERT INTO projects(`+projectCols+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		p.ID, p.UserID, p.Name, p.Slug, p.NodeID, p.Status, p.MaxParallel, p.CreatedAt, p.UpdatedAt); err != nil {
 		return contracts.Project{}, mapErr("insert project", err)
 	}
 	return p, nil
@@ -107,6 +110,11 @@ func (s *Store) UpdateProject(ctx context.Context, userID, projectID string, p c
 		}
 		if p.Status != nil {
 			sl.add("status", *p.Status)
+		}
+		if p.MaxParallel != nil {
+			if n := contracts.ClampProjectMaxParallel(*p.MaxParallel); n != cur.MaxParallel {
+				sl.add("max_parallel", n)
+			}
 		}
 		if p.NodeID != nil && *p.NodeID != cur.NodeID {
 			var busy int
@@ -186,8 +194,10 @@ func (s *Store) SetTaskSummary(ctx context.Context, userID, taskID, summary stri
 		`UPDATE tasks SET summary = $3 WHERE id = $1 AND user_id = $2 RETURNING `+taskCols, taskID, userID, summary))
 }
 
-// ClaimNextProjectTask starts the oldest queued task of the project when no
-// task of the project is running or waiting (the per-project lock).
+// ClaimNextProjectTask starts the oldest queued task of the project whose
+// thread has no running/waiting task, while fewer than the project's
+// max_parallel tasks are running or waiting (docs/autonomy-contract.md 6.2).
+// Tasks with an empty thread id never block each other.
 func (s *Store) ClaimNextProjectTask(ctx context.Context, userID, projectID string) (contracts.Task, bool, error) {
 	if projectID == "" {
 		return contracts.Task{}, false, nil
@@ -200,19 +210,31 @@ func (s *Store) ClaimNextProjectTask(ctx context.Context, userID, projectID stri
 		if err := lockProject(ctx, tx, userID, projectID); err != nil {
 			return err
 		}
+		maxPar := contracts.ProjectMaxParallelDefault
+		switch err := tx.QueryRow(ctx,
+			`SELECT max_parallel FROM projects WHERE id = $1 AND user_id = $2`, projectID, userID).Scan(&maxPar); {
+		case errors.Is(err, pgx.ErrNoRows):
+			maxPar = 1 // detached / deleted project: historic one-at-a-time lock
+		case err != nil:
+			return err
+		}
+		maxPar = contracts.ClampProjectMaxParallel(maxPar)
 		var active int
 		if err := tx.QueryRow(ctx,
 			`SELECT count(*) FROM tasks WHERE user_id = $1 AND project_id = $2 AND status IN ('running','waiting')`,
 			userID, projectID).Scan(&active); err != nil {
 			return err
 		}
-		if active > 0 {
+		if active >= maxPar {
 			return nil
 		}
 		t, err := scanTask(tx.QueryRow(ctx,
 			`UPDATE tasks SET status = 'running' WHERE id = (
-			   SELECT id FROM tasks WHERE user_id = $1 AND project_id = $2 AND status = 'queued'
-			   ORDER BY ord ASC LIMIT 1 FOR UPDATE)
+			   SELECT q.id FROM tasks q WHERE q.user_id = $1 AND q.project_id = $2 AND q.status = 'queued'
+			     AND (q.thread_id = '' OR NOT EXISTS (
+			       SELECT 1 FROM tasks a WHERE a.user_id = q.user_id AND a.project_id = q.project_id
+			         AND a.thread_id = q.thread_id AND a.status IN ('running','waiting')))
+			   ORDER BY q.ord ASC LIMIT 1 FOR UPDATE OF q)
 			 RETURNING `+taskCols, userID, projectID))
 		if err == contracts.ErrNotFound {
 			return nil
@@ -314,4 +336,20 @@ func (s *Store) RunningTasksByNode(ctx context.Context, userID string) (map[stri
 func (s *Store) ClearTaskProject(ctx context.Context, userID, projectID string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE tasks SET project_id = '' WHERE user_id = $1 AND project_id = $2`, userID, projectID)
 	return mapErr("detach tasks", err)
+}
+
+// IncrLLMUsage adds n to the user's LLM proxy count for day ("2006-01-02",
+// UTC) and returns the new total (contracts.LLMUsageStore).
+func (s *Store) IncrLLMUsage(ctx context.Context, userID, day string, n int64) (int64, error) {
+	if err := validateUserID(userID); err != nil {
+		return 0, err
+	}
+	var total int64
+	if err := s.pool.QueryRow(ctx,
+		`INSERT INTO llm_usage_daily(user_id, day, count) VALUES($1,$2,$3)
+		 ON CONFLICT (user_id, day) DO UPDATE SET count = llm_usage_daily.count + EXCLUDED.count
+		 RETURNING count`, userID, day, n).Scan(&total); err != nil {
+		return 0, mapErr("llm usage", err)
+	}
+	return total, nil
 }

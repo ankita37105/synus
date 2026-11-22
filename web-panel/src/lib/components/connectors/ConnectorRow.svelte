@@ -3,6 +3,7 @@
 	import { connectorsApi, errMessage, type Connector } from '$lib/api';
 	import { toolCount, typeName, unlockLeft } from '$lib/util/connectors';
 	import Badge from '../Badge.svelte';
+	import Dot from '../Dot.svelte';
 	import Button from '../Button.svelte';
 	import Switch from '../agent/Switch.svelte';
 	import ConnectorIcon from './ConnectorIcon.svelte';
@@ -39,6 +40,7 @@
 	let testing = $state(false);
 	let result = $state<{ ok: boolean; text: string } | null>(null);
 	const tools = $derived(toolCount(connector));
+	const statusDot = $derived(connector.status === 'connected' ? 'done' : connector.status === 'expired' ? 'waiting' : 'error');
 	const statusText = $derived(
 		connector.status === 'connected' ? 'Connected' : connector.status === 'expired' ? 'Needs sign-in' : 'Error'
 	);
@@ -59,13 +61,15 @@
 	}
 </script>
 
-<li class="rounded-lg border border-border bg-surface p-4" data-testid="connector-row" data-label={connector.label}>
+<li class="rounded-card border border-border bg-surface p-4" data-testid="connector-row" data-label={connector.label}>
 	<div class="flex flex-wrap items-center gap-3">
 		<ConnectorIcon name={connector.label} {iconUrl} />
 		<div class="min-w-0 flex-1">
 			<p class="flex flex-wrap items-center gap-2">
 				<span class="truncate text-label">{connector.label}</span>
-				<Badge tone={connector.status === 'connected' ? 'ok' : connector.status === 'expired' ? 'warn' : 'err'}>{statusText}</Badge>
+				<Badge tone={connector.status === 'connected' ? 'ok' : connector.status === 'expired' ? 'warn' : 'err'}
+					><Dot state={statusDot} size={6} />{statusText}</Badge
+				>
 				{#if readOnly}
 					<Badge tone="neutral">Read only</Badge>
 				{/if}
@@ -73,11 +77,11 @@
 					<Badge tone={left ? 'ok' : 'warn'}>{left ? `Private, unlocked ${left}` : 'Private, locked'}</Badge>
 				{/if}
 			</p>
-			<p class="truncate text-sm text-subtle">
+			<p class="mt-0.5 truncate text-sm text-subtle">
 				{typeName(connector.type)}{#if connector.account} · {connector.account}{/if}{#if tools !== null} · {tools} {tools === 1 ? 'tool' : 'tools'}{/if}
 			</p>
 		</div>
-		<div class="flex items-center gap-2">
+		<div class="flex flex-wrap items-center gap-1.5">
 			{#if connector.status !== 'connected' && onreconnect}
 				<Button variant="secondary" size="sm" label="Reconnect {connector.label}" onclick={onreconnect}>Reconnect</Button>
 			{/if}
@@ -103,6 +107,6 @@
 		{#if roError}<p class="mt-2 text-sm text-danger" role="alert">{roError}</p>{/if}
 	{/if}
 	{#if result}
-		<p class="mt-2 text-sm {result.ok ? 'text-done' : 'text-danger'}" role={result.ok ? 'status' : 'alert'} data-testid="connector-test-result">{result.text}</p>
+		<p class="mt-3 text-sm {result.ok ? 'text-done' : 'text-danger'}" role={result.ok ? 'status' : 'alert'} data-testid="connector-test-result">{result.text}</p>
 	{/if}
 </li>

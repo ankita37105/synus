@@ -45,6 +45,8 @@ synus-link set-local [--agent-version V] [--agent-key-stdin]
 | agent home (`SYNUS_HOME`) | `/home/synus/.synus` | `synus`, 0700 |
 | link state (`SYNUS_LINK_STATE`): key, state.json, replay.json, release.json, agent-api-key, rules.json, ctl/, tmp/ | `/var/lib/synus-link` | `synus-link`, 0700 |
 | spool (`SYNUS_SPOOL`): jobs/, processing/, results/, blobs/, tmp/ | `/var/spool/synus` | `synus-link:synus-spool`, 2770 |
+| mission reports (`SYNUS_MISSIONS_DIR`, both units): `<report key>.json` written by `synus-mission`, read + removed by link | `/var/lib/synus-missions` | `synus:synus-link`, 2770 (files 0640) |
+| Bypass grants (`SYNUS_BYPASS_GRANT_DIR`, both units): `<sha256(token)>` = `{"session_key","expires_at"}`, one per run start, removed when the start returns, on stop and on link start | `/run/synus-link/grants` | `synus-link:synus-spool`, 0750 (files 0640) |
 | link self-update helper + previous binary | `/usr/local/sbin/synus-link-swap`, `/usr/local/bin/synus-link.prev` | root, 0755 |
 
 synus-link runs as its own system user and never writes the agent home itself. It cannot read it either
@@ -52,7 +54,9 @@ synus-link runs as its own system user and never writes the agent home itself. I
 (0640), the root-defined `synus-apply.path` (`DirectoryNotEmpty=`) starts `synus-apply.service`, which runs
 Jobs are FIFO, claimed by apply with an atomic rename into `processing/`, removed even when they fail, and withdrawn on timeout by the same kind of rename (so a job is either withdrawn and never runs, or claimed and its real result is awaited for a short grace period). Files are opened with `O_NOFOLLOW|O_NONBLOCK` and type-checked on the descriptor, so a swapped-in FIFO or symlink cannot hang link. This avoids any confused-deputy file access
 Jobs are FIFO, removed even when they fail, and withdrawn on timeout. This avoids any confused-deputy file access
-by one account inside a directory the other controls. It also survives the agent's overlay installer, which
+by one account inside a directory the other controls. Files a helper wrote in the agent home reach the chat the
+same way: an `export_files` job (as the agent user, same scope rules as development) copies them to
+`blobs/helper-*`, link uploads and removes each copy. It also survives the agent's overlay installer, which
 `chmod 700`s the agent home on every run.
 
 The agent unit has `InaccessiblePaths=/var/lib/synus-link /var/spool/synus`, so a prompt-injected agent cannot read

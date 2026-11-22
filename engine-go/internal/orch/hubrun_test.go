@@ -49,6 +49,16 @@ func TestHubRun_ApprovalsFromThreadSettings(t *testing.T) {
 	if r := e.lastRun(n); r.Approvals != wire.ApprovalsBypass {
 		t.Fatalf("approvals = %q, want bypass", r.Approvals)
 	}
+	// A helper follow-up in the same Bypass chat still asks for approvals: its
+	// brief is the helper's agent-written goal and summary.
+	th, _ := e.st.GetThread(e.ctx, e.user, bypassed.ThreadID)
+	fu := e.chatIn(th, n, "", "keep going")
+	if _, err := e.o.LaunchWith(e.ctx, fu, RunOptions{FollowUp: &wire.RunFollowUp{AgentID: "ag1", Name: "Tester", Goal: "g", Summary: "s"}}); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.lastRun(n); r.Approvals != "" || r.FollowUp == nil {
+		t.Fatalf("follow-up approvals = %q", r.Approvals)
+	}
 }
 
 func TestHubRun_LaunchWithFollowUpAndRoster(t *testing.T) {
@@ -195,12 +205,16 @@ func TestHubRun_AutoWithoutSourceUsesDefaultModels(t *testing.T) {
 	}
 }
 
+// A server with only a sealed key (no hub_llm) still gets Auto: the roster
+// comes from the key sealed on it (round two, contract 4.3). Also via node "auto".
 func TestHubRun_AutoNeedsProxy(t *testing.T) {
 	e := newEnv(t)
 	n := e.node("a", nodeOpt{}) // sealed key, no hub_llm
-	r, err := e.o.ResolveServer(e.ctx, ResolveIn{UserID: e.user, NodeID: n.ID, Model: "auto"})
-	if err != nil || r.Auto || r.Model != "model-a" || r.Roster != nil {
-		t.Fatalf("auto without proxy = %+v %v", r, err)
+	for _, id := range []string{n.ID, "auto"} {
+		r, err := e.o.ResolveServer(e.ctx, ResolveIn{UserID: e.user, NodeID: id, Model: "auto"})
+		if err != nil || !r.Auto || r.Model != "model-a" || len(r.Roster) != 1 || r.Roster[0].Model != "model-a" {
+			t.Fatalf("auto on sealed-only server (%s) = %+v %v", id, r, err)
+		}
 	}
 }
 

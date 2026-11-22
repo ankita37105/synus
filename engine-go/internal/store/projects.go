@@ -26,6 +26,7 @@ func migrateProjects(db *sql.DB) error {
 		{"tasks", "model_secret_id", "TEXT NOT NULL DEFAULT ''"},
 		{"tasks", "prompt", "TEXT NOT NULL DEFAULT ''"},
 		{"tasks", "summary", "TEXT NOT NULL DEFAULT ''"},
+		{"projects", "max_parallel", "INTEGER NOT NULL DEFAULT 4"},
 	} {
 		if err := ensureColumn(db, c[0], c[1], c[2]); err != nil {
 			return err
@@ -36,6 +37,11 @@ func migrateProjects(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(user_id, project_id, status)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(user_id, parent_task_id)`,
+		`CREATE TABLE IF NOT EXISTS llm_usage_daily(
+		   user_id TEXT NOT NULL,
+		   day     TEXT NOT NULL,
+		   count   INTEGER NOT NULL DEFAULT 0,
+		   PRIMARY KEY(user_id, day))`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			return err
@@ -44,20 +50,21 @@ func migrateProjects(db *sql.DB) error {
 	return nil
 }
 
-const projectCols = `id, user_id, name, slug, node_id, status, created_at, updated_at`
+const projectCols = `id, user_id, name, slug, node_id, status, max_parallel, created_at, updated_at`
 
 func scanProject(r rowScanner) (contracts.Project, error) {
 	var (
 		p      contracts.Project
 		cr, up int64
 	)
-	err := r.Scan(&p.ID, &p.UserID, &p.Name, &p.Slug, &p.NodeID, &p.Status, &cr, &up)
+	err := r.Scan(&p.ID, &p.UserID, &p.Name, &p.Slug, &p.NodeID, &p.Status, &p.MaxParallel, &cr, &up)
 	if errors.Is(err, sql.ErrNoRows) {
 		return contracts.Project{}, ErrNotFound
 	}
 	if err != nil {
 		return contracts.Project{}, err
 	}
+	p.MaxParallel = contracts.ClampProjectMaxParallel(p.MaxParallel)
 	p.CreatedAt, p.UpdatedAt = time.Unix(cr, 0).UTC(), time.Unix(up, 0).UTC()
 	return p, nil
 }
@@ -76,11 +83,12 @@ func (s *Store) CreateProject(ctx context.Context, p contracts.Project) (contrac
 	if p.CreatedAt.IsZero() {
 		p.CreatedAt = time.Now().UTC()
 	}
+	p.MaxParallel = contracts.ClampProjectMaxParallel(p.MaxParallel)
 	p.CreatedAt = p.CreatedAt.Truncate(time.Second)
 	p.UpdatedAt = p.CreatedAt
 	_, err := s.control.ExecContext(ctx,
-		`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?)`,
-		p.ID, p.UserID, p.Name, p.Slug, p.NodeID, p.Status, p.CreatedAt.Unix(), p.UpdatedAt.Unix())
+		`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.UserID, p.Name, p.Slug, p.NodeID, p.Status, p.MaxParallel, p.CreatedAt.Unix(), p.UpdatedAt.Unix())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return contracts.Project{}, fmt.Errorf("%w: project slug %q taken", ErrConflict, p.Slug)
@@ -144,6 +152,11 @@ func (s *Store) UpdateProject(ctx context.Context, userID, projectID string, p c
 	}
 	if p.Status != nil {
 		add("status", *p.Status)
+	}
+	if p.MaxParallel != nil {
+		if n := contracts.ClampProjectMaxParallel(*p.MaxParallel); n != cur.MaxParallel {
+			add("max_parallel", n)
+		}
 	}
 	if p.NodeID != nil && *p.NodeID != cur.NodeID {
 		var busy int
@@ -219,4 +232,21 @@ func (s *Store) DeleteProject(ctx context.Context, userID, projectID string) err
 		return fmt.Errorf("store: detach threads: %w", err)
 	}
 	return nil
+}
+
+// IncrLLMUsage adds n to the user's LLM proxy count for day ("2006-01-02",
+// UTC) and returns the new total (contracts.LLMUsageStore).
+func (s *Store) IncrLLMUsage(ctx context.Context, userID, day string, n int64) (int64, error) {
+	if err := validateUserID(userID); err != nil {
+		return 0, err
+	}
+	var total int64
+	err := s.control.QueryRowContext(ctx,
+		`INSERT INTO llm_usage_daily(user_id, day, count) VALUES(?,?,?)
+		 ON CONFLICT(user_id, day) DO UPDATE SET count = count + excluded.count
+		 RETURNING count`, userID, day, n).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("store: llm usage: %w", err)
+	}
+	return total, nil
 }

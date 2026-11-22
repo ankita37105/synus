@@ -19,7 +19,7 @@
 
 <div data-testid="vault-section" data-vault-status={vault.status}>
 	{#if vault.cancelBanner}
-		<div class="mb-6 flex items-start gap-3 rounded-md border px-4 py-3 text-sm {vault.cancelBanner.kind === 'ok' ? 'border-border-strong text-fg' : 'border-danger text-danger'}" role={vault.cancelBanner.kind === 'ok' ? 'status' : 'alert'} data-testid="cancel-recovery-banner">
+		<div class="mb-6 flex items-center gap-3 rounded-card border px-4 py-3 text-sm {vault.cancelBanner.kind === 'ok' ? 'border-border-strong text-fg' : 'border-danger text-danger'}" role={vault.cancelBanner.kind === 'ok' ? 'status' : 'alert'} data-testid="cancel-recovery-banner">
 			<p class="flex-1">{vault.cancelBanner.text}</p>
 			<Button size="sm" variant="ghost" onclick={() => (vault.cancelBanner = null)} label="Dismiss">Dismiss</Button>
 		</div>
@@ -35,9 +35,9 @@
 		<ReverifyCard />
 	{:else if vault.status === 'open'}
 		<VaultOpen />
-		<div class="mt-12"><HonestCopy /></div>
+		<div class="mt-8 border-t border-border pt-8"><HonestCopy /></div>
 	{:else}
 		<UnlockCard />
-		<div class="mt-10"><HonestCopy /></div>
+		<div class="mt-8 border-t border-border pt-8"><HonestCopy /></div>
 	{/if}
 </div>

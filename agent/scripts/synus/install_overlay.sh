@@ -25,6 +25,8 @@
 #   SYNUS_APPROVAL_TIMEOUT seconds an approval card waits in chat (default 600)
 #   SYNUS_API_SERVER_KEY if set: write API_SERVER_ENABLED/HOST/PORT/KEY to $SYNUS_HOME/.env (0600);
 #                        host is always 127.0.0.1; SYNUS_API_SERVER_PORT overrides 8650
+#   SYNUS_MAX_CONCURRENT_RUNS parallel agent runs when config.yaml has none (default: 4 per GB of memory,
+#                        8..64; 24 when memory is unknown). An existing value is never changed.
 #   SYNUS_PYTHON         python with ruamel.yaml or PyYAML, for editing an existing config.yaml
 #                        (default: python3)
 #   SYNUS_OWNER          user[:group] to chown the result to (when run as root)
@@ -166,13 +168,22 @@ fi
 # 4. config.yaml
 CONFIG="$SYNUS_HOME/config.yaml"
 # Parallel agent runs from memory: 4 per GB, 8..64 (template default 24 when memory is unknown).
+# Runs past the cap are not lost: the agent answers 429 and synus-link queues them until a slot frees.
+# SYNUS_MAX_CONCURRENT_RUNS (positive integer) overrides the sizing. Only used where config.yaml has no value.
 MAX_RUNS=24
+MAX_RUNS_WHY="default (memory unknown)"
 MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)"
 case "$MEM_KB" in
   ''|*[!0-9]*) ;;
   *) MAX_RUNS=$(( (MEM_KB + 524288) / 1048576 * 4 ))
      [ "$MAX_RUNS" -ge 8 ] || MAX_RUNS=8
-     [ "$MAX_RUNS" -le 64 ] || MAX_RUNS=64 ;;
+     [ "$MAX_RUNS" -le 64 ] || MAX_RUNS=64
+     MAX_RUNS_WHY="sized from $(( (MEM_KB + 524288) / 1048576 )) GB memory (4 per GB, 8..64)" ;;
+esac
+case "${SYNUS_MAX_CONCURRENT_RUNS:-}" in
+  '') ;;
+  *[!0-9]*|0*) die "SYNUS_MAX_CONCURRENT_RUNS must be a positive integer (got '${SYNUS_MAX_CONCURRENT_RUNS}')" ;;
+  *) MAX_RUNS="$SYNUS_MAX_CONCURRENT_RUNS"; MAX_RUNS_WHY="from SYNUS_MAX_CONCURRENT_RUNS" ;;
 esac
 set_max_runs() { sed "s/^    max_concurrent_runs: 24\$/    max_concurrent_runs: $MAX_RUNS/"; }
 if [ ! -f "$CONFIG" ]; then
@@ -184,7 +195,7 @@ if [ ! -f "$CONFIG" ]; then
   if grep -v '^[[:space:]]*#' "$CONFIG" | grep -q '{{[A-Z_]*}}'; then
     rm -f "$CONFIG"; die "config template has unreplaced placeholders"
   fi
-  say "config.yaml rendered from template"
+  say "config.yaml rendered from template (max_concurrent_runs=$MAX_RUNS, $MAX_RUNS_WHY; more runs queue)"
 else
   EXT_DIR="$CFG_HOME/overlay/skills"
   "$PYTHON" - "$CONFIG" "$EXT_DIR" <<'PY'
@@ -337,7 +348,9 @@ gw = section(cfg, "gateway") if t_runs is not None else None
 gw_api = section(gw, "api_server") if gw is not None else None
 if gw_api is not None and "max_concurrent_runs" not in gw_api:
     gw_api["max_concurrent_runs"] = t_runs
-    added.append("gateway.api_server.max_concurrent_runs")
+    added.append("gateway.api_server.max_concurrent_runs=%s" % t_runs)
+elif gw_api is not None:
+    print("install_overlay: keeping gateway.api_server.max_concurrent_runs=%s (already set; runs past it queue)" % gw_api["max_concurrent_runs"])
 
 # delegation.*: add keys the template has and this config lacks (gateway_mode: inline, so subagent results
 # come back inside the turn over the API server); never change a value already set.

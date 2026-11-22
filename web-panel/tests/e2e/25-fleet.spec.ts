@@ -40,7 +40,7 @@ test.describe('fleet', () => {
 		])) as string;
 
 		const plan = page.getByTestId('plan-lanes');
-		await expect(plan).toBeVisible({ timeout: 10_000 });
+		await expect(plan).toBeVisible({ timeout: 20_000 }); // the first poll after an empty answer comes ~10 s later
 		await expect(plan).toContainText('Running on 3 servers');
 		const lanes = plan.getByTestId('lane');
 		await expect(lanes).toHaveCount(3);

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -125,7 +126,7 @@ func TestNodeLLM_DailyBudgetAndAudit(t *testing.T) {
 			t.Fatalf("call %d: %d", i, code)
 		}
 	}
-	if code, raw := e.call("POST", pChat, nt, hdr, body); code != 429 || !strings.Contains(raw, "daily_budget_exceeded") {
+	if code, raw := e.call("POST", pChat, nt, hdr, body); code != 429 || !strings.Contains(raw, "daily_budget_exceeded") || !strings.Contains(raw, "Daily model limit reached for hub keys") {
 		t.Fatalf("over budget: %d %s", code, raw)
 	}
 	other := e.user("llm-budget2@example.com")
@@ -206,5 +207,54 @@ func TestNodeLLM_PassthroughErrorScrubsKeyShapes(t *testing.T) {
 	}
 	if !strings.Contains(raw, "[redacted]") {
 		t.Errorf("expected redaction marker: %s", raw)
+	}
+}
+
+// usageStore persists the counter like the DB-backed store does.
+type usageStore struct {
+	*fakeStore
+	mu   sync.Mutex
+	n    map[string]int64
+	fail bool
+}
+
+func (u *usageStore) IncrLLMUsage(_ context.Context, userID, day string, n int64) (int64, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.fail {
+		return 0, errors.New("db down")
+	}
+	u.n[userID+"|"+day] += n
+	return u.n[userID+"|"+day], nil
+}
+
+func TestNodeLLM_BudgetPersisted(t *testing.T) {
+	old := nodeLLMBudgetFn
+	nodeLLMBudgetFn = func() int { return 2 }
+	t.Cleanup(func() { nodeLLMBudgetFn = old })
+	st := &usageStore{fakeStore: newFakeStore(), n: map[string]int64{}}
+	s1 := &server{deps: Deps{Store: st}}
+	s2 := &server{deps: Deps{Store: st}} // a second replica / a restart sees the same count
+	ctx := context.Background()
+	if !s1.spendLLMBudget(ctx, "u1") || !s2.spendLLMBudget(ctx, "u1") {
+		t.Fatal("within budget refused")
+	}
+	if s1.spendLLMBudget(ctx, "u1") || s2.spendLLMBudget(ctx, "u1") {
+		t.Fatal("persisted budget not shared across servers")
+	}
+	if !s1.spendLLMBudget(ctx, "u2") {
+		t.Fatal("other user shares budget")
+	}
+	// DB failure falls back to the in-memory counter.
+	st.fail = true
+	s3 := &server{deps: Deps{Store: st}}
+	if !s3.spendLLMBudget(ctx, "u1") || !s3.spendLLMBudget(ctx, "u1") || s3.spendLLMBudget(ctx, "u1") {
+		t.Fatal("in-memory fallback wrong")
+	}
+	if d := secondsToUTCMidnight(time.Date(2026, 1, 1, 23, 59, 0, 0, time.UTC)); d != 60 {
+		t.Fatalf("seconds to midnight = %d", d)
+	}
+	if nodeLLMDefaultBudget != 50000 || nodeLLMRateLimit != 3000 {
+		t.Fatal("defaults changed")
 	}
 }

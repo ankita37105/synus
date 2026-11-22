@@ -34,6 +34,7 @@ import type {
 	ConnectorUse,
 	FleetClaim,
 	FleetPlan,
+	FleetView,
 	CreateNodeBody,
 	Digest,
 	FollowupAgentBody,
@@ -188,6 +189,11 @@ export const api = {
 	stopFleetPlan: (planId: string) => request<void>(`/api/fleet/plans/${encodeURIComponent(planId)}/stop`, { method: 'POST', body: {} }),
 	stopFleetLane: (planId: string, label: string) =>
 		request<void>(`/api/fleet/plans/${encodeURIComponent(planId)}/lanes/${encodeURIComponent(label)}/stop`, { method: 'POST', body: {} }),
+	/** GET /api/fleet: every server's capacity and every open or recent task across projects */
+	fleet: async (): Promise<FleetView> => {
+		const r = await request<Partial<FleetView>>('/api/fleet');
+		return { servers: r?.servers ?? [], tasks: r?.tasks ?? [] };
+	},
 	fleetClaims: async () => (await request<{ claims: FleetClaim[] }>('/api/fleet/claims')).claims ?? [],
 	/** GET /api/nodes/{id}/logs (diagnostics, redacted and size-capped by the link) */
 	nodeLogs: async (id: string) => normLogs(await request(`/api/nodes/${encodeURIComponent(id)}/logs`)),
@@ -266,7 +272,7 @@ export const api = {
 		(await request<{ project: Project }>('/api/projects', { method: 'POST', body: b })).project,
 	updateProject: async (
 		id: string,
-		b: { name?: string; node_id?: string | null; status?: 'active' | 'archived' }
+		b: { name?: string; node_id?: string | null; status?: 'active' | 'archived'; max_parallel?: number }
 	) =>
 		(await request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`, { method: 'PUT', body: b }))
 			.project,

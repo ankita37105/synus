@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,7 +61,7 @@ type openedStore struct {
 func openStore(ctx context.Context, cfg Config, masterKey []byte) (*openedStore, error) {
 	switch chooseBackend(cfg) {
 	case backendPostgres:
-		pst, err := pg.Open(ctx, cfg.DatabaseURL, pg.WithRiverMigrations())
+		pst, err := pg.Open(ctx, cfg.DatabaseURL, pg.WithRiverMigrations(), pg.WithMaxConns(pgMaxConns()))
 		if err != nil {
 			return nil, fmt.Errorf("postgres: %w", err)
 		}
@@ -140,6 +141,35 @@ func logBackends(b string, hasValkey bool, jobMode string) {
 		fan = "valkey"
 	}
 	log.Printf("synus-hub: store=%s jobs=%s sync-fanout=%s", b, jobMode, fan)
+}
+
+// Postgres pool size bounds. The default suits a 100+ agent fleet (sync replay,
+// River workers, LLM-usage counters) on one hub replica.
+const (
+	defaultPGMaxConns = 32
+	minPGMaxConns     = 4
+	maxPGMaxConns     = 256
+)
+
+// pgMaxConns returns the Postgres pool cap from SYNUS_PG_MAX_CONNS, clamped to
+// [4, 256]. Unset or unparsable falls back to 32.
+func pgMaxConns() int32 { return parsePGMaxConns(getenvTrim("SYNUS_PG_MAX_CONNS")) }
+
+func parsePGMaxConns(v string) int32 {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		if v != "" {
+			log.Printf("synus-hub: SYNUS_PG_MAX_CONNS=%q is not a number, using %d", v, defaultPGMaxConns)
+		}
+		return defaultPGMaxConns
+	}
+	if n < minPGMaxConns {
+		return minPGMaxConns
+	}
+	if n > maxPGMaxConns {
+		return maxPGMaxConns
+	}
+	return int32(n)
 }
 
 func getenvTrim(name string) string { return strings.TrimSpace(os.Getenv(name)) }

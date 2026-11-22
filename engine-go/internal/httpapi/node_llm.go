@@ -50,16 +50,19 @@ import (
 // llm package. The responses API is only available for providers that offer it.
 //
 // Abuse limits: a per-node per-minute rate limit and a per-user daily request
-// budget (SYNUS_NODE_LLM_DAILY_BUDGET, default 5000) are checked before the body
+// budget (SYNUS_NODE_LLM_DAILY_BUDGET, default 50000) are checked before the body
 // is read; bodies are capped at 8 MiB; every call writes one audit log line.
 
 const (
 	nodeLLMMaxBody   = 8 << 20
-	nodeLLMRateLimit = 600 // requests per node per minute
+	nodeLLMRateLimit = 3000 // requests per node per minute
 	nodeLLMRateKeys  = 4096
 
 	llmTokenPrefix       = "snl_"
-	nodeLLMDefaultBudget = 5000 // requests per user per UTC day
+	nodeLLMDefaultBudget = 50000 // requests per user per UTC day
+
+	// nodeLLMBudgetMsg is shown to the agent (and so the user) when the daily budget is used up.
+	nodeLLMBudgetMsg = "Daily model limit reached for hub keys. Add your own key on the server, or wait until 00:00 UTC."
 )
 
 var secretIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -210,7 +213,9 @@ func (s *server) nodeLLMLimiter() Limiter {
 
 // ---- daily budget ----
 
-// llmBudget counts proxy calls per user per UTC day (in memory; a restart resets it).
+// llmBudget counts proxy calls per user per UTC day in memory. It is the
+// fallback when the store cannot persist the counter (or a DB call fails); a
+// restart resets it.
 type llmBudget struct {
 	mu  sync.Mutex
 	day string
@@ -218,6 +223,13 @@ type llmBudget struct {
 }
 
 var llmBudgets sync.Map // *server -> *llmBudget
+
+// llmUsageStore is the optional store method that persists the daily counter
+// (table llm_usage_daily) so restarts and replicas agree. It adds n to the
+// user's count for day ("2006-01-02", UTC) and returns the new total.
+type llmUsageStore interface {
+	IncrLLMUsage(ctx context.Context, userID, day string, n int64) (int64, error)
+}
 
 // nodeLLMBudgetFn is the per-user request budget per UTC day; tests override it.
 var nodeLLMBudgetFn = func() int {
@@ -228,16 +240,28 @@ var nodeLLMBudgetFn = func() int {
 }
 
 // spendLLMBudget counts one call for user and reports whether it is within budget.
-func (s *server) spendLLMBudget(user string) bool {
+// The persisted counter is used when the store has one; on error (or without
+// it) the in-memory counter decides.
+func (s *server) spendLLMBudget(ctx context.Context, user string) bool {
+	day := time.Now().UTC().Format("2006-01-02")
+	limit := int64(nodeLLMBudgetFn())
+	if us, ok := any(s.deps.Store).(llmUsageStore); ok && us != nil {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		n, err := us.IncrLLMUsage(dctx, user, day, 1)
+		cancel()
+		if err == nil {
+			return n <= limit
+		}
+		log.Printf("node_llm: usage counter for user=%s failed, using in-memory count: %v", user, err)
+	}
 	v, _ := llmBudgets.LoadOrStore(s, &llmBudget{n: map[string]int{}})
 	b := v.(*llmBudget)
-	day := time.Now().UTC().Format("2006-01-02")
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.day != day {
 		b.day, b.n = day, map[string]int{}
 	}
-	if b.n[user] >= nodeLLMBudgetFn() {
+	if int64(b.n[user]) >= limit {
 		return false
 	}
 	b.n[user]++
@@ -303,9 +327,9 @@ func (s *server) llmBegin(w http.ResponseWriter, r *http.Request, wireName strin
 		llmAuditf("node_llm user=%s node=%s secret=- model=- status=429 reason=rate_limited", node.UserID, node.ID)
 		return nil, nil, false
 	}
-	if !s.spendLLMBudget(node.UserID) {
-		w.Header().Set("Retry-After", "3600")
-		llmErr(w, wireName, http.StatusTooManyRequests, "daily_budget_exceeded", "the daily model request budget for this account is used up")
+	if !s.spendLLMBudget(r.Context(), node.UserID) {
+		w.Header().Set("Retry-After", strconv.Itoa(secondsToUTCMidnight(time.Now())))
+		llmErr(w, wireName, http.StatusTooManyRequests, "daily_budget_exceeded", nodeLLMBudgetMsg)
 		llmAuditf("node_llm user=%s node=%s secret=- model=- status=429 reason=daily_budget", node.UserID, node.ID)
 		return nil, nil, false
 	}
@@ -317,6 +341,16 @@ func (s *server) llmBegin(w http.ResponseWriter, r *http.Request, wireName strin
 		}
 		llmAuditf("node_llm user=%s node=%s secret=%s model=%s status=%d", node.UserID, node.ID, dash(rec.secret), dash(rec.model), st)
 	}, true
+}
+
+// secondsToUTCMidnight is how long until the daily budget resets (at least 1).
+func secondsToUTCMidnight(now time.Time) int {
+	u := now.UTC()
+	next := time.Date(u.Year(), u.Month(), u.Day()+1, 0, 0, 0, 0, time.UTC)
+	if d := int(next.Sub(u).Seconds()); d > 0 {
+		return d
+	}
+	return 1
 }
 
 func dash(s string) string {

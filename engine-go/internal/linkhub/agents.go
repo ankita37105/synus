@@ -19,7 +19,7 @@ import (
 // package-level map keyed by the Hub pointer (like other per-instance state).
 
 const (
-	agentBookMaxPerTask = 64
+	agentBookMaxPerTask = 256 // helpers per task (contract 6.2)
 	agentBookMaxTasks   = 2000
 	agentBookKeepDone   = 24 * time.Hour
 	agentBookMaxBytes   = 64 << 20 // total snapshot bytes across all tasks

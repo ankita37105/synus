@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/synus/hub/internal/contracts"
@@ -21,14 +22,15 @@ import (
 )
 
 const (
-	maxSecretLabel   = 80
-	maxSealedNodes   = 20
-	minSealedBytes   = 48       // crypto_box_seal overhead: 32-byte ephemeral key + 16-byte MAC
-	maxSealedBytes   = 16 << 10 // decoded ciphertext cap
-	maxSecretMetaLen = 4 << 10
-	maxSecretValue   = 8 << 10 // plaintext API key cap
-	maxExtraHeaders  = 10
-	secretTestMax    = 20 // POST /api/secrets/{id}/test per user per minute
+	maxSecretLabel      = 80
+	maxSealedNodes      = 20
+	minSealedBytes      = 48       // crypto_box_seal overhead: 32-byte ephemeral key + 16-byte MAC
+	maxSealedBytes      = 16 << 10 // decoded ciphertext cap
+	maxSecretMetaLen    = 16 << 10 // room for a sealed key's models list
+	maxSecretMetaModels = 200
+	maxSecretValue      = 8 << 10 // plaintext API key cap
+	maxExtraHeaders     = 10
+	secretTestMax       = 20 // POST /api/secrets/{id}/test per user per minute
 
 	listModelsParallel = 4 // concurrent provider calls per GET /api/models
 )
@@ -65,7 +67,7 @@ func normalizeMeta(kind string, raw json.RawMessage) (json.RawMessage, string) {
 	switch kind {
 	case "model":
 		allowed = map[string]bool{"provider": true, "base_url": true, "default_model": true,
-			"storage": true, "api_style": true, "extra_headers": true}
+			"storage": true, "api_style": true, "extra_headers": true, "models": true}
 		prov, ok := str("provider", 40)
 		if !ok || !llm.KnownProvider(prov) {
 			return nil, "meta.provider must be one of openai, anthropic, openrouter, google, xai, groq, deepseek, mistral, together, fireworks, ollama, custom"
@@ -120,6 +122,30 @@ func normalizeMeta(kind string, raw json.RawMessage) (json.RawMessage, string) {
 			return nil, "meta.default_model is invalid"
 		} else if dm != "" {
 			out["default_model"] = dm
+		}
+		// models: the model ids a key sealed on a server offers (the hub never
+		// sees that key, so it cannot list them itself); feeds Auto's roster.
+		if raw, ok := m["models"]; ok && raw != nil {
+			list, ok := raw.([]any)
+			if !ok || len(list) > maxSecretMetaModels {
+				return nil, "meta.models must be a list of at most 200 model ids"
+			}
+			var ms []string
+			seen := map[string]bool{}
+			for _, v := range list {
+				sv, ok := v.(string)
+				sv = strings.TrimSpace(sv)
+				if !ok || sv == "" || utf8.RuneCountInString(sv) > 200 || strings.ContainsFunc(sv, unicode.IsControl) {
+					return nil, "meta.models has an invalid model id"
+				}
+				if !seen[sv] {
+					seen[sv] = true
+					ms = append(ms, sv)
+				}
+			}
+			if storage != "hub" && len(ms) > 0 {
+				out["models"] = ms
+			}
 		}
 		if raw, ok := m["extra_headers"]; ok {
 			hm, ok := raw.(map[string]any)
@@ -571,18 +597,37 @@ func (s *server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []modelEntry{}
-	// Auto routes among hub-stored keys, in Synus cloud and on servers that use
-	// the hub LLM proxy: listed when the user has a hub key and either runs.
+	if s.autoAvailable(r.Context(), userID, list) {
+		out = append(out, autoModelEntry)
+	}
+	out = append(out, s.poolModelEntries(r.Context(), userID)...)
+	writeJSON(w, http.StatusOK, map[string]any{"models": append(out, list...)})
+}
+
+// autoAvailable reports whether the virtual Auto entry is listed: the user has a
+// model key Auto can use somewhere. That is a hub-stored key (Synus cloud, or a
+// server on the hub LLM proxy) or a key sealed on (acked by) any of the user's
+// servers: Auto on a server also picks among the server's own keys
+// (orch.BuildAutoRoster).
+func (s *server) autoAvailable(ctx context.Context, userID string, list []modelEntry) bool {
 	for _, e := range list {
 		if e.Storage == "hub" {
-			if s.cloud != nil || s.hasProxyServer(r.Context(), userID) {
-				out = append(out, autoModelEntry)
+			if s.cloud != nil || s.hasProxyServer(ctx, userID) {
+				return true
 			}
 			break
 		}
 	}
-	out = append(out, s.poolModelEntries(r.Context(), userID)...)
-	writeJSON(w, http.StatusOK, map[string]any{"models": append(out, list...)})
+	secs, err := s.deps.Store.ListSecrets(ctx, userID)
+	if err != nil {
+		return false
+	}
+	for _, sec := range secs {
+		if sec.Kind == "model" && hubkeys.ParseMeta(sec.Meta).Storage != "hub" && len(sec.Nodes) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // hasProxyServer reports whether one of the user's servers can use hub-stored

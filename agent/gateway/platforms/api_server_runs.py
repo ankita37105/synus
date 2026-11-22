@@ -714,10 +714,18 @@ def _run_idempotency_identity(self, request, body, gateway_session_key, idempote
     ).encode()).hexdigest()
 
 
-def _run_approval_bypass(body: dict) -> tuple[bool, bool]:
-    """SYNUS: ``(approvals_off, subagent_auto_approve)`` for this run only. ``approval_mode: "off"``
-    and ``subagent_auto_approve: true`` are the only values that switch anything on; any other value
-    (or an absent field) keeps the configured behaviour."""
+def _run_approval_bypass(body: dict, session_key=None) -> tuple[bool, bool]:
+    """SYNUS: ``(approvals_off, subagent_auto_approve)`` this run really gets: the requested flags,
+    only when a valid synus-link ``bypass_grant`` for *session_key* backs them
+    (gateway/platforms/api_server_bypass_grant.py); otherwise none."""
+    from gateway.platforms.api_server_bypass_grant import granted_approval_bypass
+    return granted_approval_bypass(body, session_key, _requested_approval_bypass(body))
+
+
+def _requested_approval_bypass(body: dict) -> tuple[bool, bool]:
+    """SYNUS: the bypass the body asks for. ``approval_mode: "off"`` and ``subagent_auto_approve: true``
+    are the only values that switch anything on; any other value (or an absent field) keeps the
+    configured behaviour."""
     if not isinstance(body, dict):
         return False, False
     mode = body.get("approval_mode")
@@ -887,7 +895,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             **{k: agent_overrides.get(k) for k in ("requested_model", "requested_provider", "model_options")}),
         request_profile=_api_server._api_request_profile.get(),
         turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None,
-        approval_bypass=_run_approval_bypass(body))  # SYNUS: per-run Bypass switch
+        approval_bypass=_run_approval_bypass(body, gateway_session_key))  # SYNUS: grant-gated per-run Bypass
     # A canonical Bot Chat that a Desktop holds live is that Desktop's to run: executing here would
     # be a second writer beside its lease (#114959). The owner's mailbox takes the turn and its
     # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.

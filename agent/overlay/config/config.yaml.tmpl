@@ -165,7 +165,8 @@ agent:
 
 # ----------------------------------------------------------------------------
 # API server (runs from the Synus app). Runs past this cap get HTTP 429 and synus-link queues them.
-# install_overlay.sh sets it from the server's memory (4 per GB, 8..64); 24 when it cannot tell.
+# install_overlay.sh sets it from the server's memory (4 per GB, 8..64); 24 when it cannot tell;
+# SYNUS_MAX_CONCURRENT_RUNS at install time overrides. A value already in config.yaml is never changed.
 # ----------------------------------------------------------------------------
 gateway:
   api_server:
@@ -241,8 +242,10 @@ delegation:
   # widely; each helper costs model tokens on its own, so the agent only uses many when the work splits.
   # install_overlay.sh adds this to existing configs that lack it; the Synus panel can change it (1..32).
   max_concurrent_children: 16
-  # Helpers may run their own helpers one level down (root 0 -> helper 1 -> helper 2).
+  # Helpers may run their own helpers one level down (root 0 -> helper 1 -> helper 2). The role is derived
+  # from depth: a helper is an orchestrator (may delegate) while depth remains, a leaf at the floor.
   max_spawn_depth: 2
+  orchestrator_enabled: true
   subagent_auto_approve: false
   # Synus talks to the agent over the API server: under "auto" that detaches delegations and the
   # results are only stored (no wake turn), so the user never gets the answer. Join them in the turn.

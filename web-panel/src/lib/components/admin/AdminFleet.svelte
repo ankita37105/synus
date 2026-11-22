@@ -295,7 +295,7 @@
 		<Segmented options={filters} bind:value={filter} label="Filter servers" size="sm" />
 		<input
 			type="search"
-			class="h-8 min-w-0 flex-1 rounded-full border border-border bg-transparent px-3 text-sm sm:max-w-xs"
+			class="h-8 min-w-0 flex-1 rounded-full border border-border bg-transparent px-3 text-[16px] sm:max-w-xs md:text-sm"
 			placeholder="Search server or user"
 			aria-label="Search server or user"
 			bind:value={q}

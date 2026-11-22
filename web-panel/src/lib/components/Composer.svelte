@@ -5,7 +5,7 @@
 	// Attachments are uploaded to /api/files by the page right before the message is sent.
 	// Keep working sends keep_working (a mission on this chat, docs/autonomy-contract.md); Bypass is a
 	// per-chat setting (PUT /api/threads/{id}/settings), so it only shows on an existing chat.
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { prefill } from '$lib/state/prefill';
@@ -16,7 +16,7 @@
 	import { prefs } from '$lib/state/prefs.svelte';
 	import { toast } from '$lib/state/toast.svelte';
 	import { radioKeys } from '$lib/util/a11y';
-	import { filterModels, groupByProvider, loadRecent, modelId, modelSubline, pushRecent, recentModels, shortModelName, type RecentRef } from '$lib/util/models';
+	import { chipName, filterModels, groupByKey, loadRecent, modelId, modelRow, providerName, pushRecent, recentModels, type KeySection, type RecentRef } from '$lib/util/models';
 	import { missions, threadSettings } from '$lib/state/missions.svelte';
 	import Icon, { type IconName } from './Icon.svelte';
 	import Menu from './Menu.svelte';
@@ -101,12 +101,21 @@
 		}
 		if (!bypassConfirmed()) {
 			bypassAsk = true;
+			// focus the confirm itself (not its "Turn on" button), so Escape and Tab work from there
+			void tick().then(() => bypassDialog?.focus());
 			return;
 		}
 		setBypass(true);
 	}
-	function confirmBypass() {
+	let bypassBtn = $state<HTMLButtonElement | null>(null);
+	let bypassDialog = $state<HTMLDivElement | null>(null);
+	/** close the Bypass confirm and give focus back to the toggle that opened it */
+	function closeBypassAsk() {
 		bypassAsk = false;
+		void tick().then(() => bypassBtn?.focus());
+	}
+	function confirmBypass() {
+		closeBypassAsk();
 		try {
 			globalThis.localStorage?.setItem(BYPASS_OK_KEY, '1');
 		} catch {
@@ -192,16 +201,19 @@
 	const models = $derived(target.usable);
 	const model = $derived(target.selected);
 	const auto = $derived(target.auto);
+	// the accessible name keeps the raw id ("Model: apiclaw/qwen3.8-max-0902"); the chip shows the readable name
 	const modelName = $derived(auto ? 'Auto model' : (model?.model ?? ''));
-	// Auto sits on top (its own row), then "Recently used" (only without a search), then pools and one group per provider
+	const modelChip = $derived(auto ? 'Auto' : model ? chipName(model) : '');
+	// Auto sits on top (its own row), then "Recent" (only without a search), then pools and one group per
+	// key, titled with the key's real provider ("APIClaw", "OpenRouter", "Your server key · Fast VPS")
 	const modelSections = $derived.by(() => {
-		const hits = filterModels(models, modelQuery);
-		const out: { id: string; title: string; models: HubModel[] }[] = [];
+		const hits = filterModels(models, modelQuery, app.secrets);
+		const out: KeySection[] = [];
 		if (!modelQuery.trim()) {
 			const rec = recentModels(models, recent);
-			if (rec.length) out.push({ id: 'recent', title: 'Recently used', models: rec });
+			if (rec.length) out.push({ id: 'recent', title: 'Recent', note: '', provider: '', models: rec });
 		}
-		for (const g of groupByProvider(hits)) out.push(g);
+		for (const g of groupByKey(hits, app.secrets, app.nodes)) out.push(g);
 		return out;
 	});
 
@@ -309,6 +321,24 @@
 		class="composer-island island relative z-20 transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong {bypassOn ? 'is-bypass' : ''} {large ? 'p-2' : 'p-1.5'}"
 		data-testid="composer"
 	>
+		{#if bypassAsk}
+			<!-- anchored to the composer island so it never clips off a small screen -->
+			<div
+				role="dialog"
+				aria-label="Turn on Bypass"
+				tabindex="-1"
+				bind:this={bypassDialog}
+				data-testid="bypass-confirm"
+				class="absolute inset-x-2 bottom-full z-30 mb-2 rounded-card border border-border-strong bg-raised p-3 text-sm shadow-[var(--pop-shadow)] sm:left-auto sm:right-2 sm:w-72"
+				onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeBypassAsk(); } }}
+			>
+				<p class="text-fg">Run every command without asking? Dangerous commands are still blocked.</p>
+				<div class="mt-3 flex justify-end gap-1.5">
+					<button type="button" class="pressable h-8 rounded-full px-3 text-muted hover:bg-hover hover:text-fg" onclick={closeBypassAsk}>Cancel</button>
+					<button type="button" data-testid="bypass-confirm-yes" class="pressable h-8 rounded-full bg-waiting px-3 font-medium hover:opacity-90" style="color: var(--on-waiting)" onclick={confirmBypass}>Turn on</button>
+				</div>
+			</div>
+		{/if}
 		{#if attachments.length}
 			<div class="flex flex-wrap gap-1.5 px-2.5 pt-2">
 				{#each attachments as a, i (a.name + i)}
@@ -324,7 +354,7 @@
 			aria-label="Message"
 			{onkeydown}
 			oninput={resize}
-			class="block w-full resize-none bg-transparent px-3.5 text-base text-fg placeholder:text-subtle focus:outline-none {large ? 'min-h-[68px] pt-3' : 'pt-2.5'}"
+			class="block w-full resize-none bg-transparent px-3.5 text-[16px] text-fg md:text-base placeholder:text-subtle focus:outline-none {large ? 'min-h-[68px] pt-3' : 'pt-2.5'}"
 		></textarea>
 
 		<div class="flex flex-wrap items-center gap-1.5 px-1 pb-1 pt-1">
@@ -359,7 +389,7 @@
 						<button type="button" role="menuitemradio" aria-checked={!project} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { projectSel = ''; close(); }}>
 							<span class="min-w-0 flex-1">
 								<span class="block truncate">None</span>
-								<span class="block truncate text-xs text-subtle">Quick chat, no project files</span>
+								<span class="block truncate text-xs text-muted">Quick chat, no project files</span>
 							</span>
 							{#if !project}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
@@ -367,7 +397,7 @@
 							<button type="button" role="menuitemradio" aria-checked={project?.id === p.id} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { projectSel = p.id; close(); }}>
 								<span class="min-w-0 flex-1">
 									<span class="block truncate">{p.name}</span>
-									<span class="block truncate text-xs text-subtle">{app.nodes.find((n) => n.id === p.node_id)?.name ?? 'Auto server'}</span>
+									<span class="block truncate text-xs text-muted">{app.nodes.find((n) => n.id === p.node_id)?.name ?? 'Auto server'}</span>
 								</span>
 								{#if project?.id === p.id}<Icon name="check" size={14} class="text-accent" />{/if}
 							</button>
@@ -406,7 +436,7 @@
 							<Icon name="globe" size={14} class="text-subtle" />
 							<span class="min-w-0 flex-1">
 								<span class="block truncate">Synus cloud</span>
-								<span class="block truncate text-xs text-subtle">{app.hasCloudKey ? 'No server needed' : 'Needs a key stored on Synus'}</span>
+								<span class="block truncate text-xs text-muted">{app.hasCloudKey ? 'No server needed' : 'Needs a key stored on Synus'}</span>
 							</span>
 							{#if cloudPicked}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
@@ -433,42 +463,52 @@
 				{#snippet trigger({ toggle, controls })}
 					<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={modelMenu} aria-controls={modelMenu ? controls : undefined} aria-label="Model: {modelName || model?.label || 'none'}" onclick={toggle}>
 						<Icon name="cpu" size={15} />
-						<span class="max-w-[10rem] truncate">{modelName || model?.label || 'No model'}</span>
+						<span class="max-w-[10rem] truncate" title={auto ? undefined : model?.model}>{modelChip || model?.label || 'No model'}</span>
 						<Icon name="chevron-down" size={13} class="text-subtle" />
 					</button>
 				{/snippet}
 				{#snippet header()}
 					<div class="relative">
 						<Icon name="search" size={14} class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle" />
-						<input type="search" data-menu-search data-testid="model-search" bind:value={modelQuery} placeholder="Search models" aria-label="Search models" autocomplete="off" autocapitalize="off" spellcheck="false" class="h-8 w-full rounded-md border border-border bg-surface pl-8 pr-2 text-sm text-fg placeholder:text-subtle focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent" />
+						<input type="search" data-menu-search data-testid="model-search" bind:value={modelQuery} placeholder="Search models" aria-label="Search models" autocomplete="off" autocapitalize="off" spellcheck="false" class="h-8 w-full rounded-md border border-border bg-surface pl-8 pr-2 text-[16px] text-fg md:text-sm placeholder:text-subtle focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent" />
 					</div>
 				{/snippet}
 				{#snippet children({ close })}
-					{#snippet row(m: HubModel)}
+					{#snippet row(m: HubModel, sec: KeySection)}
 						{@const picked = !auto && model?.secret_id === m.secret_id && model?.model === m.model}
-						<button type="button" role="menuitemradio" aria-checked={picked} data-testid="model-option" data-model={m.model} title={m.model || m.label} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-hover {picked ? 'bg-active' : ''}" onclick={() => { pickModel(m); close(); }}>
+						{@const r = modelRow(m, sec.provider)}
+						{@const where = sec.id === 'recent' ? providerName(m, app.secrets) : ''}
+						<button type="button" role="menuitemradio" aria-checked={picked} data-testid="model-option" data-model={m.model} title={m.model || m.label} class="group pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-hover {picked ? 'bg-active' : ''}" onclick={() => { pickModel(m); close(); }}>
 							<span class="min-w-0 flex-1">
-								<span class="flex items-center gap-1.5"><span class="truncate text-fg">{shortModelName(m)}</span>{#if m.pool}<span data-testid="pool-badge" class="shrink-0 rounded-full border border-border px-1.5 text-[10px] font-medium uppercase tracking-wide text-muted">pool</span>{/if}</span>
-								<span class="block truncate text-xs text-subtle">{modelSubline(m)}</span>
+								<span class="flex items-center gap-1.5">
+									<span class="truncate text-fg">{r.name}</span>
+									{#if r.vendor}<span data-testid="vendor-tag" class="shrink-0 rounded-full bg-surface px-1.5 text-[10px] font-medium leading-4 text-muted">{r.vendor}</span>{/if}
+									{#if m.pool}<span data-testid="pool-badge" class="shrink-0 rounded-full border border-border px-1.5 text-[10px] font-medium uppercase tracking-wide text-muted">pool</span>{/if}
+								</span>
+								{#if m.pool}
+									<span class="block truncate text-xs text-muted">Spreads requests over several keys</span>
+								{:else if where || r.id}
+									<span class="block truncate text-xs text-muted">{where}{#if where && r.id}<span aria-hidden="true"> · </span>{/if}{#if r.id}<span class="font-mono text-[11px] opacity-70 group-hover:opacity-100 group-focus-visible:opacity-100">{r.id}</span>{/if}</span>
+								{/if}
 							</span>
-							{#if picked}<Icon name="check" size={14} class="text-accent" />{/if}
+							{#if picked}<Icon name="check" size={14} class="shrink-0 text-accent" />{/if}
 						</button>
 					{/snippet}
 					{#if target.autoAvailable && !modelQuery.trim()}
 						<button type="button" role="menuitemradio" aria-checked={auto} data-testid="model-option-auto" data-model="auto" class="pressable mb-1 flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover {auto ? 'bg-active' : ''}" onclick={() => { pickAuto(); close(); }}>
 							<span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"><Icon name="bolt" size={14} /></span>
 							<span class="min-w-0 flex-1">
-								<span class="block truncate text-fg">Auto model</span>
-								<span class="block truncate text-xs text-subtle">{pinnedNode || chosenNode ? 'Picks the best model for each task, on this server' : 'Picks the best model for each task'}</span>
+								<span class="block truncate text-fg">Auto</span>
+								<span class="block truncate text-xs text-muted">{pinnedNode || chosenNode ? 'Picks the best model for each agent, on this server' : 'Picks the best model for each agent'}</span>
 							</span>
-							{#if auto}<Icon name="check" size={14} class="text-accent" />{/if}
+							{#if auto}<Icon name="check" size={14} class="shrink-0 text-accent" />{/if}
 						</button>
 					{/if}
 					{#each modelSections as sec (sec.id)}
 						<div role="group" aria-labelledby="mg-{sec.id}">
-							<p id="mg-{sec.id}" class="meta sticky top-0 z-10 -mx-1.5 bg-raised px-4 pb-1 pt-2">{sec.title}</p>
+							<p id="mg-{sec.id}" class="meta sticky top-0 z-10 -mx-1.5 flex items-baseline gap-1.5 bg-raised px-4 pb-1 pt-2"><span class="shrink-0 font-medium text-muted">{sec.title}</span>{#if sec.note}<span class="truncate">{sec.note}</span>{/if}</p>
 							{#each sec.models as m (sec.id + '::' + modelId(m))}
-								{@render row(m)}
+								{@render row(m, sec)}
 							{/each}
 						</div>
 					{:else}
@@ -523,29 +563,13 @@
 						title={bypassOn ? 'Runs every command without asking. Dangerous commands are still blocked.' : 'Run commands without asking in this chat'}
 						data-testid="bypass-toggle"
 						disabled={bypassBusy}
-						class="pressable flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-sm disabled:opacity-60 {bypassOn ? 'border-waiting bg-waiting-soft text-waiting' : 'border-transparent text-muted hover:bg-hover hover:text-fg'}"
+						bind:this={bypassBtn}
+						class="pressable flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-sm disabled:opacity-60 {bypassOn ? 'border-waiting bg-waiting-soft text-fg' : 'border-transparent text-muted hover:bg-hover hover:text-fg'}"
 						onclick={toggleBypass}
 					>
-						<Icon name="shield" size={14} />
-						<span class="hidden sm:inline">Bypass</span>
+						<Icon name="shield" size={14} class={bypassOn ? 'text-waiting' : ''} />
+						<span class={bypassOn ? 'inline' : 'hidden sm:inline'}>Bypass</span>
 					</button>
-					{#if bypassAsk}
-						<div
-							role="dialog"
-							aria-label="Turn on Bypass"
-							tabindex="-1"
-							data-testid="bypass-confirm"
-							class="absolute bottom-full right-0 z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-card border border-border-strong bg-raised p-3 text-sm shadow-[var(--pop-shadow)]"
-							onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); bypassAsk = false; } }}
-						>
-							<p class="text-fg">Run every command without asking? Dangerous commands are still blocked.</p>
-							<div class="mt-3 flex justify-end gap-1.5">
-								<button type="button" class="pressable h-8 rounded-full px-3 text-muted hover:bg-hover hover:text-fg" onclick={() => (bypassAsk = false)}>Cancel</button>
-								<!-- svelte-ignore a11y_autofocus -->
-								<button type="button" autofocus data-testid="bypass-confirm-yes" class="pressable h-8 rounded-full bg-waiting px-3 font-medium hover:opacity-90" style="color: var(--on-waiting)" onclick={confirmBypass}>Turn on</button>
-							</div>
-						</div>
-					{/if}
 				</div>
 
 			<div class="ml-auto flex items-center gap-1.5">

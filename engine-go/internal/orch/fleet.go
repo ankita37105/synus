@@ -3,7 +3,7 @@ package orch
 // Fleet orchestration: the hub's cloud agent (and, through tag targets, the
 // agents on the user's servers) work on many servers at once. A "plan" is one
 // fan-out; each "lane" is one server's share of it and runs as a child task of
-// the cloud chat task, so the delegation limits (depth 3, 8 active children),
+// the cloud chat task, so the delegation limits (depth 4, 64 active children by default),
 // the per-server "accept delegations" switch and the existing result/approval
 // plumbing all apply unchanged. HTTP surface: httpapi/fleet.go; agent tools: cloudagent/fleet_tools.go.
 //
@@ -34,10 +34,11 @@ import (
 
 // Fleet limits and timings (the durations are fields so tests can shorten them).
 const (
-	MaxFleetLanes        = 16
+	MaxFleetLanes        = 128
 	MaxLaneResources     = 8
 	MaxResourceChars     = 128
-	defaultMaxParallel   = 4
+	defaultMaxParallel   = 16
+	MaxFleetParallel     = 128 // max_parallel clamp (also bounded by MaxActiveChildren)
 	defaultFleetPoll     = time.Second
 	defaultClaimTTL      = 90 * time.Second
 	defaultClaimWait     = 2 * time.Minute
@@ -289,6 +290,9 @@ func (f *Fleet) Run(ctx context.Context, parent contracts.Task, lanes []contract
 	}
 	if maxParallel <= 0 {
 		maxParallel = defaultMaxParallel
+	}
+	if maxParallel > MaxFleetParallel {
+		maxParallel = MaxFleetParallel
 	}
 	if maxParallel > MaxActiveChildren {
 		maxParallel = MaxActiveChildren

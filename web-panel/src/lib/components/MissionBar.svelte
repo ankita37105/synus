@@ -66,13 +66,14 @@
 		<div class="mx-auto flex w-full max-w-col flex-wrap items-center gap-x-3 gap-y-1 py-2">
 			<span class="inline-flex shrink-0 items-center gap-2 text-sm">
 				<Dot state={dot} size={7} pulse={m.state === 'active'} />
-				<span class="text-fg">{MISSION_LABEL[m.state]}</span>
+				<span class="text-fg" role="status">{MISSION_LABEL[m.state]}</span>
 			</span>
 			<button
 				type="button"
-				class="min-w-0 flex-1 truncate text-left text-sm text-muted hover:text-fg"
+				class="min-w-0 flex-1 basis-full truncate text-left text-sm text-muted enabled:hover:text-fg md:basis-auto"
 				title={m.goal}
-				aria-expanded={open}
+				disabled={!m.last_report}
+				aria-expanded={m.last_report ? open : undefined}
 				onclick={() => (open = !open)}
 				data-testid="mission-goal"
 			>
@@ -97,7 +98,7 @@
 				{#each m.needs as need, i (i)}
 					<li class="flex items-center gap-2 rounded-lg bg-waiting-soft px-3 py-1.5 text-sm">
 						<Icon name="alert" size={13} />
-						<span class="min-w-0 flex-1 truncate text-fg">{need}</span>
+						<span class="min-w-0 flex-1 truncate text-fg" title={need}>{need}</span>
 						{#if needConnector(need)}
 							<a href="/connectors" class="pressable shrink-0 rounded-md px-2 py-0.5 text-accent hover:bg-hover">Connect</a>
 						{:else if onreply}

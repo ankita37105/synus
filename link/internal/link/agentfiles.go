@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -310,9 +311,13 @@ type uploadScope struct {
 // uploadScopeFor is the run's own project directory when it has one. Without a project it is the
 // agent's home minus the projects root and the shared inbox / outbox folders (other projects'
 // files and other tasks' attachments are never pulled into this task).
-func (h *Handler) uploadScopeFor(t *taskState) uploadScope {
-	if t.workDir != "" {
-		if r := realDir(t.workDir); r != "" {
+func (h *Handler) uploadScopeFor(t *taskState) uploadScope { return h.uploadScopeAt(t.workDir) }
+
+// uploadScopeAt is uploadScopeFor for a run whose project directory is workDir ("" = none). It
+// also runs on the apply side (export_files, as the agent user), where h only has Home.
+func (h *Handler) uploadScopeAt(workDir string) uploadScope {
+	if workDir != "" {
+		if r := realDir(workDir); r != "" {
 			return uploadScope{roots: []string{r}}
 		}
 		return uploadScope{}
@@ -326,7 +331,7 @@ func (h *Handler) uploadScopeFor(t *taskState) uploadScope {
 	if projects == "" {
 		projects = filepath.Join(home, "synus", "projects")
 	}
-	for _, d := range []string{projects, filepath.Join(home, "synus", "inbox"), filepath.Join(home, "synus", "outbox"), os.Getenv(InboxEnv)} {
+	for _, d := range []string{projects, filepath.Join(home, "synus", "inbox"), filepath.Join(home, "synus", "outbox"), os.Getenv(InboxEnv), os.Getenv("SYNUS_OUTBOX")} {
 		if r := realDir(d); r != "" {
 			sc.excluded = append(sc.excluded, r)
 		}
@@ -415,7 +420,9 @@ func (h *Handler) resolveAgentFile(p, workDir string, sc uploadScope, max int64)
 	if fi.Size() == 0 || fi.Size() > max {
 		return "", nil, errors.New("empty or too large")
 	}
-	f, err := os.Open(real)
+	// O_NOFOLLOW|O_NONBLOCK (unix): a symlink or FIFO swapped in after the Lstat can neither
+	// redirect nor hang the open; the descriptor's own type is checked below.
+	f, err := os.OpenFile(real, os.O_RDONLY|openReadFlags, 0)
 	if err != nil {
 		return "", nil, err
 	}
@@ -433,6 +440,67 @@ func (h *Handler) resolveAgentFile(p, workDir string, sc uploadScope, max int64)
 		return "", nil, errors.New("empty or too large")
 	}
 	return real, f, nil
+}
+
+// helperFile is one file a finished helper wrote, ready to be opened for upload.
+type helperFile struct {
+	path, real string
+	open       func() (*os.File, error)
+	done       func() // releases what the candidate holds (an exported copy); always called once
+}
+
+// helperFileCandidates resolves the files a helper reported. Installed servers (spool store) read
+// them through an export_files job as the agent user (helperexport.go), because the link cannot
+// read the agent home; development setups open them directly. done is idempotent: the caller
+// releases each candidate after use and every candidate again (deferred) when it stops early.
+func (h *Handler) helperFileCandidates(ctx context.Context, t *taskState, b *agentBook, paths []string, max int64) []helperFile {
+	if ex, ok := h.Store.(helperFileExporter); ok {
+		b.mu.Lock()
+		total := int64(maxTaskUploadBytes) - b.uploadBytes
+		b.mu.Unlock()
+		if total <= 0 {
+			return nil
+		}
+		var send []string
+		for _, p := range paths {
+			if len(p) <= maxExportPath {
+				send = append(send, p)
+			}
+		}
+		files, err := ex.ExportFiles(ctx, exportArgs{Task: t.taskID, WorkDir: t.workDir, Paths: send, Max: max, Total: total})
+		if err != nil {
+			h.Log.Warn("helper files could not be read from the agent home", "task", t.taskID, "error", err)
+			return nil
+		}
+		out := make([]helperFile, 0, len(files))
+		for _, ef := range files {
+			name := ef.Blob
+			real := ef.Real
+			if real == "" {
+				real = ef.Path
+			}
+			var once sync.Once
+			out = append(out, helperFile{path: ef.Path, real: real,
+				open: func() (*os.File, error) { return ex.OpenExported(name) },
+				done: func() { once.Do(func() { ex.RemoveExported(name) }) }})
+		}
+		return out
+	}
+	sc := h.uploadScopeFor(t)
+	var out []helperFile
+	for _, p := range paths {
+		real, f, err := h.resolveAgentFile(p, t.workDir, sc, max)
+		if err != nil {
+			continue
+		}
+		f.Close()
+		p := p
+		out = append(out, helperFile{path: p, real: real,
+			// re-resolved at open time so the descriptor checks run right before the upload
+			open: func() (*os.File, error) { _, f, err := h.resolveAgentFile(p, t.workDir, sc, max); return f, err },
+			done: func() {}})
+	}
+	return out
 }
 
 // takeUploadBudget reserves room for one helper file of size n in the task's total (b.mu not held).
@@ -482,16 +550,24 @@ func (h *Handler) uploadAgentFiles(st *fileState, t *taskState, b *agentBook, ag
 	if st.cfg.MaxUpload > 0 && st.cfg.MaxUpload < max {
 		max = st.cfg.MaxUpload
 	}
-	sc := h.uploadScopeFor(t)
 	ids := map[string]string{}
 	sent := map[string]string{} // real path -> file id (two spellings of one file upload once)
-	for _, p := range paths {
-		real, f, err := h.resolveAgentFile(p, t.workDir, sc, max)
+	cands := h.helperFileCandidates(ctx, t, b, paths, max)
+	defer func() {
+		for _, c := range cands {
+			c.done()
+		}
+	}()
+	for _, c := range cands {
+		p, real := c.path, c.real
+		f, err := c.open()
 		if err != nil {
+			c.done()
 			continue
 		}
 		if id, ok := sent[real]; ok {
 			f.Close()
+			c.done()
 			ids[p] = id
 			continue
 		}
@@ -501,11 +577,13 @@ func (h *Handler) uploadAgentFiles(st *fileState, t *taskState, b *agentBook, ag
 		}
 		if !b.takeUploadBudget(size) {
 			f.Close()
+			c.done()
 			h.Log.Warn("helper file not uploaded: the task's upload budget is used up", "task", t.taskID, "agent", agentID)
 			break
 		}
 		id, err := hubapi.UploadOpenFile(ctx, st.cfg.HTTP, st.cfg.HubURL, st.cfg.NodeToken, t.taskID, f, safeFileName(filepath.Base(real)), max)
 		f.Close()
+		c.done()
 		if err != nil {
 			b.giveUploadBudget(size)
 			if ctx.Err() != nil {

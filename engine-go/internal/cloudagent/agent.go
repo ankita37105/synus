@@ -30,7 +30,7 @@ const (
 	NodeID      = "cloud"
 	MaxSteps    = 30
 	MaxDuration = 20 * time.Minute
-	MaxPerUser  = 2
+	MaxPerUser  = 8 // concurrent cloud runs per user (autonomy-contract 6.2)
 
 	maxHistory     = 40
 	maxToolResult  = 30000

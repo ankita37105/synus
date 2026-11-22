@@ -27,7 +27,7 @@ async function setup(browser: Browser, email: string, opts: { cloudKey?: boolean
 	if (opts.cloudKey) {
 		// a key stored on Synus: lets "Run in Synus cloud this time" be offered
 		await page.goto('/chat?settings=models');
-		await page.getByLabel('Provider').selectOption('openai');
+		await page.getByLabel('Provider', { exact: true }).selectOption('openai');
 		await page.getByLabel('Label').fill('Cloud OpenAI');
 		await page.getByLabel('API key').fill('sk-live-E2E-1234');
 		await page.getByRole('button', { name: 'Test key' }).click();
@@ -98,8 +98,8 @@ test.describe('chat on a server', () => {
 		const card = page.getByTestId('approval');
 		await expect(card).toBeVisible({ timeout: 30_000 });
 		await expect(card).toContainText('Restart the web service?');
-		await expect(card.getByRole('button', { name: /^Approve/ })).toBeVisible();
-		await expect(card.getByRole('button', { name: /^Allow for this session/ })).toBeVisible();
+		await expect(card.getByRole('button', { name: /^Allow once/ })).toBeVisible();
+		await expect(card.getByRole('button', { name: /^Allow this session/ })).toBeVisible();
 		await expect(card.getByRole('button', { name: /^Always allow/ })).toBeVisible();
 		await expect(card.getByRole('button', { name: /^Deny/ })).toBeVisible();
 		await card.getByRole('button', { name: /^Always allow/ }).click();
@@ -123,7 +123,7 @@ test.describe('chat on a server', () => {
 		await expect(card.getByTestId('privileged-details')).toContainText('nginx');
 		// the hub listed session and always, but a system change is never remembered
 		await expect(card.getByRole('button')).toHaveCount(2);
-		await expect(card.getByRole('button', { name: /^Approve/ })).toBeVisible();
+		await expect(card.getByRole('button', { name: /^Allow once/ })).toBeVisible();
 		await card.getByRole('button', { name: /^Deny/ }).click();
 		await expect(card).toContainText('Denied');
 		expect((await mock(page, (m) => m.responds())).at(-1)).toMatchObject({ decision: 'deny', choice: 'deny' });

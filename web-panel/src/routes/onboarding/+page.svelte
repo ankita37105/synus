@@ -29,12 +29,12 @@
 		{
 			title: 'Connect your server',
 			short: 'Server',
-			body: 'Optional. Connect a Linux VPS you control to run longer jobs there. Synus installs it for you, and you keep root access. You’ll confirm the server’s key fingerprint once. You can skip this and use Synus without a server.'
+			body: 'Optional. Synus installs itself on a Linux VPS you control, and you keep root access.'
 		},
 		{
 			title: 'Add a model key',
 			short: 'Model key',
-			body: 'Bring a key from any provider. Use it on Synus right away, or lock it to your server so only that server can read it.'
+			body: 'Bring a key from any provider. Use it on Synus, or lock it to your server.'
 		},
 		{
 			title: 'Name your agent',
@@ -65,34 +65,48 @@
 
 <svelte:head><title>Set up · Synus</title></svelte:head>
 
-<div class="flex min-h-dvh flex-col">
-	<header class="mx-auto flex h-16 w-full max-w-xl items-center justify-between px-6">
+<div class="flex min-h-dvh flex-col bg-bg">
+	<header class="mx-auto flex h-16 w-full max-w-[560px] items-center justify-between px-6">
 		<Logo size={22} />
 		<span class="flex items-center gap-1">
-			<button type="button" class="pressable rounded-full px-3 py-1.5 text-sm text-fg hover:bg-hover" onclick={skipAll}>Skip setup</button>
-			<button type="button" class="pressable rounded-full px-3 py-1.5 text-sm text-muted hover:bg-hover hover:text-fg" onclick={logout}>Log out</button>
+			<button type="button" class="pressable rounded-full px-3 py-1.5 text-sm text-fg hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onclick={skipAll}>Skip setup</button>
+			<button type="button" class="pressable rounded-full px-3 py-1.5 text-sm text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onclick={logout}>Log out</button>
 		</span>
 	</header>
 
-	<main class="mx-auto w-full max-w-xl flex-1 px-6 pb-20 pt-8">
-		<ol class="mb-10 flex gap-2" aria-label="Setup progress">
-			{#each steps as s, i (s.title)}
-				<li class="flex-1" aria-current={i === step ? 'step' : undefined}>
-					<div class="h-[3px] rounded-full {settled[i] || i === step ? 'bg-fg' : 'bg-raised'} transition-colors"></div>
-					<p class="mt-2 flex items-center gap-1.5 text-xs {i === step ? 'text-fg' : 'text-subtle'}">
-						{#if settled[i]}<Icon name="check" size={12} />{/if}
-						{i + 1}. {s.short}{#if skipped[i] && !done[i]}<span class="text-subtle"> (skipped)</span>{/if}
-					</p>
-				</li>
-			{/each}
-		</ol>
+	<main class="mx-auto w-full max-w-[560px] flex-1 px-6 pb-20 pt-6 sm:pt-10">
+		<nav aria-label="Setup progress" class="mb-10">
+			<p class="meta mb-3" aria-hidden="true">
+				{#if step >= 0}Step {step + 1} of {steps.length}{:else}All set{/if}
+			</p>
+			<ol class="grid grid-cols-3 gap-2">
+				{#each steps as s, i (s.title)}
+					<li aria-current={i === step ? 'step' : undefined}>
+						<div
+							class="h-[3px] rounded-full transition-colors duration-slow ease-out {done[i]
+								? 'bg-fg'
+								: i === step
+									? 'bg-accent'
+									: settled[i]
+										? 'bg-border-strong'
+										: 'bg-raised'}"
+						></div>
+						<p class="mt-2 flex items-center gap-1.5 text-xs {i === step ? 'text-fg' : 'text-subtle'}">
+							{#if done[i]}<Icon name="check" size={12} />{/if}
+							<span>{s.short}</span>
+							{#if skipped[i] && !done[i]}<span class="text-subtle">· skipped</span>{/if}
+						</p>
+					</li>
+				{/each}
+			</ol>
+		</nav>
 
 		{#if !app.dataLoaded || step < 0}
-			<div class="flex justify-center py-20 text-subtle"><Spinner size={20} /></div>
+			<div class="flex justify-center py-20 text-subtle" role="status" aria-label="Loading"><Spinner size={20} /></div>
 		{:else}
 			{#key step}
-				<div class="rise">
-					<h1 use:heading tabindex="-1" class="text-[26px] font-semibold leading-tight tracking-tighter outline-none">{steps[step]?.title}</h1>
+				<section class="rise" aria-labelledby="onboarding-step-title">
+					<h1 id="onboarding-step-title" use:heading tabindex="-1" class="text-title font-semibold tracking-tight outline-none">{steps[step]?.title}</h1>
 					<p class="mb-8 mt-2 text-base text-muted">{steps[step]?.body}</p>
 
 					{#if step === 0}
@@ -103,11 +117,11 @@
 						<AgentIdentityForm submitLabel="Finish setup" onsaved={() => goto('/chat', { replaceState: true })} />
 					{/if}
 
-					<div class="mt-8 border-t border-border pt-5">
-						<Button variant="secondary" onclick={skip}>Skip for now</Button>
-						<p class="mt-2 text-sm text-subtle">You can finish this later from the setup checklist or Settings.</p>
+					<div class="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
+						<p class="text-sm text-subtle">You can finish this later in Settings.</p>
+						<Button variant="ghost" onclick={skip}>Skip for now</Button>
 					</div>
-				</div>
+				</section>
 			{/key}
 		{/if}
 	</main>

@@ -5,13 +5,14 @@
 	import { agentApi, api, type AgentJob, type Schedule } from '$lib/api';
 	import { app } from '$lib/state/app.svelte';
 	import { toast } from '$lib/state/toast.svelte';
-	import { until } from '$lib/util/time';
+	import { lastRunText, nextRunText } from '$lib/components/ScheduleTime';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Badge from '$lib/components/Badge.svelte';
 	import Icon from '$lib/components/Icon.svelte';
-	import NodeJobs from '$lib/components/agent/NodeJobs.svelte';
+	import Dot from '$lib/components/Dot.svelte';
+	import ScheduleJobList from '$lib/components/ScheduleJobList.svelte';
 	import JobForm from '$lib/components/agent/JobForm.svelte';
 	import { Loader } from '$lib/components/agent/load.svelte';
 
@@ -64,7 +65,7 @@
 <svelte:head><title>Scheduled · Synus</title></svelte:head>
 
 <div class="mx-auto w-full max-w-3xl px-5 py-10 sm:px-8">
-	<PageHeader title="Scheduled" subtitle="Recurring jobs your agent runs on its own. Results are posted to chat.">
+	<PageHeader title="Scheduled" subtitle="Jobs your agent runs on its own, on a timetable. Each result is posted to a chat.">
 		{#snippet actions()}
 			{#if online.length > 0}<Button variant="primary" size="sm" onclick={() => newJob()}><Icon name="plus" size={16} /> New schedule</Button>{/if}
 		{/snippet}
@@ -79,30 +80,46 @@
 			{#each servers as n (n.id)}
 				<section aria-labelledby="sch-{n.id}" data-testid="schedule-server" data-node={n.id}>
 					<div class="mb-3 flex items-center gap-3">
-						<h2 id="sch-{n.id}" class="flex-1 truncate text-lg">{n.name}</h2>
-						{#if n.status !== 'online'}<Badge tone="warn">{n.status === 'offline' ? 'Offline' : n.status}</Badge>{/if}
+						<h2 id="sch-{n.id}" class="flex min-w-0 flex-1 items-center gap-2 text-label">
+							<Icon name="server" size={15} />
+							<span class="truncate">{n.name}</span>
+						</h2>
+						{#if n.status !== 'online'}<Badge tone="warn"><Dot state="waiting" size={6} /> {n.status === 'offline' ? 'Offline' : n.status}</Badge>{/if}
 						{#if n.status === 'online'}
 							<Button size="sm" variant="ghost" label="New schedule on {n.name}" onclick={() => newJob(n.id)}><Icon name="plus" size={14} /> Add</Button>
 						{/if}
 					</div>
 					{#if n.status === 'online'}
-						{#if loaders[n.id]}<NodeJobs node={n} jobs={loaders[n.id]!} onedit={(j) => edit(n.id, j)} />{/if}
+						{#if loaders[n.id]}<ScheduleJobList node={n} jobs={loaders[n.id]!} onedit={(j) => edit(n.id, j)} />{/if}
 					{:else}
 						{@const list = cached.filter((s) => s.node_id === n.id)}
-						<p class="mb-2 text-sm text-muted">This server is offline. Jobs keep running on it; you can change them once it is back.</p>
+						<p class="mb-3 text-sm text-muted">This server is offline. Jobs keep running on it; you can change them once it is back.</p>
 						{#if list.length === 0}
-							<p class="text-sm text-subtle">No schedules known for this server.</p>
+							<p class="rounded-card border border-dashed border-border px-4 py-5 text-sm text-subtle">No schedules known for this server.</p>
 						{:else}
-							<ul class="divide-y divide-border border-y border-border">
+							<ul class="space-y-2" aria-label="Last known schedules on {n.name}">
 								{#each list as s (s.id)}
-									<li class="py-3">
-										<p class="truncate text-base {s.enabled ? '' : 'text-muted'}">{s.name}</p>
-										<p class="mt-0.5 flex flex-wrap items-center gap-x-2 text-sm text-subtle">
-											<code class="font-mono text-xs" style="letter-spacing:0">{s.cron}</code>
-											<span aria-hidden="true">·</span>
-											<span>{s.enabled ? `Next ${until(s.next_run)}` : 'Paused'}</span>
-											{#if s.last_status}<span aria-hidden="true">·</span><span>Last run: {s.last_status}</span>{/if}
-										</p>
+									<li class="rounded-card border border-border bg-surface p-4" data-testid="schedule-cached-row">
+										<div class="flex flex-wrap items-center gap-2">
+											<p class="min-w-0 truncate text-label {s.enabled ? '' : 'text-muted'}">{s.name}</p>
+											{#if s.enabled}
+												<Badge tone="ok"><Dot state="done" size={6} /> Active</Badge>
+											{:else}
+												<Badge><Dot state="idle" size={6} /> Paused</Badge>
+											{/if}
+										</div>
+										<p class="mt-1 text-sm text-fg-2">{nextRunText(s.enabled, s.next_run)}</p>
+										<div class="mt-3 grid gap-1.5 border-t border-border pt-3 text-sm">
+											<p class="text-muted">{lastRunText(s.last_status, null)}</p>
+											<p class="flex items-center gap-2 text-muted">
+												<span class="text-subtle"><Icon name="chat" size={13} /></span>
+												Reports to the “Scheduled” chat for {n.name}
+											</p>
+											<p class="flex items-center gap-2 text-subtle">
+												<Icon name="clock" size={13} />
+												<code class="font-mono text-xs" style="letter-spacing:0">{s.cron}</code>
+											</p>
+										</div>
 									</li>
 								{/each}
 							</ul>

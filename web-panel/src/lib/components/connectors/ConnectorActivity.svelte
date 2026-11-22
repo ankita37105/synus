@@ -44,7 +44,7 @@
 			<label class="sr-only" for="activity-filter">Show activity for</label>
 			<select
 				id="activity-filter"
-				class="h-8 rounded-md border border-border bg-surface px-2 text-sm"
+				class="h-8 rounded-ctl border border-[var(--input-border)] bg-surface px-2 text-sm hover:border-[var(--input-border-hover)] focus:border-accent"
 				bind:value={filter}
 				onchange={load}
 			>
@@ -64,11 +64,12 @@
 	{:else if rows.length === 0}
 		<EmptyState icon="clock" title="Nothing used yet" body="When an agent uses one of your connectors, it shows up here." />
 	{:else}
-		<ul class="divide-y divide-border rounded-lg border border-border bg-surface" aria-label="Connector activity" data-testid="activity-list">
+		<ul class="divide-y divide-border overflow-hidden rounded-card border border-border bg-surface" aria-label="Connector activity" data-testid="activity-list">
 			{#each rows as e, i (i)}
 				<li class="flex items-start gap-3 px-4 py-2.5 text-sm" data-testid="activity-row">
 					<span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full {e.ok ? 'bg-done' : 'bg-danger'}" aria-hidden="true"></span>
 					<span class="min-w-0 flex-1 text-fg">{describeUse(e)}</span>
+					{#if !e.ok}<span class="shrink-0 text-xs text-danger">Failed</span>{/if}
 				</li>
 			{/each}
 		</ul>

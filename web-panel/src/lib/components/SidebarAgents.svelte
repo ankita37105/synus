@@ -16,6 +16,7 @@
 	import { missions } from '$lib/state/missions.svelte';
 	import AgentAvatar from './AgentAvatar.svelte';
 	import Icon from './Icon.svelte';
+	import VirtualList from './VirtualList.svelte';
 	import AgentFace from './agents/AgentFace.svelte';
 	import { isFinal, plainStatus } from './agents/meta';
 
@@ -58,15 +59,19 @@
 			const list = agents.list(taskId);
 			(byThread.get(threadId) ?? byThread.set(threadId, []).get(threadId)!).push(...list);
 		}
+		// one pass over the tasks, not one per chat
+		const tasksOf = new Map<string, { status: string }[]>();
+		for (const t of Object.values(live.tasks)) (tasksOf.get(t.thread_id) ?? tasksOf.set(t.thread_id, []).get(t.thread_id)!).push(t);
+		const titles = new Map(app.threads.map((t) => [t.id, t.title]));
 		const out: Group[] = [];
 		for (const [threadId, list] of byThread) {
 			const working = list.filter((a) => !isFinal(a.status)).length;
 			// a finished chat stays only while it is the one on screen
 			if (!working && threadId !== openThread) continue;
-			const tasks = Object.values(live.tasks).filter((t) => t.thread_id === threadId);
+			const tasks = tasksOf.get(threadId) ?? [];
 			out.push({
 				threadId,
-				title: app.threads.find((t) => t.id === threadId)?.title || 'Chat',
+				title: titles.get(threadId) || 'Chat',
 				nodes: tree(list),
 				working,
 				needs: list.filter((a) => a.status === 'waiting').length,
@@ -132,7 +137,91 @@
 	}
 
 	const totalWorking = $derived(groups.reduce((n, g) => n + g.working, 0));
+
+	// past VIRTUAL_AT rows (hundreds of helpers expanded) the tree renders as one flat list of
+	// fixed-height rows and only the visible ones are in the DOM
+	const VIRTUAL_AT = 40;
+	const ROW_H = 32;
+	type Row =
+		| { type: 'main'; key: string; g: Group }
+		| { type: 'agent'; key: string; g: Group; n: Node }
+		| { type: 'more'; key: string; g: Group; hidden: number }
+		| { type: 'less'; key: string; g: Group };
+	const flatRows = $derived.by(() => {
+		const out: Row[] = [];
+		for (const g of groups) {
+			out.push({ type: 'main', key: `m:${g.threadId}`, g });
+			if (folded[g.threadId] || !g.nodes.length) continue;
+			const v = visible(g);
+			for (const n of v.shown) out.push({ type: 'agent', key: `a:${n.agent.task_id}/${n.agent.id}`, g, n });
+			if (v.hidden) out.push({ type: 'more', key: `x:${g.threadId}`, g, hidden: v.hidden });
+			else if (expanded[g.threadId] && g.nodes.length > MAX_SHOWN) out.push({ type: 'less', key: `l:${g.threadId}`, g });
+		}
+		return out;
+	});
+	const virtual = $derived(flatRows.length > VIRTUAL_AT);
 </script>
+
+{#snippet mainRow(g: Group)}
+	{@const isOpenFold = !folded[g.threadId]}
+	{@const onMain = openThread === g.threadId && !agentsPanel.main}
+	{@const needsMain = g.needs > 0 || g.mainWaiting || missions.get(g.threadId)?.state === 'blocked'}
+	<div class="sba-row group flex items-center rounded-md {onMain ? 'is-on' : ''}">
+		<button type="button" class="pressable flex min-w-0 flex-1 items-center gap-2 py-1 pl-1.5 pr-1 text-left" onclick={() => openMain(g.threadId)} data-testid="sidebar-agent-main">
+			<span class="relative grid shrink-0 place-items-center" style="width:24px;height:24px">
+				<AgentAvatar avatar={app.agent.avatar} size={22} />
+				{#if g.mainWaiting}
+					<span class="sba-wait absolute -inset-[2px] rounded-full border-[1.5px]" aria-hidden="true"></span>
+				{:else if g.mainRunning}
+					<span class="sba-spin absolute -inset-[2px] rounded-full border-[1.5px] border-transparent" aria-hidden="true"></span>
+				{/if}
+			</span>
+			<span class="min-w-0 flex-1 leading-tight">
+				<span class="block truncate text-[13px] text-fg">{app.agentName} <span class="text-subtle">· {g.title}</span></span>
+				<span class="block truncate text-[11px] {needsMain ? 'text-waiting' : 'text-subtle'}">{mainLine(g)}</span>
+			</span>
+		</button>
+		<button
+			type="button"
+			aria-expanded={isOpenFold}
+			class="pressable mr-0.5 grid h-6 w-6 shrink-0 place-items-center rounded text-subtle hover:text-fg"
+			aria-label={isOpenFold ? `Hide helpers of ${g.title}` : `Show helpers of ${g.title}`}
+			onclick={() => (folded = { ...folded, [g.threadId]: isOpenFold })}
+		>
+			<Icon name="chevron-right" size={12} class="transition-transform {isOpenFold ? 'rotate-90' : ''}" />
+		</button>
+	</div>
+{/snippet}
+
+{#snippet agentRow(g: Group, n: Node, tag: 'li' | 'div')}
+	{@const a = n.agent}
+	{@const active = isActive(a)}
+	{@const news = agentsPanel.isNews(a) && !active}
+	<svelte:element this={tag} style="padding-left:{n.depth * 12}px" data-testid="sidebar-agent" data-status={a.status}>
+		<button
+			type="button"
+			class="sba-row pressable flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left {active ? 'is-on' : ''}"
+			onclick={() => openAgent(g.threadId, a)}
+			aria-current={active ? 'true' : undefined}
+			title={a.goal || a.name}
+		>
+			<AgentFace id={a.id} name={a.name} status={a.status} size={n.depth ? 16 : 18} />
+			<span class="min-w-0 flex-1 truncate text-[13px] leading-tight">
+				<span class={news ? 'font-semibold text-fg' : 'text-fg-2'}>{a.name}</span>
+				<span class="text-[11px] {tone(a)}">· {plainStatus(a)}</span>
+			</span>
+			{#if news}<span class="h-1.5 w-1.5 shrink-0 rounded-full {a.status === 'waiting' ? 'bg-waiting' : 'bg-accent'}"><span class="sr-only">New</span></span>{/if}
+		</button>
+	</svelte:element>
+{/snippet}
+
+{#snippet moreBtn(g: Group, hidden: number)}
+	<button type="button" class="pressable h-6 w-full rounded-md px-1.5 text-left text-[11px] text-subtle hover:text-fg" onclick={() => (expanded = { ...expanded, [g.threadId]: true })}>+{hidden} more</button>
+{/snippet}
+
+{#snippet lessBtn(g: Group)}
+	<button type="button" class="pressable h-6 w-full rounded-md px-1.5 text-left text-[11px] text-subtle hover:text-fg" onclick={() => (expanded = { ...expanded, [g.threadId]: false })}>Show less</button>
+{/snippet}
 
 {#if groups.length}
 	<section class="sba mt-2 border-t border-border px-2 pt-2" aria-labelledby="sb-agents" data-testid="sidebar-agents">
@@ -140,76 +229,52 @@
 			<span>Agents</span>
 			{#if totalWorking}<span class="inline-flex items-center gap-1 text-[11px] normal-case tracking-normal text-subtle"><span class="h-1.5 w-1.5 rounded-full bg-running" style="animation: pulse-dot 1.4s infinite"></span>{totalWorking} working</span>{/if}
 		</h2>
-		<ul class="max-h-[42vh] space-y-px overflow-y-auto" role="tree" aria-label="Agents by chat">
-			{#each groups as g (g.threadId)}
-				{@const isOpenFold = !folded[g.threadId]}
-				{@const onMain = openThread === g.threadId && !agentsPanel.main}
-				{@const v = visible(g)}
-				{@const needsMain = g.needs > 0 || g.mainWaiting || missions.get(g.threadId)?.state === 'blocked'}
-				<li role="treeitem" aria-expanded={isOpenFold} aria-selected={onMain} data-testid="sidebar-agent-group">
-					<!-- main agent of this chat -->
-					<div class="sba-row group flex items-center rounded-md {onMain ? 'is-on' : ''}">
-						<button type="button" class="pressable flex min-w-0 flex-1 items-center gap-2 py-1 pl-1.5 pr-1 text-left" onclick={() => openMain(g.threadId)} data-testid="sidebar-agent-main">
-							<span class="relative grid shrink-0 place-items-center" style="width:24px;height:24px">
-								<AgentAvatar avatar={app.agent.avatar} size={22} />
-								{#if g.mainWaiting}
-									<span class="sba-wait absolute -inset-[2px] rounded-full border-[1.5px]" aria-hidden="true"></span>
-								{:else if g.mainRunning}
-									<span class="sba-spin absolute -inset-[2px] rounded-full border-[1.5px] border-transparent" aria-hidden="true"></span>
-								{/if}
-							</span>
-							<span class="min-w-0 flex-1 leading-tight">
-								<span class="block truncate text-[13px] text-fg">{app.agentName} <span class="text-subtle">· {g.title}</span></span>
-								<span class="block truncate text-[11px] {needsMain ? 'text-waiting' : 'text-subtle'}">{mainLine(g)}</span>
-							</span>
-						</button>
-						<button
-							type="button"
-							class="pressable mr-0.5 grid h-6 w-6 shrink-0 place-items-center rounded text-subtle hover:text-fg"
-							aria-label={isOpenFold ? `Hide helpers of ${g.title}` : `Show helpers of ${g.title}`}
-							onclick={() => (folded = { ...folded, [g.threadId]: isOpenFold })}
-						>
-							<Icon name="chevron-right" size={12} class="transition-transform {isOpenFold ? 'rotate-90' : ''}" />
-						</button>
-					</div>
-
-					<!-- its helpers, nested on a hairline -->
-					{#if isOpenFold && g.nodes.length}
-						<ul role="group" class="sba-tree relative ml-[13px] pl-2">
-							{#each v.shown as n (n.agent.task_id + '/' + n.agent.id)}
-								{@const a = n.agent}
-								{@const active = isActive(a)}
-								{@const news = agentsPanel.isNews(a) && !active}
-								<li role="treeitem" aria-selected={active} style="padding-left:{n.depth * 12}px" data-testid="sidebar-agent" data-status={a.status}>
-									<button
-										type="button"
-										class="sba-row pressable flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left {active ? 'is-on' : ''}"
-										onclick={() => openAgent(g.threadId, a)}
-										title={a.goal || a.name}
-									>
-										<AgentFace id={a.id} name={a.name} status={a.status} size={n.depth ? 16 : 18} />
-										<span class="min-w-0 flex-1 truncate text-[13px] leading-tight">
-											<span class={news ? 'font-semibold text-fg' : 'text-fg-2'}>{a.name}</span>
-											<span class="text-[11px] {tone(a)}">· {plainStatus(a)}</span>
-										</span>
-										{#if news}<span class="h-1.5 w-1.5 shrink-0 rounded-full {a.status === 'waiting' ? 'bg-waiting' : 'bg-accent'}"><span class="sr-only">New</span></span>{/if}
-									</button>
-								</li>
-							{/each}
-							{#if v.hidden}
-								<li>
-									<button type="button" class="pressable h-6 w-full rounded-md px-1.5 text-left text-[11px] text-subtle hover:text-fg" onclick={() => (expanded = { ...expanded, [g.threadId]: true })}>+{v.hidden} more</button>
-								</li>
-							{:else if expanded[g.threadId] && g.nodes.length > MAX_SHOWN}
-								<li>
-									<button type="button" class="pressable h-6 w-full rounded-md px-1.5 text-left text-[11px] text-subtle hover:text-fg" onclick={() => (expanded = { ...expanded, [g.threadId]: false })}>Show less</button>
-								</li>
+		{#if virtual}
+			<div class="h-[42vh]" data-testid="sidebar-agents-virtual">
+				<VirtualList items={flatRows} itemHeight={ROW_H} overscan={10} key={(r) => r.key} label="Agents by chat">
+					{#snippet children(r: Row)}
+						<div style="height:{ROW_H}px" class="overflow-hidden">
+							{#if r.type === 'main'}
+								<div data-testid="sidebar-agent-group">
+									{@render mainRow(r.g)}
+								</div>
+							{:else if r.type === 'agent'}
+								<div class="ml-[13px] border-l border-[color:var(--border-strong)] pl-2">{@render agentRow(r.g, r.n, 'div')}</div>
+							{:else if r.type === 'more'}
+								<div class="ml-[13px] border-l border-[color:var(--border-strong)] pl-2">{@render moreBtn(r.g, r.hidden)}</div>
+							{:else}
+								<div class="ml-[13px] border-l border-[color:var(--border-strong)] pl-2">{@render lessBtn(r.g)}</div>
 							{/if}
-						</ul>
-					{/if}
-				</li>
-			{/each}
-		</ul>
+						</div>
+					{/snippet}
+				</VirtualList>
+			</div>
+		{:else}
+			<ul class="max-h-[42vh] space-y-px overflow-y-auto" aria-label="Agents by chat">
+				{#each groups as g (g.threadId)}
+					{@const isOpenFold = !folded[g.threadId]}
+					{@const v = visible(g)}
+					<li data-testid="sidebar-agent-group">
+						<!-- main agent of this chat -->
+						{@render mainRow(g)}
+
+						<!-- its helpers, nested on a hairline -->
+						{#if isOpenFold && g.nodes.length}
+							<ul class="sba-tree relative ml-[13px] pl-2">
+								{#each v.shown as n (n.agent.task_id + '/' + n.agent.id)}
+									{@render agentRow(g, n, 'li')}
+								{/each}
+								{#if v.hidden}
+									<li>{@render moreBtn(g, v.hidden)}</li>
+								{:else if expanded[g.threadId] && g.nodes.length > MAX_SHOWN}
+									<li>{@render lessBtn(g)}</li>
+								{/if}
+							</ul>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+		{/if}
 	</section>
 {/if}
 

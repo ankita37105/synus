@@ -100,7 +100,7 @@
 					{/each}
 					<input
 						id="tags-{node.id}"
-						class="min-w-24 flex-1 bg-transparent text-sm outline-none"
+						class="min-w-24 flex-1 bg-transparent text-[16px] outline-none md:text-sm"
 						placeholder={tags.length ? '' : 'web, eu, db …'}
 						bind:value={draft}
 						onkeydown={onkey}
@@ -113,7 +113,7 @@
 				<label class="text-xs text-muted" for="role-{node.id}">Role</label>
 				<input
 					id="role-{node.id}"
-					class="mt-1 block w-full rounded-md border border-border-strong bg-transparent px-2.5 py-1.5 text-sm outline-none"
+					class="mt-1 block w-full rounded-md border border-border-strong bg-transparent px-2.5 py-1.5 text-[16px] outline-none md:text-sm"
 					placeholder="optional, one word: web, db, worker"
 					bind:value={role}
 					data-testid="role-input"

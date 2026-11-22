@@ -114,12 +114,26 @@ INBOX="/var/lib/synus-inbox"
 # Files the agent makes for the chat: written by the agent (synus), read and moved aside by synus-link
 # (group synus-link, because ProtectHome hides /home/synus from the link). setgid keeps the group on new files.
 OUTBOX="/var/lib/synus-outbox"
+# Mission cycle reports (synus-mission): written by the agent (synus), read and removed by synus-link
+# (group synus-link, setgid), same layout as the outbox: ProtectHome hides ~/.synus/missions from the link.
+MISSIONS="/var/lib/synus-missions"
+# One-run Bypass grants: written only by synus-link inside its RuntimeDirectory (/run/synus-link, group
+# synus-spool via the link), read by the agent through ${SPOOL_GROUP}; the agent cannot write them.
+BYPASS_GRANTS="/run/synus-link/grants"
 ETC_DIR="/etc/synus"
 PROXY_ENV="${ETC_DIR}/proxy.env"
 INSTALL_LOG="/var/log/synus-install.log"
 SWAPFILE="/swapfile.synus"
 SWAP_MB=2048
 AGENT_PORT="8650"
+# synus-agent.service resource limits (scale round, contract 6.1). MemoryHigh is soft: past it the kernel
+# reclaims and throttles the agent's cgroup instead of OOM-killing it, so one runaway job slows down rather
+# than taking the box (and every other run) with it. TasksMax counts threads too; the systemd default
+# (15% of pid_max, often ~4915) is too low for 100+ helpers each with tool/browser threads.
+# Override at install time with SYNUS_AGENT_MEMORY_HIGH / SYNUS_AGENT_TASKS_MAX, or for good with a drop-in
+# in /etc/systemd/system/synus-agent.service.d/ (installs and host updates rewrite the main unit, never drop-ins).
+AGENT_MEMORY_HIGH="${SYNUS_AGENT_MEMORY_HIGH:-90%}"
+AGENT_TASKS_MAX="${SYNUS_AGENT_TASKS_MAX:-32768}"
 SAFE_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 APT_OPTS=(-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 PASS_VARS="http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY all_proxy UV_INDEX_URL UV_DEFAULT_INDEX UV_EXTRA_INDEX_URL UV_PYTHON_INSTALL_MIRROR UV_NATIVE_TLS PIP_INDEX_URL"
@@ -614,6 +628,10 @@ setup_accounts() {
   no_symlink "$OUTBOX"
   install -d -m 2770 -o "$SYNUS_USER" -g "$LINK_USER" "$OUTBOX"
   chmod 2770 "$OUTBOX"
+  no_symlink "$MISSIONS"
+  install -d -m 2770 -o "$SYNUS_USER" -g "$LINK_USER" "$MISSIONS"
+  chown "$SYNUS_USER:$LINK_USER" "$MISSIONS"
+  chmod 2770 "$MISSIONS"
   local d
   for d in jobs processing results blobs tmp; do
     as_link mkdir -p "$SPOOL/$d"
@@ -1169,13 +1187,70 @@ install_uninstaller() {
   fi
 }
 
+# The agent's run cap (gateway.api_server.max_concurrent_runs) for synus-link's capacity report and queue
+# text: ProtectHome hides the agent's config.yaml from the link, so the installer passes the value in its
+# unit (SYNUS_AGENT_MAX_RUNS). Read as root with awk only (never the agent's own python: the venv is
+# agent-writable). The file is agent-writable too, so only a plain 1..10000 number is accepted. Without a
+# usable value: the same sizing install_overlay.sh uses (SYNUS_MAX_CONCURRENT_RUNS, else 4 per GB, 8..64).
+# Prints nothing for "no cap" (0): the link then falls back to its own default.
+agent_max_runs() {
+  local cfg="${SYNUS_HOME}/config.yaml" n="" mem_kb
+  if [ -f "$cfg" ] && [ ! -L "$cfg" ]; then
+    n="$(awk '
+      /^[^[:space:]#]/ { top = $1; sec = "" }
+      top == "gateway:" && /^  [^[:space:]#]/ { sec = $1 }
+      top == "gateway:" && sec == "api_server:" && /^    max_concurrent_runs:[[:space:]]*/ {
+        v = $0; sub(/^    max_concurrent_runs:[[:space:]]*/, "", v); sub(/[[:space:]]*(#.*)?$/, "", v); print v; exit
+      }' "$cfg" 2>/dev/null || true)"
+  fi
+  case "$n" in
+    0) return 0 ;;
+    ''|*[!0-9]*|0*) n="" ;;
+    *) [ "${#n}" -le 5 ] && [ "$n" -le 10000 ] || n="" ;;
+  esac
+  if [ -z "$n" ]; then
+    case "${SYNUS_MAX_CONCURRENT_RUNS:-}" in
+      ''|*[!0-9]*|0*)
+        n=24
+        mem_kb="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+        case "$mem_kb" in
+          ''|*[!0-9]*) ;;
+          *) n=$(( (mem_kb + 524288) / 1048576 * 4 ))
+             [ "$n" -ge 8 ] || n=8
+             [ "$n" -le 64 ] || n=64 ;;
+        esac ;;
+      *) n="$SYNUS_MAX_CONCURRENT_RUNS"
+         [ "${#n}" -le 5 ] && [ "$n" -le 10000 ] || n=24 ;;
+    esac
+  fi
+  printf '%s' "$n"
+}
+
 install_units() {
   STEP_CODE="units_failed"
-  local systemctl agent_hardening link_groups="$SPOOL_GROUP $VAULT_GROUP"
+  local systemctl agent_hardening link_groups="$SPOOL_GROUP $VAULT_GROUP" link_max_runs_env="" max_runs
   systemctl="$(command -v systemctl)"
   agent_hardening="NoNewPrivileges=true
 ProtectSystem=full"
   if getent group systemd-journal >/dev/null; then link_groups="${SPOOL_GROUP} ${VAULT_GROUP} systemd-journal"; fi
+  # These values go straight into the unit file: accept only plain systemd sizes/counts, else use the default.
+  case "$AGENT_MEMORY_HIGH" in
+    infinity) ;;
+    *[!0-9KMGT%]*|''|%*|*%?*) warn "ignoring SYNUS_AGENT_MEMORY_HIGH='${AGENT_MEMORY_HIGH}' (want e.g. 90% or 6G); using 90%"; AGENT_MEMORY_HIGH="90%" ;;
+  esac
+  case "$AGENT_TASKS_MAX" in
+    infinity) ;;
+    *[!0-9%]*|''|%*|*%?*) warn "ignoring SYNUS_AGENT_TASKS_MAX='${AGENT_TASKS_MAX}' (want a number, N% or infinity); using 32768"; AGENT_TASKS_MAX="32768" ;;
+  esac
+  log "synus-agent limits: MemoryHigh=${AGENT_MEMORY_HIGH} (soft, no MemoryMax) TasksMax=${AGENT_TASKS_MAX}"
+  # Recomputed on every install / host update; the unit is rewritten whole, so the line never duplicates.
+  max_runs="$(agent_max_runs)"
+  if [ -n "$max_runs" ]; then
+    link_max_runs_env="Environment=SYNUS_AGENT_MAX_RUNS=${max_runs}"
+    log "synus-link: agent run cap ${max_runs} (SYNUS_AGENT_MAX_RUNS)"
+  else
+    link_max_runs_env="# SYNUS_AGENT_MAX_RUNS not set: the agent has no run cap (max_concurrent_runs: 0)"
+  fi
 
   cat > /etc/systemd/system/synus-agent.service <<EOF
 [Unit]
@@ -1198,6 +1273,8 @@ Environment=HERMES_HOME=${SYNUS_HOME}
 Environment=SYNUS_WORKDIR=${SYNUS_WORKDIR}
 Environment=SYNUS_CRON_DECISIONS_DIR=${CRON_DECISIONS}
 Environment=SYNUS_OUTBOX=${OUTBOX}
+Environment=SYNUS_MISSIONS_DIR=${MISSIONS}
+Environment=SYNUS_BYPASS_GRANT_DIR=${BYPASS_GRANTS}
 Environment=XDG_RUNTIME_DIR=/run/user/$(id -u "$SYNUS_USER")
 Environment=PATH=${SYNUS_HOME}/current/.venv/bin:/usr/local/bin:/usr/bin:/bin:${SYNUS_HOME_DIR}/.local/bin
 EnvironmentFile=-${PROXY_ENV}
@@ -1208,6 +1285,12 @@ RestartSec=3
 # Everything in this unit's cgroup stops with it. Long-lived apps belong in \`synus-app\` (synus's user
 # manager, kept alive by lingering), which a restart of this unit does not touch.
 TimeoutStopSec=30
+# Scale: many runs and helpers share this cgroup. Soft memory ceiling only (throttle, never OOM-kill the unit
+# for crossing it), and enough tasks (threads count) for 100+ helpers. Override with a drop-in, not here.
+MemoryAccounting=true
+MemoryHigh=${AGENT_MEMORY_HIGH}
+TasksAccounting=true
+TasksMax=${AGENT_TASKS_MAX}
 # 0007: files the agent writes into ${OUTBOX} (setgid, group ${LINK_USER}) must be group-readable and its dirs group-writable.
 UMask=0007
 PrivateTmp=true
@@ -1217,7 +1300,7 @@ ProtectKernelModules=true
 ProtectKernelLogs=true
 ProtectControlGroups=true
 ProtectClock=true
-ReadWritePaths=-${OUTBOX}
+ReadWritePaths=-${OUTBOX} -${MISSIONS}
 InaccessiblePaths=-${LINK_STATE} -${SPOOL} -${PROXY_ENV} -${INSTALL_LOG} -${VAULT_STATE}
 
 [Install]
@@ -1247,7 +1330,12 @@ Environment=SYNUS_SPOOL=${SPOOL}
 Environment=SYNUS_INBOX=${INBOX}
 Environment=SYNUS_CRON_DECISIONS_DIR=${CRON_DECISIONS}
 Environment=SYNUS_OUTBOX=${OUTBOX}
+Environment=SYNUS_MISSIONS_DIR=${MISSIONS}
+Environment=SYNUS_BYPASS_GRANT_DIR=${BYPASS_GRANTS}
+Environment=SYNUS_BYPASS_GRANT_GROUP=${SPOOL_GROUP}
 Environment=SYNUS_AGENT_URL=http://127.0.0.1:${AGENT_PORT}
+# The agent's config.yaml is under ProtectHome; its run cap is passed here (agent_max_runs).
+${link_max_runs_env}
 Environment=SYNUS_AGENT_USER=${SYNUS_USER}
 Environment=SYNUS_SOCK_GROUP=${SPOOL_GROUP}
 EnvironmentFile=-${PROXY_ENV}
@@ -1261,7 +1349,7 @@ UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 # The broker queue (requests and approvals: write; responses: read). "-" so a missing dir cannot stop the link.
-ReadWritePaths=${LINK_STATE} ${SPOOL} -${CRON_DECISIONS} -${INBOX} -${OUTBOX} -/var/spool/synus-broker
+ReadWritePaths=${LINK_STATE} ${SPOOL} -${CRON_DECISIONS} -${INBOX} -${OUTBOX} -${MISSIONS} -/var/spool/synus-broker
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
@@ -1321,6 +1409,8 @@ Environment=HOME=${SYNUS_HOME_DIR}
 Environment=SYNUS_HOME=${SYNUS_HOME}
 Environment=HERMES_HOME=${SYNUS_HOME}
 Environment=SYNUS_OUTBOX=${OUTBOX}
+# export_files (helper files for upload) never copies the shared inbox / outbox.
+Environment=SYNUS_INBOX=${INBOX}
 Environment=SYNUS_WORKDIR=${SYNUS_WORKDIR}
 Environment=PATH=/usr/local/bin:/usr/bin:/bin:${SYNUS_HOME_DIR}/.local/bin
 EnvironmentFile=-${PROXY_ENV}

@@ -9,3 +9,8 @@
 SQLite: each feature creates its own tables lazily in its own store file
 (pattern: `internal/store/admin.go`), never in `schema_control.sql`.
 - 017 Private Vault saved sessions (pv_session_health, pv_site_policy, pv_refresh)
+- 018 update canary (`update_rollout`)
+- 019 unused (skipped; do not reuse)
+- 020 keyd lease registry (`keyd_leases`)
+- 021 missions (`thread_missions`, `thread_settings`, `thread_seen`)
+- 022 project max_parallel (`projects.max_parallel`) and hub LLM proxy daily usage (`llm_usage_daily`)
