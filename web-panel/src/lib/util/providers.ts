@@ -65,6 +65,9 @@ const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9.]+/g, '');
 
 /** a label that names a known provider ("apiclaw", "My OpenRouter key") */
 function fromLabel(label: string): string {
+	// generic labels the add-key form fills in ("Custom (OpenAI-compatible)") name an API style,
+	// not a provider: let the base URL decide
+	if (/compatible|^\s*custom\b/i.test(label)) return '';
 	const words = label.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
 	const flat = squash(label);
 	for (const k of KNOWN) {

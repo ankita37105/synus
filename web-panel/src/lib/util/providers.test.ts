@@ -75,3 +75,10 @@ describe('familyOf', () => {
 		expect(familyOf('')).toEqual({ vendor: '', pretty: '' });
 	});
 });
+
+describe('generic add-key labels', () => {
+	it('names the gateway from the base URL, not "OpenAI"', () => {
+		expect(providerOf({ label: 'Custom (OpenAI-compatible)', provider: 'custom', base_url: 'https://apiclaw.biz/v1' }).name).toBe('APIClaw');
+		expect(providerOf({ label: 'Custom (OpenAI-compatible)', provider: 'custom', base_url: 'https://api.kimitk.top/v1' }).name).toBe('kimitk.top');
+	});
+});

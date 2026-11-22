@@ -91,7 +91,7 @@ export function groupByKey(models: HubModel[], secrets: Secret[] = [], nodes: Pi
 				note = name ? where : '';
 			} else {
 				title = name || label || 'Your key';
-				note = name && label && !same(label, name) ? label : '';
+				note = name && label && !same(label, name) && !/compatible|^\s*custom\b/i.test(label) ? label : '';
 			}
 			g = { id: `k:${m.secret_id}`, title, note, provider: name, models: [] };
 			by.set(m.secret_id, g);
