@@ -185,11 +185,14 @@ gateway:
 # Toolsets per platform. api_server = runs from the Synus app. The upstream api-server toolset leaves out
 # clarify (it assumes nobody can answer); the Synus app shows clarify questions as cards and answers via
 # POST /v1/runs/{id}/clarify, so it is added back here. Keep hermes-api-server first: it is the base set.
+# synus_memory (shared memory + team notes on the hub) is listed explicitly so a run keeps it even if the
+# list is later narrowed to named toolsets.
 # ----------------------------------------------------------------------------
 platform_toolsets:
   api_server:
     - hermes-api-server
     - clarify
+    - synus_memory
 
 # ----------------------------------------------------------------------------
 # Tool search: tools listed here are not sent with every model call; the agent finds them with

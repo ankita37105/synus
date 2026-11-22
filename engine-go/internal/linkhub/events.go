@@ -350,7 +350,8 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 		h.queueDelta(ctx, c, task, in.Payload)
 		return
 	}
-	h.flushDeltas(ctx, c) // keep the stored order: pending text goes before this event
+	h.flushDeltas(ctx, c)                       // keep the stored order: pending text goes before this event
+	noteStepEvent(task.ID, in.Kind, in.Payload) // memory_hook.go: was this run more than a Q&A?
 	switch in.Kind {
 	case wire.KindSubagentDelta, wire.KindApproval, wire.KindClarify:
 		h.relayEvent(ctx, c, task, in.Kind, in.Payload)
@@ -457,6 +458,7 @@ func (h *Hub) applyTaskUpdate(ctx context.Context, c *conn, task contracts.Task,
 	}
 	h.Emit(ctx, c.userID, t.ThreadID, wire.KindTaskUpdate, wire.TaskOf(t))
 	if contracts.TaskTerminal(t.Status) && !contracts.TaskTerminal(task.Status) {
+		runTools.forget(t.ID) // memory_hook.go: the summary and report came before this update
 		if x := h.hdl(); x != nil {
 			x.TaskFinished(ctx, c.userID, t)
 			if mx, ok := x.(interface { // missions: orch/mission.go

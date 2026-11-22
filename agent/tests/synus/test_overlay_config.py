@@ -26,7 +26,7 @@ def _render(timeout: str = "600") -> dict:
 
 
 def test_clarify_enabled_for_api_server():
-    assert _render()["platform_toolsets"]["api_server"] == ["hermes-api-server", "clarify"]
+    assert _render()["platform_toolsets"]["api_server"] == ["hermes-api-server", "clarify", "synus_memory"]
 
 
 def test_approval_timeout_and_cron_queue():

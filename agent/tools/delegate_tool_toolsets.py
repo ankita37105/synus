@@ -103,6 +103,9 @@ def _resolve_child_toolsets(
             child_toolsets += [
                 name for name in sorted(parent_toolsets) if _is_mcp_toolset_name(name) and name not in child_toolsets
             ]
+        # SYNUS: shared memory + team notes ride along with a narrowed helper (notes are how helpers share).
+        if "synus_memory" in expanded_parent and "synus_memory" not in child_toolsets:
+            child_toolsets.append("synus_memory")
     elif parent_agent and parent_enabled is not None:
         child_toolsets = parent_enabled
     else:

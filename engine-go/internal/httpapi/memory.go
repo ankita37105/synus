@@ -775,12 +775,7 @@ func (s *server) memoryHook(_ context.Context, userID string, t contracts.Task, 
 		log.Printf("memory: too many pending saves; dropped %s of task %s", source, t.ID)
 		return
 	}
-	if title := strings.TrimSpace(t.Title); title != "" {
-		if len([]rune(title)) > 80 {
-			title = string([]rune(title)[:80])
-		}
-		text = "Task \"" + title + "\": " + text
-	}
+	// text is final: linkhub (memory.TaskMemoryText) added the title prefix and dropped chatter.
 	go func() {
 		defer func() { <-st.hookSem }()
 		ctx, cancel := context.WithTimeout(context.Background(), memHookTimeout)

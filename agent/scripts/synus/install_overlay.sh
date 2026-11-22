@@ -10,7 +10,7 @@
 #   - renders config.yaml from overlay/config/config.yaml.tmpl if absent; if present, makes sure
 #     skills.external_dirs lists $SYNUS_HOME/overlay/skills and ADDS keys that newer templates carry
 #     and the file lacks (approvals.* such as cron_mode and timeout, the approvals.deny patterns,
-#     clarify in platform_toolsets.api_server). Values the user already set are never changed.
+#     clarify and synus_memory in platform_toolsets.api_server). Values the user already set are never changed.
 #   - copies helper scripts (backup.sh, uptime_check.sh) to $SYNUS_WORKDIR/bin
 #   - installs overlay CLIs (overlay/bin/*: synus-mission) to $SYNUS_WORKDIR/bin and ~/.local/bin
 #   - installs overlay plugins (overlay/plugins/*: the `synus` memory provider) to $SYNUS_HOME/plugins/;
@@ -328,11 +328,15 @@ pt = section(cfg, "platform_toolsets")
 if pt is not None:
     api = pt.get("api_server")
     if api is None:
-        pt["api_server"] = list((tmpl.get("platform_toolsets") or {}).get("api_server") or ["hermes-api-server", "clarify"])
+        pt["api_server"] = list((tmpl.get("platform_toolsets") or {}).get("api_server") or ["hermes-api-server", "clarify", "synus_memory"])
         added.append("platform_toolsets.api_server")
-    elif isinstance(api, list) and "clarify" not in [str(x) for x in api]:
-        api.append("clarify")
-        added.append("platform_toolsets.api_server clarify")
+    elif isinstance(api, list):
+        # clarify (question cards) and synus_memory (shared memory + team notes) shipped after early
+        # installs; append whichever is missing, keeping everything the user listed.
+        for name in ("clarify", "synus_memory"):
+            if name not in [str(x) for x in api]:
+                api.append(name)
+                added.append("platform_toolsets.api_server " + name)
 
 # agent.*: add keys the template has and this config lacks (e.g. clarify_timeout); never change a value
 # the user or an earlier version set.

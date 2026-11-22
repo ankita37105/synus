@@ -219,6 +219,26 @@ def hub_configured() -> bool:
         return False
 
 
+def provider_configured() -> bool:
+    """config.yaml names the synus memory provider (``memory.provider: synus``)."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        mem = (load_config_readonly() or {}).get("memory")
+    except Exception:
+        return False
+    return isinstance(mem, dict) and str(mem.get("provider") or "").strip().lower() == "synus"
+
+
+def tools_available() -> bool:
+    """Tool check_fn. True whenever the synus provider is configured or a hub route is already known.
+
+    The API server builds a run's tool list when the agent is created, before the run's hub route
+    (agent.base_url / api_key from synus-link) is bound, and VPS installs keep routes in the vault rather
+    than config.yaml, so a route-only check hid the tools from every API-server run. The hub route is
+    resolved per call instead; a call with no route answers UNAVAILABLE (fail soft)."""
+    return provider_configured() or hub_configured()
+
+
 # --------------------------------------------------------------------------- HTTP
 
 def _request(auth: HubAuth, method: str, path: str, body: Optional[dict] = None,
@@ -438,7 +458,7 @@ TOOL_NAMES = ("synus_memory_search", "synus_memory_save", "synus_notes_read", "s
 
 from tools.registry import no_cache_check_fn, registry  # noqa: E402
 
-_check_hub = no_cache_check_fn(hub_configured)
+_check_hub = no_cache_check_fn(tools_available)
 
 for _name, _schema_def, _handler, _emoji in (
     ("synus_memory_search", SEARCH_SCHEMA, _handle_search, "🧠"),

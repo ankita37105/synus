@@ -20,7 +20,7 @@ _HERMES_CORE_TOOLS = [
     "text_to_speech",
     "todo_list", "memory",
     "session_search",
-    # Synus shared memory + team notes (hub; check_fn needs a hub route). Helpers keep them: notes are how they share.
+    # Synus shared memory + team notes (hub; available when memory.provider is synus, route resolved per call). Helpers keep them.
     "synus_memory_search", "synus_memory_save", "synus_notes_read", "synus_notes_add",
     "clarify",
     "execute_code", "delegate_task",

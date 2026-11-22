@@ -233,6 +233,68 @@ def test_tools_are_registered_in_core_toolset():
         assert name in toolsets.TOOLSETS["hermes-api-server"]["tools"]
 
 
+def _set_memory_provider(monkeypatch, provider):
+    import hermes_cli.config as hc
+    monkeypatch.setattr(hc, "load_config_readonly", lambda: {"memory": {"provider": provider}} if provider else {})
+
+
+def test_check_fn_true_when_provider_configured_without_any_route(monkeypatch):
+    """Live VPS 2026-11-22: API-server runs build their tool list before the run's hub route is bound and
+    routes live in the vault, not config.yaml, so a route-only check hid all four tools."""
+    from tools.registry import registry
+
+    _set_memory_provider(monkeypatch, "synus")
+    assert sm.hub_configured() is False
+    assert sm.tools_available() is True
+    for name in sm.TOOL_NAMES:
+        assert registry.get_entry(name).check_fn() is True
+    # No route at call time -> fail soft, never raise.
+    assert json.loads(sm._handle_save({"text": "x"}))["error"] == sm.UNAVAILABLE
+
+
+def test_check_fn_false_without_provider_or_route_true_with_route(hub, monkeypatch):
+    _set_memory_provider(monkeypatch, "")
+    assert sm.tools_available() is False
+    _set_memory_provider(monkeypatch, "honcho")
+    assert sm.tools_available() is False
+    with bind_subagent_parent(_agent(hub)):
+        assert sm.tools_available() is True
+
+
+def test_api_server_tool_definitions_include_synus_tools_before_route_is_bound(monkeypatch):
+    import model_tools
+    from hermes_cli.tools_config import _get_platform_tools
+
+    _set_memory_provider(monkeypatch, "synus")
+    cfg = {"platform_toolsets": {"api_server": ["hermes-api-server", "clarify"]}}
+    enabled = sorted(_get_platform_tools(cfg, "api_server", include_default_mcp_servers=False))
+    assert "synus_memory" in enabled
+    names = {d["function"]["name"] for d in model_tools.get_tool_definitions(
+        enabled_toolsets=enabled, quiet_mode=False, skip_tool_search_assembly=True)}
+    assert set(sm.TOOL_NAMES) <= names
+
+
+def test_tools_are_never_deferred_by_tool_search():
+    from tools.tool_search import _DEFAULT_DEFERRED_TOOLS, is_deferrable_tool_name
+
+    for name in sm.TOOL_NAMES:
+        assert name not in _DEFAULT_DEFERRED_TOOLS
+        assert not is_deferrable_tool_name(name, _DEFAULT_DEFERRED_TOOLS)
+
+
+def test_helper_with_narrowed_toolsets_keeps_synus_memory():
+    from tools.delegate_tool_toolsets import _resolve_child_toolsets
+
+    parent = SimpleNamespace(enabled_toolsets=["terminal", "file", "web", "synus_memory", "memory"],
+                             disabled_toolsets=[])
+    child, disabled = _resolve_child_toolsets(parent, ["terminal", "file"], "leaf")
+    assert "synus_memory" in child and "synus_memory" not in disabled
+    # A parent without it does not grant it.
+    child2, _ = _resolve_child_toolsets(SimpleNamespace(enabled_toolsets=["terminal"], disabled_toolsets=[]),
+                                        ["terminal"], "leaf")
+    assert "synus_memory" not in child2
+
+
 # --------------------------------------------------------------------------- provider
 
 def test_provider_prefetch_injects_compact_block_and_dedupes(hub):

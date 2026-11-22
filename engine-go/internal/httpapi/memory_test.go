@@ -170,7 +170,8 @@ func TestMemoryRoutes_NodeAndUser(t *testing.T) {
 		t.Fatalf("entities: %d %v", code, em)
 	}
 
-	// The task summary becomes a shared memory (linkhub hook).
+	// The task summary of a run that used tools becomes a shared memory (linkhub hook).
+	n.event(taskID, "step", map[string]any{"step_id": "s1", "title": "psql", "state": "done", "tool": "terminal"})
 	n.event(taskID, "task_summary", map[string]any{"summary": "Moved billing from MySQL to Postgres 16; backups verified."})
 	eventually(t, "task summary saved as memory", func() bool {
 		_, um := e.do("GET", "/api/memory?kind=result", tok, nil)

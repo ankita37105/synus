@@ -65,7 +65,7 @@ def test_existing_config_gains_missing_keys_and_keeps_user_values(tmp_path):
     assert "my custom pattern *" in deny and deny.count("rm -rf /") == 1
     assert any(".synus/.env" in p for p in deny) and any("/proc/*/environ" in p for p in deny)
     # clarify is appended without dropping what the user had
-    assert data["platform_toolsets"]["api_server"] == ["hermes-api-server", "web", "clarify"]
+    assert data["platform_toolsets"]["api_server"] == ["hermes-api-server", "web", "clarify", "synus_memory"]
     assert "gained:" in out
     # the skills directory registration still works
     assert any(str(d).endswith("overlay/skills") for d in data["skills"]["external_dirs"])
@@ -75,11 +75,22 @@ def test_existing_config_gains_missing_keys_and_keeps_user_values(tmp_path):
 def test_cron_mode_is_added_when_missing_and_rerun_is_a_noop(tmp_path):
     cfg, _ = _run(tmp_path, "approvals:\n  mode: smart\n")
     assert _load(cfg)["approvals"]["cron_mode"] == "queue_to_chat"
-    assert _load(cfg)["platform_toolsets"]["api_server"] == ["hermes-api-server", "clarify"]
+    assert _load(cfg)["platform_toolsets"]["api_server"] == ["hermes-api-server", "clarify", "synus_memory"]
     before = cfg.read_bytes()
     _, out = _run(tmp_path)
     assert cfg.read_bytes() == before
     assert "already has the current defaults" in out
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+def test_existing_api_server_list_gains_synus_memory_once(tmp_path):
+    """Live VPS 2026-11-22 shape: [hermes-api-server, clarify] gains synus_memory; a re-run adds nothing."""
+    cfg, out = _run(tmp_path, "platform_toolsets:\n  api_server:\n    - hermes-api-server\n    - clarify\n")
+    assert _load(cfg)["platform_toolsets"]["api_server"] == ["hermes-api-server", "clarify", "synus_memory"]
+    assert "platform_toolsets.api_server synus_memory" in out
+    before = cfg.read_bytes()
+    _, out2 = _run(tmp_path)
+    assert cfg.read_bytes() == before and "synus_memory" not in out2
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not available")
