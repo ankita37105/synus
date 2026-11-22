@@ -165,9 +165,18 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	if res.Project != nil {
 		projectID = res.Project.ID
 	}
+	// A message that starts the mission (keep_working) or is sent while it is
+	// active runs as the mission's current cycle: its run gets the mission block
+	// and a report key, and its synus-mission done/block report counts.
+	missionWasActive := s.orch.MissionActive(r.Context(), userID, thread.ID)
+	prompt := ""
+	if in.KeepWorking || missionWasActive {
+		prompt = orch.MissionTurnPrompt
+	}
 	task, err := s.deps.Store.CreateTask(r.Context(), contracts.Task{
 		UserID: userID, ID: randomHex(16), ThreadID: thread.ID, NodeID: node.ID, Title: taskTitle(content),
 		Status: contracts.TaskQueued, Mode: mode, Model: res.Model, ProjectID: projectID, ModelSecretID: sec.ID,
+		Prompt: prompt,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not create task")
@@ -184,10 +193,26 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindMessage, wire.MessageOf(msg))
 	s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindTaskUpdate, wire.TaskOf(task))
 
+	// keep_working: start the mission BEFORE the run is built, so this task's
+	// run is the mission's first cycle (the queued task keeps the thread busy,
+	// so no separate cycle starts beside it; its finish schedules the next).
+	var mission *contracts.Mission
+	if in.KeepWorking {
+		if m, ok := s.keepWorking(r, thread.ID, node.ID, content, in.Model); ok {
+			mission = &m
+		}
+	}
+
 	// The run's memory context is built from what was indexed BEFORE this
 	// message; the message itself is indexed right after the run is assembled.
 	cur, err := s.orch.LaunchWith(ctx, task, orch.RunOptions{Models: res.Roster})
 	s.orch.IndexMessageAsync(userID, msg)
+	if err != nil && mission != nil && !missionWasActive {
+		// The message never ran: do not leave a mission this request started looping.
+		if _, perr := s.orch.SetMission(ctx, userID, thread.ID, orch.MissionUpdate{State: contracts.MissionPaused}); perr != nil {
+			log.Printf("httpapi: pause mission on thread %s: %v", thread.ID, perr)
+		}
+	}
 	if err != nil {
 		if errors.Is(err, linkhub.ErrOffline) {
 			s.writeResolveErr(w, r, &orch.Error{Status: http.StatusConflict, Code: "node_offline", Message: "the server is offline",
@@ -202,11 +227,11 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	wt := wire.TaskOf(cur)
 	wt.Auto = res.Auto
 	out["task"] = wt
-	if in.KeepWorking {
-		// The task was created first, so the mission waits for its finish.
-		if m, ok := s.keepWorking(r, thread.ID, node.ID, content, in.Model); ok {
-			out["mission"] = m
+	if mission != nil {
+		if m, err := s.orch.Mission(ctx, userID, thread.ID); err == nil && m != nil {
+			mission = m // the run may have changed it meanwhile
 		}
+		out["mission"] = *mission
 	}
 	writeJSON(w, http.StatusAccepted, out)
 }

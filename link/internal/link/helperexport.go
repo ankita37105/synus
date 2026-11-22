@@ -30,6 +30,8 @@ const (
 type exportArgs struct {
 	Task    string   `json:"task"`
 	WorkDir string   `json:"work_dir,omitempty"`
+	Thread  string   `json:"thread,omitempty"` // quick chat without a project: ~/synus/chats/<thread>/ is allowed
+	Since   int64    `json:"since,omitempty"`  // unix ms: files last modified before are skipped (0 = no check)
 	Paths   []string `json:"paths"`
 	Max     int64    `json:"max"`   // one file
 	Total   int64    `json:"total"` // all files of this job
@@ -38,9 +40,14 @@ type exportArgs struct {
 type exportedFile struct {
 	Path string `json:"path"`           // as the helper reported it
 	Real string `json:"real,omitempty"` // resolved path (two spellings of one file upload once)
-	Blob string `json:"blob"`
+	Blob string `json:"blob"` // "" for a file that was skipped (Skip says why)
 	Size int64  `json:"size"`
+	Skip string `json:"skip,omitempty"`
 }
+
+// maxSkipPath bounds a skipped path in the reply (the base name is kept), so the reply stays
+// under the spool's 64 KiB cap.
+const maxSkipPath = 256
 
 // helperFileExporter is implemented by stores that reach the agent home through the spool.
 type helperFileExporter interface {
@@ -76,29 +83,47 @@ func ExportHelperFiles(home, spoolDir string, a exportArgs) ([]exportedFile, err
 	if a.Total <= 0 || a.Total > maxTaskUploadBytes {
 		a.Total = maxTaskUploadBytes
 	}
+	if !chatDirRe.MatchString(a.Thread) {
+		a.Thread = ""
+	}
 	h := &Handler{Home: home}
-	sc := h.uploadScopeAt(a.WorkDir)
+	sc := h.uploadScopeAt(a.WorkDir, a.Thread)
+	if a.Since > 0 {
+		sc.notBefore = time.UnixMilli(a.Since)
+	}
 	blobs := spool.BlobsDir(spoolDir)
 	var out []exportedFile
 	var used int64
+	skip := func(p string, err error) {
+		if len(p) > maxSkipPath {
+			if p = baseName(p); len(p) > maxSkipPath {
+				p = p[:maxSkipPath]
+			}
+		}
+		out = append(out, exportedFile{Path: p, Skip: truncate(err.Error(), 120)})
+	}
 	for i, p := range a.Paths {
 		if i >= maxAgentUploadFiles {
 			break
 		}
 		if len(p) > maxExportPath {
+			skip(p, errors.New("path too long"))
 			continue
 		}
 		real, f, err := h.resolveAgentFile(p, a.WorkDir, sc, a.Max)
 		if err != nil {
+			skip(p, err)
 			continue
 		}
 		name, size, err := copyToBlob(blobs, f, a.Max)
 		f.Close()
 		if err != nil {
+			skip(p, err)
 			continue
 		}
 		if used+size > a.Total {
 			_ = os.Remove(filepath.Join(blobs, name))
+			skip(p, errors.New("the task's upload budget is used up"))
 			break
 		}
 		used += size

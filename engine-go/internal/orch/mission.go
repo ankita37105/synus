@@ -194,9 +194,31 @@ func IsFollowUpTask(t contracts.Task) bool {
 	return t.ParentTaskID == "" && strings.HasPrefix(t.Title, FollowUpTitlePrefix)
 }
 
-// IsMissionTask reports whether t is a mission cycle task.
+// MissionTurnPrompt is the Task.Prompt of a user-message task that is also the
+// mission's current cycle: the message started the mission (keep_working) or was
+// sent while it was active. Only the hub sets Task.Prompt (chat tasks read the
+// thread), so a user cannot mark a task this way.
+const MissionTurnPrompt = "mission:turn"
+
+// IsMissionTurn reports whether t is a user-message task run as a mission cycle.
+func IsMissionTurn(t contracts.Task) bool {
+	return t.ParentTaskID == "" && t.ThreadID != "" && t.Prompt == MissionTurnPrompt
+}
+
+// IsMissionTask reports whether t is a mission cycle task: a scheduled cycle
+// (title prefix + hub-written prompt) or a user-message mission turn.
 func IsMissionTask(t contracts.Task) bool {
-	return t.ParentTaskID == "" && t.Prompt != "" && strings.HasPrefix(t.Title, MissionTitlePrefix)
+	if t.ParentTaskID != "" || t.Prompt == "" {
+		return false
+	}
+	return IsMissionTurn(t) || strings.HasPrefix(t.Title, MissionTitlePrefix)
+}
+
+// MissionActive reports whether the thread has an active mission (a user
+// message sent there then runs as the mission's current cycle).
+func (o *Orch) MissionActive(ctx context.Context, userID, threadID string) bool {
+	m, err := o.st.GetMission(ctx, userID, threadID)
+	return err == nil && m.State == contracts.MissionActive
 }
 
 // ---- scheduler ----
@@ -526,7 +548,16 @@ func (o *Orch) MissionRunFor(ctx context.Context, t contracts.Task) (rm *wire.Ru
 	if err != nil {
 		return nil, "", false
 	}
-	return &wire.RunMission{Goal: m.Goal, Cycle: m.Cycle, LastReport: clip(m.LastReport, wire.MaxMissionReportChars), Tracker: MissionTracker}, t.Prompt, true
+	input = t.Prompt
+	if IsMissionTurn(t) {
+		// The user's own message is the last turn; only an active mission
+		// makes the run a cycle (a failed keep_working start leaves a plain run).
+		if m.State != contracts.MissionActive {
+			return nil, "", false
+		}
+		input = ""
+	}
+	return &wire.RunMission{Goal: m.Goal, Cycle: m.Cycle, LastReport: clip(m.LastReport, wire.MaxMissionReportChars), Tracker: MissionTracker}, input, true
 }
 
 // ThreadApprovals is RunData.Approvals for the thread ("bypass" or "").
@@ -776,12 +807,17 @@ func (o *Orch) missionNode(ctx context.Context, userID string, th contracts.Thre
 // ---- reports and finished tasks ----
 
 // MissionReport consumes a node's mission_report event for task t.
-// Only mission cycle tasks may file one (IsMissionTask): any other run (a user
-// message, a follow-up, a helper) could otherwise block, finish or rewrite the
+// Only mission cycle tasks may file one (IsMissionTask: a scheduled cycle or the
+// user-message turn that started or continued the mission): any other run (a
+// plain user message, a follow-up, a helper) could otherwise block, finish or rewrite the
 // mission with agent-written text. ok=false when the report was ignored (the
 // link hub then does not show it either).
 func (o *Orch) MissionReport(ctx context.Context, userID string, t contracts.Task, payload json.RawMessage) (ok bool) {
 	if !IsMissionTask(t) {
+		return false
+	}
+	// The report is for this thread's mission: there must be one.
+	if _, err := o.st.GetMission(ctx, userID, t.ThreadID); err != nil {
 		return false
 	}
 	var rep wire.MissionReport

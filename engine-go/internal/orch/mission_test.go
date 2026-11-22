@@ -575,3 +575,115 @@ func TestMissionInputNamesFolderRules(t *testing.T) {
 		t.Fatalf("task id offered: %s", in)
 	}
 }
+
+// chatTurn is a user-message task posted with keep_working (or into an active
+// mission): httpapi marks it with MissionTurnPrompt.
+func (e *env) chatTurn(th contracts.Thread, node contracts.Node, content string) contracts.Task {
+	e.t.Helper()
+	task, err := e.st.CreateTask(e.ctx, contracts.Task{UserID: e.user, ThreadID: th.ID, NodeID: node.ID, Title: TaskTitle(content),
+		Status: contracts.TaskQueued, Mode: "fast", Model: "model-" + node.Name, ModelSecretID: "sec-" + node.Name, Prompt: MissionTurnPrompt})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.st.SaveMessage(e.ctx, e.user, contracts.Message{ID: "m-" + task.ID, ThreadID: th.ID, Role: "user", Content: content, TaskID: task.ID, CreatedAt: time.Now().UTC()}); err != nil {
+		e.t.Fatal(err)
+	}
+	return task
+}
+
+// The keep_working message's own task is the mission's first cycle: its run
+// carries the mission block (so the node makes a report key), and its done
+// report ends the mission without another cycle.
+func TestMission_KeepWorkingTurnReportsDone(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	goal := "each cycle append 3 lines to done-test.csv; when 6+ lines run synus-mission done"
+	turn := e.chatTurn(th, n, goal)
+	m, err := e.o.StartMission(e.ctx, e.user, th.ID, n.ID, goal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Cycle != 0 || m.NextWakeAt == 0 {
+		t.Fatalf("mission started beside the message's task: %+v", m)
+	}
+	run, err := e.o.buildRun(e.ctx, e.task(turn.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Mission == nil || run.Mission.Goal != goal || run.Mission.Cycle != 0 {
+		t.Fatalf("turn run mission block: %+v", run.Mission)
+	}
+	if last := run.Messages[len(run.Messages)-1]; last.Role != "user" || last.Content != goal {
+		t.Fatalf("last turn = %+v, want the user's message", last)
+	}
+	e.finishMission(turn.ID, contracts.TaskDone, &wire.MissionReport{Kind: "done", Text: "6 lines written"})
+	e.o.Wait()
+	m = e.mission(th.ID)
+	if m.State != contracts.MissionDone || m.NextWakeAt != 0 || m.LastReport != "6 lines written" {
+		t.Fatalf("mission after the turn's done report: %+v", m)
+	}
+	for _, c := range e.cycleTasks(th.ID) {
+		if c.ID != turn.ID {
+			t.Fatalf("another cycle was scheduled: %+v", c)
+		}
+	}
+}
+
+// A block report from the turn blocks the mission.
+func TestMission_KeepWorkingTurnBlocks(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	turn := e.chatTurn(th, n, "deploy it")
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, n.ID, "deploy it"); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(turn.ID, contracts.TaskDone, &wire.MissionReport{Kind: "block", Text: "no token", Needs: []string{"a deploy token"}})
+	e.o.Wait()
+	if m := e.mission(th.ID); m.State != contracts.MissionBlocked || m.NextWakeAt != 0 || len(m.Needs) != 1 {
+		t.Fatalf("mission after the turn's block report: %+v", m)
+	}
+}
+
+// Reports from runs that are not this thread's mission turn are still ignored:
+// a marked task in a thread without a mission, a delegated child, a follow-up.
+func TestMission_TurnReportScope(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	other := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, n.ID, "goal"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(wire.MissionReport{Kind: "done", Text: "all done"})
+	if e.o.MissionReport(e.ctx, e.user, e.chatTurn(other, n, "hi"), raw) {
+		t.Fatal("report from a thread without a mission accepted")
+	}
+	parent := e.chatTurn(th, n, "parent")
+	child, err := e.st.CreateTask(e.ctx, contracts.Task{UserID: e.user, ThreadID: th.ID, NodeID: n.ID, Title: MissionTitlePrefix + "9",
+		Status: contracts.TaskQueued, ParentTaskID: parent.ID, Prompt: MissionTurnPrompt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.o.MissionReport(e.ctx, e.user, child, raw) {
+		t.Fatal("report from a delegated child accepted")
+	}
+	fu := contracts.Task{ID: "fu", UserID: e.user, ThreadID: th.ID, NodeID: n.ID, Title: FollowUpTitlePrefix + "x"}
+	if e.o.MissionReport(e.ctx, e.user, fu, raw) {
+		t.Fatal("report from a follow-up accepted")
+	}
+	// A marked task whose mission is no longer active runs as a plain chat turn.
+	if _, err := e.o.SetMission(e.ctx, e.user, th.ID, MissionUpdate{State: contracts.MissionPaused}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := e.o.MissionRunFor(e.ctx, e.task(parent.ID)); ok {
+		t.Fatal("paused mission still gave the turn a mission block")
+	}
+	if m := e.mission(th.ID); m.State != contracts.MissionPaused {
+		t.Fatalf("mission changed by foreign reports: %+v", m)
+	}
+}

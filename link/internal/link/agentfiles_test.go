@@ -281,3 +281,47 @@ func TestTaskUploadBudget(t *testing.T) {
 		t.Fatal("over the file budget")
 	}
 }
+
+// TestHelperFilesUploadedWithoutFilesWritten is the live bug: the agent's completion arrives with
+// an empty files_written (its per-turn cleanup drops the helper's write log first), so the paths
+// of the helper's write_file calls are uploaded, but only files it changed after it started.
+func TestHelperFilesUploadedWithoutFilesWritten(t *testing.T) {
+	hub := newFakeFileHub(t)
+	h, cs, ts, _ := newAgentsHandler(t)
+	home := t.TempDir()
+	h.Home = filepath.Join(home, ".hermes")
+	t.Setenv(ProjectsDirEnv, "")
+	t.Setenv(InboxEnv, "")
+	h.SetFiles(FileConfig{HubURL: hub.srv.URL, NodeToken: "tok", OutboxRoot: t.TempDir(), MaxUpload: 1024})
+	chat := filepath.Join(home, "synus", "chats", ts.threadID)
+	_ = os.MkdirAll(chat, 0o755)
+	old := filepath.Join(chat, "old.md")
+	_ = os.WriteFile(old, []byte("existing file a failed write named"), 0o644)
+	past := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(old, past, past)
+
+	h.mapEvent(ts, sev(1, "subagent.start", "subagent_id", "sa1", "goal", "G"))
+	csv := filepath.Join(chat, "planets-1.csv")
+	_ = os.WriteFile(csv, []byte("name,moons\n"), 0o644)
+	h.mapEvent(ts, sev(2, "subagent.tool", "subagent_id", "sa1", "tool_name", "write_file",
+		"args", map[string]any{"path": csv}, "tool_call_id", "c1"))
+	h.mapEvent(ts, sev(3, "subagent.tool", "subagent_id", "sa1", "tool_name", "write_file",
+		"args", map[string]any{"path": old}, "tool_call_id", "c2"))
+	h.mapEvent(ts, sev(4, "subagent.complete", "subagent_id", "sa1", "status", "completed", "summary", "ok",
+		"files_written", []any{}))
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && len(agentEvents(cs, KindFile)) < 1 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(agentEvents(cs, KindFile)); n != 1 {
+		t.Fatalf("want 1 upload (planets-1.csv), got %d (names %v)", n, hub.names)
+	}
+	hub.mu.Lock()
+	names := strings.Join(hub.names, ",")
+	hub.mu.Unlock()
+	if names != "planets-1.csv" {
+		t.Fatalf("uploaded %s", names)
+	}
+}

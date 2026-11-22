@@ -378,7 +378,8 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 	case wire.KindTaskSummary:
 		h.storeSummary(ctx, c, task, in.Payload)
 	case wire.KindMissionReport: // autonomy contract 1: consumed by orch/mission.go, then relayed
-		// Only a mission cycle task may report (orch.IsMissionTask); the
+		// Only a mission cycle task may report (orch.IsMissionTask: a scheduled
+		// cycle or the user-message turn that started/continued the mission); the
 		// handler says whether it took the report, and an ignored one is not
 		// shown either (any other run could otherwise fake mission state).
 		if x, ok := h.hdl().(interface {

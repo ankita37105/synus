@@ -306,16 +306,26 @@ func realDir(d string) string {
 type uploadScope struct {
 	roots    []string // allowed directories
 	excluded []string // subtrees of a root that belong to other projects or tasks
+	// notBefore, when set, refuses files last modified before it: a path taken from a helper's
+	// tool call (not confirmed by its completion) is only uploaded if the helper changed it.
+	notBefore time.Time
 }
 
 // uploadScopeFor is the run's own project directory when it has one. Without a project it is the
-// agent's home minus the projects root and the shared inbox / outbox folders (other projects'
-// files and other tasks' attachments are never pulled into this task).
-func (h *Handler) uploadScopeFor(t *taskState) uploadScope { return h.uploadScopeAt(t.workDir) }
+// agent's home minus the projects root, the other chats' folders and the shared inbox / outbox
+// folders (other projects' files and other tasks' attachments are never pulled into this task);
+// the run's own chat folder (~/synus/chats/<thread>/) is allowed.
+func (h *Handler) uploadScopeFor(t *taskState) uploadScope {
+	return h.uploadScopeAt(t.workDir, t.threadID)
+}
 
-// uploadScopeAt is uploadScopeFor for a run whose project directory is workDir ("" = none). It
-// also runs on the apply side (export_files, as the agent user), where h only has Home.
-func (h *Handler) uploadScopeAt(workDir string) uploadScope {
+// chatsRootFor is the folder holding one working folder per quick chat (runWorkFolder).
+func chatsRootFor(home string) string { return filepath.Join(home, "synus", "chats") }
+
+// uploadScopeAt is uploadScopeFor for a run whose project directory is workDir ("" = none) in
+// thread ("" = unknown: no chat folder is allowed). It also runs on the apply side (export_files,
+// as the agent user), where h only has Home.
+func (h *Handler) uploadScopeAt(workDir, thread string) uploadScope {
 	if workDir != "" {
 		if r := realDir(workDir); r != "" {
 			return uploadScope{roots: []string{r}}
@@ -327,11 +337,17 @@ func (h *Handler) uploadScopeAt(workDir string) uploadScope {
 	if r := realDir(home); r != "" {
 		sc.roots = []string{r}
 	}
+	if chatDirRe.MatchString(thread) {
+		// More specific than the excluded chats root, so allows() lets it through.
+		if r := realDir(filepath.Join(chatsRootFor(home), thread)); r != "" {
+			sc.roots = append(sc.roots, r)
+		}
+	}
 	projects := strings.TrimSpace(os.Getenv(ProjectsDirEnv))
 	if projects == "" {
 		projects = filepath.Join(home, "synus", "projects")
 	}
-	for _, d := range []string{projects, filepath.Join(home, "synus", "inbox"), filepath.Join(home, "synus", "outbox"), os.Getenv(InboxEnv), os.Getenv("SYNUS_OUTBOX")} {
+	for _, d := range []string{projects, chatsRootFor(home), filepath.Join(home, "synus", "inbox"), filepath.Join(home, "synus", "outbox"), os.Getenv(InboxEnv), os.Getenv("SYNUS_OUTBOX")} {
 		if r := realDir(d); r != "" {
 			sc.excluded = append(sc.excluded, r)
 		}
@@ -354,16 +370,10 @@ func within(dir, p string) (string, bool) {
 }
 
 // allows reports whether the resolved path real may be uploaded: inside a root, not inside an
-// excluded subtree, and no hidden file or folder below the root (~/.ssh, .env, the agent config).
+// excluded subtree (unless the root itself lies inside that subtree: the run's own chat folder
+// below the excluded chats root), and no hidden file or folder below the root (~/.ssh, .env, the
+// agent config).
 func (sc uploadScope) allows(real string) bool {
-	for _, x := range sc.excluded {
-		if x == real {
-			return false
-		}
-		if _, in := within(x, real); in {
-			return false
-		}
-	}
 	for _, r := range sc.roots {
 		rel, ok := within(r, real)
 		if !ok {
@@ -373,7 +383,20 @@ func (sc uploadScope) allows(real string) bool {
 		for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
 			hidden = hidden || strings.HasPrefix(part, ".")
 		}
-		if !hidden {
+		if hidden {
+			continue
+		}
+		blocked := false
+		for _, x := range sc.excluded {
+			if _, in := within(x, real); !in && x != real {
+				continue
+			}
+			if _, rootInside := within(x, r); !rootInside {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
 			return true
 		}
 	}
@@ -420,6 +443,9 @@ func (h *Handler) resolveAgentFile(p, workDir string, sc uploadScope, max int64)
 	if fi.Size() == 0 || fi.Size() > max {
 		return "", nil, errors.New("empty or too large")
 	}
+	if !sc.notBefore.IsZero() && fi.ModTime().Before(sc.notBefore) {
+		return "", nil, errUnchanged
+	}
 	// O_NOFOLLOW|O_NONBLOCK (unix): a symlink or FIFO swapped in after the Lstat can neither
 	// redirect nor hang the open; the descriptor's own type is checked below.
 	f, err := os.OpenFile(real, os.O_RDONLY|openReadFlags, 0)
@@ -442,6 +468,19 @@ func (h *Handler) resolveAgentFile(p, workDir string, sc uploadScope, max int64)
 	return real, f, nil
 }
 
+var errUnchanged = errors.New("not changed while the helper ran")
+
+// skipNote collects why helper files were not uploaded, for one log line.
+type skipNote []string
+
+func (n *skipNote) add(path string, err error) {
+	if len(*n) < 20 {
+		*n = append(*n, baseName(path)+": "+err.Error())
+	}
+}
+
+func (n skipNote) String() string { return strings.Join(n, "; ") }
+
 // helperFile is one file a finished helper wrote, ready to be opened for upload.
 type helperFile struct {
 	path, real string
@@ -453,27 +492,47 @@ type helperFile struct {
 // them through an export_files job as the agent user (helperexport.go), because the link cannot
 // read the agent home; development setups open them directly. done is idempotent: the caller
 // releases each candidate after use and every candidate again (deferred) when it stops early.
-func (h *Handler) helperFileCandidates(ctx context.Context, t *taskState, b *agentBook, paths []string, max int64) []helperFile {
+func (h *Handler) helperFileCandidates(ctx context.Context, t *taskState, b *agentBook, agentID string, paths []string, max int64, since time.Time) []helperFile {
+	var skipped skipNote
+	defer func() {
+		if len(skipped) > 0 {
+			h.Log.Warn("helper files not uploaded", "task", t.taskID, "agent", agentID, "skipped", skipped.String())
+		}
+	}()
 	if ex, ok := h.Store.(helperFileExporter); ok {
 		b.mu.Lock()
 		total := int64(maxTaskUploadBytes) - b.uploadBytes
 		b.mu.Unlock()
 		if total <= 0 {
+			skipped.add("all", errors.New("the task's upload budget is used up"))
 			return nil
 		}
 		var send []string
 		for _, p := range paths {
 			if len(p) <= maxExportPath {
 				send = append(send, p)
+			} else {
+				skipped.add(p, errors.New("path too long"))
 			}
 		}
-		files, err := ex.ExportFiles(ctx, exportArgs{Task: t.taskID, WorkDir: t.workDir, Paths: send, Max: max, Total: total})
+		a := exportArgs{Task: t.taskID, WorkDir: t.workDir, Paths: send, Max: max, Total: total}
+		if a.WorkDir == "" && chatDirRe.MatchString(t.threadID) {
+			a.Thread = t.threadID
+		}
+		if !since.IsZero() {
+			a.Since = since.UnixMilli()
+		}
+		files, err := ex.ExportFiles(ctx, a)
 		if err != nil {
-			h.Log.Warn("helper files could not be read from the agent home", "task", t.taskID, "error", err)
+			h.Log.Warn("helper files could not be read from the agent home", "task", t.taskID, "agent", agentID, "error", err)
 			return nil
 		}
 		out := make([]helperFile, 0, len(files))
 		for _, ef := range files {
+			if ef.Blob == "" {
+				skipped.add(ef.Path, errors.New(firstNonEmpty(ef.Skip, "skipped")))
+				continue
+			}
 			name := ef.Blob
 			real := ef.Real
 			if real == "" {
@@ -487,10 +546,12 @@ func (h *Handler) helperFileCandidates(ctx context.Context, t *taskState, b *age
 		return out
 	}
 	sc := h.uploadScopeFor(t)
+	sc.notBefore = since
 	var out []helperFile
 	for _, p := range paths {
 		real, f, err := h.resolveAgentFile(p, t.workDir, sc, max)
 		if err != nil {
+			skipped.add(p, err)
 			continue
 		}
 		f.Close()
@@ -523,27 +584,57 @@ func (b *agentBook) giveUploadBudget(n int64) {
 	b.uploadBytes -= n
 }
 
-// startAgentUploads uploads a finished agent's written files in the background (b.mu held). Only
-// files the agent itself reported as written when it finished (files_written) are sent: a tool
-// call that names a path but failed or was denied never causes an upload.
+// startAgentUploads uploads a finished agent's written files in the background (b.mu held).
+// Files the agent itself reported as written when it finished (files_written) are sent; a tool
+// call that names a path but failed or was denied never causes an upload. When the completion
+// lists no written files at all (the agent's per-turn cleanup drops a helper's write log before
+// subagent.complete reads it, so files_written arrives empty), the paths of its write_file /
+// create_file / patch calls are used instead, but only files modified after the helper started:
+// a failed write to an existing file leaves its old mtime and is not uploaded.
 func (h *Handler) startAgentUploads(t *taskState, b *agentBook, e *agentEntry) {
-	st := h.files()
-	if st == nil {
+	var reported, live []string
+	for _, f := range e.a.Files {
+		if f.Action != "written" || f.FileID != "" {
+			continue
+		}
+		if e.reported[f.Path] {
+			reported = append(reported, f.Path)
+		} else {
+			live = append(live, f.Path)
+		}
+	}
+	if len(reported)+len(live) == 0 {
 		return
 	}
-	var paths []string
-	for _, f := range e.a.Files {
-		if f.Action == "written" && f.FileID == "" && e.reported[f.Path] && len(paths) < maxAgentUploadFiles {
-			paths = append(paths, f.Path)
+	skip := func(reason string) {
+		h.Log.Warn("helper files not uploaded", "task", t.taskID, "agent", e.a.ID, "files", len(reported)+len(live), "reason", reason)
+	}
+	st := h.files()
+	if st == nil {
+		skip("file uploads are not configured on this link")
+		return
+	}
+	paths, since := reported, time.Time{}
+	if len(e.reported) == 0 {
+		if e.a.StartedAt == nil {
+			skip("the helper confirmed no written files and has no start time")
+			return
 		}
+		paths = live
+		since = time.UnixMilli(*e.a.StartedAt).Add(-2 * time.Second) // clock / mtime granularity slack
+	} else if len(live) > 0 {
+		h.Log.Info("helper files not uploaded: the helper did not confirm writing them", "task", t.taskID, "agent", e.a.ID, "files", len(live))
 	}
 	if len(paths) == 0 {
 		return
 	}
-	go h.uploadAgentFiles(st, t, b, e.a.ID, paths)
+	if len(paths) > maxAgentUploadFiles {
+		paths = paths[:maxAgentUploadFiles]
+	}
+	go h.uploadAgentFiles(st, t, b, e.a.ID, paths, since)
 }
 
-func (h *Handler) uploadAgentFiles(st *fileState, t *taskState, b *agentBook, agentID string, paths []string) {
+func (h *Handler) uploadAgentFiles(st *fileState, t *taskState, b *agentBook, agentID string, paths []string, since time.Time) {
 	ctx, cancel := context.WithTimeout(h.base(), agentUploadWait)
 	defer cancel()
 	max := int64(maxAgentUploadBytes)
@@ -552,7 +643,7 @@ func (h *Handler) uploadAgentFiles(st *fileState, t *taskState, b *agentBook, ag
 	}
 	ids := map[string]string{}
 	sent := map[string]string{} // real path -> file id (two spellings of one file upload once)
-	cands := h.helperFileCandidates(ctx, t, b, paths, max)
+	cands := h.helperFileCandidates(ctx, t, b, agentID, paths, max, since)
 	defer func() {
 		for _, c := range cands {
 			c.done()

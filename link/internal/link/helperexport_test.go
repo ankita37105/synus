@@ -49,6 +49,10 @@ func TestExportHelperFilesThroughSpool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	files, skipped := splitExported(files)
+	if len(skipped) != 3 || skipped[0].Skip == "" {
+		t.Fatalf("skipped %+v", skipped)
+	}
 	if len(files) != 2 || files[0].Path != "out.csv" || files[0].Size != 8 {
 		t.Fatalf("exported %+v", files)
 	}
@@ -75,7 +79,128 @@ func TestExportHelperFilesThroughSpool(t *testing.T) {
 	}
 	// The per-job total caps what is copied.
 	files, err = s.ExportFiles(ctx, exportArgs{Task: "task-1", WorkDir: proj, Paths: []string{"out.csv"}, Max: 1 << 20, Total: 4})
-	if err != nil || len(files) != 0 {
+	if files, _ = splitExported(files); err != nil || len(files) != 0 {
 		t.Fatalf("over total: %+v %v", files, err)
+	}
+}
+
+// splitExported separates exported copies from skipped entries (Blob "").
+func splitExported(in []exportedFile) (files, skipped []exportedFile) {
+	for _, f := range in {
+		if f.Blob == "" {
+			skipped = append(skipped, f)
+		} else {
+			files = append(files, f)
+		}
+	}
+	return files, skipped
+}
+
+// TestExportHelperFilesChatFolder: a quick chat without a project (work_dir "") exports from its
+// own ~/synus/chats/<thread>/ folder, never another chat's, and with since set only files the
+// helper changed.
+func TestExportHelperFilesChatFolder(t *testing.T) {
+	t.Setenv(ProjectsDirEnv, "")
+	t.Setenv(InboxEnv, "")
+	base := t.TempDir()
+	home := filepath.Join(base, ".synus")
+	chat := filepath.Join(base, "synus", "chats", "a59fda1e")
+	other := filepath.Join(base, "synus", "chats", "otherthread")
+	for _, d := range []string{home, chat, other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(chat, "planets-1.csv"), "name,moons\n")
+	writeFile(t, filepath.Join(chat, "old.md"), "written long before the helper")
+	writeFile(t, filepath.Join(other, "theirs.md"), "another chat")
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(filepath.Join(chat, "old.md"), old, old)
+	spoolDir := t.TempDir()
+	if err := spool.Init(spoolDir); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{filepath.Join(chat, "planets-1.csv"), filepath.Join(chat, "old.md"), filepath.Join(other, "theirs.md")}
+
+	out, err := ExportHelperFiles(home, spoolDir, exportArgs{Task: "task-1", Thread: "a59fda1e", Paths: paths})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, skipped := splitExported(out)
+	if len(files) != 2 || len(skipped) != 1 || skipped[0].Path != paths[2] {
+		t.Fatalf("thread scope: files %+v skipped %+v", files, skipped)
+	}
+	// since: a file the helper did not change is skipped with the reason.
+	out, err = ExportHelperFiles(home, spoolDir, exportArgs{Task: "task-1", Thread: "a59fda1e", Paths: paths,
+		Since: time.Now().Add(-time.Minute).UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, skipped = splitExported(out)
+	if len(files) != 1 || files[0].Path != paths[0] || len(skipped) != 2 || skipped[0].Skip != errUnchanged.Error() {
+		t.Fatalf("since: files %+v skipped %+v", files, skipped)
+	}
+	// No thread (or an invalid one): no chat folder is allowed.
+	for _, th := range []string{"", "../a59fda1e", ".x"} {
+		out, err = ExportHelperFiles(home, spoolDir, exportArgs{Task: "task-1", Thread: th, Paths: paths[:1]})
+		if files, _ = splitExported(out); err != nil || len(files) != 0 {
+			t.Fatalf("thread %q exported %+v %v", th, files, err)
+		}
+	}
+}
+
+// TestUploadScopeChatAndProject is the scope rule: a project run sees only its project; a chat
+// run sees its chat folder and the rest of the home, but not other chats, projects, the inbox or
+// hidden paths.
+func TestUploadScopeChatAndProject(t *testing.T) {
+	t.Setenv(ProjectsDirEnv, "")
+	t.Setenv(InboxEnv, "")
+	t.Setenv("SYNUS_OUTBOX", "")
+	base := t.TempDir()
+	h := &Handler{Home: filepath.Join(base, ".synus")}
+	mk := func(rel string) string {
+		p := filepath.Join(base, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, p, "x")
+		r, _ := filepath.EvalSymlinks(p)
+		return r
+	}
+	chatFile := mk("synus/chats/th1/out.csv")
+	chatHidden := mk("synus/chats/th1/.env")
+	otherChat := mk("synus/chats/th2/out.csv")
+	projFile := mk("synus/projects/seo/kw.csv")
+	otherProj := mk("synus/projects/other/kw.csv")
+	inbox := mk("synus/inbox/task-x/up.pdf")
+	homeFile := mk("notes.md")
+	sshKey := mk(".ssh/id_rsa")
+	proj := filepath.Dir(projFile)
+
+	chat := h.uploadScopeAt("", "th1")
+	project := h.uploadScopeAt(proj, "th1")
+	noThread := h.uploadScopeAt("", "")
+	for _, c := range []struct {
+		name string
+		sc   uploadScope
+		p    string
+		want bool
+	}{
+		{"own chat folder", chat, chatFile, true},
+		{"home file in a chat", chat, homeFile, true},
+		{"hidden in chat folder", chat, chatHidden, false},
+		{"other chat", chat, otherChat, false},
+		{"project from a chat", chat, projFile, false},
+		{"inbox from a chat", chat, inbox, false},
+		{"ssh key", chat, sshKey, false},
+		{"chat without thread", noThread, chatFile, false},
+		{"own project", project, projFile, true},
+		{"other project", project, otherProj, false},
+		{"chat folder from a project run", project, chatFile, false},
+		{"home from a project run", project, homeFile, false},
+	} {
+		if got := c.sc.allows(c.p); got != c.want {
+			t.Errorf("%s: allows(%s) = %v, want %v", c.name, c.p, got, c.want)
+		}
 	}
 }
