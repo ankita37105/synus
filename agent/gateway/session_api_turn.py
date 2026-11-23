@@ -506,7 +506,9 @@ def wire_api_observers(agent, owner, want_interim):
     def tool_progress_callback(event_type, *args, **kwargs):
         if event_type in ('tool.started', 'tool.completed'):
             publish_api_tool_progress(authority, session_id, generation, event_type, *args, **kwargs)
-        elif event_type.startswith('subagent.'):
+        elif event_type.startswith('subagent.') or event_type == 'steer.delivered':
+            # SYNUS: steer.delivered ({message_ids, at}: which mid-run messages the model read) rides the
+            # same runs sink; it used to be dropped here, so the chat never showed "Read".
             # SYNUS: delegated children report through the root's tool_progress_callback (this
             # wrapper on a gateway-routed API run); without this branch only the gateway's own
             # progress sink saw them and /v1/runs/{id}/events never carried subagent.*.

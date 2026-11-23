@@ -65,3 +65,24 @@ async def test_run_stream_and_book_carry_children_of_a_gateway_routed_run(api, o
         assert all(row['status'] == 'completed' for row in book.values())
     finally:
         subagents._books.pop('run_kids', None)
+
+
+@pytest.mark.asyncio
+async def test_gateway_routed_run_streams_steer_delivered(api, owner):
+    """steer.delivered (which mid-run messages the model read) reaches /v1/runs events on the
+    gateway-routed path too; the wrapper used to forward only tool.* and subagent.*."""
+    admitted = admit_api_turn(api, session_id='steer', user_message='work', conversation_history=[])
+    _, ref, _row = admitted
+    launch, queue = _launch(api, admitted, run_id='run_steer_read')
+
+    async def handle(event):
+        from gateway.session_results import execution_result
+        agent = _wired_agent(_turn_runner(owner, ref))
+        agent.tool_progress_callback('steer.delivered', None, None, message_ids=['m1'], at=1700000000000)
+        execution_result.get()['result'] = {'final_response': 'ok'}
+        return 'ok'
+    owner.runner._handle_message = handle
+    await _execute_run(api, launch, _api_server=_api_server)
+    await asyncio.sleep(0)
+    read = [e for e in _events(queue) if e['event'] == 'steer.delivered']
+    assert read and read[0]['message_ids'] == ['m1'] and read[0]['at'] == 1700000000000
