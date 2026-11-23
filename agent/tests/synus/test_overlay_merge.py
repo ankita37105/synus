@@ -132,3 +132,19 @@ def test_existing_config_joins_delegations_in_the_turn(tmp_path):
     (tmp_path / "b").mkdir()
     cfg2, _ = _run(tmp_path / "b", "delegation:\n  gateway_mode: background\n")
     assert _load(cfg2)["delegation"]["gateway_mode"] == "background"
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+def test_existing_config_gains_compression_cap_and_keeps_user_numbers(tmp_path):
+    """Live missions grew one session to 250K tokens (300-1400 s model calls): existing servers must get the
+    compression cap; a null cap (the upstream default a config writer copied in) is replaced, a number is kept."""
+    cfg, out = _run(tmp_path, "compression:\n  threshold: 0.6\n  threshold_tokens: null\n")
+    comp = _load(cfg)["compression"]
+    assert comp["threshold"] == 0.6 and comp["threshold_tokens"] == 120000 and comp["enabled"] is True
+    assert "compression.threshold_tokens" in out and "compression.threshold," not in out
+    (tmp_path / "b").mkdir()
+    cfg2, _ = _run(tmp_path / "b", "approvals:\n  mode: smart\n")
+    assert _load(cfg2)["compression"]["threshold_tokens"] == 120000
+    (tmp_path / "c").mkdir()
+    cfg3, _ = _run(tmp_path / "c", "compression:\n  threshold_tokens: 80000\n")
+    assert _load(cfg3)["compression"]["threshold_tokens"] == 80000

@@ -205,9 +205,23 @@ def _resolve_cwd(cwd: Optional[str | Path]) -> Path:
         return Path(os.getcwd())
 
 
+def _temp_root() -> Optional[Path]:
+    try:
+        return Path(tempfile.gettempdir()).resolve()
+    except Exception:
+        return None
+
+
 def _git_root(cwd: Path) -> Optional[Path]:
+    """Nearest ancestor holding ``.git``. Under the shared temp root the walk stops below it: a
+    repo above temp (a home dir that is itself a work tree, which on Windows contains
+    ``%TEMP%``) is not the project of a scratch directory, the same rule ``_marker_root`` applies."""
     current = cwd.resolve()
-    return next((p for p in (current, *current.parents) if (p / ".git").exists()), None)
+    candidates = (current, *current.parents)
+    temp_root = _temp_root()
+    if temp_root is not None and temp_root in candidates and current != temp_root:
+        candidates = candidates[: candidates.index(temp_root)]
+    return next((p for p in candidates if (p / ".git").exists()), None)
 
 
 def _home() -> Optional[Path]:
@@ -222,11 +236,7 @@ def _marker_root(cwd: Path) -> Optional[Path]:
     and the shared temp root are skipped: a Makefile/AGENTS.md in the home dir is global
     config, and a stray manifest in /tmp must not flip every session under it."""
     current = cwd.resolve()
-    try:
-        temp_root = Path(tempfile.gettempdir()).resolve()
-    except Exception:
-        temp_root = None
-    skip = (_home(), temp_root)
+    skip = (_home(), _temp_root())
     for parent in (current, *current.parents)[:7]:
         if parent not in skip and any((parent / marker).exists() for marker in _PROJECT_MARKERS):
             return parent

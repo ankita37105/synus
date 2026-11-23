@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/synus/link/internal/envelope"
@@ -45,6 +46,16 @@ type taskState struct {
 	grantPath string
 
 	cancel func() // stops the task's helpers (outbox watcher) when it ends
+
+	// Drain and resume across an update (drain.go). resuming: parked until the update is over (the hub
+	// task stays running); drain: stop at the next step boundary and park (guarded by mu).
+	resuming      atomic.Bool
+	drain         bool
+	drainStopped  bool
+	drainReason   string
+	resumeStarted bool
+	attempt       int               // resume starts so far (idempotency key of the next one)
+	baseReq       hermes.RunRequest // instructions, provider, model options of the first run (no input)
 }
 
 // pendingControl is an approval.request or clarify.request the user has not answered yet.
@@ -117,7 +128,7 @@ func (h *Handler) handleRun(f Frame) {
 		h.ack(f, errors.New("invalid run payload"), nil)
 		return
 	}
-	rr, err := buildRunRequestOpts(d, h.runs().hasThread(d.ThreadID))
+	rr, err := h.runs().buildRunRequestFor(d) // fresh session for a scheduled mission cycle (cyclesession.go)
 	if err == nil {
 		err = h.ensureHubProvider(d) // hub-stored key: route through the hub LLM proxy (hubllm.go)
 	}
@@ -148,6 +159,8 @@ func (h *Handler) handleRun(f Frame) {
 		approvals: map[string]pendingControl{}, stepTitle: map[string]string{}, lastSeq: -1,
 		workDir: projectWorkDir(d, h.Home), reportKey: d.reportKey, bypass: bypassOn(d),
 	}
+	t.baseReq = rr
+	t.baseReq.Input, t.baseReq.ConversationHistory = "", nil
 	h.ensureProjectDir(d.Context)
 	h.mu.Lock()
 	if h.tasks == nil {
@@ -200,6 +213,7 @@ func (h *Handler) handleRun(f Frame) {
 	t.runID = runID
 	stopEarly := t.stopping
 	t.mu.Unlock()
+	h.runs().noteRunSession(d, rr)
 	h.runs().putTask(&savedTask{TaskID: d.TaskID, ThreadID: d.ThreadID, RunID: runID, LastSeq: -1,
 		Mode: d.Mode, Model: d.Model.Model, MessageID: t.messageID, StartedAt: time.Now().Unix(),
 		WorkDir: t.workDir, ReportKey: t.reportKey})
@@ -575,6 +589,7 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 			"step_id": id, "title": title, "state": state, "tool": ev.Str("tool"),
 			"detail": ev.Str("preview"), "elapsed_ms": int64(ev.Num("duration") * 1000),
 		}))
+		h.onStepBoundary(t) // drain.go: a drained task stops between tools
 	case "reasoning.available":
 		h.sendStream(event(t, KindStep, map[string]any{
 			"step_id": fmt.Sprintf("reasoning-%d", ev.Seq), "title": "Thinking", "state": "done",
@@ -606,6 +621,7 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 			"step_id": id, "title": title, "state": "error", "tool": firstNonEmpty(ev.Str("tool"), ev.Str("tool_name")),
 			"detail": firstNonEmpty(ev.Str("error"), ev.Str("preview")), "elapsed_ms": int64(ev.Num("duration") * 1000),
 		}))
+		h.onStepBoundary(t)
 	case "tool.progress":
 		tool := firstNonEmpty(ev.Str("tool"), ev.Str("tool_name"))
 		if d := firstNonEmpty(ev.Str("delta"), ev.Str("preview")); d != "" {
@@ -847,6 +863,9 @@ func firstNonEmpty(ss ...string) string {
 
 // finish emits the terminal message and task_update and forgets the task.
 func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
+	if h.parkForResume(t, agentStatus, errMsg) { // drain.go: stopped for an update, not finished
+		return
+	}
 	// "interrupted" is the agent going away (restart, update, crash), not the user's stop: it ends
 	// as failed so a mission retries it instead of pausing. A user stop arrives as run.cancelled.
 	status := map[string]string{"completed": "done", "failed": "failed", "cancelled": "stopped", "interrupted": "failed"}[agentStatus]
@@ -920,6 +939,13 @@ func (h *Handler) handleStop(f Frame) {
 	runID := t.runID
 	t.mu.Unlock()
 	t.dropBypassGrant() // a start call in flight loses its Bypass grant at once
+	if t.resuming.Load() {
+		// Parked for an update: there is no agent run to stop; end the task here.
+		t.resuming.Store(false)
+		h.ack(f, nil, nil)
+		h.finish(t, "cancelled", "", "")
+		return
+	}
 	if runID == "" {
 		// Waiting for a free slot: leave the queue now (handleRun reports it stopped). Otherwise
 		// still being admitted by the agent: handleRun applies the stop as soon as it has a run id.

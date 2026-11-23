@@ -569,7 +569,16 @@ var passResponseHeaders = []string{"Content-Type", "Retry-After", "X-Request-Id"
 type fwdOpts struct {
 	deferFail bool
 	onOK      func(latency time.Duration, tokens int)
+	// stale, when > 0, bounds the time to the first meaningful output of a
+	// streaming attempt (headers plus the first real event): past it the attempt
+	// is aborted and reported as Outcome.Stale (silent provider failover).
+	stale time.Duration
+	// set per attempt by forwardOpt once the guard is armed
+	deadline time.Time
+	model    string
 }
+
+func (fo *fwdOpts) staleOn() bool { return fo != nil && fo.stale > 0 }
 
 func (fo *fwdOpts) defers() bool { return fo != nil && fo.deferFail }
 
@@ -596,7 +605,14 @@ func forward(w http.ResponseWriter, r *http.Request, t *llmTarget, wireName, pat
 func forwardOpt(w http.ResponseWriter, r *http.Request, t *llmTarget, wireName, path string, body []byte, fo *fwdOpts) *attemptFail {
 	start := time.Now()
 	body = withDefaultModel(body, hubkeys.ModelOrDefault(t.meta))
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, t.baseURL+path, bytes.NewReader(body))
+	ctx := r.Context()
+	var g *staleGuard
+	if fo.staleOn() {
+		ctx, g = newStaleGuard(ctx, fo.stale)
+		defer g.release()
+		fo.deadline, fo.model = g.deadline, bodyModel(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return failOrWrite(w, fo, pool.Outcome{Status: http.StatusBadGateway}, func(w http.ResponseWriter) {
 			llmErr(w, wireName, http.StatusBadGateway, "upstream_unreachable", "could not build the provider request")
@@ -628,11 +644,17 @@ func forwardOpt(w http.ResponseWriter, r *http.Request, t *llmTarget, wireName, 
 		if r.Context().Err() != nil {
 			return nil
 		}
+		if g != nil && g.fired.Load() {
+			return staleFail(w, fo, wireName, fo.model, fo.stale)
+		}
 		return failOrWrite(w, fo, pool.Outcome{Failed: true}, func(w http.ResponseWriter) {
 			llmErr(w, wireName, http.StatusBadGateway, "upstream_unreachable", "could not reach the model provider")
 		})
 	}
 	defer resp.Body.Close()
+	if g != nil && !g.disarm() {
+		return staleFail(w, fo, wireName, fo.model, fo.stale)
+	}
 	hdr := http.Header{}
 	for _, h := range passResponseHeaders {
 		if v := resp.Header.Get(h); v != "" {
@@ -782,7 +804,15 @@ func forwardStreamOpt(w http.ResponseWriter, r *http.Request, resp *http.Respons
 		meaningful bool
 		eof        bool
 	)
-	timer := time.NewTimer(holdMaxWait)
+	wait, staleMode := holdMaxWait, fo.staleOn() && !fo.deadline.IsZero()
+	if staleMode {
+		// Until the attempt's deadline, not just the usual hold window: a stream
+		// that stays silent past it is a stale provider, not a slow one.
+		if wait = time.Until(fo.deadline); wait < 0 {
+			wait = 0
+		}
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 hold:
 	for !meaningful && !eof && held.Len() < holdMaxBytes {
@@ -805,6 +835,9 @@ hold:
 				eof = true
 			}
 		case <-timer.C:
+			if staleMode && !meaningful {
+				return staleFail(w, fo, wireName, fo.model, fo.stale)
+			}
 			break hold
 		case <-r.Context().Done():
 			return nil
@@ -1226,7 +1259,16 @@ func runTranslatedOpt(w http.ResponseWriter, r *http.Request, c llm.Client, req 
 	sw := &sseWriter{w: w}
 	sw.fl, _ = w.(http.Flusher)
 	began := false
-	msg, usage, err := c.Stream(r.Context(), req, func(d llm.Delta) error {
+	ctx := r.Context()
+	var g *staleGuard
+	if fo.staleOn() {
+		ctx, g = newStaleGuard(ctx, fo.stale)
+		defer g.release()
+	}
+	msg, usage, err := c.Stream(ctx, req, func(d llm.Delta) error {
+		if g != nil {
+			g.disarm() // the provider produced output
+		}
 		if d.Text == "" {
 			return nil
 		}
@@ -1240,6 +1282,9 @@ func runTranslatedOpt(w http.ResponseWriter, r *http.Request, c llm.Client, req 
 	if err != nil {
 		if r.Context().Err() != nil {
 			return nil
+		}
+		if g != nil && g.fired.Load() && !sw.started {
+			return staleFail(w, fo, em.wire(), req.Model, fo.stale)
 		}
 		if !sw.started {
 			return fail(err)

@@ -72,3 +72,17 @@ def test_preflight_defaults():
     assert "MIN_MEM_MB=900" in script and "SYNUS_API_SERVER_PORT:-8650" in script
     install = (REPO_ROOT / "scripts" / "synus" / "install_overlay.sh").read_text(encoding="utf-8")
     assert "SYNUS_API_SERVER_PORT:-8650" in install and "SYNUS_GATEWAY_PLATFORMS" in install
+
+
+def test_compression_safety_net():
+    """Compress at ~120K input tokens however big the model's advertised window is."""
+    comp = _render()["compression"]
+    assert comp["enabled"] is True and comp["threshold"] == 0.50 and comp["threshold_tokens"] == 120000
+
+
+def test_compression_cap_binds_on_big_windows():
+    from agent.context_compressor import ContextCompressor
+    for ctx, want in ((1_000_000, 120_000), (262_144, 120_000), (128_000, 96_000)):
+        cc = ContextCompressor(model="m", threshold_percent=0.50, config_context_length=ctx, quiet_mode=True,
+                               threshold_tokens_cap=120_000)
+        assert cc.threshold_tokens <= want, (ctx, cc.threshold_tokens)

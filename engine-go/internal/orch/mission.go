@@ -62,6 +62,9 @@ type missionRT struct {
 	applied map[string]bool               // task ids whose finish was applied
 	fifo    []string
 
+	holds map[string]*holdState // node id -> update hold (guarded by mu)
+	fails map[string]*failStreak // thread key -> failure streak (failures.go, guarded by mu)
+
 	tlMu        sync.Mutex
 	threadLocks map[string]*threadLock // user+thread -> lock (LockThread)
 }
@@ -326,6 +329,11 @@ func (o *Orch) runDueMission(ctx context.Context, m contracts.Mission, now time.
 		o.claimMission(ctx, m, seen, now.Add(missionBusyRecheck).UnixMilli())
 		return
 	}
+	if o.holdForUpdate(m, now) {
+		// An update waits for this server: let it go idle first (see updatehold.go).
+		o.claimMission(ctx, m, seen, now.Add(missionTick).UnixMilli())
+		return
+	}
 	if !o.claimMission(ctx, m, seen, now.Add(missionWatchdog).UnixMilli()) {
 		return
 	}
@@ -557,7 +565,8 @@ func (o *Orch) MissionRunFor(ctx context.Context, t contracts.Task) (rm *wire.Ru
 		}
 		input = ""
 	}
-	return &wire.RunMission{Goal: m.Goal, Cycle: m.Cycle, LastReport: clip(m.LastReport, wire.MaxMissionReportChars), Tracker: MissionTracker}, input, true
+	return &wire.RunMission{Goal: m.Goal, Cycle: m.Cycle, LastReport: clip(m.LastReport, wire.MaxMissionReportChars), Tracker: MissionTracker,
+		FreshSession: !IsMissionTurn(t), Notes: o.missionNotesSummary(ctx, t.UserID, t.ThreadID)}, input, true
 }
 
 // ThreadApprovals is RunData.Approvals for the thread ("bypass" or "").
@@ -930,10 +939,14 @@ func (o *Orch) applyFinish(ctx context.Context, userID string, t contracts.Task,
 		text = clip(cur.Summary, wire.MaxMissionReportChars)
 	}
 	worked := kind != wire.MissionReportReport || o.cycleDidWork(ctx, userID, t)
+	// Failure bookkeeping (failures.go): quota waits for the reset, a streak of provider failures backs off.
+	streak := o.noteCycleOutcome(t)
+	noAlt := t.Status == contracts.TaskFailed && quotaFailure(t.Error) && !o.otherKeyUsable(ctx, userID, t)
+	notice := ""
 	// A user stop already paused the mission (UserStopped), so we only get here
 	// for stops the user did not ask for (agent restart, crash): those count as
 	// a failed cycle below and are retried after the backoff.
-	o.updateMission(ctx, userID, t.ThreadID, func(m *contracts.Mission) bool {
+	_, saved := o.updateMission(ctx, userID, t.ThreadID, func(m *contracts.Mission) bool {
 		if m.State != contracts.MissionActive {
 			return false
 		}
@@ -963,17 +976,20 @@ func (o *Orch) applyFinish(ctx context.Context, userID string, t contracts.Task,
 			if t.Status == contracts.TaskDone && text != "" {
 				m.LastReport = text
 			}
-			wait := MissionBackoff(m.Idle)
-			if t.Status == contracts.TaskFailed && quotaFailure(t.Error) && wait < missionMaxWait {
-				// The model plan's quota is used up on every key the run could
-				// reach (the hub proxy already tried the others): retrying in
-				// minutes only burns cycles.
-				wait = missionMaxWait
+			wake := now.Add(MissionBackoff(m.Idle))
+			notice = ""
+			if t.Status == contracts.TaskFailed {
+				if w, n := failureWake(now, t.Error, noAlt, streak); !w.IsZero() {
+					wake, notice = w, n
+				}
 			}
-			m.NextWakeAt = now.Add(wait).UnixMilli()
+			m.NextWakeAt = wake.UnixMilli()
 		}
 		return true
 	})
+	if notice != "" && saved {
+		o.noteMission(ctx, userID, t.ThreadID, t.NodeID, notice)
+	}
 }
 
 // normReport is a report reduced for the "nothing new" check: lowercase, every

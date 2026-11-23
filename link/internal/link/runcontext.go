@@ -327,6 +327,12 @@ func addMissionBlock(sb *strings.Builder, m *RunMission, taskID, dir string) {
 	if last := strings.TrimSpace(keepText(clipRunes(m.LastReport, maxMissionText))); last != "" {
 		writeUntrusted(sb, "last cycle's report", last)
 	}
+	if notes := strings.TrimSpace(keepText(clipRunes(m.Notes, maxMissionNotes))); notes != "" {
+		writeUntrusted(sb, "team notes board (newest last)", notes)
+	}
+	if m.FreshSession {
+		sb.WriteString("This cycle starts a fresh session: earlier cycles' conversation is not loaded. The report and notes above, the tracker and the files in the working folder are what earlier cycles left you; read them instead of redoing work.\n")
+	}
 	if dir != "" {
 		fmt.Fprintf(sb, "Working folder: %s (files the goal names go here).\nTracker: %s%s. Read it first (create it if missing); keep it current (done, next, blocked).\n", dir, dir, tracker)
 	} else {

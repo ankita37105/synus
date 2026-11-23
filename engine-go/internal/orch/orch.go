@@ -139,6 +139,9 @@ type Orch struct {
 	autoSource AutoSource
 	autoCooling AutoCooling
 
+	// updateHold, when set, holds mission cycles while the server has an update pending.
+	updateHold UpdateHold
+
 	// memSearch, when set, is the shared memory used for run.context.memory (memory.go).
 	memSearch MemorySearcher
 

@@ -95,6 +95,15 @@ def inactivity_timeout(default: int) -> int:
     return browser_cfg("inactivity_timeout", default, lambda v: default if v is None else max(int(v), 30))
 
 
+def turn_active_inactivity_timeout() -> int:
+    """``browser.turn_active_inactivity_timeout``: the idle limit while the owning turn runs, never below
+    ``inactivity_timeout``."""
+    from hermes_cli.config import DEFAULT_CONFIG
+    default = int(DEFAULT_CONFIG["browser"]["turn_active_inactivity_timeout"])
+    return browser_cfg("turn_active_inactivity_timeout", default,
+                       lambda v: default if v is None else max(int(v), 30))
+
+
 def chromium_args() -> list[str]:
     """``browser.chromium_args``: extra flags appended to every packaged/shared Chromium launch."""
     def parse(value) -> list[str]:

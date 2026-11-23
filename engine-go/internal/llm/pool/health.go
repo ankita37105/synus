@@ -19,6 +19,13 @@ const (
 	AuthDisableFor = time.Hour        // 401/403 take a member out for this long
 	maxWait        = 2 * time.Second  // longest wait for a throttled/cooling pool
 	ewmaAlpha      = 0.3
+
+	// A provider that stayed silent (Outcome.Stale) is skipped for StaleCooldown;
+	// StaleStrikes strikes within StaleWindow make it StaleLongCooldown.
+	StaleCooldown     = 20 * time.Minute
+	StaleLongCooldown = 60 * time.Minute
+	StaleStrikes      = 3
+	StaleWindow       = time.Hour
 )
 
 // Deployment is one (key, model) a pool can call.
@@ -42,6 +49,11 @@ type Outcome struct {
 	// whose text says so, llm.IsQuotaError). It applies to the whole key: every
 	// model on it shares the plan, so the key cools until the quota resets.
 	Quota bool
+	// Stale marks an attempt the hub gave up on because the provider produced no
+	// meaningful output in time (no response headers, or no real SSE event).
+	// It cools this (key, model) only, not the whole key: StaleCooldown, or
+	// StaleLongCooldown after StaleStrikes strikes within StaleWindow.
+	Stale bool
 }
 
 // OK reports whether the attempt succeeded.
@@ -118,6 +130,7 @@ type memberHealth struct {
 	ok, bad    int64
 	lastErr    string
 	lastPick   uint64
+	stale      []time.Time // recent stale strikes (within StaleWindow)
 	rpm, tpm   *bucket
 }
 
@@ -211,6 +224,25 @@ func (h *Health) Report(d Deployment, o Outcome, cooldown time.Duration, allowed
 		if mh.authFailed && !mh.disabled.After(now) {
 			mh.authFailed = false
 		}
+	case o.Stale:
+		// The provider did not answer in time: this model is out for a while
+		// (the key's other models may still work), longer when it keeps happening.
+		kept := mh.stale[:0]
+		for _, at := range mh.stale {
+			if now.Sub(at) < StaleWindow {
+				kept = append(kept, at)
+			}
+		}
+		mh.stale = append(kept, now)
+		dur := StaleCooldown
+		if len(mh.stale) >= StaleStrikes {
+			dur = StaleLongCooldown
+		}
+		if until := now.Add(dur); until.After(mh.cooldown) {
+			mh.cooldown = until
+		}
+		mh.bad++
+		mh.lastErr = "provider unresponsive"
 	case o.Kind == llm.KindRefused:
 		// The model declined this prompt: not the member's fault.
 	case o.Status == 401 || o.Status == 403:
@@ -353,7 +385,7 @@ func (h *Health) Snapshot(d Deployment) State {
 func (h *Health) Reset(d Deployment) {
 	h.mu.Lock()
 	if mh := h.m[d.Key()]; mh != nil {
-		mh.fails, mh.cooldown, mh.disabled, mh.authFailed = 0, time.Time{}, time.Time{}, false
+		mh.fails, mh.cooldown, mh.disabled, mh.authFailed, mh.stale = 0, time.Time{}, time.Time{}, false, nil
 	}
 	h.mu.Unlock()
 }

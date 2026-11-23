@@ -24,6 +24,7 @@ const (
 	MissionsDirEnv = "SYNUS_MISSIONS_DIR"
 
 	maxMissionText     = 4000
+	maxMissionNotes    = 3000
 	maxMissionNeeds    = 20
 	maxMissionNeed     = 200
 	maxMissionFile     = 64 << 10

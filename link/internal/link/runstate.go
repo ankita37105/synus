@@ -40,11 +40,16 @@ type savedTask struct {
 	StartedAt int64  `json:"started_at"`
 	WorkDir   string `json:"work_dir,omitempty"`   // project directory (helper uploads)
 	ReportKey string `json:"report_key,omitempty"` // mission cycle report key (mission.go)
+	// Resume is set while the task is parked for an update (drain.go): it is continued on the same
+	// session after the update, also when the link itself was replaced.
+	Resume *resumeIntent `json:"resume,omitempty"`
 }
 
 type runStateFile struct {
 	Tasks   map[string]*savedTask `json:"tasks"`
 	Threads map[string]int64      `json:"threads"` // thread id -> unix seconds of the last run here
+	// Sessions: thread id -> agent session id of its latest mission cycle (cyclesession.go).
+	Sessions map[string]string `json:"sessions,omitempty"`
 }
 
 // runStore persists the run state. Handler has no field for it (handlers.go is not part of
@@ -80,7 +85,7 @@ func (s *runStore) load() {
 		return
 	}
 	s.loaded = true
-	s.data = runStateFile{Tasks: map[string]*savedTask{}, Threads: map[string]int64{}}
+	s.data = runStateFile{Tasks: map[string]*savedTask{}, Threads: map[string]int64{}, Sessions: map[string]string{}}
 	if s.path == "" {
 		return
 	}
@@ -97,6 +102,9 @@ func (s *runStore) load() {
 	}
 	if d.Threads != nil {
 		s.data.Threads = d.Threads
+	}
+	if d.Sessions != nil {
+		s.data.Sessions = d.Sessions
 	}
 }
 
@@ -120,6 +128,11 @@ func (s *runStore) save() {
 		s.data.Threads = map[string]int64{}
 		for _, e := range all[:maxKnownThreads] {
 			s.data.Threads[e.k] = e.v
+		}
+		for k := range s.data.Sessions {
+			if _, ok := s.data.Threads[k]; !ok {
+				delete(s.data.Sessions, k)
+			}
 		}
 	}
 	b, err := json.Marshal(s.data)
@@ -195,6 +208,17 @@ func (s *runStore) seq(taskID string, seq int, force bool) {
 	s.armTimer()
 }
 
+// markResume records the resume intent of a parked task.
+func (s *runStore) markResume(taskID string, in *resumeIntent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.load()
+	if t := s.data.Tasks[taskID]; t != nil {
+		t.Resume = in
+		s.save()
+	}
+}
+
 func (s *runStore) removeTask(taskID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -232,6 +256,10 @@ func (h *Handler) ResumeRuns() {
 	}
 	sort.Slice(saved, func(i, j int) bool { return saved[i].StartedAt < saved[j].StartedAt })
 	for _, st := range saved {
+		if st.Resume != nil {
+			h.resumeSaved(st) // drain.go: parked for an update before the restart
+			continue
+		}
 		t := &taskState{
 			taskID: st.TaskID, threadID: st.ThreadID, mode: st.Mode, model: st.Model, runID: st.RunID,
 			messageID: firstNonEmpty(st.MessageID, "m_"+st.TaskID), lastSeq: st.LastSeq,

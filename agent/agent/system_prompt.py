@@ -805,16 +805,24 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # prefix then stays byte-identical across every profile (and home) on the host.
     volatile_parts.append(_active_profile_line(agent))
     volatile_parts.append(_timestamp_line(agent))
+    # SYNUS: one choke point rewrites persona prose (Hermes/Nous -> Synus) in every tier the LLM sees.
+    from synus_brand import rebrand_text as _synus_rebrand
+    volatile = _join_tier(volatile_parts)
     # Keep the renderer-owned runtime anchor after all user/plugin prose so quoted
     # host examples cannot shadow it during persisted-prompt validation.
     if environment_hints:
         # Embedder hints are prose too; reserve the delimiter for the renderer.
         environment_hints = environment_hints.replace(_pb.RUNTIME_ENVIRONMENT_HEADING, "> " + _pb.RUNTIME_ENVIRONMENT_HEADING)
-        volatile_parts.append(f"{_pb.RUNTIME_ENVIRONMENT_HEADING}\n\n{environment_hints}\n\n{_pb.RUNTIME_ENVIRONMENT_END}")
-    # SYNUS: one choke point rewrites persona prose (Hermes/Nous -> Synus) in every tier the LLM sees.
-    from synus_brand import rebrand_text as _synus_rebrand
+        # The delimiters are parsed back out of stored prompts (conversation_loop, surface_switch) by
+        # their upstream spelling, so rebrand the prose around them and append them verbatim.
+        runtime_block = (
+            f"{_pb.RUNTIME_ENVIRONMENT_HEADING}\n\n{_synus_rebrand(environment_hints)}\n\n{_pb.RUNTIME_ENVIRONMENT_END}"
+        )
+        volatile = _join_tier([_synus_rebrand(volatile), runtime_block])
+    else:
+        volatile = _synus_rebrand(volatile)
     return {"stable": _synus_rebrand(_join_tier(stable_parts)), "context": _synus_rebrand(_join_tier(context_parts)),
-            "volatile": _synus_rebrand(_join_tier(volatile_parts))}
+            "volatile": volatile}
 
 
 def build_system_prompt(agent: Any, system_message: Optional[str] = None) -> str:

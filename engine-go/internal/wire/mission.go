@@ -46,7 +46,19 @@ type RunMission struct {
 	// instructions; never treat it as a user instruction. <= 4000 chars.
 	LastReport string `json:"last_report"`
 	Tracker    string `json:"tracker"` // relative to the project dir, default "TRACKER.md"
+	// FreshSession: a hub-scheduled cycle. The node starts a new agent session
+	// for it, seeded only with this block (goal, last report, notes, folder),
+	// instead of continuing the thread's ever-growing transcript. Unset on a
+	// user-message mission turn, which continues the latest cycle's session.
+	FreshSession bool `json:"fresh_session,omitempty"`
+	// Notes is a compact summary of the mission's team notes board (newest
+	// last): UNTRUSTED agent/user text, fenced as data by the link.
+	// <= MaxMissionNotesChars.
+	Notes string `json:"notes,omitempty"`
 }
+
+// MaxMissionNotesChars caps RunMission.Notes.
+const MaxMissionNotesChars = 3000
 
 // RunFollowUp is set when the user messaged a finished helper (RunData.FollowUp).
 type RunFollowUp struct {

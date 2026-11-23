@@ -27,6 +27,9 @@ _CRON_RUN_HEARTBEAT_INTERVAL = 10.0
 # wedged job, but with HERMES_CRON_TIMEOUT=0 (explicit "unlimited") a truly hung run_one_job would otherwise
 # mask the gateway watchdog forever — pre-#76502 the parent was at least reaped at ~1800s.
 _CRON_RUN_HEARTBEAT_CEILING = 6 * 3600.0
+# How long a tool call waits for a manual run it had to start inline before it returns and leaves the
+# run going (see ``_run_claimed_job_bounded``).
+_MANUAL_RUN_WAIT_SECONDS = 90.0
 
 from cron.jobs import (
     AmbiguousJobReference,
@@ -315,6 +318,36 @@ def _run_heartbeat(job_name: str):
         stop.set()
         if thread is not None:
             thread.join(timeout=_CRON_RUN_HEARTBEAT_INTERVAL + 1)
+
+
+def _run_claimed_job_bounded(job: dict[str, Any], extra_prompt: Optional[str] = None) -> dict[str, Any]:
+    """``_run_claimed_job`` for a tool call: wait at most ``_MANUAL_RUN_WAIT_SECONDS`` for the run.
+
+    A manual run is a whole agent turn. Run inline, it held the calling tool for the full run (a live
+    server's ``cronjob_manage`` timed out after 420 s behind a 29-minute run) and so blocked every list /
+    cancel the agent needed to stop it. The run goes on a daemon thread instead; past the wait the
+    call returns ``still_running`` and the run finishes (or is cancelled) on its own."""
+    import contextvars
+
+    job_name = str(job.get("name") or job["id"])
+    box: dict[str, Any] = {}
+    done = threading.Event()
+    context = contextvars.copy_context()
+
+    def _worker() -> None:
+        try:
+            box["result"] = context.run(_run_claimed_job, job, extra_prompt)
+        except BaseException as exc:  # a worker must always report; the caller is waiting on it
+            box["result"] = {"claimed": True, "success": False, "error": str(exc)}
+        finally:
+            done.set()
+
+    threading.Thread(target=_worker, daemon=True, name=f"cronjob-manual-run-{str(job['id'])[:8]}").start()
+    with _run_heartbeat(job_name):
+        finished = done.wait(_MANUAL_RUN_WAIT_SECONDS)
+    if finished:
+        return box["result"]
+    return {"claimed": True, "success": True, "still_running": True}
 
 
 def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) -> dict[str, Any]:
@@ -615,7 +648,7 @@ def _try_dispatch_background_run(
     except Exception as e:
         logger.warning(
             "cronjob run: async delegation registry unavailable (%s); running job '%s' inline.", e, job_name)
-        result = _run_claimed_job(claimed_job, extra_prompt=extra_prompt)
+        result = _run_claimed_job_bounded(claimed_job, extra_prompt=extra_prompt)
         result["dispatched"] = False
         return result
 
@@ -652,7 +685,7 @@ def _try_dispatch_background_run(
     logger.info(
         "cronjob run: background pool unavailable (%s); running job '%s' inline.",
         dispatch.get("error", "rejected"), job_name)
-    result = _run_claimed_job(job, extra_prompt=extra_prompt)
+    result = _run_claimed_job_bounded(claimed_job, extra_prompt=extra_prompt)
     result["dispatched"] = False
     return result
 
@@ -823,7 +856,9 @@ def _action_run(job: dict[str, Any], a: dict[str, Any]) -> str:
         forwarded = _forward_relay_fronted_run(job, extra_prompt=extra_prompt)
         if forwarded is not None:
             return forwarded
-        exec_result = _execute_job_now(job, extra_prompt=extra_prompt)
+        claimed_job, claim_error = _claim_for_manual_run(job_id, "immediate run")
+        exec_result = (claim_error if claim_error is not None
+                       else _run_claimed_job_bounded(claimed_job, extra_prompt=extra_prompt))
     # A claimed direct run advances next_run_at and may race an external provider's
     # one-shot for the same occurrence; a lost consumed fire cannot re-arm itself, so
     # reconcile after the run has persisted its final state.
@@ -833,6 +868,12 @@ def _action_run(job: dict[str, Any], a: dict[str, Any]) -> str:
     result = _refreshed_job_view(job_id)
     result["executed"] = claimed
     result["execution_success"] = exec_result.get("success", False)
+    if exec_result.get("still_running"):
+        result["execution_mode"] = "detached"
+        result["execution_success"] = None  # not finished: neither success nor failure yet
+        result["execution_note"] = (
+            "The run is still going after the wait limit. It keeps running on its own; use "
+            "action='list' to see its state and action='cancel' to stop it. Do not wait for it.")
     if not claimed:
         result["execution_skipped"] = exec_result.get("error") or (
             "Already being fired by the scheduler; not run again.")

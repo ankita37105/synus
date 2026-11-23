@@ -109,7 +109,8 @@ def _preflight_check_provider_key(job: dict, cfg: dict) -> Optional[str]:
         kwargs = {"requested": requested, "target_model": model}
         if job.get("base_url"):
             kwargs["explicit_base_url"] = job.get("base_url")
-        resolve_runtime_provider(**kwargs)
+        from cron.scheduler_hub_route import resolve_with_hub_fallback
+        resolve_with_hub_fallback(resolve_runtime_provider, **kwargs)
     except AuthError as exc:
         if is_rate_limited_auth_error(exc):
             # Quota/rate-limit is not a missing credential: let the real path report it and hold

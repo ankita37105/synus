@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from agent.system_prompt import build_system_prompt, build_system_prompt_parts
+from synus_brand import rebrand_text
 
 
 def _make_agent(**overrides):
@@ -429,7 +430,7 @@ class TestNamedProfileHintIntegration:
         with patch("agent.coding_context._coding_mode", return_value="off"):
             prompt = "\n\n".join(_prompt_parts(agent).values())
 
-        assert "Active Hermes profile: coder." in prompt
+        assert rebrand_text("Active Hermes profile: coder.") in prompt
         assert f"reads and writes {profile_home}/." in prompt
         # The doubled form must not appear anywhere.
         assert f"{profile_home}/profiles/coder" not in prompt
@@ -454,7 +455,7 @@ class TestNamedProfileHintIntegration:
         with patch("agent.coding_context._coding_mode", return_value="off"):
             prompt = "\n\n".join(_prompt_parts(agent).values())
 
-        assert "Active Hermes profile: default." in prompt
+        assert rebrand_text("Active Hermes profile: default.") in prompt
         assert f"under {root}/profiles/<name>/." in prompt
 
 
@@ -513,7 +514,8 @@ def test_coding_prompt_orders_shared_context_before_workspace(monkeypatch):
         "this one. Do not modify another profile's skills/plugins/cron/memories "
         "unless the user explicitly directs you to."
     )
-    expected = "\n\n".join((
+    # The assembled prompt passes through the Synus persona rewrite ("Hermes" -> brand name).
+    expected = rebrand_text("\n\n".join((
         "IDENTITY",
         "HELP",
         "STEER",
@@ -524,7 +526,7 @@ def test_coding_prompt_orders_shared_context_before_workspace(monkeypatch):
         "Operator instructions (from config):\nOPERATOR",
         expected_profile,
         "Conversation started: Friday, January 02, 2026",
-    ))
+    )))
 
     with (
         patch("agent.prompt_builder.load_soul_md", return_value=""),

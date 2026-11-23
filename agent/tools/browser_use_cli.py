@@ -836,6 +836,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         env["BU_NAME"] = _sidecar_daemon_name(session)
     fit_default_socket_dir(env)  # BU_NAME is final: a deep HOME's socket would overflow sun_path
     _exec_route_is_sidecar[route_key] = local_sidecar
+    daemon_key = _backend_cache_key(task_id, session, local_sidecar)
+    from tools.browser_session_lifecycle import bind_session_task
+    bind_session_task(daemon_key, task_id)  # the janitor then knows whose turn keeps this session busy
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
     _exec_local_engine.set(local_engine)  # only local browsers carry the sentinel
@@ -895,6 +898,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         dispatched = dispatch()
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
+    from tools.browser_use_daemons import record_session_daemon
+    record_session_daemon(daemon_key, env)  # so the session's teardown (or the stray sweep) can retire it
     if "proc" not in dispatched:
         if "error_result" in dispatched:
             return dispatched["error_result"]

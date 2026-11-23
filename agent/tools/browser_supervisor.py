@@ -498,6 +498,17 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
     }
 
 
+def _loopback_port(cdp_url: str) -> Optional[int]:
+    """The port of an http(s)/ws(s) URL on a loopback host, else None (one machine: the port is the key)."""
+    from urllib.parse import urlparse
+    try:
+        parsed = urlparse(cdp_url or "")
+        port = parsed.port
+    except ValueError:
+        return None
+    return port if parsed.hostname in ("127.0.0.1", "localhost", "::1") else None
+
+
 class _SupervisorRegistry:
     """Process-global (task_id → supervisor) map with idempotent start/stop (``SUPERVISOR_REGISTRY``)."""
 
@@ -556,6 +567,19 @@ class _SupervisorRegistry:
         supervisor = self._pop(task_id)
         if supervisor is not None:
             supervisor.stop()
+
+    def stop_endpoint(self, cdp_url: str) -> None:
+        """Stop the supervisors dialling the LOOPBACK browser ``cdp_url`` names (its port). The
+        local browser a session launched is torn down with the session; a supervisor filed under the bare
+        task id would otherwise reconnect to the dead port. Remote endpoints are never matched: a cloud
+        provider's sessions share a host."""
+        target = _loopback_port(cdp_url)
+        if target is None:
+            return
+        with self._lock:
+            tasks = [task for task, sup in self._by_task.items() if _loopback_port(sup.cdp_url) == target]
+        for task_id in tasks:
+            self.stop(task_id)
 
     def stop_home(self, home_key: str) -> None:
         """Stop the supervisors one profile home started (``/browser connect`` on a multiplexed gateway)."""

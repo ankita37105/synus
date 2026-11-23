@@ -1762,7 +1762,8 @@ def _resolve_job_runtime(job: dict, job_id: str, jc: _CronJobConfig) -> tuple[di
         }
         if job.get("base_url"):
             runtime_kwargs["explicit_base_url"] = job.get("base_url")
-        return resolve_runtime_provider(**runtime_kwargs), model
+        from cron.scheduler_hub_route import resolve_with_hub_fallback
+        return resolve_with_hub_fallback(resolve_runtime_provider, **runtime_kwargs), model
     except Exception as resolve_exc:
         # Walk the fallback chain on AuthError AND transient network/DNS failures (e.g. during
         # OAuth refresh); anything else re-raises.
@@ -1937,6 +1938,23 @@ def _raise_inactivity_timeout(agent, job_name: str, limit_s: float) -> None:
         f"— last activity: {_last_desc}")
 
 
+def _raise_no_output_timeout(agent, job_name: str, limit_s: float) -> None:
+    """Hard-interrupt a run that produced no tool call for ``limit_s`` and raise a clear TimeoutError."""
+    _activity = {}
+    if hasattr(agent, "get_activity_summary"):
+        with contextlib.suppress(Exception):
+            _activity = agent.get_activity_summary()
+    _calls = _activity.get("api_call_count", 0)
+    logger.error(
+        "Job '%s' produced no tool call or output for %.0fs (no-output limit) | api_calls=%s | last_activity=%s",
+        job_name, limit_s, _calls, _activity.get("last_activity_desc", "unknown"))
+    request_hard_interrupt(agent, "Cron job timed out (no output)", tool_reason="cron no-output watchdog")
+    raise TimeoutError(
+        f"Cron job '{job_name}' produced no output for {int(limit_s)}s "
+        f"({_calls} model calls, no tool call or reply); cancelled. The provider may be stalling or "
+        "failing silently. Set cron.no_output_timeout_seconds to change the limit (0 disables).")
+
+
 def _run_agent_with_watchdog(
     agent, prompt: str, job: dict, job_id: str, job_name: str, task_id: str, cancel_event,
     worker_state: Optional[dict] = None,
@@ -1980,6 +1998,9 @@ def _run_agent_with_watchdog(
         except Exception:
             logger.debug("Job '%s': run_claim heartbeat failed", job_name, exc_info=True)
 
+    from cron.scheduler_no_output import attach_output_clock, no_output_limit_seconds
+    _no_output_limit = no_output_limit_seconds() or None
+    _output_clock = attach_output_clock(agent) if _no_output_limit else None
     # Establish suspend accounting before the worker can stamp its first activity.
     _awake_idle = AwakeIdleMeter()
     _cron_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -1990,6 +2011,7 @@ def _run_agent_with_watchdog(
     if worker_state is not None:
         worker_state["future"] = _cron_future
     _inactivity_timeout = False
+    _no_output_timeout = False
     _watch_stop = threading.Event()
 
     def _idle_seconds() -> float:
@@ -2012,6 +2034,24 @@ def _run_agent_with_watchdog(
 
     _watch_thread = threading.Thread(
         target=_watch_inactivity, name=f"cron-inactivity-{str(job_id)[:8]}", daemon=True)
+
+    def _tool_running() -> bool:
+        try:
+            return bool(agent.get_activity_summary().get("current_tool"))
+        except Exception:
+            return False
+
+    def _watch_no_output() -> None:
+        nonlocal _no_output_timeout
+        from cron.scheduler_no_output import no_output_watchdog_loop
+        if no_output_watchdog_loop(
+            silent_seconds=_output_clock.silent_seconds, tool_running=_tool_running,
+            limit_s=_no_output_limit, poll_s=_POLL_INTERVAL, stop=_watch_stop,
+            future_done=_cron_future.done):
+            _no_output_timeout = True
+
+    _no_output_thread = threading.Thread(
+        target=_watch_no_output, name=f"cron-no-output-{str(job_id)[:8]}", daemon=True)
     # Ledger progress stamps: the stale-claim sweep measures silence since the last stamp.
     _progress = ExecutionProgressStamper(
         str(job.get("execution_id") or ""), job_name, idle_seconds=_idle_seconds,
@@ -2023,7 +2063,9 @@ def _run_agent_with_watchdog(
             # loop / hung ``get_activity_summary`` on this thread can no longer keep the 600s inactivity
             # limit from firing (#94285).
             _watch_thread.start()
-        if _cron_inactivity_limit is None and not _is_oneshot and cancel_event is None:
+        if _output_clock is not None:
+            _no_output_thread.start()
+        if _cron_inactivity_limit is None and _output_clock is None and not _is_oneshot and cancel_event is None:
             result = _cron_future.result()
         else:
             result = None
@@ -2033,7 +2075,7 @@ def _run_agent_with_watchdog(
                     _abort_if_fire_claim_lost()
                     result = _cron_future.result()
                     break
-                if _inactivity_timeout:
+                if _inactivity_timeout or _no_output_timeout:
                     break
                 _abort_if_fire_claim_lost()
                 _heartbeat_run_claim_if_due()
@@ -2045,6 +2087,8 @@ def _run_agent_with_watchdog(
         _watch_stop.set()
         _cron_pool.shutdown(wait=False, cancel_futures=True)
 
+    if _no_output_timeout:
+        _raise_no_output_timeout(agent, job_name, _no_output_limit)
     if _inactivity_timeout:
         _raise_inactivity_timeout(agent, job_name, _cron_inactivity_limit)
 

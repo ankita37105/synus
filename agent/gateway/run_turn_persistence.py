@@ -551,7 +551,12 @@ class GatewayTurnPersistenceMixin:
                     "platform": source.platform.value if source.platform else "",
                     "timestamp": ts,
                 })
-            if agent_failed_early or hidden_reasoning_incomplete:
+            from gateway.synus_failed_turn import drop_failed_prompt, should_drop_failed_prompt
+            if agent_failed_early and should_drop_failed_prompt(source, agent_result):
+                # SYNUS: a hub run that failed before any output keeps nothing (gateway/synus_failed_turn.py).
+                if agent_persisted:
+                    await drop_failed_prompt(store, sid)
+            elif agent_failed_early or hidden_reasoning_incomplete:
                 # Transient failure / hidden-reasoning incomplete: persist only the user message (the
                 # assistant error text is a gateway hint, not model output). Dedupe on platform
                 # message_id (Telegram retries after transient failures).

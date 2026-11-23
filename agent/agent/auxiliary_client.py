@@ -2371,11 +2371,24 @@ def _describe_openrouter_unavailable(model: str | None = None) -> str:
     return "no usable OpenRouter credentials found"
 
 
+_nous_warned_messages: set[str] = set()
+_nous_warned_lock = threading.Lock()
+
+
+def _warn_nous_once(message: str) -> None:
+    """The discovery chain re-probes Nous on every auxiliary call; the same finding is logged once."""
+    with _nous_warned_lock:
+        if message in _nous_warned_messages:
+            return
+        _nous_warned_messages.add(message)
+    logger.warning(message)
+
+
 def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
     nous = _read_nous_auth()
     runtime = _resolve_nous_runtime_api(force_refresh=False)
     if runtime is None and not nous:
-        logger.warning("Auxiliary Nous client unavailable: no Nous authentication found (run: hermes auth).")
+        _warn_nous_once("Auxiliary Nous client unavailable: no Nous authentication found (run: hermes auth).")
         _mark_provider_unhealthy("nous", ttl=60, reason="no Nous authentication found", level=logging.DEBUG)
         return None, None
     if runtime is None and nous:
@@ -2385,10 +2398,9 @@ def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
     else:
         api_key = _nous_api_key(nous or {})
         if not api_key:
-            logger.warning(
+            _warn_nous_once(
                 "Auxiliary Nous client unavailable: no usable inference JWT found "
-                "(run: hermes auth add nous)."
-            )
+                "(run: hermes auth add nous).")
             _mark_provider_unhealthy("nous", ttl=60, reason="no usable Nous inference JWT", level=logging.DEBUG)
             return None, None
         base_url = str(
@@ -2477,7 +2489,29 @@ def _read_main_field(field: str, *, readonly: bool, lower: bool = False) -> str:
             if isinstance(value, str) and value.strip():
                 value = value.strip()
                 return value.lower() if lower else value
-    return ""
+    return _hub_route_main_field(field, lower=lower)
+
+
+def _hub_route_main_field(field: str, *, lower: bool) -> str:
+    """Synus servers: with no ``model.provider`` in config.yaml (synus-link clears it when the default hub
+    route is re-pointed) "auto" would fall into the discovery chain and probe Nous/OpenRouter on every call.
+    The node's own hub route is the main provider then; see ``agent.synus_hub_route``."""
+    if field not in ("provider", "model"):
+        return ""
+    if field == "model":  # the hub's model only goes with the hub: some other provider is named
+        with contextlib.suppress(Exception):
+            from hermes_cli import config as _cfg_mod
+            model_cfg = _cfg_mod.load_config_readonly().get("model")
+            if isinstance(model_cfg, dict) and str(model_cfg.get("provider") or "").strip():
+                return ""
+        if _runtime_main_value("provider"):
+            return ""
+    from agent.synus_hub_route import node_hub_route
+    route = node_hub_route()
+    if route is None:
+        return ""
+    value = route.provider if field == "provider" else route.model
+    return value.lower() if lower else value
 
 
 # Module-level callables (tests patch them): model/provider (lowercased) read the readonly config;

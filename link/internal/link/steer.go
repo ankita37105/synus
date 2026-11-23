@@ -41,6 +41,10 @@ func (h *Handler) handleSteer(f Frame) {
 		h.ack(f, errors.New("task is not running on this node"), map[string]any{"code": CodeNotRunning})
 		return
 	}
+	if t.resuming.Load() {
+		h.ack(f, errors.New("the server is updating; the message can be sent again in a moment"), map[string]any{"code": CodeBusy})
+		return
+	}
 	runID := h.waitRunID(t, steerAdmitWait)
 	if runID == "" {
 		h.ack(f, errors.New("the run is not ready to take a message yet"), map[string]any{"code": CodeBusy})

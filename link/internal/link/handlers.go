@@ -80,6 +80,10 @@ type Handler struct {
 	pending         []pendingFrame
 	restartPending  bool
 	restarting      bool
+	restartSince    time.Time // when the pending agent restart began waiting (drain.go)
+	// updateWaitSince/Last: since when updates are refused because the node is busy (drain.go).
+	updateWaitSince time.Time
+	updateWaitLast  time.Time
 	// mcpLast is the connector config last applied by this process (zero when none).
 	mcpLast    MCPConfig
 	mcpApplied bool
@@ -336,6 +340,7 @@ func (h *Handler) agentEnvChanged() {
 	h.mu.Lock()
 	h.restartPending = true
 	h.mu.Unlock()
+	h.armRestartDrain() // drain.go: a restart that waits too long drains the runs and resumes them
 	h.maybeRestartAgent()
 }
 
@@ -343,11 +348,12 @@ func (h *Handler) agentEnvChanged() {
 // running and no restart is already in flight.
 func (h *Handler) maybeRestartAgent() {
 	h.mu.Lock()
-	if !h.restartPending || h.restarting || len(h.tasks) > 0 || h.Services == nil {
+	if !h.restartPending || h.restarting || h.busyLocked() > 0 || h.Services == nil {
 		h.mu.Unlock()
 		return
 	}
 	h.restartPending = false
+	h.restartSince = time.Time{}
 	h.restarting = true
 	h.mu.Unlock()
 	go func() {
@@ -357,9 +363,11 @@ func (h *Handler) maybeRestartAgent() {
 		h.mu.Unlock()
 		if err != nil {
 			h.Log.Warn("restarting the agent after a key change failed", "error", err)
+			h.resumeAllParked()
 		} else {
 			h.Log.Info("agent restarted to load new model keys")
 			h.watchAgentHealth()
+			h.resumeAllParked() // drain.go: tasks parked for this restart continue
 		}
 		h.maybeRestartAgent()
 	}()
@@ -446,7 +454,7 @@ func (h *Handler) waitIdle(max time.Duration) bool {
 	deadline := time.Now().Add(max)
 	for {
 		h.mu.Lock()
-		n := len(h.tasks)
+		n := h.busyLocked() // tasks parked for this update do not count (drain.go)
 		h.mu.Unlock()
 		if n == 0 {
 			return true
@@ -487,12 +495,17 @@ func (h *Handler) handleUpdate(f Frame) {
 	h.Log.Info("update requested", "component", comp, "version", d.Version)
 	// Never update during a run (G24): an agent update restarts the agent and a
 	// link swap restarts this process. Refuse with code busy; the hub retries.
+	// After updateDrainAfter of waiting the running tasks are parked and continue after the update (drain.go).
 	if !h.waitIdle(updateIdleWait) {
-		h.Log.Info("update refused: a task is running", "component", comp, "version", d.Version)
-		h.ack(f, errors.New("a task is running on this server; try again when it finishes"),
-			map[string]any{"component": comp, "code": CodeBusy})
-		return
+		if since := h.noteUpdateWait(); time.Since(since) < updateDrainAfter || !h.drainRuns(drainReasonUpdate) {
+			h.Log.Info("update refused: a task is running", "component", comp, "version", d.Version)
+			h.ack(f, errors.New("a task is running on this server; try again when it finishes"),
+				map[string]any{"component": comp, "code": CodeBusy})
+			return
+		}
 	}
+	h.clearUpdateWait()
+	defer h.resumeAllParked() // no-op unless tasks were parked; after a link swap the next start resumes them
 	res, err := h.Updater.Apply(h.base(), comp, d.Version, d.SHA256)
 	extra := map[string]any{"component": comp, "version": res.Version, "rolled_back": res.RolledBack, "previous": res.Previous}
 	if res.Smoke != nil { // post-update smoke run: passed|skipped|failed + a fixed public reason

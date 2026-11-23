@@ -44,6 +44,11 @@ type RunRequest struct {
 	// fields above. Never set without them, never set them without it.
 	BypassGrant string `json:"bypass_grant,omitempty"`
 
+	// SessionID names the agent transcript to continue (or start, when it does not exist yet). Set
+	// for threads whose runs moved to a per-cycle session (link/cyclesession.go); "" = the agent
+	// picks the thread's conversation from SessionKey.
+	SessionID string `json:"session_id,omitempty"`
+
 	// SessionKey is sent as X-Hermes-Session-Key (the Synus thread id): the agent keeps one
 	// conversation per key, so only the new input has to be sent once a session exists.
 	SessionKey string `json:"-"`

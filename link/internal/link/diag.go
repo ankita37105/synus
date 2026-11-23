@@ -393,9 +393,10 @@ func (h *Handler) handleRestartAgent(f Frame) {
 		h.ack(f, errors.New("a restart is already in progress"), map[string]any{"code": CodeBusy})
 		return
 	}
-	if len(h.tasks) > 0 && !d.Force {
+	if h.busyLocked() > 0 && !d.Force {
 		h.restartPending = true
 		h.mu.Unlock()
+		h.armRestartDrain() // drain.go
 		h.Log.Info("agent restart deferred until the running task ends")
 		h.ack(f, nil, map[string]any{"deferred": true})
 		return
@@ -406,6 +407,10 @@ func (h *Handler) handleRestartAgent(f Frame) {
 	err := h.Services.RestartAgent(h.base())
 	h.mu.Lock()
 	h.restarting = false
+	if err == nil {
+		// This restart already loads any pending key/config change.
+		h.restartPending = false
+	}
 	h.mu.Unlock()
 	healthCache.reset()
 	if err != nil {
@@ -416,6 +421,7 @@ func (h *Handler) handleRestartAgent(f Frame) {
 	h.Log.Info("agent restarted from the panel", "force", d.Force)
 	h.ack(f, nil, map[string]any{"restarted": true})
 	h.watchAgentHealth()
+	h.resumeAllParked()
 	h.maybeRestartAgent()
 }
 

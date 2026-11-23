@@ -348,6 +348,16 @@ if ag is not None:
             ag[key] = value
             added.append("agent." + key)
 
+# compression.*: the safety-net cap (threshold_tokens) and its ratio. Added when missing; threshold_tokens
+# also when null (the upstream "no cap" default a config writer may have copied in). A number already set is kept.
+t_comp = tmpl.get("compression") or {}
+comp = section(cfg, "compression") if t_comp else None
+if comp is not None:
+    for key, value in t_comp.items():
+        if key not in comp or (key == "threshold_tokens" and comp.get(key) is None):
+            comp[key] = value
+            added.append("compression." + key)
+
 # gateway.api_server.max_concurrent_runs (sized from memory): add when missing, never change a value already set.
 t_runs = ((tmpl.get("gateway") or {}).get("api_server") or {}).get("max_concurrent_runs")
 gw = section(cfg, "gateway") if t_runs is not None else None

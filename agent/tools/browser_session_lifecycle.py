@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
 import threading
 import time
 from datetime import UTC, datetime
@@ -70,6 +71,61 @@ def update_session_activity(cache_key: str) -> None:
         bs._session_owner_homes.setdefault(cache_key, str(get_hermes_home()))
 
 
+# Agent turns running now (task id -> nesting count). A turn parked in a 20-minute model call is not an idle
+# browser: the janitor leaves its sessions alone (``browser.turn_active_inactivity_timeout`` is the wedge guard).
+_active_turns: dict[str, int] = {}
+_turns_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def browser_turn_scope(task_id: str):
+    """Mark ``task_id``'s turn active for its whole run (model calls and tools alike); the end of the turn
+    restarts the idle clock of every session it served."""
+    with _turns_lock:
+        _active_turns[task_id] = _active_turns.get(task_id, 0) + 1
+    try:
+        yield
+    finally:
+        with _turns_lock:
+            remaining = _active_turns.get(task_id, 1) - 1
+            if remaining > 0:
+                _active_turns[task_id] = remaining
+            else:
+                _active_turns.pop(task_id, None)
+        if remaining <= 0:
+            _touch_task_sessions(task_id)
+
+
+def _session_task(bs, cache_key: str) -> str:
+    return bs._session_tasks.get(cache_key) or bs.owner_task_id(cache_key)
+
+
+def _touch_task_sessions(task_id: str) -> None:
+    bs = sys.modules.get("tools.browser_session")
+    if bs is None:  # no browser was ever used in this process
+        return
+    now = time.time()
+    with bs._cleanup_lock:
+        for key in [k for k in bs._session_last_activity if _session_task(bs, k) == task_id]:
+            bs._session_last_activity[key] = now
+
+
+def bind_session_task(cache_key: str, task_id: Optional[str]) -> None:
+    """Record which agent task ``cache_key``'s session serves (a named session's key does not say)."""
+    if task_id:
+        bs = _bs()
+        with bs._cleanup_lock:
+            bs._session_tasks[cache_key] = task_id
+
+
+def session_turn_active(cache_key: str) -> bool:
+    bs = _bs()
+    with bs._cleanup_lock:
+        task = _session_task(bs, cache_key)
+    with _turns_lock:
+        return task in _active_turns
+
+
 @contextlib.contextmanager
 def _session_owner_scope(cache_key: str):
     """Run under the Hermes home + secret scope owning ``cache_key``'s session (no-op when unrecorded); the
@@ -101,6 +157,7 @@ def _forget_session_tracking(cache_key: str, *, activity: bool = True, session: 
             bs._session_last_activity.pop(cache_key, None)
         bs._session_owner_homes.pop(cache_key, None)
         bs._cleanup_failures.pop(cache_key, None)
+        bs._session_tasks.pop(cache_key, None)
 
 
 # ── Teardown ─────────────────────────────────────────────────────────────────────────────────────────
@@ -146,15 +203,32 @@ def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> Non
 
 def cleanup_single_session(cache_key: str) -> None:
     """Tear down one session by its exact key."""
-    from tools.browser_session_cdp import stop_cdp_supervisor
-    stop_cdp_supervisor(cache_key)  # close our WebSocket BEFORE the backend tears the endpoint down
     bs = _bs()
     with bs._cleanup_lock:
         session_info = bs._active_sessions.pop(cache_key, None)
+    _stop_session_clients(cache_key, session_info)
     _forget_session_tracking(cache_key)
     if session_info:
         release_session_backend(cache_key, session_info)
         logger.debug("Closed browser session %s", cache_key)
+
+
+def _stop_session_clients(cache_key: str, session_info: Optional[dict[str, Any]]) -> None:
+    """Stop everything still attached to the session's browser BEFORE the backend tears the endpoint down:
+    the CDP supervisors (browser_exec files its own under the bare task id, so they are found by the
+    endpoint they dial, or they would reconnect to the dead port) and then its harness daemons."""
+    from tools.browser_session_cdp import stop_cdp_supervisor, stop_cdp_supervisors_for_endpoint
+    stop_cdp_supervisor(cache_key)
+    if session_info:
+        stop_cdp_supervisors_for_endpoint(str(session_info.get("cdp_url") or ""))
+    _stop_daemons_where(lambda key: key == cache_key)
+
+
+def _stop_daemons_where(match) -> None:
+    def _stop():
+        from tools.browser_use_daemons import stop_session_daemons
+        stop_session_daemons(match)
+    _best_effort("Browser Use harness daemon stop", _stop)
 
 
 def cleanup_browser(task_id: Optional[str] = None) -> None:
@@ -172,6 +246,8 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
         cleanup_single_session(key)
     if not keys:
         _forget_session_tracking(task)
+    # A session that never published (a failed signup) can still have a daemon behind it.
+    _stop_daemons_where(lambda key: key == task or _session_task(bs, key) == task)
 
 
 def cleanup_profile_browsers(home_key: str) -> None:
@@ -215,6 +291,7 @@ def cleanup_all_browsers() -> None:
         from tools.browser_supervisor import SUPERVISOR_REGISTRY
         SUPERVISOR_REGISTRY.stop_all()
     _best_effort("CDP supervisor stop", _stop_supervisors)
+    _stop_daemons_where(lambda _key: True)  # sessions that never published still have a recorded daemon
 
     def _stop_harness():
         from tools.browser_use_cli import stop_harness_daemons
@@ -260,9 +337,12 @@ def reap_orphaned_browser_sessions() -> int:
     bs = _bs()
     with bs._cleanup_lock:
         session_homes = list(bs._session_owner_homes.values())
+    from tools.browser_use_daemons import reap_stale_harness_daemons
     reaped = 0
+    # Daemons last: their browser has to be gone first for them to read as stale.
     for name, reap in (("lightpanda", reap_orphaned_lightpanda),
-                       ("chromium", lambda: reap_orphaned_browsers(session_homes))):
+                       ("chromium", lambda: reap_orphaned_browsers(session_homes)),
+                       ("harness daemon", lambda: len(reap_stale_harness_daemons()))):
         try:
             reaped += reap()
         except OSError as exc:
@@ -283,11 +363,10 @@ def _human_holds_shared_browser(cache_key: str) -> bool:
 
 def _force_reap(cache_key: str) -> None:
     """Janitor last resort after repeated failures (#100738): drop the record, release the backend."""
-    from tools.browser_session_cdp import stop_cdp_supervisor
-    stop_cdp_supervisor(cache_key)
     bs = _bs()
     with bs._cleanup_lock:
         session_info = bs._active_sessions.get(cache_key)
+    _stop_session_clients(cache_key, session_info)
     _forget_session_tracking(cache_key, session=True)  # untracked even if the release below fails
     if session_info:
         release_session_backend(cache_key, session_info)
@@ -328,7 +407,14 @@ def cleanup_inactive_sessions() -> None:
             if _human_holds_shared_browser(key):
                 update_session_activity(key)
                 continue
+            if session_turn_active(key) and elapsed <= _turn_active_limit():
+                continue  # the agent is mid-turn (a long model call): not idle
         _cleanup_one_inactive(key, elapsed)
+
+
+def _turn_active_limit() -> float:
+    from tools.browser_session_cloud import turn_active_inactivity_timeout
+    return max(_bs().BROWSER_SESSION_INACTIVITY_TIMEOUT, turn_active_inactivity_timeout())
 
 
 def _janitor() -> None:

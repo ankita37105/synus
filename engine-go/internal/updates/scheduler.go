@@ -729,6 +729,30 @@ func (s *Scheduler) Active() int { s.mu.Lock(); defer s.mu.Unlock(); return len(
 // Queued is the number of updates waiting for a slot or for a busy node.
 func (s *Scheduler) Queued() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.queue) }
 
+// UpdatePending reports whether an update is queued or running for the node. The
+// mission scheduler uses it to hold the next cycle so the node can go idle and
+// update. A failed update leaves the queue and the node is no longer pending.
+func (s *Scheduler) UpdatePending(nodeID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active[nodeID] != nil {
+		return true
+	}
+	for _, q := range s.queue {
+		if q.nodeID == nodeID {
+			return true
+		}
+	}
+	return false
+}
+
+// NoteUpdateHold tells the node's owner (a node_status log line) that new work
+// waits for the update.
+func (s *Scheduler) NoteUpdateHold(userID, nodeID string) {
+	s.cfg.Link.EmitNodeStatus(context.Background(), userID, nodeID, "",
+		"Waiting for the server to finish an update; the next mission cycle starts after it")
+}
+
 // Failed reports whether (node, component, version) is remembered as failed.
 func (s *Scheduler) Failed(nodeID, component, version string) bool {
 	s.mu.Lock()

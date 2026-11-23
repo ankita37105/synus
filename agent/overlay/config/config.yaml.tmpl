@@ -173,6 +173,18 @@ agent:
   clarify_timeout: 1800
 
 # ----------------------------------------------------------------------------
+# Context compression safety net. Models advertise 256K-1M windows, but at 190-250K input tokens some
+# providers took 300-1400 s per call or went silent (live mission logs). Compress at the lower of
+# threshold (share of the window) and threshold_tokens (absolute cap): ~120K on big windows. Windows
+# under 512K have an upstream raise-only floor of 0.75, so a 128K model still compresses at ~96K.
+# install_overlay.sh adds these keys when missing (threshold_tokens also when null); a set value is kept.
+# ----------------------------------------------------------------------------
+compression:
+  enabled: true
+  threshold: 0.50
+  threshold_tokens: 120000
+
+# ----------------------------------------------------------------------------
 # API server (runs from the Synus app). Runs past this cap get HTTP 429 and synus-link queues them.
 # install_overlay.sh sets it from the server's memory (4 per GB, 8..64); 24 when it cannot tell;
 # SYNUS_MAX_CONCURRENT_RUNS at install time overrides. A value already in config.yaml is never changed.

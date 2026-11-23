@@ -417,6 +417,10 @@ DEFAULT_CONFIG = {
         # gets a one-time notice) and copies AGENT_BROWSER_* from .env to the keys below; other
         # user values stay untouched.
         "inactivity_timeout": 120,
+        # While the owning agent's turn is running (a model call or a tool in flight) the idle clock is
+        # paused: a session is only reaped after this many silent seconds, a guard against a wedged turn.
+        # A turn's end restarts the normal inactivity_timeout clock.
+        "turn_active_inactivity_timeout": 3600,
         # Seconds a local Chromium launch may take to open its DevTools port; a launch always waits
         # at least 120 s (a cold first start unpacks the profile).
         "command_timeout": 30,

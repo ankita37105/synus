@@ -57,6 +57,15 @@ func newMemberStub(t *testing.T, reply string) *memberStub {
 		case "quota":
 			w.WriteHeader(429)
 			fmt.Fprint(w, `{"error":{"message":"Request limit reached. Please upgrade your plan or wait for the daily limit to reset at 00:00 UTC."}}`)
+		case "hang":
+			// accepts the request and never answers
+			<-r.Context().Done()
+		case "hangsse":
+			// 200 event stream with only comments, then silence
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, ": keep-alive\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
 		case "401":
 			w.WriteHeader(401)
 			fmt.Fprint(w, `{"error":{"message":"bad key"}}`)

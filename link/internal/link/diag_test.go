@@ -33,10 +33,15 @@ func (c *capSender) last() map[string]any {
 	return c.frames[len(c.frames)-1]
 }
 
-type fakeSvc struct{ restarts int }
+type fakeSvc struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (s *fakeSvc) count() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
 
 func (s *fakeSvc) StopAgent(context.Context) error    { return nil }
-func (s *fakeSvc) RestartAgent(context.Context) error { s.restarts++; return nil }
+func (s *fakeSvc) RestartAgent(context.Context) error { s.mu.Lock(); s.n++; s.mu.Unlock(); return nil }
 func (s *fakeSvc) DisableLink(context.Context) error  { return nil }
 
 func diagHandler() (*Handler, *capSender) {
@@ -124,16 +129,18 @@ func TestRestartAgentDeferredThenForced(t *testing.T) {
 	h.Services = svc
 	h.tasks["t1"] = &taskState{}
 	h.handleRestartAgent(Frame{ID: "r1", Type: TypeRestartAgent})
-	if s.last()["deferred"] != true || svc.restarts != 0 {
-		t.Fatalf("expected deferral: %v restarts=%d", s.last(), svc.restarts)
+	if s.last()["deferred"] != true || svc.count() != 0 {
+		t.Fatalf("expected deferral: %v restarts=%d", s.last(), svc.count())
 	}
 	h.handleRestartAgent(Frame{ID: "r2", Type: TypeRestartAgent, Data: json.RawMessage(`{"force":true}`)})
-	if s.last()["restarted"] != true || svc.restarts != 1 {
+	if s.last()["restarted"] != true || svc.count() != 1 {
 		t.Fatalf("expected forced restart: %v", s.last())
 	}
+	h.mu.Lock()
 	delete(h.tasks, "t1")
+	h.mu.Unlock()
 	h.handleRestartAgent(Frame{ID: "r3", Type: TypeRestartAgent})
-	if s.last()["restarted"] != true || svc.restarts != 2 {
+	if s.last()["restarted"] != true || svc.count() != 2 {
 		t.Fatalf("idle restart: %v", s.last())
 	}
 }

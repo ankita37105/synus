@@ -53,6 +53,9 @@ _session_last_activity: dict[str, float] = {}
 # OWNING profile's scope (#86402).
 _session_owner_homes: dict[str, str] = {}
 _cleanup_failures: dict[str, int] = {}  # consecutive janitor failures (#100738)
+# The agent task each session key serves (browser_exec binds it), so the janitor can tell a session whose
+# turn is running from an idle one (``browser_session_lifecycle.browser_turn_scope``).
+_session_tasks: dict[str, str] = {}
 _cleanup_lock = threading.Lock()  # protects every dict above
 _cleanup_thread: Optional[threading.Thread] = None
 _cleanup_running = False

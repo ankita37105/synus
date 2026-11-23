@@ -154,6 +154,11 @@ type RunMission struct {
 	Cycle      int    `json:"cycle"`       // 1-based
 	LastReport string `json:"last_report"` // <= 4000 chars
 	Tracker    string `json:"tracker"`     // relative to the project dir, default "TRACKER.md"
+	// FreshSession: a hub-scheduled cycle; it runs in a new agent session seeded only with the
+	// mission block (cyclesession.go). Unset on a user-message mission turn.
+	FreshSession bool `json:"fresh_session,omitempty"`
+	// Notes is the hub's summary of the mission's team notes board (untrusted, <= 3000 chars).
+	Notes string `json:"notes,omitempty"`
 }
 
 // RunFollowUp is run.followup.

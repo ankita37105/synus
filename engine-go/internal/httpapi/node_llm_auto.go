@@ -37,11 +37,22 @@ func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, wireName st
 	primary := pool.Deployment{SecretID: t.secretID, Model: model}
 	cl, scoped := claimsFrom(r)
 	auto := scoped && cl.Auto && s.orch != nil
+	// A streaming Auto request is bounded in time (silent provider failover,
+	// node_llm_stale.go) and its client is kept alive while we wait.
+	var stale time.Duration
+	chainEnd := time.Now().Add(autoChainBudget)
+	rec, _ := w.(*llmRecorder) // the audit line follows the attempts' key/model
+	if auto && bodyStreams(body) {
+		stale = autoStaleAfter
+		ka := newKAWriter(w, wireName)
+		defer ka.finish()
+		w = ka
+	}
 	var fail *attemptFail
 	// An Auto run skips its chosen model while the hub knows it is cooling
 	// (rate limited, or its key's quota used up), as long as another works.
 	if !auto || !h.Cooling(primary) {
-		fail = s.attemptTarget(w, r, ep, t, body, primary, h)
+		fail = s.attemptTarget(w, r, ep, t, body, primary, h, stale)
 		if fail == nil {
 			return
 		}
@@ -57,6 +68,14 @@ func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, wireName st
 	for _, c := range s.orch.AutoFailover(ctx, node.UserID, node.ID, "") {
 		if extra >= maxAutoFailover || ctx.Err() != nil {
 			break
+		}
+		if stale > 0 {
+			// The chain's time budget: later attempts get what is left of it.
+			if rem := time.Until(chainEnd); rem < autoMinAttempt {
+				break
+			} else if rem < stale {
+				stale = rem
+			}
 		}
 		k := c.SecretID + "|" + llm.ModelKey(c.Model)
 		if tried[k] {
@@ -77,10 +96,10 @@ func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, wireName st
 		free = false
 		extra++
 		llmAuditf("node_llm user=%s node=%s task=%s auto_failover from=%s/%s to=%s/%s", node.UserID, node.ID, cl.Task, t.secretID, model, c.SecretID, c.Model)
-		if rec, ok := w.(*llmRecorder); ok {
+		if rec != nil {
 			rec.secret, rec.model = c.SecretID, c.Model
 		}
-		f := s.attemptTarget(w, r, ep, nt, setBodyModel(body, c.Model), dep, h)
+		f := s.attemptTarget(w, r, ep, nt, setBodyModel(body, c.Model), dep, h, stale)
 		if f == nil {
 			return
 		}
@@ -91,7 +110,7 @@ func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, wireName st
 	}
 	if fail == nil {
 		// The chosen model was skipped and nothing else could serve: try it after all.
-		if fail = s.attemptTarget(w, r, ep, t, body, primary, h); fail == nil {
+		if fail = s.attemptTarget(w, r, ep, t, body, primary, h, stale); fail == nil {
 			return
 		}
 	}
@@ -99,8 +118,8 @@ func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, wireName st
 }
 
 // attemptTarget makes one deferred attempt on t and reports it to health.
-func (s *server) attemptTarget(w http.ResponseWriter, r *http.Request, ep llmEndpoint, t *llmTarget, body []byte, dep pool.Deployment, h *pool.Health) *attemptFail {
-	fo := &fwdOpts{deferFail: true, onOK: func(lat time.Duration, tokens int) {
+func (s *server) attemptTarget(w http.ResponseWriter, r *http.Request, ep llmEndpoint, t *llmTarget, body []byte, dep pool.Deployment, h *pool.Health, stale time.Duration) *attemptFail {
+	fo := &fwdOpts{deferFail: true, stale: stale, onOK: func(lat time.Duration, tokens int) {
 		h.Report(dep, pool.Outcome{Latency: lat, Tokens: tokens}, 0, 0)
 	}}
 	end := h.Begin(dep)
@@ -138,7 +157,7 @@ func failoverWorthy(f *attemptFail) bool {
 	}
 	o := f.outcome
 	switch {
-	case o.Quota, o.Failed, o.Status == 429, o.Status == 402, o.Status == 408, o.Status >= 500:
+	case o.Quota, o.Stale, o.Failed, o.Status == 429, o.Status == 402, o.Status == 408, o.Status >= 500:
 		return true
 	case o.Status == 401 || o.Status == 403:
 		return true // this key is broken; another may work
