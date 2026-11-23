@@ -46,10 +46,10 @@ func TestStartRunHeadersAndControlBodies(t *testing.T) {
 		t.Fatalf("%+v", calls[1])
 	}
 
-	if err := c.Steer(ctx, "run_1", "more"); err != nil || calls[2].path != "/v1/runs/run_1/steer" || calls[2].body["input"] != "more" {
+	if err := c.Steer(ctx, "run_1", "more", "m7"); err != nil || calls[2].path != "/v1/runs/run_1/steer" || calls[2].body["input"] != "more" || calls[2].body["message_id"] != "m7" {
 		t.Fatalf("%v %+v", err, calls[2])
 	}
-	err := c.Steer(ctx, "run_1", "late")
+	err := c.Steer(ctx, "run_1", "late", "")
 	if ae, ok := err.(*APIError); !ok || ae.Status != 409 || ae.Code != "run_not_accepting_steer" {
 		t.Fatalf("%v", err)
 	}

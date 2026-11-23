@@ -378,6 +378,8 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 		h.storeMessage(ctx, c, task, in.Payload)
 	case wire.KindTaskSummary:
 		h.storeSummary(ctx, c, task, in.Payload)
+	case wire.KindSteerRead:
+		h.handleSteerRead(ctx, c, task, in.Payload)
 	case wire.KindMissionReport: // autonomy contract 1: consumed by orch/mission.go, then relayed
 		// Only a mission cycle task may report (orch.IsMissionTask: a scheduled
 		// cycle or the user-message turn that started/continued the mission); the
@@ -699,4 +701,39 @@ func (h *Hub) stopFinishedActive(userID, nodeID string, active []string) {
 		log.Printf("linkhub: node %s still runs finished task %s (%s); stopping it", nodeID, id, t.Status)
 		_ = h.Send(ctx, nodeID, wire.FrameStop, wire.StopData{TaskID: id})
 	}
+}
+
+// maxSteerReadIDs bounds one steer_read event.
+const maxSteerReadIDs = 64
+
+// handleSteerRead marks the user messages the agent read mid-run. The task was
+// already checked to belong to this node and user; the store only marks unread
+// user-role messages of that task in that task's thread, so a node cannot touch
+// any other message.
+func (h *Hub) handleSteerRead(ctx context.Context, c *conn, task contracts.Task, payload json.RawMessage) {
+	var in struct {
+		MessageIDs []string        `json:"message_ids"`
+		At         json.RawMessage `json:"at"`
+	}
+	if err := json.Unmarshal(payload, &in); err != nil || len(in.MessageIDs) == 0 {
+		return
+	}
+	if len(in.MessageIDs) > maxSteerReadIDs {
+		in.MessageIDs = in.MessageIDs[:maxSteerReadIDs]
+	}
+	at := time.Now().UTC()
+	if t := parseTime(in.At); !t.IsZero() && t.Before(at) && at.Sub(t) < 24*time.Hour {
+		at = t // the agent's own clock, unless it is in the future or stale
+	}
+	marked, err := h.st.MarkMessagesRead(ctx, c.userID, task.ThreadID, task.ID, in.MessageIDs, at)
+	if err != nil {
+		log.Printf("linkhub: mark messages read: %v", err)
+		return
+	}
+	if len(marked) == 0 {
+		return
+	}
+	h.Emit(ctx, c.userID, task.ThreadID, wire.KindMessageRead, map[string]any{
+		"task_id": task.ID, "thread_id": task.ThreadID, "message_ids": marked, "read_at": at.Unix(),
+	})
 }

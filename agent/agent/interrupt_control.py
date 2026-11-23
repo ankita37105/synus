@@ -6,6 +6,7 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 import contextlib
 import logging
 import threading
+import time
 from typing import Optional
 
 from agent.interrupt_compat import request_hard_interrupt
@@ -24,6 +25,29 @@ _REASON_USER_INTERRUPT = "user interrupt"
 USER_INTERRUPT_REASONS = frozenset({_REASON_HARD_STOP, _REASON_NEW_MESSAGE, _REASON_USER_INTERRUPT})
 # ``tool_reason`` the gateway's restart/shutdown stop passes (gateway.run._INTERRUPT_TOOL_REASON_GATEWAY_SHUTDOWN).
 _REASON_GATEWAY_SHUTDOWN = "gateway shutdown"
+
+
+class MessageTicket(str):
+    """Ticket for a steer a client submitted with a ``message_id`` (``POST /v1/runs/{id}/steer``). Unlike a
+    gateway transfer ticket nobody settles it with ``withdraw_steer``: it only names the message in the
+    ``steer.delivered`` event, and a leftover one still becomes the next turn like a ticketless steer."""
+
+
+def _is_transfer(ticket) -> bool:
+    """A gateway transfer ticket: settled by ``withdraw_steer`` and never a follow-up turn."""
+    return ticket is not None and not isinstance(ticket, MessageTicket)
+
+
+def announce_steer_delivered(agent) -> None:
+    """Tell the run stream that the steers of the last drain reached the model's messages. Only submissions
+    that carried a ``message_id`` are named; with none, nothing is emitted."""
+    _, parts = vars(agent).get("_steer_last_drain") or (None, [])
+    ids = [str(ticket) for ticket, _ in parts if isinstance(ticket, MessageTicket)]
+    callback = getattr(agent, "tool_progress_callback", None)
+    if not ids or callback is None:
+        return
+    with contextlib.suppress(Exception):
+        callback("steer.delivered", None, None, message_ids=ids, at=int(time.time() * 1000))
 
 
 def interrupt_issuer(agent) -> Optional[str]:
@@ -292,6 +316,7 @@ class InterruptControlMixin:
             getattr(self, "_hard_interrupt_requested", threading.Event()).clear()
             if not preserve_redirect:
                 self._pending_redirect = None
+                self._steer_abort_in_flight = False
         self._interrupt_thread_signal_pending = False
         if self._execution_thread_id is not None:
             _set_interrupt(False, self._execution_thread_id)
@@ -302,7 +327,7 @@ class InterruptControlMixin:
             # hard_cancel, so a soft clear dropped a live user message with no trace.
             with _ic_lock(self, "_pending_steer_lock"):
                 for ticket, _ in _steer_parts(self):
-                    if ticket is not None:
+                    if _is_transfer(ticket):
                         _steer_fates(self)[ticket] = False
                 _set_steer_parts(self, [])
         return True
@@ -316,6 +341,8 @@ class InterruptControlMixin:
         cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
             _set_steer_parts(self, _steer_parts(self) + [(ticket, cleaned)])
+        from agent.steer_abort import arm_steer_abort
+        arm_steer_abort(self)
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True
@@ -393,7 +420,9 @@ class InterruptControlMixin:
         with _ic_lock(self, "_pending_redirect_lock"):
             text = _ic_slot(self, "_pending_redirect_lock", "_pending_redirect")
             self._pending_redirect = None
-        return text
+            self._steer_abort_in_flight = False
+        from agent.steer_abort import strip_steer_abort
+        return strip_steer_abort(text)
 
     def _drain_pending_steer(self) -> Optional[str]:
         """Return the pending steer text (if any) and clear the slot; None when nothing is pending."""
@@ -402,7 +431,7 @@ class InterruptControlMixin:
             parts = _steer_parts(self)
             _set_steer_parts(self, [])
             for ticket, _ in parts:
-                if ticket is not None:
+                if _is_transfer(ticket):
                     _steer_fates(self)[ticket] = True
             self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
         return text
@@ -413,8 +442,8 @@ class InterruptControlMixin:
         settlement withdraws it and its admission goes back to its own queue place."""
         with _ic_lock(self, "_pending_steer_lock"):
             parts = _steer_parts(self)
-            _set_steer_parts(self, [part for part in parts if part[0] is not None])
-        return "\n".join(text for ticket, text in parts if ticket is None) or None
+            _set_steer_parts(self, [part for part in parts if _is_transfer(part[0])])
+        return "\n".join(text for ticket, text in parts if not _is_transfer(ticket)) or None
 
     def withdraw_steer(self, ticket) -> bool:
         """Settle one ``steer(text, ticket=...)`` by identity (the gateway's transfer of a queued prompt):

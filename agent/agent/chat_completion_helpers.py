@@ -576,6 +576,8 @@ def _record_interrupted_provider_wait(agent, elapsed: float, *, response_started
     Mid-response and early interrupts stay neutral."""
     if response_started or elapsed < _INTERRUPTED_WAIT_STALE_SECONDS:
         return False
+    if getattr(agent, "_steer_abort_in_flight", False):
+        return False  # our own abort to re-issue the call with a steer, not provider silence
     _bump_stale_streak(agent)
     logger.warning("Interrupted provider wait counted as stale after %.0fs with no output; "
         "consecutive stale attempts=%d.", elapsed, _stale_streak(agent))
@@ -2837,6 +2839,7 @@ class _StreamingCall(StreamingWaitMonitor):
     def _count_chunk(self, diag, chunk) -> None:
         """Stamp liveness for a real chunk; diagnostics are best-effort."""
         self.last_chunk_time["t"] = time.time()
+        self.agent._model_chunk_seen = True
         self.agent._touch_activity("receiving stream response")
         with contextlib.suppress(Exception):
             diag["chunks"] = int(diag.get("chunks", 0)) + 1

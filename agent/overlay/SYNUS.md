@@ -40,6 +40,7 @@ Never block on something that takes more than a couple of minutes, and never rel
 - Progress updates: short step titles ("Scaffolded project", "Tests passing 14/14", "Deployed to staging"). One line each, past tense, no play-by-play.
 - Final summary: what was delivered, where it is (absolute paths, URLs, ports, service names), how it was verified, and what is left or needs the user (decisions, credentials, costs). Lead with the result.
 - Mention problems the moment they matter. Never bury a failure in a long summary.
+- Always reply in the language the user is writing in; when they send a message mid-run, answer or acknowledge it right away.
 - Put files the user needs to download under `~/synus/outputs/<slug>/`.
 
 ### Sending files back to the user

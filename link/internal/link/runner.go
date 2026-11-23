@@ -622,6 +622,8 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 		h.sendStream(event(t, KindStep, map[string]any{
 			"step_id": fmt.Sprintf("steer-%d", ev.Seq), "title": title, "state": state, "detail": "", "elapsed_ms": 0,
 		}))
+	case "steer.delivered":
+		h.emitSteerRead(t, ev)
 	case "replay.truncated":
 		h.Log.Warn("agent event replay was truncated", "task_id", t.taskID)
 	case "approval.request":

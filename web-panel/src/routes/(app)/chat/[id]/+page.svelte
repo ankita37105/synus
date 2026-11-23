@@ -22,6 +22,7 @@
 	import MessageBubble from '$lib/components/MessageBubble.svelte';
 	import TaskBlock, { missionCycle } from '$lib/components/TaskBlock.svelte';
 	import FailedRunsGroup from '$lib/components/FailedRunsGroup.svelte';
+	import { steerNote } from '$lib/util/steer';
 	import { buildTimeline } from '$lib/util/timeline';
 	import { ms } from '$lib/util/time';
 	import PlanLanes from '$lib/components/PlanLanes.svelte';
@@ -282,16 +283,6 @@
 	);
 	/** messages and the reply-less runs, in time order; failed runs in a row fold into one line */
 	const timeline = $derived(buildTimeline(messages, orphanTasks));
-	/**
-	 * A user message written while the thread's server task was already running is passed into that
-	 * run (steer): the hub attaches it to the running task. 'pending' while that task still runs,
-	 * 'read' once it finished; null for messages that started their own run.
-	 */
-	function steerState(m: { task_id?: string | null; created_at: string | number }): 'pending' | 'read' | null {
-		const t = m.task_id ? live.tasks[m.task_id] : undefined;
-		if (!t || ms(m.created_at) - ms(t.started_at) < 3000) return null;
-		return t.status === 'running' || t.status === 'waiting' || t.status === 'queued' ? 'pending' : 'read';
-	}
 	/** a mission cycle's reply is shown by its compact TaskBlock (one line + report), in place, once */
 	const isCycleReply = (m: { task_id?: string | null }) => !!m.task_id && missionCycle(live.tasks[m.task_id]?.title) != null;
 	const lastAssistantId = $derived([...messages].reverse().find((m) => m.role === 'assistant')?.id);
@@ -552,10 +543,10 @@
 					{@const m = item.m}
 					{#if m.role === 'user'}
 						<MessageBubble message={m} />
-						{@const steer = steerState(m)}
+						{@const steer = steerNote(m, m.task_id ? live.tasks[m.task_id] : undefined, app.agentName)}
 						{#if steer}
 							<p class="-mt-1 text-right text-[11px] text-subtle" data-testid="steer-note">
-								{steer === 'pending' ? `Sent to ${app.agentName} while it works — read at its next step` : `Read by ${app.agentName} during the run`}
+								{steer}
 							</p>
 						{/if}
 						{#if m.task_id && firstUserOfTask.get(m.task_id) === m.id}

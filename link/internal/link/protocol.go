@@ -80,6 +80,9 @@ const (
 	KindTaskSummary = "task_summary"
 	// KindClarify is the agent asking the user a question: ClarifyRequest (v3.3).
 	KindClarify = "clarify_request"
+	// KindSteerRead tells the hub the agent read mid-run user messages (steer):
+	// {task_id, message_ids, at (unix ms)}.
+	KindSteerRead = "steer_read"
 	// KindFile names a file uploaded to POST /api/node/files: FileEvent (v3.3).
 	KindFile = "file"
 )

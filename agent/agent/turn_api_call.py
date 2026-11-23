@@ -134,6 +134,8 @@ def perform_api_call(
     _bracket = nullcontext() if _redirect_lock is None else _redirect_lock
     with _bracket:
         if _model_request_active is not None:
+            from agent.steer_abort import note_model_request_start
+            note_model_request_start(agent)
             _model_request_active.set()
     try:
         response = run_llm_execution_middleware(

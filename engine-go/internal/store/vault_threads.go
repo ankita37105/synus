@@ -131,7 +131,7 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 		return nil, err
 	}
 	rows, err := v.ro.QueryContext(ctx,
-		`SELECT id, thread_id, role, content, task_id, created_at FROM messages
+		`SELECT id, thread_id, role, content, task_id, created_at, read_at FROM messages
 		 WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC`, threadID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list messages: %w", err)
@@ -142,12 +142,50 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 		var (
 			m  contracts.Message
 			cr int64
+			ra sql.NullInt64
 		)
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr); err != nil {
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra); err != nil {
 			return nil, err
 		}
 		m.CreatedAt = time.Unix(cr, 0).UTC()
+		if ra.Valid {
+			t := time.Unix(ra.Int64, 0).UTC()
+			m.ReadAt = &t
+		}
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// MarkMessagesRead stamps read_at on unread user messages of (threadID, taskID)
+// among ids and returns the ids it marked; anything else is ignored.
+func (s *Store) MarkMessagesRead(ctx context.Context, userID, threadID, taskID string, ids []string, at time.Time) ([]string, error) {
+	if len(ids) == 0 || taskID == "" {
+		return nil, nil
+	}
+	v, err := s.vault(userID)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := v.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var marked []string
+	for _, id := range ids {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE messages SET read_at = ? WHERE id = ? AND thread_id = ? AND task_id = ? AND role = 'user' AND read_at IS NULL`,
+			at.Unix(), id, threadID, taskID)
+		if err != nil {
+			return nil, fmt.Errorf("store: mark messages read: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			marked = append(marked, id)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return marked, nil
 }

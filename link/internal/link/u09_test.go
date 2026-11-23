@@ -308,6 +308,22 @@ func TestSteerFrame(t *testing.T) {
 		return f.Type == TypeEvent && strings.Contains(string(f.Data), "Your message reached the agent")
 	})
 	_ = seen
+	if call.Body["message_id"] != "m9" {
+		t.Fatalf("steer call lacks message_id: %+v", call.Body)
+	}
+	// steer.delivered becomes a steer_read event for the hub.
+	ra.emit(s.RunID, map[string]any{"event": "steer.delivered", "message_ids": []string{"m9"}, "at": 1794487300123})
+	sr := e.hub.waitFor(t, "steer_read", func(f Frame) bool {
+		return f.Type == TypeEvent && strings.Contains(string(f.Data), KindSteerRead)
+	})
+	ev := events(t, sr)
+	last := ev[len(ev)-1]
+	if last.Kind != KindSteerRead || last.TaskID != "t1" || last.Payload["at"] != float64(1794487300123) {
+		t.Fatalf("steer_read: %+v", last)
+	}
+	if ids, _ := last.Payload["message_ids"].([]any); len(ids) != 1 || ids[0] != "m9" {
+		t.Fatalf("steer_read ids: %+v", last.Payload)
+	}
 
 	// Unknown task: not_running.
 	fr = e.hub.send(t, c, TypeSteer, SteerData{TaskID: "nope", Text: "x"})

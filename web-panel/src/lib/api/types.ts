@@ -244,6 +244,8 @@ export interface Message {
 	content: string;
 	task_id?: string;
 	created_at: string | number;
+	/** set when a running agent read this (steer) message mid-run, RFC3339 */
+	read_at?: string | number;
 	/** UI-only: still receiving deltas. */
 	streaming?: boolean;
 }
@@ -375,6 +377,13 @@ export interface StepPayload {
 	result?: string;
 	elapsed_ms: number;
 }
+export interface MessageReadPayload {
+	thread_id?: string;
+	task_id?: string;
+	message_ids: string[];
+	read_at: string | number;
+}
+
 export interface DeltaPayload {
 	task_id: string;
 	message_id: string;
@@ -424,6 +433,7 @@ export interface SecretAckPayload {
 
 export type SyncKind =
 	| 'message'
+	| 'message_read'
 	| 'delta'
 	| 'step'
 	| 'subagent_delta'

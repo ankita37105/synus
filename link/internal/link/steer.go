@@ -48,7 +48,7 @@ func (h *Handler) handleSteer(f Frame) {
 	}
 	ctx, cancel := context.WithTimeout(h.base(), 15*time.Second)
 	defer cancel()
-	err := h.Agent.Steer(ctx, runID, text)
+	err := h.Agent.Steer(ctx, runID, text, d.MessageID)
 	if err != nil {
 		var ae *hermes.APIError
 		if errors.As(err, &ae) && (ae.Status == 409 || ae.Status == 404) {
@@ -78,4 +78,25 @@ func (h *Handler) waitRunID(t *taskState, max time.Duration) string {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// emitSteerRead forwards the agent's steer.delivered event ({message_ids, at}) to the hub
+// as a steer_read event, so the chat can show "read at ..." on those messages. The ids are
+// the hub's message ids we sent with the steer; the hub checks they belong to this task.
+func (h *Handler) emitSteerRead(t *taskState, ev hermes.Event) {
+	raw, _ := ev.Fields["message_ids"].([]any)
+	ids := make([]string, 0, len(raw))
+	for _, v := range raw {
+		if id, ok := v.(string); ok && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	at := int64(ev.Num("at"))
+	if at <= 0 {
+		at = nowMS()
+	}
+	h.sendStream(event(t, KindSteerRead, map[string]any{"message_ids": ids, "at": at}))
 }

@@ -256,6 +256,9 @@ DEFAULT_CONFIG = {
         # timeout is at its 180s default, so a wedged local server eventually trips the detector
         # instead of hanging forever. Env HERMES_LOCAL_STREAM_STALE_TIMEOUT overrides.
         "local_stream_stale_timeout": 900,
+        # Seconds a model call may stay silent (no streamed chunk) before it is aborted and re-issued so a
+        # waiting mid-turn user message reaches the model now. 0 = off (agent/steer_abort.py).
+        "steer_abort_after_seconds": 20,
         "stream_max_lifetime": 0,  # opt-in whole-stream cap in s, 0 = off (agent/stream_max_lifetime.py)
         # How user-attached images reach the main model (gateway, TUI, CLI /attach). "auto" = native
         # when the model reports supports_vision=True AND auxiliary.vision.provider is not

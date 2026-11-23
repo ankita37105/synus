@@ -6,6 +6,7 @@ import type {
 	ClarifyPayload,
 	PrivilegedAction,
 	DeltaPayload,
+	MessageReadPayload,
 	FileInfo,
 	FilePayload,
 	Message,
@@ -251,6 +252,13 @@ class Live {
 				if (!known) this.hooks.unknownThread?.(threadId);
 				break;
 			}
+			case 'message_read': {
+				const p = ev.payload as MessageReadPayload;
+				const threadId = p?.thread_id || this.threadOf(ev, p?.task_id);
+				if (!threadId || !p?.read_at || !p.message_ids?.length) return;
+				this.markRead(threadId, p.message_ids, p.read_at);
+				break;
+			}
 			case 'delta': {
 				const p = ev.payload as DeltaPayload;
 				const threadId = this.threadOf(ev, p.task_id);
@@ -429,6 +437,14 @@ class Live {
 				break;
 			}
 		}
+	}
+
+	/** a running agent read these messages mid-run */
+	markRead(threadId: string, ids: string[], readAt: string | number) {
+		const list = this.messages[threadId];
+		if (!list) return;
+		const set = new Set(ids);
+		this.messages[threadId] = list.map((m) => (set.has(m.id) ? { ...m, read_at: readAt } : m));
 	}
 
 	private replaceMessage(list: Message[], m: Message): Message[] {

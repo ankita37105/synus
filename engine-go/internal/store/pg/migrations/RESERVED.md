@@ -17,3 +17,4 @@ SQLite: each feature creates its own tables lazily in its own store file
 - 023 Auto unreliable tool models (`model_tool_marks`)
 - 024 shared memory (`memories`, `mem_entities`, `mem_edges`, `mem_mentions`, `notes`; optional pgvector `halfvec(384)` embedding, else `bytea`)
 - 025 Private Vault peer delivery (`pv_peer`)
+- 026 message read receipts (`messages.read_at`)

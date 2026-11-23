@@ -814,3 +814,43 @@ func TestAgentProfile_Upsert(t *testing.T) {
 		t.Fatalf("UserByID = %+v, %v", got, err)
 	}
 }
+
+func TestMessages_MarkReadRoundtrip(t *testing.T) {
+	s := newVaultStore(t)
+	ctx := context.Background()
+	const u = "u1"
+	th, _ := s.CreateThread(ctx, u, contracts.Thread{Title: "t"})
+	for _, m := range []contracts.Message{
+		{ID: "u-a", ThreadID: th.ID, Role: "user", Content: "a", TaskID: "t1"},
+		{ID: "u-b", ThreadID: th.ID, Role: "user", Content: "b", TaskID: "t2"},
+		{ID: "a-1", ThreadID: th.ID, Role: "assistant", Content: "c", TaskID: "t1"},
+	} {
+		if err := s.SaveMessage(ctx, u, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Unix(1794487300, 0)
+	got, err := s.MarkMessagesRead(ctx, u, th.ID, "t1", []string{"u-a", "u-b", "a-1", "nope"}, at)
+	if err != nil || len(got) != 1 || got[0] != "u-a" {
+		t.Fatalf("marked = %v, %v", got, err)
+	}
+	if again, _ := s.MarkMessagesRead(ctx, u, th.ID, "t1", []string{"u-a"}, at.Add(time.Hour)); len(again) != 0 {
+		t.Fatalf("re-marked: %v", again)
+	}
+	if wrong, _ := s.MarkMessagesRead(ctx, u, "other-thread", "t2", []string{"u-b"}, at); len(wrong) != 0 {
+		t.Fatalf("wrong thread marked: %v", wrong)
+	}
+	if wrong, _ := s.MarkMessagesRead(ctx, "u2", th.ID, "t2", []string{"u-b"}, at); len(wrong) != 0 {
+		t.Fatalf("other user marked: %v", wrong)
+	}
+	msgs, _ := s.ListMessages(ctx, u, th.ID)
+	for _, m := range msgs {
+		if m.ID == "u-a" {
+			if m.ReadAt == nil || m.ReadAt.Unix() != at.Unix() {
+				t.Fatalf("u-a read_at = %v", m.ReadAt)
+			}
+		} else if m.ReadAt != nil {
+			t.Fatalf("%s should be unread", m.ID)
+		}
+	}
+}

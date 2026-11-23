@@ -59,6 +59,9 @@ type Message struct {
 	Content   string
 	TaskID    string // optional
 	CreatedAt time.Time
+	// ReadAt is when the running agent read this user message (a steer sent
+	// mid-run); nil until then and for every other message.
+	ReadAt *time.Time `json:"read_at,omitempty"`
 }
 
 // SyncEvent is the append-only unit replayed to clients by seq_id.
@@ -107,6 +110,10 @@ type ThreadStore interface {
 	// thread does not exist.
 	ListMessages(ctx context.Context, userID, threadID string) ([]Message, error)
 	SaveMessage(ctx context.Context, userID string, m Message) error
+	// MarkMessagesRead stamps read_at on the user-role messages in ids that belong
+	// to threadID AND taskID and are not read yet; any other id is ignored. It
+	// returns the ids it newly marked.
+	MarkMessagesRead(ctx context.Context, userID, threadID, taskID string, ids []string, at time.Time) ([]string, error)
 }
 
 // RAGStore is hybrid (vector + keyword) memory over chunked content.

@@ -134,11 +134,17 @@ type Message struct {
 	Content   string `json:"content"`
 	TaskID    string `json:"task_id,omitempty"`
 	CreatedAt int64  `json:"created_at"`
+	// ReadAt is unix seconds; set once the agent read a mid-run user message.
+	ReadAt int64 `json:"read_at,omitempty"`
 }
 
 // MessageOf converts a stored message.
 func MessageOf(m contracts.Message) Message {
-	return Message{ID: m.ID, ThreadID: m.ThreadID, Role: m.Role, Content: m.Content, TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix()}
+	w := Message{ID: m.ID, ThreadID: m.ThreadID, Role: m.Role, Content: m.Content, TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix()}
+	if m.ReadAt != nil {
+		w.ReadAt = m.ReadAt.Unix()
+	}
+	return w
 }
 
 // Secret is the contract `secret` object. It never carries ciphertext.
@@ -277,6 +283,11 @@ const (
 	// KindClarify is the agent asking the user a question mid-run: ClarifyRequest.
 	// The answer goes back through POST /api/tasks/{id}/respond (decision "answer").
 	KindClarify = "clarify_request"
+	// KindSteerRead is node -> hub only: {task_id, message_ids, at (unix ms)}; the
+	// agent read steer messages. The hub stamps read_at and emits KindMessageRead.
+	KindSteerRead = "steer_read"
+	// KindMessageRead is hub -> browser: {task_id, thread_id, message_ids, read_at (unix s)}.
+	KindMessageRead = "message_read"
 	// KindFile (file.go) is also a node event kind: NodeFileEvent node -> hub, the
 	// usual {task_id, file} sync event hub -> browser.
 )

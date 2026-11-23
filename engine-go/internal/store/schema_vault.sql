@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS messages(
   role       TEXT NOT NULL,          -- 'user' | 'assistant' | 'system'
   content    TEXT NOT NULL,
   task_id    TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  read_at    INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_msg_thread ON messages(thread_id, created_at);
 

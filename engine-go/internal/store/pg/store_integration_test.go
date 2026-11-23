@@ -730,3 +730,41 @@ func TestPG_AuditAndMigrationsIdempotent(t *testing.T) {
 }
 
 func getenvTest() string { return os.Getenv("SYNUS_TEST_DATABASE_URL") }
+
+func TestPG_MessagesMarkRead(t *testing.T) {
+	s := newTestStore(t) // skips unless SYNUS_TEST_DATABASE_URL is set
+	ctx := context.Background()
+	a, b := mkUser(t, s, "ra@x.io"), mkUser(t, s, "rb@x.io")
+	if _, err := s.CreateThread(ctx, a.ID, contracts.Thread{ID: "t1", Title: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []contracts.Message{
+		{ID: "u-a", ThreadID: "t1", Role: "user", Content: "a", TaskID: "k1"},
+		{ID: "u-b", ThreadID: "t1", Role: "user", Content: "b", TaskID: "k2"},
+		{ID: "a-1", ThreadID: "t1", Role: "assistant", Content: "c", TaskID: "k1"},
+	} {
+		if err := s.SaveMessage(ctx, a.ID, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Unix(1794487300, 0)
+	got, err := s.MarkMessagesRead(ctx, a.ID, "t1", "k1", []string{"u-a", "u-b", "a-1", "nope"}, at)
+	if err != nil || len(got) != 1 || got[0] != "u-a" {
+		t.Fatalf("marked = %v, %v", got, err)
+	}
+	if again, _ := s.MarkMessagesRead(ctx, a.ID, "t1", "k1", []string{"u-a"}, at); len(again) != 0 {
+		t.Fatalf("re-marked: %v", again)
+	}
+	if other, _ := s.MarkMessagesRead(ctx, b.ID, "t1", "k2", []string{"u-b"}, at); len(other) != 0 {
+		t.Fatalf("other user marked: %v", other)
+	}
+	msgs, _ := s.ListMessages(ctx, a.ID, "t1")
+	for _, m := range msgs {
+		if (m.ID == "u-a") != (m.ReadAt != nil) {
+			t.Fatalf("%s read_at = %v", m.ID, m.ReadAt)
+		}
+	}
+	if msgs[0].ReadAt != nil && msgs[0].ReadAt.Unix() != at.Unix() {
+		t.Fatalf("read_at = %v", msgs[0].ReadAt)
+	}
+}

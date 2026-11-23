@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -143,7 +144,9 @@ _FIXED_EVENT_FIELDS = {
     "tool.completed": lambda tool, preview, kw: {
         "tool": tool, "duration": round(kw.get("duration", 0), 3), "error": kw.get("is_error", False),
         **_call_id(kw)},
-    "reasoning.available": lambda tool, preview, kw: {"text": preview or ""}}
+    "reasoning.available": lambda tool, preview, kw: {"text": preview or ""},
+    # A steer reached the model's messages; only submissions that carried a message_id are named.
+    "steer.delivered": lambda tool, preview, kw: {"message_ids": kw["message_ids"], "at": kw["at"]}}
 _TOOL_COMPLETED_PREVIEW_MAX_CHARS = 500
 
 
@@ -1474,6 +1477,9 @@ async def _handle_run_clarify(self, request, *, _api_server):
     return await _respond_authority_run(self, run_id, body, kind='clarify', _api_server=_api_server)
 
 
+_STEER_MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
 def _steer_refused(_openai_error, run_id):
     return _json_error(_openai_error, f"Run is not currently accepting steer input: {run_id}",
                        code="run_not_accepting_steer", status=409)
@@ -1505,6 +1511,12 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
         return _json_error(
             _openai_error, "Missing non-empty steer text; expected 'input', 'message', or 'text'.",
             code="invalid_steer_input", status=400)
+    message_id = body.get("message_id")
+    if message_id is not None and not (
+            isinstance(message_id, str) and _STEER_MESSAGE_ID.fullmatch(message_id)):
+        return _json_error(
+            _openai_error, "message_id must be 1-64 characters of [A-Za-z0-9_-].",
+            code="invalid_steer_message_id", status=400)
     if owned is not None:
         from gateway.session_contract import SessionRef
         from hermes_state_runtime import RuntimeStoreError
@@ -1523,7 +1535,8 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
             _mark_run_event(self, run_id, "run.steered", accepted=True)
             return web.json_response({"object": "hermes.run.steer", "run_id": run_id, "accepted": True})
     try:
-        accepted = bool(agent.steer(steer_text))
+        from agent.interrupt_control import MessageTicket
+        accepted = bool(agent.steer(steer_text, ticket=MessageTicket(message_id)) if message_id else agent.steer(steer_text))
     except Exception as exc:
         logger.exception("[api_server] steer failed for run %s", run_id)
         return _json_error(_openai_error, _api_server._redact_api_error_text(exc), code="steer_failed", status=500)

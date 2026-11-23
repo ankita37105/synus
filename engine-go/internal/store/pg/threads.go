@@ -205,7 +205,7 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 		return nil, mapErr("list messages", err)
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, thread_id, role, content, task_id, created_at FROM messages
+		`SELECT id, thread_id, role, content, task_id, created_at, read_at FROM messages
 		 WHERE user_id = $1 AND thread_id = $2 ORDER BY created_at ASC, ord ASC`, userID, threadID)
 	if err != nil {
 		return nil, mapErr("list messages", err)
@@ -216,11 +216,16 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 		var (
 			m  contracts.Message
 			cr time.Time
+			ra *time.Time
 		)
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr); err != nil {
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra); err != nil {
 			return nil, mapErr("scan message", err)
 		}
 		m.CreatedAt = cr.UTC()
+		if ra != nil {
+			t := ra.UTC()
+			m.ReadAt = &t
+		}
 		out = append(out, m)
 	}
 	return out, mapErr("list messages", rows.Err())
@@ -260,4 +265,32 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 		`UPDATE threads SET updated_at = $3 WHERE user_id = $1 AND id = $2 AND updated_at < $3`,
 		userID, m.ThreadID, created)
 	return nil
+}
+
+// MarkMessagesRead stamps read_at on unread user messages of (threadID, taskID)
+// among ids and returns the ids it marked; anything else is ignored.
+func (s *Store) MarkMessagesRead(ctx context.Context, userID, threadID, taskID string, ids []string, at time.Time) ([]string, error) {
+	if err := validateUserID(userID); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 || taskID == "" {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx,
+		`UPDATE messages SET read_at = $5
+		 WHERE user_id = $1 AND thread_id = $2 AND task_id = $3 AND role = 'user' AND read_at IS NULL AND id = ANY($4)
+		 RETURNING id`, userID, threadID, taskID, ids, at.UTC())
+	if err != nil {
+		return nil, mapErr("mark messages read", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, mapErr("scan message id", err)
+		}
+		out = append(out, id)
+	}
+	return out, mapErr("mark messages read", rows.Err())
 }

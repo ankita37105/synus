@@ -1264,6 +1264,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         if first_progress:
             logger.info("Codex stream first substantive progress at %.3f (attempt=%s/%s, model=%s)",
                 now, attempt + 1, max_stream_retries + 1, model)
+        agent._model_chunk_seen = True
         agent._touch_activity("receiving stream response")
 
     def _interrupt_or_superseded() -> bool:

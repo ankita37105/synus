@@ -301,9 +301,15 @@ func (c *Client) control(ctx context.Context, runID, route, field, value, reques
 }
 
 // Steer is POST /v1/runs/{id}/steer: inject guidance into a running agent. A 409
-// (run_not_accepting_steer) means the run is not running any more.
-func (c *Client) Steer(ctx context.Context, runID, text string) error {
-	return c.doJSON(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(runID)+"/steer", map[string]any{"input": text}, nil)
+// (run_not_accepting_steer) means the run is not running any more. messageID (the
+// hub's id of the user message, may be empty) rides along as message_id so the agent
+// can report it back in a steer.delivered event; an older agent ignores the field.
+func (c *Client) Steer(ctx context.Context, runID, text, messageID string) error {
+	body := map[string]any{"input": text}
+	if messageID != "" {
+		body["message_id"] = messageID
+	}
+	return c.doJSON(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(runID)+"/steer", body, nil)
 }
 
 // Health is GET /health (unauthenticated on the agent side).
