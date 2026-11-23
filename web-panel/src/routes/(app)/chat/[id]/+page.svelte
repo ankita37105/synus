@@ -21,6 +21,9 @@
 	import type { SendPayload } from '$lib/api/types';
 	import MessageBubble from '$lib/components/MessageBubble.svelte';
 	import TaskBlock, { missionCycle } from '$lib/components/TaskBlock.svelte';
+	import FailedRunsGroup from '$lib/components/FailedRunsGroup.svelte';
+	import { buildTimeline } from '$lib/util/timeline';
+	import { ms } from '$lib/util/time';
 	import PlanLanes from '$lib/components/PlanLanes.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
@@ -266,7 +269,8 @@
 		}
 	}
 
-	// tasks not attached to a user message (scheduled / recovered) render at the end.
+	// tasks not attached to a user message (mission cycles, scheduled / recovered runs) are placed
+	// among the messages by start time (timeline).
 	// Delegated child tasks render nested under their parent instead.
 	const orphanTasks = $derived(
 		tasks.filter(
@@ -276,6 +280,18 @@
 				!(missionCycle(t.title) != null && repliedTasks.has(t.id))
 		)
 	);
+	/** messages and the reply-less runs, in time order; failed runs in a row fold into one line */
+	const timeline = $derived(buildTimeline(messages, orphanTasks));
+	/**
+	 * A user message written while the thread's server task was already running is passed into that
+	 * run (steer): the hub attaches it to the running task. 'pending' while that task still runs,
+	 * 'read' once it finished; null for messages that started their own run.
+	 */
+	function steerState(m: { task_id?: string | null; created_at: string | number }): 'pending' | 'read' | null {
+		const t = m.task_id ? live.tasks[m.task_id] : undefined;
+		if (!t || ms(m.created_at) - ms(t.started_at) < 3000) return null;
+		return t.status === 'running' || t.status === 'waiting' || t.status === 'queued' ? 'pending' : 'read';
+	}
 	/** a mission cycle's reply is shown by its compact TaskBlock (one line + report), in place, once */
 	const isCycleReply = (m: { task_id?: string | null }) => !!m.task_id && missionCycle(live.tasks[m.task_id]?.title) != null;
 	const lastAssistantId = $derived([...messages].reverse().find((m) => m.role === 'assistant')?.id);
@@ -527,9 +543,21 @@
 			{:else if notFound}
 				<EmptyState icon="chat" title="Chat not found" body="It may have been deleted. Start a new one from the sidebar." />
 			{:else}
-				{#each messages as m (m.id)}
+				{#each timeline as item (item.kind === 'msg' ? item.m.id : item.kind === 'task' ? 't:' + item.t.id : 'g:' + item.tasks[0]!.id)}
+					{#if item.kind === 'task'}
+						<div data-task-anchor={item.t.id}><TaskBlock taskId={item.t.id} /></div>
+					{:else if item.kind === 'failed'}
+						<FailedRunsGroup tasks={item.tasks} />
+					{:else}
+					{@const m = item.m}
 					{#if m.role === 'user'}
 						<MessageBubble message={m} />
+						{@const steer = steerState(m)}
+						{#if steer}
+							<p class="-mt-1 text-right text-[11px] text-subtle" data-testid="steer-note">
+								{steer === 'pending' ? `Sent to ${app.agentName} while it works — read at its next step` : `Read by ${app.agentName} during the run`}
+							</p>
+						{/if}
 						{#if m.task_id && firstUserOfTask.get(m.task_id) === m.id}
 							<div data-task-anchor={m.task_id}><TaskBlock taskId={m.task_id} /></div>
 							<!-- no reply yet (still running, stopped or failed): show what was created so far -->
@@ -558,8 +586,8 @@
 							</div>
 						{/if}
 					{/if}
+					{/if}
 				{/each}
-				{#each orphanTasks as t (t.id)}<div data-task-anchor={t.id}><TaskBlock taskId={t.id} /></div>{/each}
 				<PlanLanes threadId={id} />
 				{#if digest}
 					<DigestCard {digest} limit={digestLimit} onopen={openTask} onreply={() => composer?.focus()} ondismiss={() => (digest = null)} />
