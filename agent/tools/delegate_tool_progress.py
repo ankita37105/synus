@@ -177,6 +177,19 @@ _NESTED_CHILDREN_NOTE = (
     "from the nesting depth; children at the maximum depth cannot delegate further. No parameter override is available."
 )
 
+def _synus_global_guide() -> str:
+    """``<home>/SYNUS.md`` capped like the main prompt's copy, or "" (brand off, missing, safe worker, any error)."""
+    with _quiet("subagent: SYNUS.md load failed", exc_info=True):
+        from agent.safe_worker_policy import safe_worker_enabled
+        if safe_worker_enabled():
+            return ""
+        import synus_brand
+        from agent.prompt_builder import _truncate_content
+        from hermes_constants import get_hermes_home
+        text = synus_brand.load_global_context(get_hermes_home())
+        return _truncate_content(text, "SYNUS.md").strip() if text else ""
+    return ""
+
 def _build_child_system_prompt(
     goal: str, context: Optional[str] = None, *, workspace_path: Optional[str] = None, role: str = "leaf",
     max_spawn_depth: int = 2, child_depth: int = 1,
@@ -208,6 +221,12 @@ def _build_child_system_prompt(
             _ctx_files = build_context_files_prompt(cwd=str(workspace_path), skip_soul=True)
         if _ctx_files.strip():
             parts.append(_CONTEXT_FILES_INTRO + _ctx_files.strip())
+    else:
+        # SYNUS: the global capability guide (<home>/SYNUS.md: browser, vault logins, account signup) rides with the
+        # workspace context above; without a workspace hint a helper would lose it and refuse a signup the parent may do.
+        _guide = _synus_global_guide()
+        if _guide:
+            parts.append("\nCAPABILITY GUIDE (SYNUS.md):\n" + _guide)
     parts.append(_COMPLETION_INSTRUCTIONS)
     if role == "orchestrator":
         child_note = _LEAF_CHILDREN_NOTE if child_depth + 1 >= max_spawn_depth else _NESTED_CHILDREN_NOTE

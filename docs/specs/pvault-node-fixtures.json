@@ -473,7 +473,87 @@
         "ok": true,
         "result": {
           "pending_id": "p_FIXTURE-PENDING-ID",
-          "queued_to_inbox": true
+          "queued_to_inbox": true,
+          "replaced": false
+        }
+      }
+    },
+    {
+      "name": "save_login_signup",
+      "peer": "agent",
+      "request": {
+        "v": 1,
+        "id": "fixture",
+        "op": "save_login",
+        "args": {
+          "label": "Signup",
+          "notes": "created by the agent",
+          "origin": "https://signup.example",
+          "password": "pw-SIGNUP-ONE",
+          "signup": true,
+          "signup_id": "ignored-by-vaultd",
+          "username": "dave"
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": "fixture",
+        "ok": true,
+        "result": {
+          "pending_id": "p_FIXTURE-SIGNUP-PENDING-ID",
+          "queued_to_inbox": true,
+          "replaced": false,
+          "signup_id": "FIXTURE-SIGNUP-ID"
+        }
+      }
+    },
+    {
+      "name": "save_login_signup_replace",
+      "peer": "agent",
+      "request": {
+        "v": 1,
+        "id": "fixture",
+        "op": "save_login",
+        "args": {
+          "origin": "https://signup.example",
+          "password": "pw-SIGNUP-TWO",
+          "replaces": "p_FIXTURE-SIGNUP-PENDING-ID",
+          "username": "dave"
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": "fixture",
+        "ok": true,
+        "result": {
+          "pending_id": "p_FIXTURE-SIGNUP-PENDING-ID",
+          "queued_to_inbox": true,
+          "replaced": true,
+          "signup_id": "FIXTURE-SIGNUP-ID"
+        }
+      }
+    },
+    {
+      "name": "save_login_replace_unknown",
+      "peer": "agent",
+      "request": {
+        "v": 1,
+        "id": "fixture",
+        "op": "save_login",
+        "args": {
+          "origin": "https://signup.example",
+          "password": "pw-SIGNUP-THREE",
+          "replaces": "p_AAAAAAAAAAAAAAAAAAAAAA",
+          "username": "dave"
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": "fixture",
+        "ok": false,
+        "error": {
+          "code": "bad_request",
+          "message": "replaces does not name a pending login for this site and username"
         }
       }
     },

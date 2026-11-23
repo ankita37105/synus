@@ -178,7 +178,7 @@ func New(cfg Config) (*Daemon, error) {
 		return nil, err
 	}
 	d := NewWithStore(cfg, st)
-	st.sweepPending()
+	d.sweepPending()
 	return d, nil
 }
 
@@ -200,7 +200,7 @@ func (d *Daemon) now() time.Time {
 var (
 	agentOps = setOf("status", "list", "login", "fill", "totp_fill", "http", "exec_run", "save_login",
 		"session_capture", "session_apply", "session_status")
-	linkOps = setOf("status", "list", "pv_put", "pv_delete", "pv_roster", "pv_session_sync", "pv_recover",
+	linkOps = setOf("status", "list", "pv_put", "pv_delete", "pv_roster", "pv_session_sync", "pv_peer", "pv_recover",
 		"pv_state", "pv_sites", "pv_session_forget", "pv_health", "pull_outbox", "ack_outbox", "identity", "approval_issue", "wipe", "put_env", "delete_env")
 	rootOps = setOf("status", "identity", "wipe", "trust_reset", "import_env", "put_env", "delete_env")
 )
@@ -330,6 +330,7 @@ func init() {
 		"pv_delete":         opPVDelete,
 		"pv_roster":         opPVRoster,
 		"pv_session_sync":   opPVSessionSync,
+		"pv_peer":           opPVPeer,
 		"pv_recover":        opPVRecover,
 		"pv_state":          opPVState,
 		"pv_sites":          opPVSites,

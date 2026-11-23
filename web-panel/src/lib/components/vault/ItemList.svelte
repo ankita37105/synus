@@ -11,6 +11,7 @@
 	import Button from '../Button.svelte';
 	import ConfirmModal from '../ConfirmModal.svelte';
 	import Icon from '../Icon.svelte';
+	import ItemModal from './ItemModal.svelte';
 	import TotpCode from './TotpCode.svelte';
 
 	interface Props {
@@ -25,6 +26,28 @@
 			.filter((i) => i.type === type && !isPendingReview(i))
 			.sort((a, b) => a.label.localeCompare(b.label))
 	);
+	function hostOf(i: VaultItem): string {
+		const o = (P(i).origins as string[] | undefined)?.[0] ?? String(P(i).url ?? '');
+		try {
+			return new URL(/^[a-z]+:\/\//i.test(o) ? o : `https://${o}`).host;
+		} catch {
+			return o || 'No website';
+		}
+	}
+	// Logins sit under their website; a site with 2+ accounts gets a header row with an "Add another account" action.
+	const groups = $derived.by(() => {
+		const out: { host: string; items: VaultItem[] }[] = [];
+		if (type !== 'login') return list.map((i) => ({ host: '', items: [i] }));
+		const by = new Map<string, VaultItem[]>();
+		for (const i of list) {
+			const h = hostOf(i);
+			by.set(h, [...(by.get(h) ?? []), i]);
+		}
+		for (const [host, items] of [...by].sort((a, b) => a[0].localeCompare(b[0]))) out.push({ host, items });
+		return out;
+	});
+	let adding = $state<string | null>(null);
+	const serverName = (i: VaultItem) => app.nodes.find((n) => n.id === P(i).source_node)?.name;
 	// Changes a server proposed to an existing login/session: never applied until the user accepts them here.
 	const reviews = $derived(
 		vault.items
@@ -102,13 +125,21 @@
 
 {#if list.length}
 	<ul class="divide-y divide-border border-y border-border" data-testid="vault-items-{type}">
-		{#each list as i (i.id)}
-			<li class="py-3.5">
+		{#each groups as g (g.host || g.items[0]!.id)}
+			{#if type === 'login' && g.items.length > 1}
+				<li class="flex items-center gap-3 bg-hover/40 py-2" data-testid="vault-site-{g.host}">
+					<p class="min-w-0 flex-1 truncate text-sm text-label">{g.host} <span class="font-normal text-subtle">· {g.items.length} accounts</span></p>
+					<Button variant="ghost" size="sm" onclick={() => (adding = (P(g.items[0]!).origins as string[] | undefined)?.[0] || `https://${g.host}`)} label="Add another account on {g.host}">Add another account</Button>
+				</li>
+			{/if}
+			{#each g.items as i (i.id)}
+			<li class="py-3.5" class:pl-4={type === 'login' && g.items.length > 1}>
 				<div class="flex items-start gap-3">
 					<div class="min-w-0 flex-1">
 						<p class="truncate text-label">{i.label}{#if P(i).source === 'agent'} <span class="ml-1.5 rounded-full border border-border px-2 py-px align-middle text-xs font-normal text-subtle" data-testid="agent-badge" title="Created by one of your servers. Review it, or delete it to revoke access.">Added by the agent</span>{/if}</p>
 						{#if type === 'login'}
-							<p class="truncate text-sm text-subtle">{P(i).username || 'No username'} · {(P(i).origins as string[] | undefined)?.[0]?.replace('https://', '')}</p>
+							<p class="truncate text-sm text-subtle">{P(i).username || 'No username'}{#if g.items.length < 2} · {hostOf(i)}{/if}</p>
+							{#if P(i).source === 'agent'}<p class="truncate text-xs text-subtle">Created by {serverName(i) ?? 'one of your servers'}{#if P(i).notes} · {P(i).notes}{/if}</p>{/if}
 						{:else if type === 'env'}
 							<p class="truncate font-mono text-sm text-subtle" style="letter-spacing:0">{P(i).name}</p>
 						{:else if type === 'session'}
@@ -142,11 +173,14 @@
 					</div>
 				{/if}
 			</li>
+			{/each}
 		{/each}
 	</ul>
 {:else}
 	<p class="rounded-lg border border-dashed border-border-strong px-4 py-6 text-center text-sm text-muted">{empty}</p>
 {/if}
+
+<ItemModal type={adding ? 'login' : null} prefill={{ url: adding ?? '' }} onclose={() => (adding = null)} />
 
 <ConfirmModal
 	open={!!deleting}

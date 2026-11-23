@@ -136,3 +136,36 @@ describe('summarizeSteps', () => {
 		expect(summarizeSteps([])).toBe('');
 	});
 });
+
+describe('browser_vault steps', () => {
+	const v = (args: Record<string, unknown>, state: StepLike['state'] = 'done', result?: string) =>
+		stepView({ title: 'x', tool: 'browser_vault', detail: JSON.stringify(args), state, ...(result ? { result } : {}) });
+
+	it('labels create_login and fill_new_password', () => {
+		const a = { action: 'create_login', username: 'me@x.com', url: 'https://www.site.com/signup', purpose: 'p' };
+		expect(v(a)).toMatchObject({ label: 'Created account', sub: 'www.site.com · me@x.com' });
+		expect(v(a, 'running')?.label).toBe('Creating account');
+		expect(v({ action: 'create_login', username: 'me@x.com' })?.sub).toBe('me@x.com');
+		expect(v({ action: 'fill_new_password', handle: 'h1' }, 'running')?.label).toBe('Filling password');
+		expect(v({ action: 'fill_new_password', handle: 'h1' })?.label).toBe('Filled password');
+	});
+
+	it('labels the other actions', () => {
+		expect(v({ action: 'login', label: 'Work' })).toMatchObject({ label: 'Logged in', sub: 'Work' });
+		expect(v({ action: 'request_login', url: 'https://a.com' }, 'running')).toMatchObject({ label: 'Asking for a login', sub: 'a.com' });
+		expect(v({ action: 'request_login' })?.label).toBe('Asked for a login');
+		expect(v({ action: 'list' })?.label).toBe('Checked saved logins');
+		expect(v({ action: 'save_login', url: 'https://a.com', username: 'u' })).toMatchObject({ label: 'Saved login to vault', sub: 'a.com · u' });
+	});
+
+	it('never renders a password', () => {
+		const secret = 'hunter2-SECRET';
+		for (const state of ['running', 'done', 'error'] as const) {
+			const view = v({ action: 'save_login', url: 'https://a.com', username: 'u', password: secret }, state);
+			expect(JSON.stringify(view)).not.toContain(secret);
+		}
+		// truncated (non-JSON) args
+		const cut = stepView({ title: 'x', tool: 'browser_vault', detail: `{"action":"save_login","username":"u","password":"${secret}`, state: 'done' });
+		expect(JSON.stringify(cut)).not.toContain(secret);
+	});
+});

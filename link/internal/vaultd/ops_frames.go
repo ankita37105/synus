@@ -228,6 +228,12 @@ func opPVPut(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, aud *au
 		}
 		return nil, errf("storage_error", "could not store the item")
 	}
+	if a.Type == "login" {
+		if k := loginKey(m); k != "" {
+			// Only the same login (same password) is a duplicate; a pending one with another password stays.
+			d.shredPendingMatching(syncedLogins{k: {ps(m, "password")}})
+		}
+	}
 	return okItem(a.ItemID, a.Version), nil
 }
 
@@ -387,12 +393,24 @@ func (d *Daemon) flushPendingToInbox(r *Roster) {
 	ids, _ := d.S.pendingIDs()
 	for _, id := range ids {
 		p, err := d.S.loadPending(id)
-		if err != nil || p.Inboxed {
+		if err != nil || p.Legacy {
 			continue
 		}
-		if d.queueInbox(r, id, "save_login", map[string]any{"origin": p.Origin, "username": p.Username,
-			"password": p.Password, "label": p.Label}) == nil {
-			p.Inboxed = true
+		changed := false
+		// A fresh row id every time: the hub drops a row whose id it already holds, and the pending id may have
+		// been used by an earlier send of this record.
+		if !p.Inboxed && d.queueInbox(r, newID(), "save_login", pendingInboxPayload(p)) == nil {
+			p.Inboxed, changed = true, true
+		}
+		// Peer delivery: every other roster server gets it again on each roster arrival (idempotent, see queuePeers).
+		// A record that itself came from a peer is never forwarded.
+		if p.Source != "peer" {
+			if to := d.queuePeers(r, id, p); len(to) > 0 {
+				p.PeerNodes = to
+				changed = true
+			}
+		}
+		if changed {
 			_ = d.S.savePending(id, p)
 		}
 	}

@@ -80,6 +80,18 @@ Thresholds (env): `VPS_MAX_EXPOSURE_LINK` and `VPS_MAX_EXPOSURE_VAULTD` (default
 - Not checked: Docker (`--with-docker`), browser libraries (`--with-browser`), nginx/certbot/ufw broker verbs (see `deploy/node/broker/test-broker.sh`).
 - The `reboot` group waits for ssh to return; if the VPS gets a new host key or IP after reboot it fails with a clear message.
 
+## signup_test.py: agent signup on a real node (no LLM)
+
+Live check of `browser_vault` `create_login` (docs/specs/AGENT-SIGNUP.md) on a node that already has the agent and `synus-vaultd`. It serves a local signup site (`fixtures/signup_site.py`, 127.0.0.1, password rules `minlength: 12; required: lower; required: upper; required: digit;`), launches the agent's Chromium with remote debugging, attaches the agent's CDP supervisor and calls the tool dispatcher directly. It checks: success + `p_` handle + no password in the output, the submitted password meets the rules and equals the confirm field, `vaultd list` shows the login exactly once, `vaultd login` with the handle gets `logged_in`, and `create_login replaces=<handle>` keeps the handle and the NEW password logs in. Prints a PASS/FAIL table, exit 1 on failure.
+
+```sh
+ssh -i ~/.ssh/synus-test root@<vps> 'mkdir -p /tmp/signup_test && chown synus: /tmp/signup_test'
+scp -i ~/.ssh/synus-test -r tests/vps/signup_test.py tests/vps/fixtures root@<vps>:/tmp/signup_test/
+ssh -i ~/.ssh/synus-test root@<vps> 'chown -R synus: /tmp/signup_test && sudo -u synus env HOME=/home/synus HERMES_HOME=/home/synus/.synus   /home/synus/.synus/current/.venv/bin/python /tmp/signup_test/signup_test.py'
+```
+
+Options: `--agent-dir` (dir with `tools/` and `agent/`; default `/home/synus/.synus/current`), `--socket` (default `/run/synus/vault.sock`), `--chrome`. It leaves two pending test logins (`e2e+<ts>@example.test`) in that node's vault inbox, so use a throw-away node.
+
 ## Older WSL end-to-end rig (hub + chat driver)
 
 Installs Synus the way a user does (one-line install, SSH provisioning, systemd units, root broker) on WSL Ubuntu-24.04 and drives a locally built hub over its HTTP API like the browser would. Nothing here edits product code. It has never completed a full run yet; see `FINDINGS.md`.

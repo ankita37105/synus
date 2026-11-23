@@ -41,11 +41,45 @@ To help the agent pick the right one:
 
 If the agent cannot tell which to use, it asks you to choose.
 
-## When the agent signs up for you
+To add another account for a website you already have, click **Add another account** in **Settings → Vault**. The website is filled in for you.
 
-Sometimes the agent creates a new account for you. It makes a strong password and saves the new login to your vault right after signing up. You will see it in **Settings → Vault**. It works on all your trusted servers.
+## When the agent creates an account for you
 
-You do not need to copy the password. You can still check or change the login in Settings.
+Sometimes a task needs a new account on a website. The agent can create it for you, even when the site asks for a password.
+
+- The vault makes a strong password. The AI never sees it.
+- The agent fills in the sign-up form and saves the new login to your vault before it goes on.
+- You do not need to copy or remember the password. You can still look at it in Settings.
+
+### Where to see it
+
+Go to **Settings → Vault**. Logins are grouped by website. Each account shows its username or email, an **Added by the agent** label, the server that made it, the date, and why it was made. You can reveal or copy the password from there.
+
+### Other servers
+
+The new login works straight away on the server that made it. To use it on your other servers, unlock your vault once in the browser. Your passwords are encrypted in your browser first, so Synus itself never sees them.
+
+### Several accounts on one website
+
+Ask the agent for another account, and it creates one with a different email or username. You can also add one yourself (see above).
+
+### Logins waiting while the vault is locked
+
+If the vault is locked and your servers have saved new logins, a banner says: "N new logins from your servers are waiting. Unlock to save them to your vault." Unlock the vault and they are saved. The banner only counts them. It does not show them.
+
+### Stop the agent from creating accounts
+
+To make the agent ask you first, add a permission rule: **create accounts = ask first**. The agent then checks with you before it signs up anywhere.
+
+### Delete or revoke an agent-made login
+
+Delete it in **Settings → Vault**, the same as any other login. This removes it from your servers too. Deleting the login does not close the account on the website. To close the account, use the website's own settings.
+
+If a site rejects the password, the agent makes a new one and replaces the unused login. You do not end up with two.
+
+### CAPTCHAs during sign-up
+
+If a sign-up page shows a CAPTCHA, the agent stops and asks you to finish it. Complete it, then reply "done". The agent does not solve CAPTCHAs.
 
 ## CAPTCHAs
 

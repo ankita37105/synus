@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/synus/link/internal/fingerprint"
 )
@@ -166,10 +167,18 @@ func (d *Daemon) loadAll() ([]*openItem, error) {
 			out = append(out, it)
 		}
 	}
+	synced := syncedLogins{}
+	for _, it := range out {
+		synced.add(it)
+	}
 	pids, _ := d.S.pendingIDs()
 	for _, id := range pids {
 		p, err := d.S.loadPending(id)
 		if err != nil {
+			continue
+		}
+		if !p.Legacy && p.Origin != "" && synced.has(p.Origin, p.Username, p.Password) {
+			_ = shred(d.S.pendingPath(id)) // the user's synced copy is the same login: it replaces this one
 			continue
 		}
 		m := map[string]any{"label": p.Label, "origins": []any{p.Origin}, "username": p.Username,
@@ -182,12 +191,140 @@ func (d *Daemon) loadAll() ([]*openItem, error) {
 				m["notes"] = p.Extra
 			}
 		}
+		if p.Notes != "" && !p.Legacy {
+			m["notes"] = p.Notes
+		}
 		if p.Origin == "" {
 			m["origins"] = []any{}
 		}
 		out = append(out, &openItem{ID: itemID, Type: "login", Pending: true, P: m})
 	}
 	return out, nil
+}
+
+// loginKey is origins[0] (normalised) + NUL + username of a login payload; "" when it has no usable origin.
+func loginKey(m map[string]any) string {
+	og := pstrs(m, "origins")
+	if len(og) == 0 {
+		return ""
+	}
+	n, err := NormOrigin(og[0])
+	if err != nil {
+		return ""
+	}
+	return n + "\x00" + ps(m, "username")
+}
+
+// syncedLogins maps origin+NUL+username of the user's synced login items to the passwords they hold. A pending
+// record is a duplicate of a synced login only when the password is the same too: a pending record with a
+// different password is a newer or different credential (a fresh signup or password change) and must stay usable.
+type syncedLogins map[string][]string
+
+func (s syncedLogins) add(it *openItem) {
+	if it.Type != "login" {
+		return
+	}
+	if k := loginKey(it.P); k != "" {
+		s[k] = append(s[k], ps(it.P, "password"))
+	}
+}
+
+func (s syncedLogins) has(origin, username, password string) bool {
+	for _, pw := range s[origin+"\x00"+username] {
+		if pw == password {
+			return true
+		}
+	}
+	return false
+}
+
+// syncedLogins decrypts every synced login item. Caller holds S.mu.
+func (d *Daemon) syncedLogins() syncedLogins {
+	out := syncedLogins{}
+	t, err := d.S.LoadTrust()
+	if err != nil || t == nil {
+		return out
+	}
+	ids, _ := d.S.itemIDs()
+	for _, iid := range ids {
+		if it, err := d.decryptItem(t.UserID, iid); err == nil {
+			out.add(it)
+		}
+	}
+	return out
+}
+
+// syncedSignup returns the signup id and revision of a synced login item for origin+username that carries
+// a signup id (the user imported an agent-created login). Caller holds S.mu.
+func (d *Daemon) syncedSignup(origin, username string) (id string, rev int64, ok bool) {
+	t, err := d.S.LoadTrust()
+	if err != nil || t == nil {
+		return "", 0, false
+	}
+	ids, _ := d.S.itemIDs()
+	for _, iid := range ids {
+		it, err := d.decryptItem(t.UserID, iid)
+		if err != nil || it.Type != "login" || loginKey(it.P) != origin+"\x00"+username {
+			continue
+		}
+		sid := ps(it.P, "signup_id")
+		if sid == "" || !signupIDRe.MatchString(sid) {
+			continue
+		}
+		var r int64
+		if f, isNum := it.P["signup_rev"].(float64); isNum && f > 0 && f < 1<<53 {
+			r = int64(f)
+		}
+		if !ok || r > rev {
+			id, rev, ok = sid, r, true
+		}
+	}
+	return id, rev, ok
+}
+
+// shredPendingMatching deletes every non-legacy pending record that is the same login (origin, username AND
+// password) as one in synced. Caller holds S.mu.
+func (d *Daemon) shredPendingMatching(synced syncedLogins) {
+	ids, _ := d.S.pendingIDs()
+	for _, id := range ids {
+		p, err := d.S.loadPending(id)
+		if err != nil || p.Legacy || p.Origin == "" {
+			continue
+		}
+		if synced.has(p.Origin, p.Username, p.Password) {
+			_ = shred(d.S.pendingPath(id))
+		}
+	}
+}
+
+// sweepPending removes stale pending records. Past 30 days a record goes only when the user's synced copy
+// exists (same origin+username); otherwise it stays, up to 365 days. A record that came from another server
+// (Source "peer") goes after 90 days even without a synced copy: its origin server holds its own for longer.
+// Items are decrypted only when a record
+// is past 30 days (it runs at start and hourly). Caller holds S.mu (or the daemon is not serving yet).
+func (d *Daemon) sweepPending() {
+	ids, _ := d.S.pendingIDs()
+	var synced syncedLogins
+	for _, id := range ids {
+		p, err := d.S.loadPending(id)
+		if err != nil || p.Legacy {
+			continue
+		}
+		age := d.now().Sub(time.Unix(p.CreatedAt, 0))
+		if age <= pendingMaxAge {
+			continue
+		}
+		if age > pendingHardAge || (p.Source == "peer" && age > pendingPeerMaxAge) {
+			_ = shred(d.S.pendingPath(id))
+			continue
+		}
+		if synced == nil {
+			synced = d.syncedLogins()
+		}
+		if p.Origin != "" && synced.has(p.Origin, p.Username, p.Password) {
+			_ = shred(d.S.pendingPath(id))
+		}
+	}
 }
 
 // resolve finds one item by id or case-insensitive label. Types limits the match.

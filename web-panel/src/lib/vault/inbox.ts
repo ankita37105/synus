@@ -79,10 +79,30 @@ export async function applyMessage(m: InboxMessage, all: VaultItem[], budget?: {
 		const username = String(p.username ?? '');
 		const password = String(p.password ?? '');
 		if (!password) throw new VaultError('bad_blob', 'Empty password.');
+		const signupId = typeof p.signup_id === 'string' && p.signup_id ? p.signup_id : '';
+		const signupRev = Number.isSafeInteger(p.signup_rev) && Number(p.signup_rev) > 0 ? Number(p.signup_rev) : 0;
+		const notes = typeof p.notes === 'string' ? p.notes.trim().slice(0, 500) : '';
 		const existing = all.find((i) => i.type === 'login' && (i.payload as LoginPayload).origins?.[0] === origin && (i.payload as LoginPayload).username === username);
 		if (existing) {
-			// A server (or a compromised hub pretending to be one) must never silently replace a saved password.
-			if ((existing.payload as LoginPayload).password === password) return { kind: 'same', item: existing };
+			const ex = existing.payload as LoginPayload;
+			if (ex.password === password) return { kind: 'same', item: existing };
+			// The same agent signup re-saving its own account (e.g. after a password reset) updates it in place.
+			// Only from the server that created it: the signup id is a server-made secret the hub never sees.
+			if (signupId && ex.source === 'agent' && ex.signup_id === signupId && !!m.node_id && ex.source_node === m.node_id) {
+				// Inbox rows can arrive out of order: never let an older revision of this signup win.
+				if (signupRev <= Number(ex.signup_rev ?? 0)) return { kind: 'same', item: existing };
+				const prev = Array.isArray(ex.previous_passwords) ? ex.previous_passwords : [];
+				const updated: LoginPayload = {
+					...ex,
+					password,
+					signup_rev: signupRev,
+					previous_passwords: [{ password: ex.password, replaced_at: Math.floor(Date.now() / 1000) }, ...prev].slice(0, MAX_PREVIOUS),
+					...(notes ? { notes } : {})
+				};
+				const { item } = await saveItem({ existing, type: 'login', payload: updated });
+				return { kind: 'logins', item };
+			}
+			// Anything else: a server (or a compromised hub pretending to be one) must never silently replace a saved password.
 			const prior = all.find((i) => pendingOf(i)?.replaces === existing.id);
 			const payload: LoginPayload = {
 				v: 1,
@@ -108,7 +128,9 @@ export async function applyMessage(m: InboxMessage, all: VaultItem[], budget?: {
 			username,
 			password,
 			allowed_hosts: [hostOf(origin)],
-			notes: `Saved by your server on ${new Date((m.ts || Date.now() / 1000) * 1000).toLocaleDateString()}`,
+			notes: notes || `Saved by your server on ${new Date((m.ts || Date.now() / 1000) * 1000).toLocaleDateString()}`,
+			...(signupId ? { signup_id: signupId, signup_rev: signupRev } : {}),
+			created_at: Math.floor(Number(m.ts) || Date.now() / 1000),
 			// Marks an account the agent created, so the user can review or revoke it (shown as "Added by the agent").
 			source: 'agent',
 			...(m.node_id ? { source_node: m.node_id } : {}),

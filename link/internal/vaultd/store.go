@@ -22,7 +22,11 @@ const (
 	maxItems       = 500
 	maxRecordBytes = 256 << 10
 	maxSessionRec  = 1 << 20
-	pendingMaxAge  = 30 * 24 * time.Hour
+	pendingMaxAge  = 30 * 24 * time.Hour  // swept after this only when a synced copy exists
+	pendingHardAge = 365 * 24 * time.Hour // never kept longer than this
+	// A record that came from another server (Source "peer") is not kept past this even without a synced copy:
+	// the origin server still holds its own copy for the full pendingHardAge.
+	pendingPeerMaxAge = 90 * 24 * time.Hour
 )
 
 // Store is the on-disk state of the daemon.
@@ -72,6 +76,20 @@ type pendingRec struct {
 	Legacy    bool   `json:"legacy,omitempty"`
 	Extra     string `json:"extra,omitempty"`
 	SiteURL   string `json:"site_url,omitempty"`
+	SignupID  string `json:"signup_id,omitempty"`
+	// SignupRev orders the versions of one signup for the browser and the peer copies: 1 on creation, +1 on every
+	// replace. Only set on records that have a SignupID.
+	SignupRev int64  `json:"signup_rev,omitempty"`
+	Notes     string `json:"notes,omitempty"`
+	UpdatedAt int64  `json:"updated_at,omitempty"`
+	// PeerNodes lists the roster nodes the last pv.peer was queued for. Informational only: the hub does not
+	// acknowledge a stored delivery, so it is NOT used to skip a node (every roster arrival resends).
+	PeerNodes []string `json:"peer_nodes,omitempty"`
+	// Source "peer": the record came from another server of the same user (pv.peer), SourceNode is its roster id
+	// and PeerTS the sender's timestamp of that version (older deliveries never overwrite a newer one).
+	Source     string `json:"source,omitempty"`
+	SourceNode string `json:"source_node,omitempty"`
+	PeerTS     int64  `json:"peer_ts,omitempty"`
 }
 
 // sessionRec is the plaintext of sessions/<site>.rec.
@@ -386,20 +404,6 @@ func (s *Store) loadPending(id string) (*pendingRec, error) {
 }
 
 func (s *Store) pendingIDs() ([]string, error) { return recIDs(filepath.Join(s.dir, "pending")) }
-
-// sweepPending deletes pending records older than 30 days.
-func (s *Store) sweepPending() {
-	ids, _ := s.pendingIDs()
-	for _, id := range ids {
-		p, err := s.loadPending(id)
-		if err != nil {
-			continue
-		}
-		if !p.Legacy && s.now().Sub(time.Unix(p.CreatedAt, 0)) > pendingMaxAge {
-			_ = shred(s.pendingPath(id))
-		}
-	}
-}
 
 // ---- sessions ----
 

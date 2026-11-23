@@ -735,6 +735,8 @@ include = [
 ]
 
 [tool.setuptools.package-data]
+# Vendored Apple password-manager-resources quirks (MIT), read by agent/password_rules.py.
+agent = ["data/password_rules.json", "data/PASSWORD_RULES_README.md"]
 hermes_cli = [
   "observability/schemas/*.json",
   "data/*.json",

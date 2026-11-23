@@ -292,7 +292,7 @@ def _save_generated_login(broker, label: str, task_id: str, url: str, username: 
                      "for the site the browser is on.", "origin_mismatch")
     host = origin.split("://", 1)[-1]
     try:
-        saved = broker.save_login(origin, identifier, password, label.strip() or host)
+        saved = broker.save_login(origin, identifier, password, label.strip() or host, signup=True)
     except VaultBackendError as exc:
         return _backend_failure(exc)
     pending = str(saved.get("pending_id") or "")
@@ -413,7 +413,8 @@ def broker_request_login(broker, url: str, label: str, purpose: str, clarify_cal
 
 
 def handle(action: str, handle_: str, label: str, task_id: Optional[str], url: str = "", *, username: str = "",
-           password: str = "", purpose: str = "", clarify_callback=None) -> Optional[str]:
+           password: str = "", purpose: str = "", clarify_callback=None, length: Any = None,
+           symbols: Optional[bool] = None, replaces: str = "", fill_username: bool = True) -> Optional[str]:
     """Run ``action`` on the broker. None when this action is not broker-routed (caller continues as before)."""
     broker = get_broker()
     if broker is None:
@@ -429,6 +430,12 @@ def handle(action: str, handle_: str, label: str, task_id: Optional[str], url: s
         return broker_request_login(broker, url, label, purpose, clarify_callback, tid)
     if action == "save_login":
         return broker_save_login(broker, label, tid, url, username, password)
+    if action == "create_login":
+        from tools.browser_vault_signup import create_login
+        return create_login(broker, tid, url, username, label, purpose, length, symbols, replaces, fill_username)
+    if action == "fill_new_password":
+        from tools.browser_vault_signup import fill_new_password
+        return fill_new_password(tid, handle_)
     if action == "enter_code":
         res = broker_enter_code(broker, handle_, tid)
         return res or None

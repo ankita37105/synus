@@ -150,7 +150,7 @@ func runDaemon(args []string, stderr io.Writer) int {
 				return
 			case <-t.C:
 				d.S.mu.Lock()
-				d.S.sweepPending()
+				d.sweepPending()
 				d.S.mu.Unlock()
 			}
 		}

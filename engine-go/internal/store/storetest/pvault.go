@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -388,6 +389,68 @@ func RunPVault(t *testing.T, st contracts.Store) {
 		}
 	})
 
+	t.Run("PeerDeliveries", func(t *testing.T) {
+		uid := user(t)
+		setup(t, uid)
+		from, to := node(t, uid), node(t, uid)
+		pid := id()
+		for i := 0; i < 3; i++ { // idempotent by (to_node, id)
+			if err := pv.PVPeerPut(ctx, uid, contracts.PVPeerItem{ID: pid, FromNode: from, ToNode: to, Sealed: "s", CreatedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if rows, _ := pv.PVPeerList(ctx, uid, to, 10); len(rows) != 1 || rows[0].ID != pid || rows[0].FromNode != from || rows[0].Sealed != "s" || rows[0].CreatedAt != now {
+			t.Fatalf("peer rows %+v", rows)
+		}
+		if rows, _ := pv.PVPeerList(ctx, uid, from, 10); len(rows) != 0 {
+			t.Fatalf("rows leaked to another node: %+v", rows)
+		}
+		// Rows older than the keep window are dropped by the next put to that target.
+		old := id()
+		if err := pv.PVPeerPut(ctx, uid, contracts.PVPeerItem{ID: old, FromNode: from, ToNode: to, Sealed: "s", CreatedAt: now - contracts.PVPeerKeep - 100}); err != nil {
+			t.Fatal(err)
+		}
+		if err := pv.PVPeerPut(ctx, uid, contracts.PVPeerItem{ID: id(), FromNode: from, ToNode: to, Sealed: "s", CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := pv.PVPeerList(ctx, uid, to, 10)
+		if len(rows) != 2 {
+			t.Fatalf("expired row kept: %+v", rows)
+		}
+		for _, r := range rows {
+			if r.ID == old {
+				t.Fatal("expired row kept")
+			}
+		}
+		if err := pv.PVPeerDelete(ctx, uid, to, pid); err != nil {
+			t.Fatal(err)
+		}
+		if err := pv.PVPeerDelete(ctx, uid, to, pid); !errors.Is(err, contracts.ErrNotFound) {
+			t.Fatal(err)
+		}
+		if err := pv.PVPeerPut(ctx, uid, contracts.PVPeerItem{ID: id(), FromNode: from, ToNode: to, Sealed: strings.Repeat("a", contracts.PVMaxPeerSealed+1), CreatedAt: now}); !errors.Is(err, contracts.ErrPVLimit) {
+			t.Fatalf("oversize: %v", err)
+		}
+		// Exactly 64 KiB of ciphertext is still accepted (the node takes up to that), one more base64 char is not.
+		big := id()
+		if err := pv.PVPeerPut(ctx, uid, contracts.PVPeerItem{ID: big, FromNode: from, ToNode: to, Sealed: strings.Repeat("a", contracts.PVMaxPeerSealed), CreatedAt: now}); err != nil {
+			t.Fatalf("64 KiB peer box refused: %v", err)
+		}
+		if err := pv.PVPeerDelete(ctx, uid, to, big); err != nil {
+			t.Fatal(err)
+		}
+		// Cap per target.
+		for i := 0; i < contracts.PVMaxPeer; i++ {
+			err := pv.PVPeerPut(ctx, uid, contracts.PVPeerItem{ID: id(), FromNode: from, ToNode: to, Sealed: "s", CreatedAt: now})
+			if i < contracts.PVMaxPeer-1 && err != nil {
+				t.Fatalf("put %d: %v", i, err)
+			}
+			if i == contracts.PVMaxPeer-1 && !errors.Is(err, contracts.ErrPVLimit) {
+				t.Fatalf("cap not enforced: %v", err)
+			}
+		}
+	})
+
 	t.Run("InboxHandshakeOpenRecovery", func(t *testing.T) {
 		uid := user(t)
 		setup(t, uid)
@@ -607,6 +670,7 @@ func RunPVault(t *testing.T, st contracts.Store) {
 		_ = pv.PVPutGrant(ctx, uid, contracts.PVGrant{ItemID: iid, NodeID: n, SealedIK: "s"}, 1, now)
 		_ = pv.PVUpsertNodeKey(ctx, uid, contracts.PVNodeKey{NodeID: n, VaultPub: "p", FP: "f", UpdatedAt: now})
 		_ = pv.PVInboxPut(ctx, uid, contracts.PVInboxItem{ID: id(), NodeID: n, Sealed: "s", CreatedAt: now})
+		_ = pv.PVPeerPut(ctx, uid, contracts.PVPeerItem{ID: id(), FromNode: n, ToNode: n, Sealed: "s", CreatedAt: now})
 		_ = pv.PVCreateHandshake(ctx, contracts.PVHandshake{ID: id(), UserID: uid, SessionID: "s", DeviceID: "d", Challenge: "c", Origin: "o", CreatedAt: now, ExpiresAt: now + 30})
 		_ = pv.PVCreateRecovery(ctx, uid, contracts.PVRecovery{ID: id(), NodeID: n, Status: "pending", SealedRequest: "r", AttemptsLeft: 5, ReadyAt: now, CreatedAt: now})
 		_ = as.ASSetPendingEmail(ctx, uid, "a@b.c", now)
@@ -628,6 +692,9 @@ func RunPVault(t *testing.T, st contracts.Store) {
 		}
 		if l, _ := pv.PVInboxList(ctx, uid); len(l) != 0 {
 			t.Fatal("inbox survived")
+		}
+		if l, _ := pv.PVPeerList(ctx, uid, n, 10); len(l) != 0 {
+			t.Fatal("peer deliveries survived")
 		}
 		if l, _ := pv.PVListNodeKeys(ctx, uid); len(l) != 0 {
 			t.Fatal("node keys survived")

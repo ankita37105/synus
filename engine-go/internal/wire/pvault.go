@@ -17,6 +17,7 @@ const (
 	FramePVRecover       = "pv.recover"
 	FramePVSites         = "pv.sites"          // single-session site rules: {"sites":[PVSiteRule]}
 	FramePVSessionForget = "pv.session_forget" // {"origin_blind"}
+	FramePVPeer          = "pv.peer"           // both directions (different data): sealed node-to-node login delivery
 	FramePVTrust         = "pv.trust"          // PVTrustData: browser-signed confirmation of the node's pending signing key
 )
 
@@ -182,4 +183,19 @@ type PVAck struct {
 type PVInbox struct {
 	ID     string `json:"id"`
 	Sealed string `json:"sealed"`
+}
+
+// PVPeerIn is the node-to-hub pv.peer body: one sealed message for another node of the same user.
+type PVPeerIn struct {
+	ID     string `json:"id"`
+	ToNode string `json:"to_node"`
+	Sealed string `json:"sealed"`
+}
+
+// PVPeerOut is the hub-to-node pv.peer body.
+type PVPeerOut struct {
+	ID        string `json:"id"`
+	FromNode  string `json:"from_node"`
+	CreatedAt int64  `json:"created_at"`
+	Sealed    string `json:"sealed"`
 }

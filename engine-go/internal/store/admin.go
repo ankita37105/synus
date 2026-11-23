@@ -282,6 +282,7 @@ func (s *Store) DeleteUserData(ctx context.Context, userID string) error {
 		`DELETE FROM pv_items WHERE user_id = ?1`,
 		`DELETE FROM pv_node_keys WHERE user_id = ?1`,
 		`DELETE FROM pv_inbox WHERE user_id = ?1`,
+		`DELETE FROM pv_peer WHERE user_id = ?1`,
 		`DELETE FROM pv_session_open WHERE user_id = ?1`,
 		`DELETE FROM pv_handshakes WHERE user_id = ?1`,
 		`DELETE FROM pv_recoveries WHERE user_id = ?1`,

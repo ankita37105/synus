@@ -95,7 +95,8 @@ func TestContractFixtures(t *testing.T) {
 	}
 	var raws []rawCase
 	tokenNorm := map[string]string{}
-	var execNorm *strings.Replacer // set once the exec_run command is known
+	var execNorm *strings.Replacer   // set once the exec_run command is known
+	var signupNorm *strings.Replacer // pending and signup ids of the agent signup cases
 	signFPRe := regexp.MustCompile(`"sign_pub_fp":\s*"[^"]*"`)
 	dateRe := regexp.MustCompile(`"Date":"[^"]*",?`)
 	// finalize normalises everything that differs between runs (ports, ids, tokens, key fingerprints).
@@ -103,6 +104,7 @@ func TestContractFixtures(t *testing.T) {
 		s := norm.Replace(string(b))
 		if pendingID != "" {
 			s = strings.ReplaceAll(s, pendingID, "p_FIXTURE-PENDING-ID")
+			s = strings.ReplaceAll(s, strings.TrimPrefix(pendingID, "p_"), "FIXTURE-SIGNUP-ID") // default signup_id is the pending id
 		}
 		s = strings.ReplaceAll(s, e.d.vaultFP(), "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH")
 		if tr, _ := e.d.S.LoadTrust(); tr != nil {
@@ -113,6 +115,9 @@ func TestContractFixtures(t *testing.T) {
 		}
 		if execNorm != nil {
 			s = execNorm.Replace(s)
+		}
+		if signupNorm != nil {
+			s = signupNorm.Replace(s)
 		}
 		s = signFPRe.ReplaceAllString(s, `"sign_pub_fp":"AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH"`) // random per run
 		s = dateRe.ReplaceAllString(s, "")                                                          // volatile header from the Go test server
@@ -208,6 +213,23 @@ func TestContractFixtures(t *testing.T) {
 	if !strings.HasPrefix(pendingID, "p_") {
 		t.Fatalf("%v", res)
 	}
+	// An agent signup: save_login with signup:true gets a vault-made signup id (never the caller's), a replace
+	// keeps it. Run on a separate daemon so the pending list of the later cases stays as it was.
+	es := newEnv(t)
+	es.grant()
+	sres := okOf(run(es, "save_login_signup", "agent", agentPeer, "save_login", map[string]any{"origin": "https://signup.example",
+		"username": "dave", "password": "pw-SIGNUP-ONE", "label": "Signup", "signup": true, "signup_id": "ignored-by-vaultd", "notes": "created by the agent"}), "save_login signup")
+	spid, _ := sres["pending_id"].(string)
+	ssid, _ := sres["signup_id"].(string)
+	if !strings.HasPrefix(spid, "p_") || ssid == "" || ssid == "ignored-by-vaultd" {
+		t.Fatalf("%v", sres)
+	}
+	signupNorm = strings.NewReplacer(spid, "p_FIXTURE-SIGNUP-PENDING-ID", ssid, "FIXTURE-SIGNUP-ID")
+	okOf(run(es, "save_login_signup_replace", "agent", agentPeer, "save_login", map[string]any{"origin": "https://signup.example",
+		"username": "dave", "password": "pw-SIGNUP-TWO", "replaces": spid}), "save_login replace")
+	run(es, "save_login_replace_unknown", "agent", agentPeer, "save_login", map[string]any{"origin": "https://signup.example",
+		"username": "dave", "password": "pw-SIGNUP-THREE", "replaces": "p_AAAAAAAAAAAAAAAAAAAAAA"})
+
 	f.mu.Lock()
 	f.origin = "https://news.example"
 	f.mu.Unlock()

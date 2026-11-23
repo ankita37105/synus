@@ -634,6 +634,62 @@ func (x *X) PVInboxDelete(ctx context.Context, userID, id string) error {
 	return notFoundIfZero(x.exec(ctx, x.db, `DELETE FROM pv_inbox WHERE user_id = ? AND id = ?`, userID, id))
 }
 
+// ---- peer deliveries ----
+
+func (x *X) PVPeerPut(ctx context.Context, userID string, it contracts.PVPeerItem) error {
+	if len(it.Sealed) > contracts.PVMaxPeerSealed {
+		return contracts.ErrPVLimit
+	}
+	return x.tx(ctx, func(t *sql.Tx) error {
+		if _, err := x.exec(ctx, t, `DELETE FROM pv_peer WHERE user_id = ? AND to_node = ? AND created_at < @?`,
+			userID, it.ToNode, it.CreatedAt-contracts.PVPeerKeep); err != nil {
+			return err
+		}
+		var have int
+		if err := x.row(ctx, t, `SELECT COUNT(*) FROM pv_peer WHERE user_id = ? AND to_node = ? AND id = ?`, userID, it.ToNode, it.ID).Scan(&have); err != nil {
+			return mapErr(err)
+		}
+		if have > 0 {
+			return nil
+		}
+		var n int
+		if err := x.row(ctx, t, `SELECT COUNT(*) FROM pv_peer WHERE user_id = ? AND to_node = ?`, userID, it.ToNode).Scan(&n); err != nil {
+			return mapErr(err)
+		}
+		if n >= contracts.PVMaxPeer {
+			return contracts.ErrPVLimit
+		}
+		_, err := x.exec(ctx, t, `INSERT INTO pv_peer(user_id, to_node, id, from_node, sealed, created_at) VALUES(?,?,?,?,?,@?)`,
+			userID, it.ToNode, it.ID, it.FromNode, it.Sealed, it.CreatedAt)
+		return err
+	})
+}
+
+func (x *X) PVPeerList(ctx context.Context, userID, toNode string, limit int) ([]contracts.PVPeerItem, error) {
+	if limit <= 0 || limit > contracts.PVMaxPeer {
+		limit = contracts.PVMaxPeer
+	}
+	rs, err := x.rows(ctx, x.db, `SELECT id, from_node, sealed, UNIX(created_at) FROM pv_peer WHERE user_id = ? AND to_node = ? ORDER BY created_at, id LIMIT ?`,
+		userID, toNode, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rs.Close()
+	out := []contracts.PVPeerItem{}
+	for rs.Next() {
+		it := contracts.PVPeerItem{ToNode: toNode}
+		if err := rs.Scan(&it.ID, &it.FromNode, &it.Sealed, &it.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rs.Err()
+}
+
+func (x *X) PVPeerDelete(ctx context.Context, userID, toNode, id string) error {
+	return notFoundIfZero(x.exec(ctx, x.db, `DELETE FROM pv_peer WHERE user_id = ? AND to_node = ? AND id = ?`, userID, toNode, id))
+}
+
 // ---- open flags ----
 
 func (x *X) PVSetOpen(ctx context.Context, o contracts.PVOpen) error {

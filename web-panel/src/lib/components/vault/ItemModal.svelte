@@ -4,10 +4,11 @@
 	import { pvault } from '$lib/api/pvault';
 	import { app } from '$lib/state/app.svelte';
 	import { toast } from '$lib/state/toast.svelte';
+	import { ms } from '$lib/util/time';
 	import { originHash, parseHosts, VaultError, type EnvPayload, type LoginPayload, type NotePayload } from '$lib/vault/crypto';
 	import { originFromInput } from '$lib/vault/encoding';
 	import { scopeOf, type VaultItem } from '$lib/vault/items';
-	import { parseTotpSecret } from '$lib/vault/util';
+	import { copyText, parseTotpSecret } from '$lib/vault/util';
 	import { vault } from '$lib/vault/vault.svelte';
 	import Button from '../Button.svelte';
 	import Input from '../Input.svelte';
@@ -20,9 +21,16 @@
 	interface Props {
 		type: 'login' | 'env' | 'note' | null;
 		existing?: VaultItem | null;
+		/** Opens a new item with these fields filled in (for "Add another account"). */
+		prefill?: { url?: string };
 		onclose: () => void;
 	}
-	let { type, existing = null, onclose }: Props = $props();
+	let { type, existing: existingProp = null, prefill, onclose }: Props = $props();
+
+	// "Add another account" inside a login's modal turns it into a new-login form for the same website.
+	let forceNew = $state(false);
+	const existing = $derived(forceNew ? null : existingProp);
+	const prefillUrl = $derived(forceNew ? String(((existingProp?.payload ?? {}) as Record<string, unknown>).url ?? '') : (prefill?.url ?? ''));
 
 	let label = $state('');
 	let url = $state('');
@@ -41,11 +49,14 @@
 	let error = $state('');
 
 	$effect(() => {
-		if (!type) return;
+		if (!type) {
+			forceNew = false;
+			return;
+		}
 		error = '';
 		const p = (existing?.payload ?? {}) as Record<string, unknown>;
 		label = String((type === 'note' ? p.title : p.label) ?? '');
-		url = String(p.url ?? '');
+		url = String(p.url ?? '') || (existing ? '' : prefillUrl);
 		username = String(p.username ?? '');
 		secret = String((type === 'login' ? p.password : p.value) ?? '');
 		totp = String(p.totp_secret ?? '');
@@ -72,6 +83,21 @@
 		} catch (e) {
 			toast.warn(`Your login is saved, but we couldn't update the one-device setting for it: ${errMessage(e)} Open it and save again to retry.`);
 		}
+	}
+
+	const P = $derived((existing?.payload ?? {}) as Record<string, unknown>);
+	const isAgent = $derived(type === 'login' && P.source === 'agent');
+	const serverName = $derived(app.nodes.find((n) => n.id === P.source_node)?.name ?? 'one of your servers');
+	const createdOn = $derived(new Date(ms((P.created_at as number | string | undefined) ?? existing?.created_at)).toLocaleDateString());
+	const previous = $derived(
+		((Array.isArray(P.previous_passwords) ? P.previous_passwords : []) as { password?: string; replaced_at?: number }[]).filter((x) => x && x.password)
+	);
+	const safeUrl = $derived(/^https?:\/\//i.test(String(P.url ?? '')) ? String(P.url) : '');
+	async function copyUser() {
+		if (await copyText(username)) toast.ok('Username copied.');
+	}
+	async function copyOld(pw: string) {
+		if (await copyText(pw)) toast.ok('Old password copied.');
 	}
 
 	const titles = { login: 'website login', env: 'API key', note: 'note' };
@@ -151,6 +177,33 @@
 
 <Modal open={!!type} title="{existing ? 'Edit' : 'Add'} {type ? titles[type] : ''}" width="max-w-xl" {onclose}>
 	{#if type}
+		{#if type === 'login' && existing}
+			<div class="mb-4 space-y-1.5 rounded-md border border-border px-3 py-2.5 text-sm" data-testid="login-details">
+				{#if safeUrl}
+					<p>Website <a class="ml-1 break-all text-accent underline" href={safeUrl} target="_blank" rel="noopener noreferrer">{safeUrl}</a></p>
+				{/if}
+				{#if username}
+					<p class="flex items-center gap-1">Username <span class="ml-1 break-all font-mono" style="letter-spacing:0">{username}</span>
+						<Button variant="ghost" size="sm" onclick={copyUser} label="Copy username">Copy</Button></p>
+				{/if}
+				{#if isAgent}
+					<p class="text-subtle" data-testid="created-by"><span class="rounded-full border border-border px-2 py-px text-xs">Added by the agent</span> Created by {serverName} on {createdOn}</p>
+					{#if P.notes}<p class="text-subtle" data-testid="agent-notes">{P.notes}</p>{/if}
+				{/if}
+				{#if previous.length}
+					<details data-testid="previous-passwords">
+						<summary class="cursor-pointer text-subtle">Previous passwords ({previous.length})</summary>
+						<ul class="mt-1.5 space-y-1">
+							{#each previous as old}
+								<li class="flex items-center gap-2"><span class="break-all font-mono" style="letter-spacing:0">{old.password}</span>
+									<Button variant="ghost" size="sm" onclick={() => copyOld(String(old.password))} label="Copy old password">Copy</Button></li>
+							{/each}
+						</ul>
+					</details>
+				{/if}
+				<Button variant="ghost" size="sm" onclick={() => (forceNew = true)}>Add another account</Button>
+			</div>
+		{/if}
 		<form class="space-y-4" onsubmit={(e) => { e.preventDefault(); void save(); }} autocomplete="off">
 			{#if type === 'login'}
 				<div class="grid gap-4 sm:grid-cols-2">

@@ -62,4 +62,5 @@ func aadNode(user, item string, ver int64) string {
 const (
 	aadNodeIdentity = "pv1|node|identity"
 	aadNodeRecovery = "pv1|node|recovery"
+	aadNodePeerSeen = "pv1|node|peerseen"
 )

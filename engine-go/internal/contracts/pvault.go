@@ -56,6 +56,12 @@ const (
 	PVMaxNodeWraps   = 2
 	PVMaxInbox       = 500
 	PVMaxInboxBytes  = 256 << 10
+	PVMaxPeer        = 500 // queued peer deliveries per target node
+	// A pv.peer box is one login (a few KiB): the sealed text is capped at 64 KiB of ciphertext, the same limit the
+	// node enforces when it opens one. PVMaxPeerSealed is that cap as unpadded base64 characters.
+	PVMaxPeerBytes  = 64 << 10
+	PVMaxPeerSealed = (PVMaxPeerBytes*4 + 2) / 3
+	PVPeerKeep       = 30 * 24 * 3600
 	PVTombstoneKeep  = 30 * 24 * 3600
 	PVHandshakeKeep  = 3600
 	PVMaxCT          = 64 << 10
@@ -155,6 +161,17 @@ type PVNodeKey struct {
 type PVInboxItem struct {
 	ID        string
 	NodeID    string
+	Sealed    string
+	CreatedAt int64
+}
+
+// PVPeerItem is a sealed node-to-node delivery waiting for its target node
+// (docs/specs/PVAULT-NODE.md pv.peer). Sealed to the target's vault key: the hub
+// cannot open it.
+type PVPeerItem struct {
+	ID        string
+	FromNode  string
+	ToNode    string
 	Sealed    string
 	CreatedAt int64
 }
@@ -288,6 +305,14 @@ type PVaultStore interface {
 	PVInboxPut(ctx context.Context, userID string, it PVInboxItem) error
 	PVInboxList(ctx context.Context, userID string) ([]PVInboxItem, error)
 	PVInboxDelete(ctx context.Context, userID, id string) error
+
+	// ---- peer deliveries (node to node, via the hub) ----
+	// PVPeerPut is an idempotent upsert by (user,to_node,id). Rows older than
+	// PVPeerKeep are dropped first; ErrPVLimit past PVMaxPeer rows for the target.
+	PVPeerPut(ctx context.Context, userID string, it PVPeerItem) error
+	// PVPeerList returns up to limit rows for the target, oldest first.
+	PVPeerList(ctx context.Context, userID, toNode string, limit int) ([]PVPeerItem, error)
+	PVPeerDelete(ctx context.Context, userID, toNode, id string) error
 
 	// ---- open flags ----
 	PVSetOpen(ctx context.Context, o PVOpen) error

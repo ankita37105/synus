@@ -494,3 +494,141 @@ func TestPVSessionSyncFansOutOnlyWithinRoster(t *testing.T) {
 	noPV(t, wsA, 100*time.Millisecond) // never echoed back to the sender
 	noPV(t, wsB, 100*time.Millisecond) // c's sync was dropped
 }
+
+func TestPVPeerStoresDeliversAndAcks(t *testing.T) {
+	f := newPVFix(t)
+	mk := func(name string) contracts.Node {
+		n, err := f.st.CreateNode(f.ctx, contracts.Node{UserID: f.user.ID, Name: name, Status: contracts.NodeStatusOffline, PubKey: "pk" + name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		caps := []string{wire.CapPVault}
+		_, _ = f.st.UpdateNode(f.ctx, f.user.ID, n.ID, contracts.NodePatch{Caps: &caps})
+		return n
+	}
+	b, c := mk("b"), mk("c")
+	f.setupVault(rosterJSON(f.node.ID, b.ID), 10) // c is not in the roster
+	wsA := f.connect(t)
+	sealed := b32bytes()
+
+	// B is offline: the row is stored and nothing is lost.
+	id1 := rid()
+	pvSend(t, wsA, "p1", wire.FramePVPeer, wire.PVPeerIn{ID: id1, ToNode: b.ID, Sealed: sealed})
+	waitFor(t, "peer row", func() bool { r, _ := f.pv.PVPeerList(f.ctx, f.user.ID, b.ID, 10); return len(r) == 1 })
+	// Not stored: self, node outside the roster, unknown node, bad id, bad sealed.
+	pvSend(t, wsA, "p2", wire.FramePVPeer, wire.PVPeerIn{ID: rid(), ToNode: f.node.ID, Sealed: sealed})
+	pvSend(t, wsA, "p3", wire.FramePVPeer, wire.PVPeerIn{ID: rid(), ToNode: c.ID, Sealed: sealed})
+	pvSend(t, wsA, "p4", wire.FramePVPeer, wire.PVPeerIn{ID: rid(), ToNode: "n_nope", Sealed: sealed})
+	pvSend(t, wsA, "p5", wire.FramePVPeer, wire.PVPeerIn{ID: "short", ToNode: b.ID, Sealed: sealed})
+	pvSend(t, wsA, "p6", wire.FramePVPeer, wire.PVPeerIn{ID: rid(), ToNode: b.ID, Sealed: "not+base64=="})
+	time.Sleep(200 * time.Millisecond)
+	if r, _ := f.pv.PVPeerList(f.ctx, f.user.ID, b.ID, 10); len(r) != 1 {
+		t.Fatalf("rows %+v", r)
+	}
+	if r, _ := f.pv.PVPeerList(f.ctx, f.user.ID, c.ID, 10); len(r) != 0 {
+		t.Fatalf("c rows %+v", r)
+	}
+
+	// B connects and reports its state: the queued delivery arrives; no ack keeps the row.
+	wsB := dial(t, f.serveAs(t, b))
+	defer wsB.CloseNow()
+	waitFor(t, "b online", func() bool { return f.hub.IsOnline(b.ID) })
+	pvSend(t, wsB, "s", wire.FramePVState, map[string]any{"items": []any{}, "roster_ts": 10})
+	fr := nextPV(t, wsB)
+	var out wire.PVPeerOut
+	_ = json.Unmarshal(fr.Data, &out)
+	if fr.Type != wire.FramePVPeer || out.ID != id1 || out.FromNode != f.node.ID || out.Sealed != sealed || out.CreatedAt == 0 {
+		t.Fatalf("%s %+v", fr.Type, out)
+	}
+	// A refusal that may pass (roster not accepted yet) keeps the row.
+	ack(t, wsB, fr, false, "roster_required", "x")
+	time.Sleep(200 * time.Millisecond)
+	if r, _ := f.pv.PVPeerList(f.ctx, f.user.ID, b.ID, 10); len(r) != 1 {
+		t.Fatalf("row dropped on a retryable refusal: %+v", r)
+	}
+	// A live delivery while B is online is pushed straight away; an ok ack deletes the row.
+	id2 := rid()
+	pvSend(t, wsA, "p7", wire.FramePVPeer, wire.PVPeerIn{ID: id2, ToNode: b.ID, Sealed: sealed})
+	fr = nextPV(t, wsB)
+	_ = json.Unmarshal(fr.Data, &out)
+	if fr.Type != wire.FramePVPeer || out.ID != id2 {
+		t.Fatalf("%s %+v", fr.Type, out)
+	}
+	ack(t, wsB, fr, true, "", "")
+	waitFor(t, "row deleted after ack", func() bool {
+		r, _ := f.pv.PVPeerList(f.ctx, f.user.ID, b.ID, 10)
+		return len(r) == 1 && r[0].ID == id1
+	})
+	// A permanent refusal deletes too.
+	pvSend(t, wsB, "s2", wire.FramePVState, map[string]any{"items": []any{}, "roster_ts": 10})
+	fr = nextPV(t, wsB)
+	ack(t, wsB, fr, false, "payload_invalid", "x")
+	waitFor(t, "row deleted after permanent refusal", func() bool {
+		r, _ := f.pv.PVPeerList(f.ctx, f.user.ID, b.ID, 10)
+		return len(r) == 0
+	})
+}
+
+func TestPVPeerRefusedFromNodeOutsideRoster(t *testing.T) {
+	f := newPVFix(t)
+	b, err := f.st.CreateNode(f.ctx, contracts.Node{UserID: f.user.ID, Name: "b", Status: contracts.NodeStatusOffline, PubKey: "pkb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setupVault(rosterJSON(b.ID), 10) // the sender (f.node) is not listed
+	ws := f.connect(t)
+	pvSend(t, ws, "p", wire.FramePVPeer, wire.PVPeerIn{ID: rid(), ToNode: b.ID, Sealed: b32bytes()})
+	time.Sleep(250 * time.Millisecond)
+	if r, _ := f.pv.PVPeerList(f.ctx, f.user.ID, b.ID, 10); len(r) != 0 {
+		t.Fatalf("rows %+v", r)
+	}
+}
+
+func TestPVPeerNeverCrossesUsers(t *testing.T) {
+	f := newPVFix(t)
+	other, err := f.st.CreateUser(f.ctx, "o@x.io", "O", "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := f.st.CreateNode(f.ctx, contracts.Node{UserID: other.ID, Name: "o", Status: contracts.NodeStatusOffline, PubKey: "pko"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setupVault(rosterJSON(f.node.ID, on.ID), 10) // a (forged) roster naming another user's node
+	ws := f.connect(t)
+	pvSend(t, ws, "p", wire.FramePVPeer, wire.PVPeerIn{ID: rid(), ToNode: on.ID, Sealed: b32bytes()})
+	time.Sleep(250 * time.Millisecond)
+	for _, u := range []string{f.user.ID, other.ID} {
+		if r, _ := f.pv.PVPeerList(f.ctx, u, on.ID, 10); len(r) != 0 {
+			t.Fatalf("user %s rows %+v", u, r)
+		}
+	}
+}
+
+// A pv.peer box is capped at 64 KiB of ciphertext (what vaultd accepts); the hub must not store bigger ones.
+func TestPVPeerSealedSizeCap(t *testing.T) {
+	f := newPVFix(t)
+	b, err := f.st.CreateNode(f.ctx, contracts.Node{UserID: f.user.ID, Name: "b", Status: contracts.NodeStatusOffline, PubKey: "pkb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := []string{wire.CapPVault}
+	_, _ = f.st.UpdateNode(f.ctx, f.user.ID, b.ID, contracts.NodePatch{Caps: &caps})
+	f.setupVault(rosterJSON(f.node.ID, b.ID), 10)
+	ws := f.connect(t)
+	raw := func(n int) string {
+		x := make([]byte, n)
+		rand.Read(x)
+		return b64.EncodeToString(x)
+	}
+	pvSend(t, ws, "big", wire.FramePVPeer, wire.PVPeerIn{ID: rid(), ToNode: b.ID, Sealed: raw(contracts.PVMaxPeerBytes + 1)})
+	pvSend(t, ws, "big2", wire.FramePVPeer, wire.PVPeerIn{ID: rid(), ToNode: b.ID, Sealed: raw(200 << 10)})
+	okID := rid()
+	pvSend(t, ws, "ok", wire.FramePVPeer, wire.PVPeerIn{ID: okID, ToNode: b.ID, Sealed: raw(contracts.PVMaxPeerBytes)})
+	waitFor(t, "64 KiB row", func() bool { r, _ := f.pv.PVPeerList(f.ctx, f.user.ID, b.ID, 10); return len(r) == 1 })
+	time.Sleep(200 * time.Millisecond)
+	r, _ := f.pv.PVPeerList(f.ctx, f.user.ID, b.ID, 10)
+	if len(r) != 1 || r[0].ID != okID {
+		t.Fatalf("rows %+v", r)
+	}
+}

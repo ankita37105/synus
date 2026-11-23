@@ -258,6 +258,16 @@ function helperGoals(a: Record<string, unknown> | null): string[] {
 	return g ? [g] : [];
 }
 
+/** host of a url (or the text itself when it is not one) for the vault steps */
+function vaultHost(raw: string): string {
+	if (!raw) return '';
+	try {
+		return new URL(raw.includes('://') ? raw : `https://${raw}`).host;
+	} catch {
+		return clip(raw, 60);
+	}
+}
+
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 
 function toolView(tool: string, running: boolean, a: Record<string, unknown> | null, detail: string | undefined): StepView | null {
@@ -341,6 +351,35 @@ function toolView(tool: string, running: boolean, a: Record<string, unknown> | n
 			return { icon: 'monitor', label: t('Checking the page console', 'Checked the page console'), sub: '' };
 		case 'vision_analyze':
 			return { icon: 'eye', label: t('Looking at an image', 'Looked at an image'), sub: '' };
+		case 'browser_vault': {
+			// Never reads `password`: only action, url/host, username, label.
+			const action = pick(a, 'action');
+			const host = vaultHost(pick(a, 'url', 'host', 'site'));
+			const user = pick(a, 'username', 'user', 'email');
+			const hostUser = [host, user].filter(Boolean).join(' · ');
+			switch (action) {
+				case 'create_login':
+					return { icon: 'key', label: t('Creating account', 'Created account'), sub: hostUser };
+				case 'fill_new_password':
+					return { icon: 'key', label: t('Filling password', 'Filled password'), sub: '' };
+				case 'save_login':
+					return { icon: 'key', label: t('Saving login', 'Saved login to vault'), sub: hostUser };
+				case 'login':
+					return { icon: 'key', label: t('Logging in', 'Logged in'), sub: pick(a, 'label') || host };
+				case 'request_login':
+					return { icon: 'lock', label: t('Asking for a login', 'Asked for a login'), sub: pick(a, 'label') || host };
+				case 'list':
+					return { icon: 'lock', label: t('Checking saved logins', 'Checked saved logins'), sub: '' };
+				case 'fill':
+					return { icon: 'key', label: t('Filling in a login', 'Filled in a login'), sub: pick(a, 'label') || host };
+				case 'enter_code':
+					return { icon: 'key', label: t('Entering a code', 'Entered a code'), sub: '' };
+				case 'unlock':
+					return { icon: 'lock', label: t('Unlocking the vault', 'Unlocked the vault'), sub: '' };
+				default:
+					return { icon: 'lock', label: t('Using saved logins', 'Used saved logins'), sub: '' };
+			}
+		}
 		case 'image_generate':
 			return { icon: 'image', label: t('Making an image', 'Made an image'), sub: clip(pick(a, 'prompt'), 60) };
 		default:

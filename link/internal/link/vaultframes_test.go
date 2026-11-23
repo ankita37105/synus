@@ -238,3 +238,15 @@ func storeDir(t *testing.T) string {
 	}
 	return d
 }
+
+func TestPVPeerFrameRelayedToVaultd(t *testing.T) {
+	r := newPVRig(t)
+	if a := r.frame(t, TypePVRoster, r.roster(10)); a["ok"] != true {
+		t.Fatalf("roster: %v", a)
+	}
+	// Reaches vaultd (not "unknown pv frame"): a sender outside the roster is refused there.
+	a := r.frame(t, TypePVPeer, map[string]any{"id": "AAAAAAAAAAAAAAAAAAAAAA", "from_node": "n_9", "created_at": 1, "sealed": rb.EncodeToString(make([]byte, 80))})
+	if a["ok"] != false || a["code"] != "roster_mismatch" {
+		t.Fatalf("%v", a)
+	}
+}

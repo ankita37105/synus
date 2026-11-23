@@ -336,6 +336,16 @@ export interface LoginPayload extends BasePayload {
 	single_session?: boolean;
 	/** The server that should hold the only session when single_session is set. */
 	owner_node?: string;
+	/** Set on agent-created accounts: 'agent', with the server in source_node. */
+	source?: string;
+	source_node?: string;
+	/** Id of the agent signup that created this login; lets a later save from the same signup update it without review. */
+	signup_id?: string;
+	/** Revision of an agent signup (bumped by each replace); an older message never overwrites a newer one. */
+	signup_rev?: number;
+	/** Unix seconds when the login was first saved. */
+	created_at?: number;
+	previous_passwords?: { password: string; replaced_at: number }[];
 }
 export interface NotePayload extends BasePayload {
 	title: string;

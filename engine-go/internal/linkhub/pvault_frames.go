@@ -83,6 +83,8 @@ func (h *Hub) readPV(c *conn, f wire.Frame) bool {
 		h.pvInbox(ctx, c, f.Data)
 	case wire.FramePVSessionSync:
 		h.pvSessionSync(ctx, c, f.Data)
+	case wire.FramePVPeer:
+		h.pvPeerIn(ctx, c, f.Data)
 	case wire.FramePVRecoverResult:
 		h.pvRecoverResult(ctx, c, f.Data)
 	case wire.FramePVSessions:
@@ -195,6 +197,88 @@ func (h *Hub) pvSessionSync(ctx context.Context, c *conn, data json.RawMessage) 
 		_ = h.Send(ctx, t.NodeID, wire.FramePVSessionSync, wire.PVSessionSyncOut{
 			OriginBlind: in.OriginBlind, FromNode: c.nodeID, CapturedAt: in.CapturedAt, Sealed: t.Sealed,
 		})
+	}
+}
+
+// pvPeerIn stores a sealed node-to-node delivery for the target node and pushes it when the
+// target is connected. Both nodes must be in the user's stored roster, and the target must be
+// one of the sender's own user's nodes (GetNode is scoped by user), so a node can never queue
+// anything for another user's server. The hub never opens the sealed box.
+func (h *Hub) pvPeerIn(ctx context.Context, c *conn, data json.RawMessage) {
+	if len(data) > contracts.PVMaxPeerSealed+4096 {
+		return
+	}
+	var in wire.PVPeerIn
+	if err := json.Unmarshal(data, &in); err != nil || len(in.ID) != 22 || in.Sealed == "" || in.ToNode == "" || in.ToNode == c.nodeID {
+		return
+	}
+	if len(in.Sealed) > contracts.PVMaxPeerSealed { // 64 KiB of ciphertext, as vaultd accepts
+		return
+	}
+	for _, r := range in.ID {
+		if !(r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return
+		}
+	}
+	if raw, err := pvB64.Strict().DecodeString(in.Sealed); err != nil || len(raw) > contracts.PVMaxPeerBytes {
+		return
+	}
+	st := h.pvStore(ctx)
+	if st == nil {
+		return
+	}
+	state, err := st.PVGetState(ctx, c.userID)
+	if err != nil {
+		return
+	}
+	inRoster := rosterNodes(state.Roster)
+	if !inRoster[c.nodeID] || !inRoster[in.ToNode] {
+		log.Printf("linkhub: peer delivery from %s refused: not both in the user's roster", c.nodeID)
+		return
+	}
+	if _, err := h.st.GetNode(ctx, c.userID, in.ToNode); err != nil {
+		log.Printf("linkhub: peer delivery from %s refused: target is not this user's node", c.nodeID)
+		return
+	}
+	it := contracts.PVPeerItem{ID: in.ID, FromNode: c.nodeID, ToNode: in.ToNode, Sealed: in.Sealed, CreatedAt: time.Now().Unix()}
+	if err := st.PVPeerPut(ctx, c.userID, it); err != nil {
+		log.Printf("linkhub: store peer delivery: %v", err)
+		return
+	}
+	if capable, online, err := h.PVSupports(ctx, c.userID, in.ToNode); err == nil && capable && online {
+		h.pvSendPeer(c.userID, it)
+	}
+}
+
+// pvSendPeer pushes one stored delivery; the row is deleted when the target acks it (or refuses it for good).
+func (h *Hub) pvSendPeer(userID string, it contracts.PVPeerItem) {
+	out := wire.PVPeerOut{ID: it.ID, FromNode: it.FromNode, CreatedAt: it.CreatedAt, Sealed: it.Sealed}
+	err := h.RequestAsync(it.ToNode, wire.FramePVPeer, out, pvAckTimeout, func(a Ack, err error) {
+		if err != nil {
+			return // stays queued; resent on the target's next pv.state
+		}
+		if !a.OK {
+			var head struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal(a.Raw, &head)
+			switch head.Code {
+			case "bad_request", "payload_invalid", "ct_open_failed", "too_large", "roster_mismatch", "user_mismatch":
+				// the node will never take this one
+			default:
+				return // roster_required, trust_unconfirmed, vaultd_unavailable ...: try again later
+			}
+		}
+		st := h.pvStore(h.bgCtx)
+		if st == nil {
+			return
+		}
+		if e := st.PVPeerDelete(h.bgCtx, userID, it.ToNode, it.ID); e != nil && !errors.Is(e, contracts.ErrNotFound) {
+			log.Printf("linkhub: delete peer delivery: %v", e)
+		}
+	})
+	if err != nil && !errors.Is(err, ErrOffline) {
+		log.Printf("linkhub: send pv.peer to %s: %v", it.ToNode, err)
 	}
 }
 
@@ -495,6 +579,14 @@ func (h *Hub) pvRedeliver(c *conn, ns wire.PVState) {
 		}
 		sent++
 		h.pvSendPut(c.userID, c.nodeID, g, it)
+	}
+	if rosterOK && listed[c.nodeID] {
+		if rows, err := st.PVPeerList(ctx, c.userID, c.nodeID, pvMaxFramesPerRedelivery); err == nil {
+			for _, it := range rows {
+				it.ToNode = c.nodeID
+				h.pvSendPeer(c.userID, it)
+			}
+		}
 	}
 	for itemID, v := range has {
 		if have[itemID] || sent >= pvMaxFramesPerRedelivery {

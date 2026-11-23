@@ -153,7 +153,8 @@ class VaultBackend(ABC):
     def http(self, request: dict[str, Any]) -> dict[str, Any]:
         raise VaultUnsupported()
 
-    def save_login(self, origin: str, username: str, password: str, label: str = "") -> dict[str, Any]:
+    def save_login(self, origin: str, username: str, password: str, label: str = "", *, replaces: str = "",
+                   signup: bool = False, notes: str = "") -> dict[str, Any]:
         raise VaultUnsupported()
 
     def session_capture(self, cdp_url: str, target_id: str, origin: str, item: str = "") -> dict[str, Any]:
@@ -312,10 +313,15 @@ class SynusBrokerBackend(VaultBackend):
         wait = float(request.get("timeout_ms") or 15000) / 1000.0 + 5.0
         return self.call("http", request, timeout=wait)
 
-    def save_login(self, origin, username, password, label=""):
+    def save_login(self, origin, username, password, label="", *, replaces="", signup=False, notes=""):
         args = {"origin": origin, "username": username, "password": password}
         if label:
             args["label"] = label
+        for key, value in (("replaces", replaces), ("notes", notes)):
+            if value:
+                args[key] = value
+        if signup:
+            args["signup"] = True  # vaultd mints the secret signup id and returns it
         return self.call("save_login", args)
 
     def session_capture(self, cdp_url, target_id, origin, item=""):

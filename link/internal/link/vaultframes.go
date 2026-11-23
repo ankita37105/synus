@@ -13,7 +13,7 @@ import (
 
 // Private Vault frames (docs/specs/PVAULT-NODE.md section 1). The link never holds vault keys:
 // it forwards each hub pv.* frame to synus-vaultd over its local socket and relays the answer
-// as pv.ack. vaultd queues outbound frames (pv.inbox, pv.session_sync, pv.recover_result) in
+// as pv.ack. vaultd queues outbound frames (pv.inbox, pv.session_sync, pv.peer, pv.recover_result) in
 // its outbox; the link polls pull_outbox every 2 s while connected and sends them.
 
 // Capability and frame types.
@@ -25,6 +25,7 @@ const (
 	TypePVPut           = "pv.put"
 	TypePVDelete        = "pv.delete"
 	TypePVSessionSync   = "pv.session_sync" // both directions
+	TypePVPeer          = "pv.peer"         // both directions: sealed login delivery between the user's servers
 	TypePVRecover       = "pv.recover"
 	TypePVSites         = "pv.sites"          // hub to node: single-session site rules
 	TypePVSessionForget = "pv.session_forget" // hub to node: delete one saved session
@@ -58,6 +59,7 @@ var pvOps = map[string]string{
 	TypePVPut:           "pv_put",
 	TypePVDelete:        "pv_delete",
 	TypePVSessionSync:   "pv_session_sync",
+	TypePVPeer:          "pv_peer",
 	TypePVRecover:       "pv_recover",
 	TypePVSites:         "pv_sites",
 	TypePVSessionForget: "pv_session_forget",
@@ -112,7 +114,7 @@ func (h *Handler) dispatchPV(f Frame) {
 	case TypePVInboxPub:
 		// Convenience copy only: the node takes inbox_pub from the verified roster.
 		h.pvAck(f, nil, nil)
-	case TypePVRoster, TypePVPut, TypePVDelete, TypePVSessionSync, TypePVRecover, TypePVSites, TypePVSessionForget, TypePVTrust:
+	case TypePVRoster, TypePVPut, TypePVDelete, TypePVSessionSync, TypePVPeer, TypePVRecover, TypePVSites, TypePVSessionForget, TypePVTrust:
 		h.enqueueStore(func() { h.handlePV(f) }) // ordered with the other store changes
 	default:
 		h.pvAck(f, &vaultd.Error{Code: "bad_request", Msg: "unknown pv frame"}, nil)

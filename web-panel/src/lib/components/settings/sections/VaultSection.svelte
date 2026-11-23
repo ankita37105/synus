@@ -7,6 +7,7 @@
 	import HonestCopy from '../../vault/HonestCopy.svelte';
 	import ReverifyCard from '../../vault/ReverifyCard.svelte';
 	import SetupWizard from '../../vault/SetupWizard.svelte';
+	import InboxWaitingBanner from '../../vault/InboxWaitingBanner.svelte';
 	import UnlockCard from '../../vault/UnlockCard.svelte';
 	import VaultOpen from '../../vault/VaultOpen.svelte';
 
@@ -37,6 +38,7 @@
 		<VaultOpen />
 		<div class="mt-8 border-t border-border pt-8"><HonestCopy /></div>
 	{:else}
+		<InboxWaitingBanner />
 		<UnlockCard />
 		<div class="mt-8 border-t border-border pt-8"><HonestCopy /></div>
 	{/if}

@@ -668,7 +668,12 @@ BROWSER_VAULT_SCHEMA = {
         "install, the password for a login, card fields after the user confirms, address fields; refused unless the "
         "page origin matches the item; on a Synus server it is the same as login); save_login (nothing saved for this "
         "site: the user enters it in a masked prompt, Hermes saves it and logs in; after YOU signed up somewhere, pass "
-        "username + password + url to store the new account); request_login (url, optional label/purpose: asks the user "
+        "username + password + url to store the new account); create_login (username [+ url, label, purpose, length, symbols, replaces, fill_username]: sign up on the "
+        "current page with a password the vault generates; you never see it. It is saved to the user's vault and typed "
+        "into the new-password and confirm fields, so call it on a signup form instead of choosing a password, then "
+        "submit the form; pass replaces=<handle of the earlier create_login> if the site rejected the password); "
+        "fill_new_password (handle from create_login: type that password into the current page again, same site only; "
+        "after 30 minutes use login); request_login (url, optional label/purpose: asks the user "
         "in the chat for a login card, waits until it reaches this server, returns the handle for login; use it when list "
         "shows no login for the site); enter_code (a one-time/2FA code "
         "after the password on a plain install: generated from a saved authenticator key or asked of the user; "
@@ -680,13 +685,23 @@ BROWSER_VAULT_SCHEMA = {
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list", "login", "fill", "save_login", "request_login", "enter_code", "unlock"]},
-            "handle": {"type": "string", "description": "login / fill / enter_code: a handle from list (item id or exact label)."},
-            "username": {"type": "string", "description": "login / fill: with url, pick the saved login whose username matches "
+            "action": {"type": "string", "enum": ["list", "login", "fill", "save_login", "create_login", "fill_new_password", "request_login", "enter_code", "unlock"]},
+            "handle": {"type": "string", "description": "login / fill / enter_code: a handle from list (item id or exact label). fill_new_password: the handle create_login returned."},
+            "username": {"type": "string", "description": "create_login (required): the email or username to sign up with. login / fill: with url, pick the saved login whose username matches "
                                                           "(several accounts per site). save_login: the username/email you signed up with."},
             "password": {"type": "string", "description": "save_login only, for a signup YOU just completed with a password you "
                                                           "generated: saves it without prompting. Never ask the user for a password."},
-            "purpose": {"type": "string", "description": "request_login only: short reason shown to the user."},
+            "purpose": {"type": "string", "description": "request_login: short reason shown to the user. create_login: why "
+                                                          "the account exists (max 200 chars, saved as the login's notes)."},
+            "length": {"type": "integer", "minimum": 8, "maximum": 64,
+                       "description": "create_login: preferred password length (the site's rules win)."},
+            "symbols": {"type": "boolean", "description": "create_login: whether the password may contain symbols "
+                                                          "(the site's rules win)."},
+            "replaces": {"type": "string", "description": "create_login: handle of an earlier create_login in this task for "
+                                                          "the same site (e.g. the site rejected the password); the vault "
+                                                          "replaces that unconfirmed login instead of adding one."},
+            "fill_username": {"type": "boolean", "description": "create_login: also type username into the form's empty "
+                                                                "username/email field (default true)."},
             "url": {"type": "string", "description": "login: the login page to start from (must be on the saved site; with "
                                                      "username it also selects the account). request_login: the website "
                                                      "(required). save_login with password: the site signed up on."},
@@ -721,15 +736,18 @@ def _handle_vault_broker(action: str, handle: str, label: str, tid: Optional[str
     """SYNUS: route one action to ``synus-vaultd`` (tools/browser_vault_broker.py)."""
     from tools.browser_vault_broker import handle as broker_handle
 
+    symbols = args.get("symbols")
     extra = {"username": str(args.get("username") or ""), "password": str(args.get("password") or ""),
-             "purpose": str(args.get("purpose") or ""), "clarify_callback": clarify_callback}
+             "purpose": str(args.get("purpose") or ""), "clarify_callback": clarify_callback,
+             "length": args.get("length"), "symbols": symbols if isinstance(symbols, bool) else None,
+             "replaces": str(args.get("replaces") or ""), "fill_username": args.get("fill_username") is not False}
     if action in ("list", "unlock"):
         return broker_handle(action, handle, label, tid) or ""
     if action == "request_login":  # no page involved: a question to the user, then a vault poll
         return broker_handle(action, handle, label, tid, str(args.get("url") or ""), **extra) or ""
-    if action not in ("login", "fill", "save_login", "enter_code"):
+    if action not in ("login", "fill", "save_login", "enter_code", "create_login", "fill_new_password"):
         return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, login, save_login, "
-                                                       "request_login, enter_code or unlock."})
+                                                       "create_login, fill_new_password, request_login, enter_code or unlock."})
     if (args.get("target") or "browser") != "browser":
         return json.dumps({"success": False, "error_type": "invalid_target",
                            "error": "The server vault works on the managed automation browser (target 'browser')."})
@@ -749,6 +767,9 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
     from agent.vault_backend import get_broker
     if get_broker() is not None:
         return _handle_vault_broker(action, handle, label, tid, args, kwargs.get("clarify_callback"))
+    if action in ("create_login", "fill_new_password"):
+        return json.dumps({"success": False, "error_type": "unsupported",
+                           "error": f"{action} needs a Synus server vault. Ask the user to add the login in the app."})
     if action == "request_login":
         return json.dumps({"success": False, "error_type": "unsupported",
                            "error": "request_login works on a Synus server only. Ask the user to add the login in the app."})
