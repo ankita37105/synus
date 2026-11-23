@@ -23,7 +23,10 @@ type ScopeIn struct {
 	// SecretID is the one key the run may use, or PoolID the pool it may use
 	// (exactly one is set).
 	SecretID, PoolID string
-	Expires          time.Time
+	// Auto marks a run on the Auto model: the hub proxy may then fail over to
+	// the user's other hub keys when the chosen one is rate limited or out of quota.
+	Auto    bool
+	Expires time.Time
 }
 
 // ScopeMinter signs a per-task hub-LLM token (httpapi owns the key).
@@ -112,6 +115,7 @@ func (o *Orch) scopeRun(ctx context.Context, t contracts.Task, run *wire.RunData
 	cp, isPool := o.poolFor(ctx, t.UserID, t.Model)
 	if hubStored(sec) && o.scope != nil {
 		in := ScopeIn{UserID: t.UserID, NodeID: t.NodeID, TaskID: t.ID, Expires: time.Now().Add(scopeTTL)}
+		in.Auto = len(run.Models) > 0
 		if isPool {
 			in.PoolID = cp.ID
 		} else {

@@ -51,6 +51,12 @@ func newMemberStub(t *testing.T, reply string) *memberStub {
 			w.Header().Set("Retry-After", "120")
 			w.WriteHeader(429)
 			fmt.Fprint(w, `{"error":{"message":"slow down"}}`)
+		case "400":
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":{"message":"bad request"}}`)
+		case "quota":
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"error":{"message":"Request limit reached. Please upgrade your plan or wait for the daily limit to reset at 00:00 UTC."}}`)
 		case "401":
 			w.WriteHeader(401)
 			fmt.Fprint(w, `{"error":{"message":"bad key"}}`)

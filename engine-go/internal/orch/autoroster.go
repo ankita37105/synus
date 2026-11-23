@@ -57,6 +57,14 @@ type AutoRosterDeps struct {
 	// id, model) seen since the given time; optional (the Store's
 	// UnreliableToolModels when it has one).
 	Unreliable func(ctx context.Context, userID string, since time.Time) (map[[2]string]int, error)
+	// Cooling, optional, reports a (key, model) the hub skips right now; Auto
+	// puts those last.
+	Cooling AutoCooling
+
+	// ordered / usable, when set, receive the ranked candidates and usable
+	// keys (AutoFailover).
+	ordered *[]llm.Candidate
+	usable  *map[string]contracts.Secret
 }
 
 // UnreliableWindow is how long an "unreliable tools" mark keeps a model out of Auto.
@@ -123,11 +131,86 @@ func (o *Orch) autoRosterFor(ctx context.Context, in ResolveIn, node contracts.N
 	if ul, ok := o.st.(unreliableLister); ok {
 		d.Unreliable = ul.UnreliableToolModels
 	}
+	d.Cooling = o.autoCoolingFn()
 	p, err := buildAutoPlan(ctx, d, in.UserID, node.ID)
 	if err != nil {
 		return autoChoice{}, false
 	}
 	return p, true
+}
+
+// AutoCooling reports whether the hub is skipping a (key, model) right now:
+// rate limited, failing, or the key's plan quota used up.
+type AutoCooling func(secretID, model string) bool
+
+// SetAutoCooling sets the health check Auto uses to put skipped models last.
+func (o *Orch) SetAutoCooling(f AutoCooling) {
+	o.mu.Lock()
+	o.autoCooling = f
+	o.mu.Unlock()
+}
+
+func (o *Orch) autoCoolingFn() AutoCooling {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.autoCooling
+}
+
+// AutoFailover lists, best first, the hub-stored (key, model) pairs an Auto
+// run of userID on nodeID may move to when its model is rate limited or its
+// key's quota is used up: the Auto pick's own trust ranking (models proven
+// to call tools, key defaults, known families; never models marked as faking
+// tool calls), healthy ones first. Keys sealed on the server are left out:
+// only the hub proxy calls this. Nil when nothing is usable.
+func (o *Orch) AutoFailover(ctx context.Context, userID, nodeID, text string) []llm.Candidate {
+	node, err := o.st.GetNode(ctx, userID, nodeID)
+	if err != nil {
+		return nil
+	}
+	o.mu.Lock()
+	src := o.autoSource
+	o.mu.Unlock()
+	var ordered []llm.Candidate
+	usable := map[string]contracts.Secret{}
+	d := AutoRosterDeps{Store: fixedNode{AutoRosterStore: o.st, node: node}, HubModels: src,
+		Req: llm.AutoRequest{Text: text}, Cooling: o.autoCoolingFn(), ordered: &ordered, usable: &usable}
+	if tl, ok := o.st.(toolModelLister); ok {
+		d.ToolModels = tl.ToolModels
+	}
+	if tc, ok := o.st.(toolCountLister); ok {
+		d.ToolCounts = tc.ToolModelCounts
+	}
+	if ul, ok := o.st.(unreliableLister); ok {
+		d.Unreliable = ul.UnreliableToolModels
+	}
+	if _, err := buildAutoPlan(ctx, d, userID, nodeID); err != nil {
+		return nil
+	}
+	out := ordered[:0:0]
+	for _, c := range ordered {
+		if s, ok := usable[c.SecretID]; ok && hubStored(s) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// coolingLast moves the candidates cooling reports behind the others,
+// keeping the order otherwise (nil cooling: unchanged).
+func coolingLast(cands []llm.Candidate, cooling AutoCooling) []llm.Candidate {
+	if cooling == nil || len(cands) == 0 {
+		return cands
+	}
+	out := make([]llm.Candidate, 0, len(cands))
+	var cool []llm.Candidate
+	for _, c := range cands {
+		if cooling(c.SecretID, c.Model) {
+			cool = append(cool, c)
+		} else {
+			out = append(out, c)
+		}
+	}
+	return append(out, cool...)
 }
 
 // fixedNode answers GetNode with the node the caller already loaded.
@@ -219,9 +302,17 @@ func buildAutoPlan(ctx context.Context, d AutoRosterDeps, userID, nodeID string)
 		// the strongest family, whatever the message.
 		req.Mode = "deep"
 	}
-	ordered := llm.PickAuto(cands, req)
+	// Models the hub is skipping right now (rate limited, or the key's plan
+	// quota used up) go last, for the main pick and the helpers' roster alike:
+	// a mission cycle must not re-pick the key that just failed.
+	cands = coolingLast(cands, d.Cooling)
+	ordered := coolingLast(llm.PickAuto(cands, req), d.Cooling)
 	if len(ordered) == 0 {
 		return autoChoice{}, ErrNoAutoModel
+	}
+	if d.ordered != nil {
+		*d.ordered = ordered
+		*d.usable = usable
 	}
 	main := ordered[0]
 	mainSec := usable[main.SecretID]
@@ -231,6 +322,11 @@ func buildAutoPlan(ctx context.Context, d AutoRosterDeps, userID, nodeID string)
 			return false
 		}
 		return !d.Scoped || !hubStored(s) || c.SecretID == mainSec.ID
+	}
+	if d.Cooling != nil && !d.Cooling(main.SecretID, main.Model) {
+		// The main model works: helpers stay off models the hub is skipping.
+		base := allowed
+		allowed = func(c llm.Candidate) bool { return base(c) && !d.Cooling(c.SecretID, c.Model) }
 	}
 	return autoChoice{secret: mainSec, model: main.Model, roster: autoRoster(cands, main, allowed, AutoRosterMax)}, nil
 }

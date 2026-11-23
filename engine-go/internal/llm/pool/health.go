@@ -38,6 +38,10 @@ type Outcome struct {
 	RetryAfter time.Duration // provider Retry-After, when known
 	Latency    time.Duration // time to first output (or total) of a successful attempt
 	Tokens     int           // tokens used (charged to the TPM bucket)
+	// Quota marks a provider plan/daily quota that is used up (a 429 or 402
+	// whose text says so, llm.IsQuotaError). It applies to the whole key: every
+	// model on it shares the plan, so the key cools until the quota resets.
+	Quota bool
 }
 
 // OK reports whether the attempt succeeded.
@@ -57,6 +61,7 @@ func OutcomeOf(err error, latency time.Duration, u llm.Usage) Outcome {
 		if o.Status == 0 && o.Kind == llm.KindNone {
 			o.Failed = true
 		}
+		o.Quota = llm.IsQuotaError(le.Status, le.Message)
 		return o
 	}
 	o.Failed = true
@@ -122,6 +127,9 @@ type Health struct {
 	now  func() time.Time
 	m    map[string]*memberHealth
 	pick uint64
+	// keys holds key-wide cooldowns (secret id -> until): a used-up plan quota
+	// takes every model of the key out (Outcome.Quota).
+	keys map[string]time.Time
 }
 
 // NewHealth returns an empty Health. now may be nil (time.Now).
@@ -129,7 +137,7 @@ func NewHealth(now func() time.Time) *Health {
 	if now == nil {
 		now = time.Now
 	}
-	return &Health{now: now, m: map[string]*memberHealth{}}
+	return &Health{now: now, m: map[string]*memberHealth{}, keys: map[string]time.Time{}}
 }
 
 func (h *Health) get(k string) *memberHealth {
@@ -145,6 +153,7 @@ func (h *Health) get(k string) *memberHealth {
 func (h *Health) ForgetSecret(secretID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	delete(h.keys, secretID)
 	for k := range h.m {
 		if len(k) > len(secretID) && k[:len(secretID)] == secretID && k[len(secretID)] == '|' {
 			delete(h.m, k)
@@ -209,6 +218,23 @@ func (h *Health) Report(d Deployment, o Outcome, cooldown time.Duration, allowed
 		mh.authFailed = true
 		mh.disabled = now.Add(AuthDisableFor)
 		mh.lastErr = "authentication failed"
+	case o.Quota:
+		// The key's plan quota is used up: every model on it is out until the
+		// quota resets (QuotaReset; a longer Retry-After wins).
+		until := QuotaReset(now)
+		if o.RetryAfter > 0 && now.Add(o.RetryAfter).After(until) {
+			until = now.Add(o.RetryAfter)
+		}
+		if h.keys == nil {
+			h.keys = map[string]time.Time{}
+		}
+		if until.After(h.keys[d.SecretID]) {
+			h.keys[d.SecretID] = until
+		}
+		if until.After(mh.cooldown) {
+			mh.cooldown = until
+		}
+		mh.lastErr = "plan quota used up"
 	case o.Status == 429:
 		// Rate limited: back off, but it is not a failure.
 		d := o.RetryAfter
@@ -263,13 +289,40 @@ func itoa(n int) string {
 func (h *Health) Cooling(d Deployment) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	now := h.now()
+	if h.keys[d.SecretID].After(now) {
+		return true
+	}
 	mh := h.m[d.Key()]
 	if mh == nil {
 		return false
 	}
-	now := h.now()
 	return mh.cooldown.After(now) || mh.disabled.After(now)
 }
+
+// KeyCooling reports whether the whole key is out (its plan quota is used up)
+// and until when.
+func (h *Health) KeyCooling(secretID string) (time.Time, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	until := h.keys[secretID]
+	return until, until.After(h.now())
+}
+
+// QuotaReset is when a used-up daily quota is assumed to come back: the next
+// 00:00 UTC, but at least quotaMinCooldown from now (so a quota hit just
+// before midnight is not retried in a tight loop).
+func QuotaReset(now time.Time) time.Time {
+	u := now.UTC()
+	next := time.Date(u.Year(), u.Month(), u.Day()+1, 0, 0, 0, 0, time.UTC)
+	if next.Sub(now) < quotaMinCooldown {
+		next = now.Add(quotaMinCooldown)
+	}
+	return next
+}
+
+// quotaMinCooldown is the shortest key-wide cooldown after a quota error.
+const quotaMinCooldown = 5 * time.Minute
 
 // Snapshot returns the state of d.
 func (h *Health) Snapshot(d Deployment) State {
@@ -285,6 +338,9 @@ func (h *Health) Snapshot(d Deployment) State {
 	st.LatencyMS = mh.ewma * 1000
 	if mh.cooldown.After(now) {
 		st.CooldownUntil = mh.cooldown
+	}
+	if k := h.keys[d.SecretID]; k.After(now) && k.After(st.CooldownUntil) {
+		st.CooldownUntil = k
 	}
 	if mh.disabled.After(now) {
 		st.DisabledUntil = mh.disabled

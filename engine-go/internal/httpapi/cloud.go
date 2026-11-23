@@ -47,7 +47,7 @@ func (s *server) initCloud() {
 	if s.orch != nil {
 		s.orch.SetScopeMinter(func(in orch.ScopeIn) string {
 			return s.mintScopedLLMToken(llmClaims{User: in.UserID, Task: in.TaskID, Node: in.NodeID,
-				Secret: in.SecretID, Pool: in.PoolID, Exp: in.Expires.Unix()})
+				Secret: in.SecretID, Pool: in.PoolID, Auto: in.Auto, Exp: in.Expires.Unix()})
 		})
 	}
 	if s.deps.HubKeys == nil || s.deps.Link == nil || s.orch == nil {

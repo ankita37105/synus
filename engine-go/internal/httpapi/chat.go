@@ -15,6 +15,7 @@ import (
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/llm"
+	"github.com/synus/hub/internal/llm/pool"
 	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/wire"
 )
@@ -260,6 +261,10 @@ func (s *server) ensureAutoSource() {
 	if _, loaded := autoSourceSet.LoadOrStore(s.orch, struct{}{}); loaded {
 		return
 	}
+	// Auto puts models the proxy is skipping (rate limited, quota used up) last.
+	s.orch.SetAutoCooling(func(secretID, model string) bool {
+		return s.poolHealth().Cooling(pool.Deployment{SecretID: secretID, Model: model})
+	})
 	s.orch.SetAutoSource(func(ctx context.Context, userID string) ([]llm.Candidate, error) {
 		entries, err := s.listModels(ctx, userID, true)
 		if err != nil {

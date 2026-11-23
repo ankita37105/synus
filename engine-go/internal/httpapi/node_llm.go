@@ -583,6 +583,7 @@ func (fo *fwdOpts) ok(start time.Time, tokens int) {
 type attemptFail struct {
 	outcome pool.Outcome
 	skip    bool // not the member's fault (it cannot serve this wire); try the next one
+	msg     string // the provider's error text, when known (quota detection)
 	replay  func(w http.ResponseWriter)
 }
 
@@ -644,14 +645,18 @@ func forwardOpt(w http.ResponseWriter, r *http.Request, t *llmTarget, wireName, 
 		eb = bytes.ReplaceAll(eb, []byte(t.key), []byte("[redacted]"))
 		eb = []byte(llm.ScrubKeys(string(eb)))
 		status := resp.StatusCode
-		out := pool.Outcome{Status: status, RetryAfter: llmRetryAfter(resp.Header.Get("Retry-After"))}
-		return failOrWrite(w, fo, out, func(w http.ResponseWriter) {
+		out := pool.Outcome{Status: status, RetryAfter: llmRetryAfter(resp.Header.Get("Retry-After")), Quota: llm.IsQuotaError(status, string(eb))}
+		f := failOrWrite(w, fo, out, func(w http.ResponseWriter) {
 			for k, v := range hdr {
 				w.Header()[k] = v
 			}
 			w.WriteHeader(status)
 			_, _ = w.Write(eb)
 		})
+		if f != nil {
+			f.msg = string(eb)
+		}
+		return f
 	}
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		return forwardStreamOpt(w, r, resp, wireName, hdr, fo, start)
@@ -1036,7 +1041,7 @@ func (s *server) handleNodeLLMChat(w0 http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteModel(w, body, t.meta)
-	serveChat(w, r, t, body, nil)
+	s.serveTarget(w, r, wireOpenAI, epChat, body, t)
 }
 
 // serveChat answers POST chat/completions on target t (fo nil: no failover).
@@ -1076,7 +1081,7 @@ func (s *server) handleNodeLLMResponses(w0 http.ResponseWriter, r *http.Request)
 		return
 	}
 	noteModel(w, body, t.meta)
-	serveResponses(w, r, t, body, nil)
+	s.serveTarget(w, r, wireOpenAI, epResponses, body, t)
 }
 
 // serveResponses answers POST responses on target t.
@@ -1114,7 +1119,7 @@ func (s *server) handleNodeLLMMessages(w0 http.ResponseWriter, r *http.Request) 
 		return
 	}
 	noteModel(w, body, t.meta)
-	serveMessages(w, r, t, body, nil)
+	s.serveTarget(w, r, wireAnthropic, epMessages, body, t)
 }
 
 // serveMessages answers POST anthropic messages on target t.
@@ -1200,7 +1205,11 @@ func runTranslatedOpt(w http.ResponseWriter, r *http.Request, c llm.Client, req 
 	start := time.Now()
 	fail := func(err error) *attemptFail {
 		o := pool.OutcomeOf(err, 0, llm.Usage{})
-		return failOrWrite(w, fo, o, func(w http.ResponseWriter) { upstreamErr(w, r, em.wire(), err) })
+		f := failOrWrite(w, fo, o, func(w http.ResponseWriter) { upstreamErr(w, r, em.wire(), err) })
+		if f != nil {
+			f.msg = err.Error()
+		}
+		return f
 	}
 	if !stream {
 		msg, usage, err := c.Stream(r.Context(), req, func(llm.Delta) error { return nil })

@@ -1,0 +1,79 @@
+package httpapi
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/wire"
+)
+
+// autoEnv is a pool env whose server can use the hub LLM proxy (so its Auto
+// pick and failover see the hub keys ka and kb).
+func autoEnv(t *testing.T) *poolEnv {
+	t.Helper()
+	p := newPoolEnv(t, nil)
+	caps := []string{wire.CapHubLLM}
+	if _, err := p.st.UpdateNode(context.Background(), p.uid, p.nodeID, contracts.NodePatch{Caps: &caps}); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// An Auto run whose key is out of plan quota moves to the owner's other key
+// within the same request, and the used-up key is skipped from then on.
+func TestAutoRun_QuotaFailsOverToOtherKey(t *testing.T) {
+	p := autoEnv(t)
+	p.task("auto1", contracts.TaskRunning, "ka", "gpt-a")
+	tok := p.scopedToken(llmClaims{Task: "auto1", Secret: "ka", Auto: true})
+	p.a.set("quota")
+	for _, stream := range []bool{false, true} {
+		body := `{"model":"gpt-a","messages":[{"role":"user","content":"hi"}]}`
+		if stream {
+			body = `{"model":"gpt-a","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+		}
+		code, raw := p.call("POST", pChat, tok, nil, body)
+		if code != 200 || !strings.Contains(raw, "from-B") {
+			t.Fatalf("stream=%v: %d %s", stream, code, raw)
+		}
+	}
+	if p.a.n() != 1 {
+		t.Fatalf("the used-up key was called %d times, want 1 (key-wide cooldown)", p.a.n())
+	}
+	// Every model of the key is out, not only the one that failed: a call on
+	// another model of ka goes straight to kb.
+	if code, raw := p.call("POST", pChat, tok, nil, `{"model":"gpt-z","messages":[{"role":"user","content":"hi"}]}`); code != 200 || !strings.Contains(raw, "from-B") || p.a.n() != 1 {
+		t.Fatalf("other model on the used-up key: %d %s (a calls %d)", code, raw, p.a.n())
+	}
+	// The shared health shows it (pools and the Auto pick read the same state).
+	_, m := p.do("GET", "/api/pools/"+p.poolID+"/health", p.tok, nil)
+	if h0 := m["members"].([]any)[0].(map[string]any); h0["state"] != "cooldown" || !strings.Contains(h0["last_error"].(string), "quota") {
+		t.Fatalf("health = %v", h0)
+	}
+}
+
+// A run on a fixed model never moves to another key: the error is returned
+// as the provider sent it.
+func TestFixedRun_QuotaDoesNotFailOver(t *testing.T) {
+	p := autoEnv(t)
+	p.task("fixed1", contracts.TaskRunning, "ka", "gpt-a")
+	tok := p.scopedToken(llmClaims{Task: "fixed1", Secret: "ka"})
+	p.a.set("quota")
+	code, raw := p.call("POST", pChat, tok, nil, `{"model":"gpt-a","messages":[{"role":"user","content":"hi"}]}`)
+	if code != 429 || !strings.Contains(raw, "daily limit") || p.b.n() != 0 {
+		t.Fatalf("%d %s (b calls %d)", code, raw, p.b.n())
+	}
+}
+
+// A bad request is not retried on other keys.
+func TestAutoRun_BadRequestDoesNotFailOver(t *testing.T) {
+	p := autoEnv(t)
+	p.task("auto2", contracts.TaskRunning, "ka", "gpt-a")
+	tok := p.scopedToken(llmClaims{Task: "auto2", Secret: "ka", Auto: true})
+	p.a.set("400")
+	code, _ := p.call("POST", pChat, tok, nil, `{"model":"gpt-a","messages":[{"role":"user","content":"hi"}]}`)
+	if code != 400 || p.b.n() != 0 {
+		t.Fatalf("%d (b calls %d)", code, p.b.n())
+	}
+}

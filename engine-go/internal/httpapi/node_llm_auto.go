@@ -1,0 +1,149 @@
+package httpapi
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/synus/hub/internal/hubkeys"
+	"github.com/synus/hub/internal/llm"
+	"github.com/synus/hub/internal/llm/pool"
+)
+
+// Hub LLM proxy: single-key calls, their health, and Auto failover.
+//
+// Every single-key call reports its outcome to the shared pool health, so a
+// key that is rate limited, failing, or out of plan quota (llm.IsQuotaError:
+// the whole key cools until the quota resets) is skipped by the cloud Auto
+// model and put last by the Auto pick of server runs (mission cycles included).
+//
+// A run on the Auto model (its scoped token carries the Auto claim) does not
+// stop at the first key: when the chosen (key, model) fails before any byte
+// reached the node (429, quota, 5xx, network, empty reply), the proxy moves on
+// to the next of the owner's hub keys in Auto order (orch.AutoFailover, the
+// same trust ranking as the pick). The node cannot choose these keys; only the
+// hub fails over, for the run's own task.
+
+// maxAutoFailover caps the extra upstream attempts of one Auto request.
+const maxAutoFailover = 3
+
+// serveTarget answers one request on target t (see above).
+func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, wireName string, ep llmEndpoint, body []byte, t *llmTarget) {
+	ctx := r.Context()
+	h := s.poolHealth()
+	model := bodyModel(body)
+	if model == "" {
+		model = hubkeys.ModelOrDefault(t.meta)
+	}
+	primary := pool.Deployment{SecretID: t.secretID, Model: model}
+	cl, scoped := claimsFrom(r)
+	auto := scoped && cl.Auto && s.orch != nil
+	var fail *attemptFail
+	// An Auto run skips its chosen model while the hub knows it is cooling
+	// (rate limited, or its key's quota used up), as long as another works.
+	if !auto || !h.Cooling(primary) {
+		fail = s.attemptTarget(w, r, ep, t, body, primary, h)
+		if fail == nil {
+			return
+		}
+		if !auto || !failoverWorthy(fail) {
+			fail.replay(w)
+			return
+		}
+	}
+	node := nodeFrom(ctx)
+	free := fail == nil // the request's own budget charge is still unused
+	tried := map[string]bool{t.secretID + "|" + llm.ModelKey(model): true}
+	extra := 0
+	for _, c := range s.orch.AutoFailover(ctx, node.UserID, node.ID, "") {
+		if extra >= maxAutoFailover || ctx.Err() != nil {
+			break
+		}
+		k := c.SecretID + "|" + llm.ModelKey(c.Model)
+		if tried[k] {
+			continue
+		}
+		tried[k] = true
+		dep := pool.Deployment{SecretID: c.SecretID, Model: c.Model}
+		if h.Cooling(dep) {
+			continue // includes every model of a key whose quota ran out
+		}
+		nt, rf := s.targetFor(ctx, node.UserID, c.SecretID)
+		if rf != nil {
+			continue
+		}
+		if !free && !s.spendLLMBudget(ctx, node.UserID) {
+			break
+		}
+		free = false
+		extra++
+		llmAuditf("node_llm user=%s node=%s task=%s auto_failover from=%s/%s to=%s/%s", node.UserID, node.ID, cl.Task, t.secretID, model, c.SecretID, c.Model)
+		if rec, ok := w.(*llmRecorder); ok {
+			rec.secret, rec.model = c.SecretID, c.Model
+		}
+		f := s.attemptTarget(w, r, ep, nt, setBodyModel(body, c.Model), dep, h)
+		if f == nil {
+			return
+		}
+		fail = f
+		if !failoverWorthy(f) {
+			break
+		}
+	}
+	if fail == nil {
+		// The chosen model was skipped and nothing else could serve: try it after all.
+		if fail = s.attemptTarget(w, r, ep, t, body, primary, h); fail == nil {
+			return
+		}
+	}
+	fail.replay(w)
+}
+
+// attemptTarget makes one deferred attempt on t and reports it to health.
+func (s *server) attemptTarget(w http.ResponseWriter, r *http.Request, ep llmEndpoint, t *llmTarget, body []byte, dep pool.Deployment, h *pool.Health) *attemptFail {
+	fo := &fwdOpts{deferFail: true, onOK: func(lat time.Duration, tokens int) {
+		h.Report(dep, pool.Outcome{Latency: lat, Tokens: tokens}, 0, 0)
+	}}
+	end := h.Begin(dep)
+	var fail *attemptFail
+	switch ep {
+	case epChat:
+		fail = serveChat(w, r, t, body, fo)
+	case epResponses:
+		fail = serveResponses(w, r, t, body, fo)
+	default:
+		fail = serveMessages(w, r, t, body, fo)
+	}
+	end()
+	if fail != nil && !fail.skip {
+		o := fail.outcome
+		if !o.Quota && fail.msg != "" {
+			o.Quota = llm.IsQuotaError(o.Status, fail.msg)
+		}
+		fail.outcome = o
+		// The default cooldown (1 minute) and one allowed failure, as pools without settings.
+		h.Report(dep, o, 0, 0)
+	}
+	return fail
+}
+
+// failoverWorthy reports whether another key may succeed where this attempt
+// failed: rate limits and used-up quotas, provider errors, network failures
+// and empty replies (not a bad request, which every key would refuse).
+func failoverWorthy(f *attemptFail) bool {
+	if f == nil {
+		return false
+	}
+	if f.skip {
+		return true
+	}
+	o := f.outcome
+	switch {
+	case o.Quota, o.Failed, o.Status == 429, o.Status == 402, o.Status == 408, o.Status >= 500:
+		return true
+	case o.Status == 401 || o.Status == 403:
+		return true // this key is broken; another may work
+	case o.Kind == llm.KindEmpty:
+		return true
+	}
+	return false
+}

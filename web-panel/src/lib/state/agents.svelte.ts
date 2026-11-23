@@ -182,6 +182,25 @@ function taskRow(child: Task, parentId: string): SubAgent {
 	};
 }
 
+const DEFAULT_NAME = /^Agent \d+$/;
+
+/**
+ * Number the default helper names ("Agent N", per task from 1) sequentially across the task lists
+ * of one chat, given oldest task first. Custom names are left alone; rows are copied only when the
+ * name changes, and the first task keeps its numbers.
+ */
+export function renumberAgents(lists: SubAgent[][]): SubAgent[][] {
+	let n = 0;
+	return lists.map((list) =>
+		list.map((a) => {
+			if (a.kind !== 'hermes' || !DEFAULT_NAME.test(a.name)) return a;
+			n++;
+			const name = `Agent ${n}`;
+			return name === a.name ? a : { ...a, name };
+		})
+	);
+}
+
 class AgentsState {
 	/** hermes rows (events + GET), task_id -> agents in spawn order */
 	rows = $state<Record<string, SubAgent[]>>({});
@@ -214,6 +233,21 @@ class AgentsState {
 				: list.map((a) =>
 						isFinalAgent(a.status) ? (a.can.length ? { ...a, can: [] } : a) : { ...a, status: 'stopped', can: [], ended_at: a.ended_at ?? (ms(t?.finished_at) || null) }
 					);
+		}
+		// a mission runs many cycles in one chat; each task numbers its helpers from 1, so number the
+		// default "Agent N" names again across the whole chat (tasks oldest first)
+		const byThread: Record<string, string[]> = {};
+		for (const taskId of Object.keys(out)) {
+			const th = live.tasks[taskId]?.thread_id || this.threads[taskId];
+			if (th) (byThread[th] ??= []).push(taskId);
+		}
+		const startOf = (id: string) => ms(live.tasks[id]?.started_at) || Math.min(...(out[id] ?? []).map((a) => a.started_at ?? Infinity));
+		for (const ids of Object.values(byThread)) {
+			if (ids.length < 2) continue;
+			ids.sort((a, b) => startOf(a) - startOf(b) || (a < b ? -1 : 1));
+			const lists = ids.map((id) => out[id] ?? []);
+			const renamed = renumberAgents(lists);
+			ids.forEach((id, i) => (out[id] = renamed[i]!));
 		}
 		// delegated child tasks come after the hermes rows, oldest first
 		const children = Object.values(live.tasks)

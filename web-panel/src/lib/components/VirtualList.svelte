@@ -17,8 +17,10 @@
 		key?: (item: T, index: number) => string | number;
 		class?: string;
 		label?: string;
+		/** let wheel scrolling continue into the parent at the ends (for lists nested in a scrolling page) */
+		chain?: boolean;
 	}
-	let { items, itemHeight, overscan = 6, children, height, key, class: cls = '', label }: Props = $props();
+	let { items, itemHeight, overscan = 6, children, height, key, class: cls = '', label, chain = false }: Props = $props();
 
 	let el = $state<HTMLDivElement>();
 	let scrollTop = $state(0);
@@ -46,7 +48,7 @@
 
 <div
 	bind:this={el}
-	class="vlist relative overflow-y-auto overscroll-contain {cls}"
+	class="vlist relative overflow-y-auto {chain ? 'overscroll-auto' : 'overscroll-contain'} {cls}"
 	style={height != null ? `height:${height}px` : 'height:100%'}
 	onscroll={() => el && (scrollTop = el.scrollTop)}
 	role="list"

@@ -137,6 +137,7 @@ type Orch struct {
 	// autoSource, when set, lists the user's hub-stored models for the Auto
 	// model on server runs (httpapi: the GET /api/models listing).
 	autoSource AutoSource
+	autoCooling AutoCooling
 
 	// memSearch, when set, is the shared memory used for run.context.memory (memory.go).
 	memSearch MemorySearcher

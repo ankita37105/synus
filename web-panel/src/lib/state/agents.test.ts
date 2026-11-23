@@ -561,3 +561,31 @@ describe('agents v2: step result, helper files, follow-up', () => {
 		expect(fu).not.toHaveBeenCalled();
 	});
 });
+
+describe('helper names across the cycles of one chat', () => {
+	it('numbers default names sequentially over tasks, oldest task first', () => {
+		live.apply(E('task_update', task({ id: 'k2', started_at: 100 })));
+		const sp = (taskId: string, id: string, name: string, started_at: number) =>
+			E('agent_spawned', { task_id: taskId, agent: agent({ id, task_id: taskId, name, started_at }) });
+		// cycle 2 arrives first in the stream; cycle 1 has 3 helpers, cycle 2 has 2 (each from "Agent 1")
+		live.apply(sp('k2', 'b1', 'Agent 1', 101));
+		live.apply(sp('k2', 'b2', 'Agent 2', 102));
+		live.apply(sp('k1', 'a1', 'Agent 1', 5));
+		live.apply(sp('k1', 'a2', 'Agent 2', 6));
+		live.apply(sp('k1', 'a3', 'Agent 3', 7));
+		const names = ['k1', 'k2'].flatMap((t) => agents.list(t).map((a) => a.name));
+		expect(names).toEqual(['Agent 1', 'Agent 2', 'Agent 3', 'Agent 4', 'Agent 5']);
+		expect(new Set(names).size).toBe(5);
+	});
+
+	it('keeps custom names and does not touch other chats', () => {
+		live.apply(E('task_update', task({ id: 'k2', started_at: 100 })));
+		live.apply(E('task_update', task({ id: 'x1', thread_id: 't2', started_at: 50 }), 't2'));
+		live.apply(E('agent_spawned', { task_id: 'k1', agent: agent({ id: 'a1', name: 'Agent 1' }) }));
+		live.apply(E('agent_spawned', { task_id: 'k2', agent: agent({ id: 'b1', task_id: 'k2', name: 'Researcher' }) }));
+		live.apply(E('agent_spawned', { task_id: 'k2', agent: agent({ id: 'b2', task_id: 'k2', name: 'Agent 2' }) }));
+		live.apply(E('agent_spawned', { task_id: 'x1', agent: agent({ id: 'c1', task_id: 'x1', name: 'Agent 1' }) }, 't2'));
+		expect(agents.list('k2').map((a) => a.name)).toEqual(['Researcher', 'Agent 2']);
+		expect(agents.list('x1').map((a) => a.name)).toEqual(['Agent 1']);
+	});
+});

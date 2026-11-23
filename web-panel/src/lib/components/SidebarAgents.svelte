@@ -14,6 +14,7 @@
 	import { app } from '$lib/state/app.svelte';
 	import { live } from '$lib/state/live.svelte';
 	import { missions } from '$lib/state/missions.svelte';
+	import { sidebarSections } from '$lib/state/sidebar-sections.svelte';
 	import AgentAvatar from './AgentAvatar.svelte';
 	import Icon from './Icon.svelte';
 	import VirtualList from './VirtualList.svelte';
@@ -136,6 +137,7 @@
 		return 'text-subtle';
 	}
 
+	const sectionOpen = $derived(sidebarSections.isOpen('agents'));
 	const totalWorking = $derived(groups.reduce((n, g) => n + g.working, 0));
 
 	// past VIRTUAL_AT rows (hundreds of helpers expanded) the tree renders as one flat list of
@@ -225,13 +227,29 @@
 
 {#if groups.length}
 	<section class="sba mt-2 border-t border-border px-2 pt-2" aria-labelledby="sb-agents" data-testid="sidebar-agents">
-		<h2 class="eyebrow flex items-center justify-between px-2.5 pb-1" id="sb-agents">
-			<span>Agents</span>
-			{#if totalWorking}<span class="inline-flex items-center gap-1 text-[11px] normal-case tracking-normal text-subtle"><span class="h-1.5 w-1.5 rounded-full bg-running" style="animation: pulse-dot 1.4s infinite"></span>{totalWorking} working</span>{/if}
+		<h2 class="eyebrow pb-1" id="sb-agents">
+			<button
+				type="button"
+				class="pressable flex w-full items-center justify-between rounded-md px-2.5 py-0.5 text-left uppercase hover:text-fg"
+				style="font:inherit;letter-spacing:inherit;text-transform:inherit"
+				aria-expanded={sectionOpen}
+				aria-controls="sb-agents-body"
+				data-testid="sidebar-agents-toggle"
+				onclick={() => sidebarSections.toggle('agents')}
+			>
+				<span class="flex items-center gap-1.5">
+					<Icon name="chevron-right" size={10} class="shrink-0 transition-transform {sectionOpen ? 'rotate-90' : ''}" />
+					Agents
+				</span>
+				{#if totalWorking}<span class="inline-flex items-center gap-1 text-[11px] normal-case tracking-normal text-subtle"><span class="h-1.5 w-1.5 rounded-full bg-running" style="animation: pulse-dot 1.4s infinite"></span>{totalWorking} working</span>{/if}
+			</button>
 		</h2>
-		{#if virtual}
+		<div id="sb-agents-body" hidden={!sectionOpen}>
+		{#if !sectionOpen}
+			<!-- collapsed -->
+		{:else if virtual}
 			<div class="h-[42vh]" data-testid="sidebar-agents-virtual">
-				<VirtualList items={flatRows} itemHeight={ROW_H} overscan={10} key={(r) => r.key} label="Agents by chat">
+				<VirtualList items={flatRows} itemHeight={ROW_H} overscan={10} key={(r) => r.key} label="Agents by chat" chain>
 					{#snippet children(r: Row)}
 						<div style="height:{ROW_H}px" class="overflow-hidden">
 							{#if r.type === 'main'}
@@ -250,7 +268,7 @@
 				</VirtualList>
 			</div>
 		{:else}
-			<ul class="max-h-[42vh] space-y-px overflow-y-auto" aria-label="Agents by chat">
+			<ul class="space-y-px" aria-label="Agents by chat">
 				{#each groups as g (g.threadId)}
 					{@const isOpenFold = !folded[g.threadId]}
 					{@const v = visible(g)}
@@ -275,6 +293,7 @@
 				{/each}
 			</ul>
 		{/if}
+		</div>
 	</section>
 {/if}
 

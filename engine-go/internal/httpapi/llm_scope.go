@@ -48,7 +48,10 @@ type llmClaims struct {
 	Node   string `json:"n"`
 	Secret string `json:"s,omitempty"`
 	Pool   string `json:"p,omitempty"`
-	Exp    int64  `json:"e"`
+	// Auto: the run is on the Auto model, so the proxy may fail over to the
+	// owner's other hub keys (never chosen by the caller; see serveTarget).
+	Auto bool  `json:"a,omitempty"`
+	Exp  int64 `json:"e"`
 }
 
 func (s *server) scopedSig(payload string) string {

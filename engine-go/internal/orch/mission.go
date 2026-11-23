@@ -963,7 +963,14 @@ func (o *Orch) applyFinish(ctx context.Context, userID string, t contracts.Task,
 			if t.Status == contracts.TaskDone && text != "" {
 				m.LastReport = text
 			}
-			m.NextWakeAt = now.Add(MissionBackoff(m.Idle)).UnixMilli()
+			wait := MissionBackoff(m.Idle)
+			if t.Status == contracts.TaskFailed && quotaFailure(t.Error) && wait < missionMaxWait {
+				// The model plan's quota is used up on every key the run could
+				// reach (the hub proxy already tried the others): retrying in
+				// minutes only burns cycles.
+				wait = missionMaxWait
+			}
+			m.NextWakeAt = now.Add(wait).UnixMilli()
 		}
 		return true
 	})
@@ -1148,4 +1155,16 @@ func (o *Orch) emitMission(ctx context.Context, m contracts.Mission) {
 		m.Needs = []string{}
 	}
 	o.link.Emit(ctx, m.UserID, m.ThreadID, wire.KindMissionUpdated, wire.MissionUpdated{ThreadID: m.ThreadID, Mission: &m})
+}
+
+// quotaFailure reports a run that failed because the model plan's quota is
+// used up ("HTTP 429: Request limit reached ... daily limit", HTTP 402).
+func quotaFailure(msg string) bool {
+	switch {
+	case strings.Contains(msg, "402"):
+		return llm.IsQuotaError(402, msg)
+	case strings.Contains(msg, "429"):
+		return llm.IsQuotaError(429, msg)
+	}
+	return false
 }

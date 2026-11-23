@@ -1,0 +1,76 @@
+package orch
+
+import (
+	"testing"
+	"time"
+
+	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/llm"
+)
+
+func TestCoolingLastKeepsOrder(t *testing.T) {
+	cs := []llm.Candidate{
+		llm.NewCandidate("ka", "custom", "a1"), llm.NewCandidate("ka", "custom", "a2"),
+		llm.NewCandidate("kb", "custom", "b1"), llm.NewCandidate("kc", "custom", "c1"),
+	}
+	got := coolingLast(cs, func(secretID, model string) bool { return secretID == "ka" })
+	want := []string{"b1", "c1", "a1", "a2"}
+	for i, c := range got {
+		if c.Model != want[i] {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
+	}
+	if got := coolingLast(cs, nil); got[0].Model != "a1" {
+		t.Fatal("nil cooling must keep the order")
+	}
+}
+
+// A key the hub reports as cooling (e.g. its plan quota is used up) is not
+// re-picked by Auto while another key works: a mission cycle moves on.
+func TestHubRun_AutoSkipsCoolingKey(t *testing.T) {
+	e, n := hubAutoEnv(t)
+	r, err := e.o.ResolveServer(e.ctx, ResolveIn{UserID: e.user, NodeID: n.ID, Model: "auto", Mode: "deep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := r.Secret.ID
+	e.o.SetAutoCooling(func(secretID, model string) bool { return secretID == first })
+	r, err = e.o.ResolveServer(e.ctx, ResolveIn{UserID: e.user, NodeID: n.ID, Model: "auto", Mode: "deep"})
+	if err != nil || !r.Auto || r.Secret.ID == first {
+		t.Fatalf("cooling key re-picked: %+v %v", r.Secret.ID, err)
+	}
+	for _, m := range r.Roster {
+		if m.SecretID == first {
+			t.Fatalf("roster uses the cooling key: %+v", r.Roster)
+		}
+	}
+	got := e.o.AutoFailover(e.ctx, e.user, n.ID, "")
+	if len(got) == 0 || got[0].SecretID == first || got[len(got)-1].SecretID != first {
+		t.Fatalf("failover order = %+v", got)
+	}
+}
+
+// A cycle that failed because the model plan's quota is used up waits the
+// longest backoff instead of retrying in two minutes.
+func TestMission_QuotaFailureWaitsLongest(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	c1 := e.cycleTasks(th.ID)[0]
+	msg := "HTTP 429: Request limit reached. Please upgrade your plan or wait for the daily limit to reset at 00:00 UTC."
+	if _, err := e.st.UpdateTask(e.ctx, e.user, c1.ID, contracts.TaskPatch{Error: &msg}); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(c1.ID, contracts.TaskFailed, nil)
+	eventually(t, "failure applied", func() bool { return e.mission(th.ID).Idle == 1 })
+	if m := e.mission(th.ID); m.NextWakeAt != now.Add(missionMaxWait).UnixMilli() {
+		t.Fatalf("next wake = %d, want %d", m.NextWakeAt, now.Add(missionMaxWait).UnixMilli())
+	}
+	if quotaFailure("HTTP 500: boom") || !quotaFailure(msg) {
+		t.Fatal("quotaFailure")
+	}
+}

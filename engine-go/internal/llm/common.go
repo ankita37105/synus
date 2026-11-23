@@ -179,6 +179,9 @@ func (b *base_) doN(ctx context.Context, method, path string, body []byte, strea
 		}
 		e := b.httpError(resp)
 		resp.Body.Close()
+		if resp.StatusCode == 429 && IsQuotaError(e.Status, e.Message) {
+			return nil, e // a used-up plan quota does not come back within seconds
+		}
 		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
 			last = &retryAfterErr{err: e, after: parseRetryAfter(resp.Header.Get("Retry-After"))}
 			continue

@@ -20,6 +20,7 @@
 	import { unread } from '$lib/state/unread.svelte';
 	import { missions } from '$lib/state/missions.svelte';
 	import SidebarAgents from './SidebarAgents.svelte';
+	import { sidebarSections } from '$lib/state/sidebar-sections.svelte';
 	import type { SectionId } from './settings/registry';
 
 	interface Props {
@@ -229,7 +230,23 @@
 		</a>
 	</div>
 
-	<nav class="mt-2 space-y-px px-2" aria-label="Main">
+	<!-- one scroll box for menu, agents and chats: the whole body scrolls with wheel/trackpad -->
+	<div class="sb-body mt-2 min-h-0 flex-1 overflow-y-auto overscroll-auto" data-testid="sidebar-body">
+	<h2 class="eyebrow px-2 pb-1">
+		<button
+			type="button"
+			class="pressable flex w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 text-left uppercase hover:text-fg"
+			style="font:inherit;letter-spacing:inherit;text-transform:inherit"
+			aria-expanded={sidebarSections.isOpen('menu')}
+			aria-controls="sb-menu-body"
+			data-testid="sidebar-menu-toggle"
+			onclick={() => sidebarSections.toggle('menu')}
+		>
+			<Icon name="chevron-right" size={10} class="shrink-0 transition-transform {sidebarSections.isOpen('menu') ? 'rotate-90' : ''}" />
+			Menu
+		</button>
+	</h2>
+	<nav id="sb-menu-body" class="space-y-px px-2" aria-label="Main" hidden={!sidebarSections.isOpen('menu')}>
 		{#each nav as n (n.href)}
 			{@const active = n.section ? settings.open && settings.section === n.section : path.startsWith(n.href)}
 			<a
@@ -251,12 +268,25 @@
 
 	<SidebarAgents {onnavigate} />
 
-	<div class="mt-2 flex min-h-0 flex-1 flex-col border-t border-border pt-2">
-		<h2 class="eyebrow flex items-center justify-between px-4 pb-1">
-			<span>Chats</span>
-			{#if unread.total > 0}<span class="text-[11px] normal-case tracking-normal text-accent">{unread.total} new</span>{/if}
+	<div class="mt-2 flex flex-col border-t border-border pt-2">
+		<h2 class="eyebrow flex items-center justify-between px-2 pb-1">
+			<button
+				type="button"
+				class="pressable flex w-full items-center justify-between rounded-md px-2.5 py-0.5 text-left uppercase hover:text-fg"
+				style="font:inherit;letter-spacing:inherit;text-transform:inherit"
+				aria-expanded={sidebarSections.isOpen('chats')}
+				aria-controls="sb-chats-body"
+				data-testid="sidebar-chats-toggle"
+				onclick={() => sidebarSections.toggle('chats')}
+			>
+				<span class="flex items-center gap-1.5">
+					<Icon name="chevron-right" size={10} class="shrink-0 transition-transform {sidebarSections.isOpen('chats') ? 'rotate-90' : ''}" />
+					Chats
+				</span>
+				{#if unread.total > 0}<span class="text-[11px] normal-case tracking-normal text-accent">{unread.total} new</span>{/if}
+			</button>
 		</h2>
-		<div class="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+		<div id="sb-chats-body" class="px-2 pb-3" hidden={!sidebarSections.isOpen('chats')}>
 			{#each projectGroups as g (g.id)}
 				{@const key = 'p:' + g.id}
 				{@const open = isOpen(key, true, g.items)}
@@ -302,6 +332,7 @@
 				<p class="px-2.5 py-2 text-[13px] text-subtle">Your conversations will appear here.</p>
 			{/if}
 		</div>
+	</div>
 	</div>
 
 	{#if live.status !== 'open' && live.status !== 'idle'}
