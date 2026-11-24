@@ -20,7 +20,7 @@ test('signup lands in the app; guided setup (SSH + fingerprint confirm + install
 	await page.getByRole('button', { name: 'Sign up' }).click();
 
 	// onboarding is not forced: new users land in the app with a setup checklist
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	const checklist = page.getByTestId('setup-checklist');
 	await expect(checklist).toBeVisible();
 	await expect(checklist.locator('a[data-done="false"]')).toHaveCount(3);
@@ -89,7 +89,7 @@ test('signup lands in the app; guided setup (SSH + fingerprint confirm + install
 	await page.getByLabel('Bot name').fill('Nova');
 	await page.getByRole('button', { name: 'Finish setup' }).click();
 
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await expect(page.getByRole('heading', { level: 1 })).toContainText('Nova');
 
 	// everything done: the checklist says so and can be dismissed for good
@@ -104,9 +104,9 @@ test('signup lands in the app; guided setup (SSH + fingerprint confirm + install
 
 	// onboarded users are bounced away from /onboarding and /login
 	await page.goto('/onboarding');
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.goto('/login');
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 
 	await page.context().storageState({ path: AUTH_STATE });
 });
@@ -120,7 +120,7 @@ test('wrong host fingerprint / bad host surfaces the API error', async ({ browse
 	await page.getByLabel('Email').fill('second@example.com');
 	await page.getByLabel('Password').fill('correct-horse-battery');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.goto('/onboarding');
 	await page.getByLabel('Host', { exact: true }).fill('192.168.1.5');
 	await page.getByLabel('SSH password').fill('x');

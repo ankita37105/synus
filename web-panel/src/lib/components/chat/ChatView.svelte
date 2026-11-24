@@ -47,6 +47,7 @@
 	import { unread } from '$lib/state/unread.svelte';
 	import MissionBar from '$lib/components/MissionBar.svelte';
 	import DigestCard from '$lib/components/DigestCard.svelte';
+	import SetupChecklist from '$lib/components/SetupChecklist.svelte';
 	import type { Bot } from '$lib/api/types';
 	import RightPanel from '$lib/components/shell/RightPanel.svelte';
 	import PanelEmpty from '$lib/components/shell/PanelEmpty.svelte';
@@ -609,6 +610,7 @@
 					<BotAvatar look={botLook(bot)} size={56} class="mb-5" />
 					<p class="text-[26px] font-semibold leading-tight tracking-tighter">What should {bot.name} do?</p>
 					{#if bot.label}<p class="mt-2 text-sm text-muted">{bot.label}</p>{/if}
+					<div class="mt-6 w-full text-left empty:hidden"><SetupChecklist /></div>
 					<ul class="mt-6 flex flex-wrap justify-center gap-2" aria-label="Suggested tasks">
 						{#each STARTERS as st (st)}
 							<li><button type="button" class="pressable rounded-full border border-border px-3.5 py-1.5 text-sm text-muted hover:border-border-strong hover:bg-surface hover:text-fg" onclick={() => composer?.setText(st)}>{st}</button></li>

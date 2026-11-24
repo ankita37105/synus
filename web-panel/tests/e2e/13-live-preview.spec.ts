@@ -9,7 +9,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('livey-pass-123');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.goto('/chat?settings=models');
 	await page.getByLabel('Provider', { exact: true }).selectOption('openai');
 	await page.getByLabel('Label').fill('Live OpenAI');
@@ -22,7 +22,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByTestId('settings-close').click(); // the overlay is modal: close it before navigating
 	// client-side navigation: the mock keeps the key's model list in memory only
 	await page.getByRole('link', { name: 'New chat' }).first().click();
-	await expect(page).toHaveURL(/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	return { ctx, page };
 }
 
@@ -62,7 +62,7 @@ test('Auto model is pinned first, chosen by default, and the task shows which mo
 	// task header names the model the hub chose
 	await page.getByLabel('Message').fill('hello');
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 	await expect(page.getByTestId('task-server')).toContainText('Synus cloud');
 	await expect(page.getByTestId('task-model')).toHaveText(/Auto · gpt-4\.1-mini/);
 	await ctx.close();
@@ -72,7 +72,7 @@ test('a message sent while the task runs joins it: Send next to Stop, Enter send
 	const { ctx, page } = await setup(browser, 'send-running@example.com');
 	await page.getByLabel('Message').fill('Research cloud pricing and write a Word report');
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 
 	// while it runs: Stop and Send side by side, a placeholder that says what happens
 	const stop = page.getByRole('button', { name: 'Stop' });
@@ -102,7 +102,7 @@ test('a web page the agent makes opens in the preview panel: sandboxed frame, Co
 	const { ctx, page } = await setup(browser, 'preview@example.com');
 	await page.getByLabel('Message').fill('Build a landing page for a bakery');
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 
 	// opens by itself while the run is live
 	const panel = page.getByTestId('preview-panel');

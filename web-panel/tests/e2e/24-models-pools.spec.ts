@@ -9,7 +9,7 @@ async function signup(browser: Browser, email: string, viewport = { width: 1280,
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('pooly-pass-123');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	return { ctx, page };
 }
 

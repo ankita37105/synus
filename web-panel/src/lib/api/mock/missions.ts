@@ -203,7 +203,7 @@ export function registerMissionsMock(ctx: MissionsMockCtx) {
 		const goal = typeof body.goal === 'string' ? body.goal.trim() : '';
 		if ([...goal].length > 8000) return fail(400, 'invalid_goal', 'The goal can be up to 8000 characters.');
 		const cur = st().missions[k(uid, id)];
-		if (!cur && !goal) return fail(400, 'invalid_goal', 'Say what the agent should keep working on.');
+		if (!cur && !goal) return fail(400, 'invalid_goal', 'Say what your bot should keep working on.');
 		if (body.daily_cap != null && (!Number.isInteger(body.daily_cap) || body.daily_cap < 1 || body.daily_cap > 1000))
 			return fail(400, 'invalid_daily_cap', 'The daily limit must be 1 to 1000 cycles.');
 		return json(200, { mission: pub(put(uid, id, { goal, state, daily_cap: body.daily_cap }, true)) });

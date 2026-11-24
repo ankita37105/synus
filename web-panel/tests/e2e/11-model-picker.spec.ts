@@ -9,7 +9,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('picker-pass-123');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.goto('/chat?settings=models');
 	await page.getByLabel('Provider', { exact: true }).selectOption('openrouter');
 	await page.getByLabel('Label').fill('Gateway');
@@ -23,7 +23,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByTestId('settings-close').click(); // the overlay is modal: close it before navigating
 	// client-side navigation: the mock keeps the key's model list in memory only
 	await page.getByRole('link', { name: 'New chat' }).first().click();
-	await expect(page).toHaveURL(/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await expect(picker(page)).toBeVisible();
 	return { ctx, page };
 }

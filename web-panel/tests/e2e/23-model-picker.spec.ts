@@ -14,7 +14,7 @@ async function signup(browser: Browser, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('pick-pass-12345');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	return { ctx, page };
 }
@@ -25,7 +25,7 @@ test('Auto model is offered on a server chat, both before and after the chat is 
 	test.setTimeout(120_000);
 	const { ctx, page } = await signup(browser, 'picker-auto@example.com');
 	await mock(page, (m) => m.fastOnboard()); // "Fast VPS" with a key stored on it
-	await page.goto('/chat');
+	await page.goto('/chat/new');
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 
 	// new chat, server "Auto": the Auto row sits on top of the menu
@@ -39,7 +39,7 @@ test('Auto model is offered on a server chat, both before and after the chat is 
 	// an existing chat on that server: the server chip is locked, and Auto is still there
 	await page.getByLabel('Message').fill('Summarise the disk usage on my server');
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 	await expect(page.getByTestId('server-picker')).toHaveAttribute('data-locked', 'true');
 	await expect(page.getByTestId('server-picker')).toContainText('Fast VPS');
 	await picker(page).click();
@@ -85,7 +85,7 @@ test('model picker: groups are named after the provider, never "Custom (OpenAI-c
 	// client-side navigation: the mock keeps hub keys and their model lists in memory only
 	await page.getByTestId('settings-close').click();
 	await page.getByRole('link', { name: 'New chat' }).first().click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await picker(page).click();
 	const menu = page.getByRole('menu');
 	await expect(menu).toBeVisible();

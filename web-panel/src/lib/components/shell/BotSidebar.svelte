@@ -177,6 +177,15 @@
 <div class="sb flex h-full w-full flex-col bg-sidebar" data-testid="bot-sidebar">
 	<div class="flex h-12 shrink-0 items-center justify-between pl-4 pr-2">
 		<a href="/chat" class="flex items-center" onclick={onnavigate} aria-label="Synus home"><Logo size={20} /></a>
+		<span class="flex-1"></span>
+		<a
+			href="{botHref(bots.current ?? bots.default ?? 'default')}/new"
+			class="pressable grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+			aria-label="New chat"
+			title="New thread with {bots.name} (Ctrl K)"
+			data-testid="sidebar-new-chat"
+			onclick={onnavigate}><Icon name="compose" size={15} /></a
+		>
 		<Menu align="end" width="w-52">
 			{#snippet trigger({ toggle, open, controls })}
 				<button

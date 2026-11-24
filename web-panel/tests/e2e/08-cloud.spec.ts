@@ -13,7 +13,7 @@ async function signup(browser: Browser, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('cloudy-pass-123');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	return { ctx, page };
 }
 
@@ -73,7 +73,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 	await expect(page.getByTestId('setup-checklist').locator('a[data-done="true"]').first()).toBeVisible();
 
 	// ---- chat: the composer offers the model and "Synus cloud" ----
-	await page.goto('/chat');
+	await page.goto('/chat/new');
 	await expect(page.getByText('Add a model key to start')).toHaveCount(0);
 	// "Auto model" is the default; the key's model is offered in the picker
 	const modelPicker = page.getByRole('button', { name: /^Model:/ });
@@ -96,7 +96,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 
 	await page.getByLabel('Message').fill('Research cloud pricing and write a Word report');
 	await page.getByRole('button', { name: 'Send' }).click(); // Auto, no server: runs on Synus cloud
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 	await expect(page.getByTestId('message-attachment')).toContainText('notes.txt');
 	await expect(page.getByRole('main').getByText('[Attached file:')).toHaveCount(0);
 
@@ -195,7 +195,7 @@ test('with an unverified server: Synus keys still work and both kinds of key are
 	await expect(page.locator('li', { hasText: 'Seeded' }).getByTestId('storage-badge')).toHaveText('Server');
 	await expect(page.locator('li', { hasText: 'Anthropic' }).getByTestId('storage-badge')).toHaveText('Synus');
 	// the composer offers both kinds of key
-	await page.goto('/chat');
+	await page.goto('/chat/new');
 	await page.getByRole('button', { name: /^Model:/ }).click();
 	// one group per key: the server's key says where it lives, the Synus key is named after its provider
 	const menu = page.getByRole('menu');

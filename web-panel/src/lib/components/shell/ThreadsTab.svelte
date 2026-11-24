@@ -10,6 +10,10 @@
 	import Dot from '$lib/components/Dot.svelte';
 	import PanelSection from './PanelSection.svelte';
 	import PanelEmpty from './PanelEmpty.svelte';
+	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
+	import { api } from '$lib/api';
+	import { app } from '$lib/state/app.svelte';
+	import { toast } from '$lib/state/toast.svelte';
 
 	interface Props {
 		bot: Bot;
@@ -25,6 +29,20 @@
 	const busy = (id: string) =>
 		Object.values(live.tasks).some((t) => t.thread_id === id && (t.status === 'running' || t.status === 'queued' || t.status === 'waiting'));
 
+	let deleting = $state<{ id: string; title: string } | null>(null);
+	async function remove() {
+		const d = deleting;
+		if (!d) return;
+		try {
+			await api.deleteThread(d.id);
+			app.threads = app.threads.filter((t) => t.id !== d.id);
+			deleting = null;
+			if (threadId === d.id) void goto(botHref(bot));
+		} catch (e) {
+			toast.err(e);
+		}
+	}
+
 	function newThread() {
 		onnavigate?.();
 		void goto(`${botHref(bot)}/new`);
@@ -33,7 +51,7 @@
 
 {#snippet row(id: string, title: string, preview: string | undefined, at: string | number, href: string, main: boolean)}
 	{@const n = unread.count(id)}
-	<li>
+	<li class="group relative">
 		<a
 			{href}
 			onclick={() => onnavigate?.()}
@@ -53,6 +71,14 @@
 			</span>
 			{#if n}<span class="mt-0.5 rounded-full bg-accent px-1.5 text-micro text-on-accent tabular-nums" aria-label="{n} unread">{n > 9 ? '9+' : n}</span>{/if}
 		</a>
+		{#if !main && id}
+			<button
+				type="button"
+				class="pressable absolute right-1 top-1 grid h-8 w-8 place-items-center rounded-full text-subtle opacity-0 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100"
+				aria-label="Delete chat: {title}"
+				onclick={() => (deleting = { id, title })}><Icon name="trash" size={13} /></button
+			>
+		{/if}
 	</li>
 {/snippet}
 
@@ -78,3 +104,13 @@
 		{/if}
 	</PanelSection>
 </div>
+
+<ConfirmModal
+	open={!!deleting}
+	title="Delete this thread?"
+	body="{deleting?.title ?? ''} and its messages are removed for good."
+	confirmLabel="Delete"
+	danger
+	onconfirm={remove}
+	onclose={() => (deleting = null)}
+/>

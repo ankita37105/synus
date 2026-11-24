@@ -15,7 +15,7 @@ async function setup(browser: Browser, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('memory-pass-12345');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await mock(page, (m) => m.fastOnboard());
 	return { ctx, page };
@@ -26,8 +26,9 @@ const rows = (page: Page) => page.getByTestId('memory-list').last().getByTestId(
 test.describe('shared memory', () => {
 	test('the sidebar opens Memory; search, an entity graph and delete work', async ({ browser }) => {
 		const { ctx, page } = await setup(browser, 'memory-page@example.com');
-		await page.goto('/chat');
-		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Memory' }).click();
+		await page.goto('/chat/new');
+		await page.getByTestId('user-menu').click();
+		await page.getByRole('menuitem', { name: 'Memory' }).click();
 		await expect(page).toHaveURL(/\/memory$/);
 		await expect(page.getByRole('heading', { level: 1, name: 'Memory' })).toBeVisible();
 		await expect(rows(page)).toHaveCount(50); // hub default limit
@@ -67,7 +68,7 @@ test.describe('shared memory', () => {
 
 	test('a mission shows its team notes', async ({ browser }) => {
 		const { ctx, page } = await setup(browser, 'memory-notes@example.com');
-		await page.goto('/chat');
+		await page.goto('/chat/new');
 		await expect(page.getByTestId('server-picker')).toContainText('Auto');
 		const keep = page.getByTestId('keep-working');
 		await expect(keep).toHaveAttribute('aria-pressed', 'false');
@@ -81,7 +82,7 @@ test.describe('shared memory', () => {
 			await expect(send).toBeEnabled({ timeout: 1_000 });
 		}).toPass();
 		await send.click();
-		await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 
 		const notes = page.getByTestId('mission-bar').getByTestId('team-notes');
 		await expect(notes).toBeVisible();

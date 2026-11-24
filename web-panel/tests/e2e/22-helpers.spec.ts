@@ -28,10 +28,10 @@ test.beforeAll(async ({ browser }) => {
 	await page.getByLabel('Email').fill('helpers-seo@example.com');
 	await page.getByLabel('Password').fill('helen-pass-12345');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await mock(page, (m) => m.fastOnboard());
-	await page.goto('/chat');
+	await page.goto('/chat/new');
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 
 	// Bypass on (confirm once), then ask for the SEO work
@@ -40,7 +40,7 @@ test.beforeAll(async ({ browser }) => {
 	await expect(page.getByTestId('bypass-toggle')).toHaveAttribute('aria-pressed', 'true');
 	await page.getByLabel('Message').fill('Do the SEO for abc.com');
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 
 	// helpers appear, then the whole run ends
 	await expect(page.getByTestId('task-agents').getByTestId('agent-pill').first()).toBeVisible({ timeout: 60_000 });
@@ -139,7 +139,7 @@ test('the message box works after the helper finished; a follow-up starts a "Fol
 	await expect(page.getByText(/picking up where I left off/)).toBeVisible({ timeout: 30_000 });
 
 	// and it is a task of its own, titled "Follow-up · <helper>", listed under Activity
-	await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /Activity/ }).click();
+	await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /Inbox/ }).click();
 	await expect(page).toHaveURL(/\/activity$/);
 	await expect(page.getByRole('button', { name: /^Done/ })).toBeVisible();
 	await page.getByRole('button', { name: /^Done/ }).click();

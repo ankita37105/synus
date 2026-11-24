@@ -15,7 +15,7 @@ async function signup(browser: Browser, email: string, ctxOpts: Parameters<Brows
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('ally-pass-123');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	return { ctx, page };
 }
 
@@ -24,7 +24,7 @@ test.describe('accessibility', () => {
 		const { ctx, page } = await signup(browser, 'a11y-desktop@example.com');
 		await hooks(page);
 		await call(page, 'fastOnboard');
-		await page.goto('/chat');
+		await page.goto('/chat/new');
 
 		// the skip link is the first focusable element and moves focus to <main>
 		await page.getByRole('link', { name: 'Skip to main content' }).waitFor({ state: 'attached' });
@@ -130,7 +130,7 @@ test.describe('accessibility', () => {
 		});
 		await hooks(page);
 		await call(page, 'fastOnboard');
-		await page.goto('/chat');
+		await page.goto('/chat/new');
 
 		// the text label is hidden below 640px: the name must still be there
 		for (const name of ['Fast', 'Deep']) await expect(page.getByRole('radio', { name })).toBeVisible();
@@ -156,14 +156,15 @@ test.describe('accessibility', () => {
 		// a task announces start and finish in a polite status region (not every token)
 		await page.getByLabel('Message').fill('hello');
 		await page.getByRole('button', { name: 'Send' }).click();
-		await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 		const announcer = page.getByTestId('task-announcer');
 		await expect(announcer).toHaveAttribute('aria-live', 'polite');
 		await expect(announcer).toContainText(/Task (started|finished)/, { timeout: 30_000 });
 		await expect(announcer).toContainText('Task finished', { timeout: 60_000 });
 
-		// delete is visible on touch devices and its name says which chat
-		await page.getByRole('button', { name: 'Open menu' }).click();
+		// delete is visible on touch devices and its name says which chat (right panel, Threads tab)
+		await page.getByTestId('panel-toggle').click();
+		await page.getByRole('tab', { name: /Threads/ }).click();
 		const del = page.getByRole('button', { name: /^Delete chat: hello/ });
 		await expect(del).toBeVisible();
 		await expect(del).toHaveCSS('opacity', '1');

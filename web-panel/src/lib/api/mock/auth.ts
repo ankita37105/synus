@@ -133,7 +133,7 @@ export function registerAuthRoutes() {
 	route('GET', '/api/agent', true, ({ uid }) => json(200, S.agents[uid] ?? { name: '', avatar: { shape: 'orb', color: '#2f7bff' } }));
 	route('PUT', '/api/agent', true, ({ uid, body }) => {
 		const name = String(body.name ?? '').trim();
-		if (!name) return fail(400, 'invalid_name', 'Give your agent a name.');
+		if (!name) return fail(400, 'invalid_name', 'Give your bot a name.');
 		S.agents[uid] = { name, avatar: body.avatar };
 		save();
 		syncDefaultFromAgent(uid);

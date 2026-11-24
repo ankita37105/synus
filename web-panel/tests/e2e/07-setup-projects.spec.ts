@@ -23,7 +23,7 @@ async function signup(browser: Browser, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('skipper-pass-123');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/); // onboarding is never forced
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/); // onboarding is never forced
 	return { ctx, page };
 }
 
@@ -55,12 +55,12 @@ test.describe('skippable setup', () => {
 		await page.getByRole('button', { name: 'Skip for now' }).click();
 		await expect(page.getByRole('heading', { name: 'Name your bot' })).toBeVisible();
 		await page.getByRole('button', { name: 'Skip for now' }).click();
-		await expect(page).toHaveURL(/\/chat$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 
 		// "Skip setup" in the header leaves at any point
 		await page.goto('/onboarding');
 		await page.getByRole('button', { name: 'Skip setup' }).click();
-		await expect(page).toHaveURL(/\/chat$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 
 		// no server: the hub answers 409 no_server_available -> friendly inline notice, text is kept
 		await page.getByLabel('Message').fill('hello there');
@@ -69,7 +69,7 @@ test.describe('skippable setup', () => {
 		await expect(notice).toBeVisible();
 		await expect(notice).not.toContainText(/409|no_server_available/);
 		await expect(page.getByLabel('Message')).toHaveValue('hello there');
-		await expect(page).toHaveURL(/\/chat$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 		await notice.getByRole('link', { name: 'Connect a server' }).click();
 		await expect(page).toHaveURL(/settings=servers$/);
 
@@ -106,12 +106,14 @@ test.describe('projects and multiple servers', () => {
 		await expect(page.getByRole('button', { name: 'Add server' }).first()).toBeVisible();
 		// the sidebar keeps its own Servers page (the Settings window is modal: close it first)
 		await page.getByTestId('settings-close').click();
-		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Servers' }).click();
+		await page.getByTestId('user-menu').click();
+		await page.getByRole('menuitem', { name: 'Servers' }).click();
 		await expect(page).toHaveURL(/\/servers$/);
 		await expect(page.getByRole('heading', { name: 'Second VPS' })).toBeVisible();
 
 		// ---- create projects ----
-		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Projects' }).click();
+		await page.getByTestId('user-menu').click();
+		await page.getByRole('menuitem', { name: 'Projects' }).click();
 		await expect(page).toHaveURL(/\/projects$/);
 		await expect(page.getByText('No projects yet')).toBeVisible();
 
@@ -157,12 +159,10 @@ test.describe('projects and multiple servers', () => {
 		// ---- send: Auto picks the least busy server, pins the project, delegates a child task ----
 		await page.getByLabel('Message').fill('Please delegate a health check of staging to another server');
 		await page.getByRole('button', { name: 'Send' }).click();
-		await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 		await expect(page.getByTestId('project-chip')).toContainText('Alpha');
 		await expect(page.getByTestId('server-picker')).toHaveText(/Fast VPS/); // Alpha is now pinned to it
 
-		const group = page.getByTestId('thread-group-project');
-		await expect(group).toContainText('Alpha');
 
 		const parent = page.getByTestId('task');
 		await expect(parent.getByTestId('task-server').first()).toHaveText(/Fast VPS/);
@@ -174,7 +174,8 @@ test.describe('projects and multiple servers', () => {
 		await expect(parent.getByTestId('child-task')).toHaveCount(1);
 
 		// ---- a busy project cannot be moved ----
-		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Projects' }).click();
+		await page.getByTestId('user-menu').click();
+		await page.getByRole('menuitem', { name: 'Projects' }).click();
 		await expect(alpha.getByTestId('project-server')).toContainText('Fast VPS');
 		await expect(alpha.getByRole('button', { name: /^Move .* to another server$/ })).toBeDisabled();
 		await expect(alpha).toContainText('Working');
