@@ -27,6 +27,7 @@ const editor = (page: Page) => page.getByRole('dialog', { name: 'New load-balanc
 test('providers are grouped, a group is created, tested, shows health, joins the picker and is deleted', async ({ browser }) => {
 	const { ctx, page } = await signup(browser, 'pools1@example.com');
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 
 	// empty state: one call to action, none until a key exists
 	await expect(page.getByTestId('pools-empty')).toContainText('Add a provider key above');
@@ -126,6 +127,7 @@ test('providers are grouped, a group is created, tested, shows health, joins the
 test('a rejected key shows a warning on the key and "Key rejected" in the group', async ({ browser }) => {
 	const { ctx, page } = await signup(browser, 'pools2@example.com');
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await addKey(page, 'anthropic', 'Good', 'sk-good-1234');
 	await addKey(page, 'openai', 'Broken', 'sk-bad-5678');
 	await page.getByTestId('add-pool').click();
@@ -142,6 +144,7 @@ test('a rejected key shows a warning on the key and "Key rejected" in the group'
 test('at 390px the group editor fits the screen', async ({ browser }) => {
 	const { ctx, page } = await signup(browser, 'pools3@example.com', { width: 390, height: 780 });
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await addKey(page, 'anthropic', 'Phone key', 'sk-phone-1234');
 	await page.getByTestId('add-pool').click();
 	const dlg = editor(page);

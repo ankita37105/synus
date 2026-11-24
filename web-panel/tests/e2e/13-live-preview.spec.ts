@@ -11,6 +11,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByRole('button', { name: 'Sign up' }).click();
 	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await page.getByLabel('Provider', { exact: true }).selectOption('openai');
 	await page.getByLabel('Label').fill('Live OpenAI');
 	await page.getByLabel('API key').fill('sk-live-E2E-1234');

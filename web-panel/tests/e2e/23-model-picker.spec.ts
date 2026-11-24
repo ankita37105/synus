@@ -67,6 +67,7 @@ test('model picker: groups are named after the provider, never "Custom (OpenAI-c
 	test.setTimeout(120_000);
 	const { ctx, page } = await signup(browser, 'picker-groups@example.com');
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 
 	// two keys of the "Custom (OpenAI-compatible)" kind that really are gateways, stored on Synus
 	const addCustom = async (label: string, baseUrl: string, model: string) => {

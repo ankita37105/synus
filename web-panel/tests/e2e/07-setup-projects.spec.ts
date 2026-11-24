@@ -97,6 +97,7 @@ test.describe('projects and multiple servers', () => {
 		// a busier second server, so "Auto (best available)" deterministically picks Fast VPS
 		await call(page, 'addNode', 'Second VPS', 90);
 		await page.goto('/chat?settings=servers');
+		await expect(page).toHaveURL(/\/b\/[^?]+\?settings=servers$/); // /chat lands on the default bot first
 
 		// ---- Settings > Servers lists every server with a verify flow each ----
 		await expect(page.getByRole('heading', { name: 'Fast VPS' })).toBeVisible();

@@ -27,6 +27,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 
 	// ---- Settings > Models: "Use on Synus" is the default and the only choice without a server ----
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await expect(page.getByRole('radio', { name: /Use on Synus/ })).toBeChecked();
 	await expect(page.getByRole('radio', { name: /Locked to my server/ })).toBeDisabled();
 	await expect(page.getByText('Stored encrypted on Synus so it can run your requests.')).toBeVisible();
@@ -156,6 +157,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 
 	// delete the key: the copy says it is removed from Synus; nothing is left to run on
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await page.locator('li', { hasText: 'My OpenAI' }).getByRole('button', { name: 'Delete My OpenAI' }).click();
 	await page.getByRole('dialog').last().getByRole('button', { name: 'Delete' }).click();
 	await expect(page.getByText('My OpenAI deleted from Synus.')).toBeVisible();
@@ -166,6 +168,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 test('an invalid base URL is refused for a custom Synus key, and a key cannot be saved empty', async ({ browser }) => {
 	const { ctx, page } = await signup(browser, 'cloud2@example.com');
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await page.getByRole('button', { name: 'Save key' }).click();
 	await expect(page.getByRole('alert')).toContainText('Paste your API key');
 	await page.getByLabel('Provider', { exact: true }).selectOption('custom');
@@ -187,6 +190,7 @@ test('with an unverified server: Synus keys still work and both kinds of key are
 	await page.evaluate(() => (window as unknown as { __synusMock: { fastOnboard(): Promise<void> } }).__synusMock.fastOnboard());
 	// the seeded server is not verified (pinned) yet, so it cannot receive sealed keys: the Synus choice is the only one
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await expect(page.getByRole('radio', { name: /Use on Synus/ })).toBeChecked();
 	await page.getByLabel('API key').fill('sk-with-server-1234');
 	await page.getByRole('textbox', { name: 'Default model' }).fill('gpt-4.1');

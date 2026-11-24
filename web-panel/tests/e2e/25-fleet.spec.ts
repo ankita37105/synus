@@ -71,6 +71,7 @@ test.describe('fleet', () => {
 		const { ctx, page } = await setup(browser, 'servers@example.com');
 		await hub(page, 'addNode', 'Web VPS');
 		await page.goto('/chat?settings=servers');
+		await expect(page).toHaveURL(/\/b\/[^?]+\?settings=servers$/); // /chat lands on the default bot first
 		const dialog = page.getByRole('dialog');
 		await expect(dialog.getByTestId('fleet-intro')).toBeVisible();
 

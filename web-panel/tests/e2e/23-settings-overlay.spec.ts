@@ -28,10 +28,12 @@ test.describe('Settings overlay', () => {
 
 	test('deep link ?settings=servers opens on Servers; unknown falls back to General', async ({ page }) => {
 		await page.goto('/chat?settings=servers');
+		await expect(page).toHaveURL(/\/b\/[^?]+\?settings=servers$/); // /chat lands on the default bot first
 		await expect(dialog(page)).toBeVisible();
 		await expect(title(page)).toHaveText('Servers');
 		await expect(page.getByTestId('settings-nav-servers')).toHaveAttribute('aria-current', 'page');
 		await page.goto('/chat?settings=nonsense');
+		await expect(page).toHaveURL(/\/b\/[^?]+\?settings=/); // /chat lands on the default bot first
 		await expect(title(page)).toHaveText('General');
 	});
 
@@ -51,6 +53,7 @@ test.describe('Settings overlay', () => {
 
 	test('closing a deep link keeps you on the page', async ({ page }) => {
 		await page.goto('/chat?settings=permissions');
+		await expect(page).toHaveURL(/\/b\/[^?]+\?settings=permissions$/); // /chat lands on the default bot first
 		await expect(title(page)).toHaveText('Permissions');
 		await page.getByTestId('settings-close').click();
 		await expect(dialog(page)).toHaveCount(0);

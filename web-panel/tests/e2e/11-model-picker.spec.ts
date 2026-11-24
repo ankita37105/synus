@@ -11,6 +11,7 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await page.getByRole('button', { name: 'Sign up' }).click();
 	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await page.getByLabel('Provider', { exact: true }).selectOption('openrouter');
 	await page.getByLabel('Label').fill('Gateway');
 	await page.getByLabel('API key').fill('sk-many-models-1234');

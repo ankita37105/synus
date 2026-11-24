@@ -27,6 +27,7 @@ async function setup(browser: Browser, email: string, opts: { cloudKey?: boolean
 	if (opts.cloudKey) {
 		// a key stored on Synus: lets "Run in Synus cloud this time" be offered
 		await page.goto('/chat?settings=models');
+		await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 		await page.getByLabel('Provider', { exact: true }).selectOption('openai');
 		await page.getByLabel('Label').fill('Cloud OpenAI');
 		await page.getByLabel('API key').fill('sk-live-E2E-1234');
