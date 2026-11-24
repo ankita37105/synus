@@ -320,11 +320,11 @@
 		shellPanel.close();
 	}
 	const panelTabs = $derived<PanelTab[]>([
-		{ id: 'threads', label: 'Threads', icon: 'layers' },
-		{ id: 'helpers', label: 'Helpers', icon: 'users', count: agentTotal || undefined },
-		{ id: 'files', label: 'Files', icon: 'file', count: fileCount || undefined },
-		{ id: 'routines', label: 'Routines', icon: 'clock' },
-		{ id: 'settings', label: 'Settings', icon: 'sliders' }
+		{ id: 'threads', label: 'Threads' },
+		{ id: 'helpers', label: 'Helpers', count: agentTotal || undefined },
+		{ id: 'files', label: 'Files', count: fileCount || undefined },
+		{ id: 'routines', label: 'Routines' },
+		{ id: 'settings', label: 'Settings' }
 	]);
 	let panelTab = $state<string>(shellPanel.tab);
 	$effect(() => {

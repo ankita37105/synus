@@ -62,7 +62,7 @@ class App {
 		return {
 			server: this.nodes.some((n) => n.status === 'online'),
 			key: this.secrets.some((s) => s.kind === 'model'),
-			agent: !!(this.agent.name || bots.default?.name)
+			agent: !!this.agent.name
 		};
 	}
 	/** the user has a model key stored on Synus, so chats can run in the cloud without a server */
