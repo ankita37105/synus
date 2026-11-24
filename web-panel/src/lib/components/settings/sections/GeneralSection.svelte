@@ -44,7 +44,7 @@
 	</div>
 </SettingsSection>
 
-<SettingsSection id="gen-agent" title="Your agent" description="Its name and avatar, shown in chats.">
+<SettingsSection id="gen-agent" title="Your bot" description="Its name and avatar, shown in chats.">
 	{#key app.agent.name + app.agent.avatar.shape + app.agent.avatar.color}
 		<AgentIdentityForm submitLabel="Save changes" />
 	{/key}

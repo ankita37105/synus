@@ -58,7 +58,7 @@
 			<h3 class="text-label">Website logins</h3>
 			<Button size="sm" variant="primary" onclick={() => (modal = { type: 'login', existing: null })}><Icon name="plus" size={14} /> Add login</Button>
 		</div>
-		<p class="mb-5 max-w-xl text-sm text-muted">Logins your agent may use on the websites you allow. It refers to them by name and never sees or prints them. Don’t paste passwords into chat.</p>
+		<p class="mb-5 max-w-xl text-sm text-muted">Logins your bots may use on the websites you allow. It refers to them by name and never sees or prints them. Don’t paste passwords into chat.</p>
 		<ItemList type="login" empty="No logins yet." onedit={(i) => (modal = { type: 'login', existing: i })} />
 	</section>
 {:else if tab === 'api'}
@@ -67,7 +67,7 @@
 			<h3 class="text-label">API keys and environment variables</h3>
 			<Button size="sm" variant="primary" onclick={() => (modal = { type: 'env', existing: null })}><Icon name="plus" size={14} /> Add key</Button>
 		</div>
-		<p class="mb-5 max-w-xl text-sm text-muted">Keys your agent can use in commands or web requests, only for the hosts you allow.</p>
+		<p class="mb-5 max-w-xl text-sm text-muted">Keys your bots can use in commands or web requests, only for the hosts you allow.</p>
 		<ItemList type="env" empty="No keys yet." onedit={(i) => (modal = { type: 'env', existing: i })} />
 	</section>
 	{#if legacy.length}
@@ -96,7 +96,7 @@
 {:else if tab === 'sessions'}
 	<section>
 		<h3 class="text-label">Saved sessions</h3>
-		<p class="mb-5 mt-1 max-w-xl text-sm text-muted">After your agent logs in to a site, your servers can save the session here so the next visit starts signed in. Forget a session and servers delete it too.</p>
+		<p class="mb-5 mt-1 max-w-xl text-sm text-muted">After a bot logs in to a site, your servers can save the session here so the next visit starts signed in. Forget a session and servers delete it too.</p>
 		<SessionsPanel />
 		<h4 class="mb-2 mt-10 text-label">Saved copies in your vault</h4>
 		<ItemList type="session" empty="No saved sessions yet." />

@@ -20,7 +20,7 @@
 
 			<span class="cta-dot mx-auto block h-3 w-3 rounded-full bg-accent" aria-hidden="true"></span>
 			<h2 id="{uid}-title" class="mx-auto mt-7 max-w-xl text-[clamp(30px,5vw,48px)] font-semibold leading-[1.05] tracking-tighter">
-				Meet your agent.<br /><span class="text-muted">Start in a minute.</span>
+				Meet your bot.<br /><span class="text-muted">Start in a minute.</span>
 			</h2>
 			<p class="mx-auto mt-5 max-w-md text-[16px] leading-relaxed text-muted">
 				Free. Bring your own model key and chat in the browser, then connect your own server when

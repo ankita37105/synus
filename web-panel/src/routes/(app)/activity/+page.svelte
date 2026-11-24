@@ -127,7 +127,7 @@
 <svelte:head><title>Activity · Synus</title></svelte:head>
 
 <div class="mx-auto w-full max-w-3xl px-5 py-10 sm:px-8">
-	<PageHeader title="Activity" subtitle="What needs you, what keeps working, and what your agent found." />
+	<PageHeader title="Activity" subtitle="What needs you, what keeps working, and what your bots found." />
 
 	{#if needsCount}
 		<section class="mb-8" aria-label="Needs you" data-testid="activity-needs">
@@ -266,7 +266,7 @@
 				<EmptyState
 					icon="activity"
 					title={tab === 'running' ? 'Nothing running right now' : tab === 'done' ? 'No finished tasks yet' : 'No failed tasks'}
-					body={tab === 'running' ? 'Start a chat and give your agent something to do.' : undefined}
+					body={tab === 'running' ? `Start a chat and give ${app.agentName} something to do.` : undefined}
 				>
 					{#if tab === 'running'}<Button href="/chat" variant="secondary" size="sm">New chat</Button>{/if}
 				</EmptyState>

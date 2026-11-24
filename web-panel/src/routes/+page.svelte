@@ -38,7 +38,7 @@
 </script>
 
 <svelte:head>
-	<title>Synus — your own AI agent, on your own server</title>
+	<title>Synus — your own AI bots, on your own server</title>
 	<meta
 		name="description"
 		content="Synus is a free AI agent you chat with. Start in the browser with your own model key, or run it on your own VPS around the clock: it runs commands, deploys apps, browses with saved logins, researches and codes, with approvals before risky actions."

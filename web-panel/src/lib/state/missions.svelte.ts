@@ -70,7 +70,7 @@ class MissionsState {
 		if (!threadId || this.busy[threadId]) return null;
 		const goal = body.goal?.trim();
 		if (body.state === 'active' && !goal && !this.get(threadId)?.goal) {
-			toast.push('warn', 'Say what the agent should keep working on.');
+			toast.push('warn', 'Say what your bot should keep working on.');
 			return null;
 		}
 		if (goal && [...goal].length > MAX_GOAL) {

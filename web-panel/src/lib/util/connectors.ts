@@ -163,7 +163,7 @@ export function describeUse(e: ConnectorUse, now = Date.now()): string {
 		const src = e.purpose === 'lease_put' && e.tool ? ` from ${e.tool.startsWith('node:') ? 'a server' : e.tool}` : '';
 		text = `${what} ${mgmt}${src} at ${when}`;
 	} else {
-		const by = e.node_id ? `server ${e.node_name || e.node_id}` : 'your cloud agent';
+		const by = e.node_id ? `server ${e.node_name || e.node_id}` : 'Synus cloud';
 		text = `${what} used by ${by}${e.tool ? ` for ${e.tool}` : ''} at ${when}`;
 	}
 	if (!e.ok) text += e.code === 'rate_limited' ? ' (slowed down: too many requests)' : e.code === 'purpose_denied' ? ' (blocked)' : e.code === 'lease_missing' ? ' (locked)' : ' (failed)';

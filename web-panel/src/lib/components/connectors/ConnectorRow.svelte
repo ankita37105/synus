@@ -102,7 +102,7 @@
 	{#if connector.type === 'mcp'}
 		<div class="mt-3 flex items-center gap-3 border-t border-border pt-3">
 			<Switch checked={readOnly} label="Read only for {connector.label}" disabled={roBusy} onchange={setReadOnly} />
-			<p class="text-sm text-muted"><span class="text-label">Read only.</span> The agent can look things up here but not send, create, change or delete anything.</p>
+			<p class="text-sm text-muted"><span class="text-label">Read only.</span> Your bots can look things up here but not send, create, change or delete anything.</p>
 		</div>
 		{#if roError}<p class="mt-2 text-sm text-danger" role="alert">{roError}</p>{/if}
 	{/if}

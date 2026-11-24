@@ -55,7 +55,7 @@
 <Modal
 	open={!!entry}
 	title="Set up {entry?.name ?? ''} on your server"
-	description="This connector is installed next to your agent, so your data and keys stay on your server."
+	description="This connector is installed on your server next to your bots, so your data and keys stay there."
 	{onclose}
 >
 	{#if entry}
@@ -88,7 +88,7 @@
 					label="Server"
 					bind:value={nodeId}
 					options={online.map((n) => ({ value: n.id, label: n.name }))}
-					hint="Synus installs it on this server and your agent there can use it."
+					hint="Synus installs it on this server and your bots there can use it."
 				/>
 			{:else}
 				<div class="rounded-lg border border-border bg-surface p-3.5 text-sm" data-testid="node-local-noserver">

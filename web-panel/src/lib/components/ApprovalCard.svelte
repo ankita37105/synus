@@ -203,7 +203,7 @@
 			</p>
 		{/if}
 		{#if clarify && loginForm}
-			<p class="mt-2 whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm italic text-muted {compact ? '' : 'sm:text-base'}" data-testid="approval-summary"><span class="not-italic text-subtle">The agent says: </span>{approval.summary}</p>
+			<p class="mt-2 whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm italic text-muted {compact ? '' : 'sm:text-base'}" data-testid="approval-summary"><span class="not-italic text-subtle">{app.agentName} says: </span>{approval.summary}</p>
 		{:else}
 			<p class="whitespace-pre-wrap break-words {info ? 'mt-1 text-sm text-muted' : `mt-2.5 font-medium ${compact ? 'text-sm' : 'text-base'}`}" data-testid="approval-summary">{approval.summary}</p>
 		{/if}

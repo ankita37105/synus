@@ -53,7 +53,7 @@
 <SettingsSection
 	id="perm-rules"
 	title="Rules"
-	description="Describe an action in plain words and choose how your agent handles it. Anything else is left to its judgement; risky commands still ask you."
+	description="Describe an action in plain words and choose how your bots handle it. Anything else is left to its judgement; risky commands still ask you."
 >
 	{#snippet actions()}
 		{#if !loading}<Button variant="secondary" size="sm" onclick={add}><Icon name="plus" size={14} /> Add rule</Button>{/if}
@@ -77,7 +77,7 @@
 					</div>
 				</li>
 			{:else}
-				<li class="py-4 text-sm text-muted">No rules yet. Your agent uses its own judgement.</li>
+				<li class="py-4 text-sm text-muted">No rules yet. Your bots use their own judgement.</li>
 			{/each}
 		</ul>
 		<div class="mt-4 flex justify-end">

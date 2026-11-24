@@ -60,7 +60,7 @@
 		if (!b.name) return void (error = 'Give the job a name.');
 		if (!b.schedule) return void (error = 'Say when it runs.');
 		if (!SCHEDULE_RE.test(b.schedule)) return void (error = 'Use a cron expression like “0 2 * * *” or a gap like “every 2h”.');
-		if (!b.prompt) return void (error = 'Say what the agent should do.');
+		if (!b.prompt) return void (error = 'Say what your bot should do.');
 		if (b.prompt.length > 5000) return void (error = 'Keep the instructions under 5000 characters.');
 		busy = true;
 		try {
@@ -75,7 +75,7 @@
 	}
 </script>
 
-<Modal {open} title={job ? 'Edit schedule' : 'New schedule'} description="The agent on your server runs this on its own and posts the result to chat." {onclose}>
+<Modal {open} title={job ? 'Edit schedule' : 'New schedule'} description="Your bot runs this on your server on its own and posts the result to chat." {onclose}>
 	<form bind:this={formEl} class="space-y-4" onsubmit={submit} autocomplete="off">
 		{#if !job && nodes.length > 1}
 			<Select label="Server" bind:value={target} options={nodes.map((n) => ({ value: n.id, label: n.name }))} />
@@ -85,7 +85,7 @@
 			<Input label="When" bind:value={schedule} placeholder="0 2 * * *" mono hint="Cron, or “every 2h”." />
 			<Select label="Preset" bind:value={preset} options={PRESETS} onchange={(v) => v && (schedule = v)} />
 		</div>
-		<Textarea label="What should the agent do?" rows={4} bind:value={prompt} placeholder="Back up ~/synus/projects to ~/backups and keep the last 7." />
+		<Textarea label="What should your bot do?" rows={4} bind:value={prompt} placeholder="Back up ~/synus/projects to ~/backups and keep the last 7." />
 		{#if error}<p class="text-sm text-danger" role="alert">{error}</p>{/if}
 	</form>
 	{#snippet footer()}

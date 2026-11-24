@@ -36,7 +36,7 @@ test.describe('skippable setup', () => {
 		await expect(checklist).toBeVisible();
 		await expect(checklist.getByRole('link', { name: /Connect a server/ })).toHaveAttribute('href', '/settings/servers');
 		await expect(checklist.getByRole('link', { name: /Add a model key/ })).toHaveAttribute('href', '/settings/models');
-		await expect(checklist.getByRole('link', { name: /Name your agent/ })).toHaveAttribute('href', '/settings/account');
+		await expect(checklist.getByRole('link', { name: /Name your bot/ })).toHaveAttribute('href', '/settings/account');
 		await expect(checklist.locator('a[data-done="false"]')).toHaveCount(3);
 		// not dismissible until everything is done
 		await expect(checklist.getByRole('button', { name: 'Dismiss' })).toHaveCount(0);
@@ -53,7 +53,7 @@ test.describe('skippable setup', () => {
 		await page.getByRole('button', { name: 'Skip for now' }).click();
 		await expect(page.getByRole('heading', { name: 'Add a model key' })).toBeVisible();
 		await page.getByRole('button', { name: 'Skip for now' }).click();
-		await expect(page.getByRole('heading', { name: 'Name your agent' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Name your bot' })).toBeVisible();
 		await page.getByRole('button', { name: 'Skip for now' }).click();
 		await expect(page).toHaveURL(/\/chat$/);
 

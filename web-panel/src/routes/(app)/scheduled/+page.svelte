@@ -65,7 +65,7 @@
 <svelte:head><title>Scheduled · Synus</title></svelte:head>
 
 <div class="mx-auto w-full max-w-3xl px-5 py-10 sm:px-8">
-	<PageHeader title="Scheduled" subtitle="Jobs your agent runs on its own, on a timetable. Each result is posted to a chat.">
+	<PageHeader title="Scheduled" subtitle="Jobs your bots run on their own, on a timetable. Each result is posted to a chat.">
 		{#snippet actions()}
 			{#if online.length > 0}<Button variant="primary" size="sm" onclick={() => newJob()}><Icon name="plus" size={16} /> New schedule</Button>{/if}
 		{/snippet}

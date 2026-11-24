@@ -3,6 +3,7 @@ import { goto } from '$app/navigation';
 import { api, ApiError } from '$lib/api';
 import type { FileInfo, Message, NoServerReady, SendPayload, Task } from '$lib/api/types';
 import { app } from './app.svelte';
+import { bots, threadHref } from './bots.svelte';
 import { live } from './live.svelte';
 import { threadSettings } from './missions.svelte';
 import { notices } from './notices.svelte';
@@ -70,7 +71,7 @@ function forCloud(p: SendPayload): SendPayload {
 }
 
 /** Create a thread, send the first message, return the new thread id (or null on failure). */
-export async function startThread(p: SendPayload): Promise<string | null> {
+export async function startThread(p: SendPayload, botId?: string | null): Promise<string | null> {
 	let threadId: string | null = null;
 	notices.clear();
 	try {
@@ -78,7 +79,8 @@ export async function startThread(p: SendPayload): Promise<string | null> {
 			title: (p.content || p.files?.[0]?.name || 'New chat').slice(0, 48),
 			// "cloud" is a per-message choice, not a server the chat is pinned to
 			...(p.nodeId && p.nodeId !== 'auto' && p.nodeId !== 'cloud' ? { node_id: p.nodeId } : {}),
-			...(p.projectId ? { project_id: p.projectId } : {})
+			...(p.projectId ? { project_id: p.projectId } : {}),
+			...(botId && !bots.unsupported ? { bot_id: botId } : {})
 		});
 		threadId = thread.id;
 		app.threads = [thread, ...app.threads.filter((t) => t.id !== thread.id)];
@@ -100,8 +102,8 @@ export async function startThread(p: SendPayload): Promise<string | null> {
 	} catch (e) {
 		report(e, async () => {
 			// the empty chat was removed: start a fresh one, in Synus cloud this time
-			const id = await startThread(forCloud(p));
-			if (id) await goto(`/chat/${id}`);
+			const id = await startThread(forCloud(p), botId);
+			if (id) await goto(threadHref(botId || bots.default?.id || 'default', id));
 			return !!id;
 		});
 		if (threadId) {

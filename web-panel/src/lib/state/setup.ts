@@ -16,7 +16,7 @@ export function setupSteps(s: { key: boolean; server: boolean; agent: boolean })
 	return [
 		{ id: 'key', label: 'Add a model key', section: 'models', href: '/settings/models', done: s.key, optional: false },
 		{ id: 'server', label: 'Connect a server', section: 'servers', href: '/settings/servers', done: s.server, optional: true },
-		{ id: 'agent', label: 'Name your agent', section: 'general', href: '/settings/account', done: s.agent, optional: false }
+		{ id: 'agent', label: 'Name your bot', section: 'general', href: '/settings/account', done: s.agent, optional: false }
 	];
 }
 

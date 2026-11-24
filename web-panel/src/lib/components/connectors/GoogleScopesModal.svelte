@@ -24,7 +24,7 @@
 <Modal
 	{open}
 	title="Connect Google"
-	description="Choose what your agent can use. You can disconnect any time."
+	description="Choose what your bots can use. You can disconnect any time."
 	width="max-w-md"
 	{onclose}
 >

@@ -49,8 +49,8 @@
 				</p>
 				<h3 class="mt-1 text-[17px] font-semibold">Connect your server</h3>
 				<p class="mt-2 text-sm leading-relaxed text-muted">
-					Run one command on your Ubuntu or Debian VPS. No login shared with Synus. Your agent then
-					works there around the clock.
+					Run one command on your Ubuntu or Debian VPS. No login shared with Synus. Your bots then
+					work there around the clock.
 				</p>
 				<div class="mt-5 rounded-lg border border-border bg-bg px-3 py-2.5 font-mono text-xs" aria-hidden="true">
 					<div class="flex items-center gap-2 truncate text-muted">

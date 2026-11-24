@@ -192,7 +192,7 @@ test.describe('connectors', () => {
 		await page.getByRole('button', { name: 'Activity', exact: true }).click();
 		const rows = page.getByTestId('activity-row');
 		await expect(rows.first()).toContainText(/Google used by server vps-3 for gmail_send at \d{2}:\d{2}/);
-		await expect(page.getByTestId('activity-list')).toContainText('your cloud agent');
+		await expect(page.getByTestId('activity-list')).toContainText('Synus cloud');
 		await page.getByRole('button', { name: 'Accounts', exact: true }).click();
 
 		// Private mode: the key is made in the browser, shown once, and needed to unlock again

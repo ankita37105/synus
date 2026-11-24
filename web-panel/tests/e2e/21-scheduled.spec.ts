@@ -23,7 +23,7 @@ test('schedule CRUD: create, validate, edit, pause/resume, run now with history,
 	const dlg = page.getByRole('dialog');
 	await dlg.getByLabel('Name').fill('Disk report');
 	await dlg.getByLabel('When').fill('whenever');
-	await dlg.getByLabel('What should the agent do?').fill('Report free disk space.');
+	await dlg.getByLabel('What should your bot do?').fill('Report free disk space.');
 	await dlg.getByRole('button', { name: 'Create' }).click();
 	await expect(dlg.getByRole('alert')).toContainText('cron expression');
 	await dlg.getByLabel('Preset').selectOption({ label: 'Weekdays at 9:00' });

@@ -211,7 +211,7 @@
 <SettingsSection
 	id="conn-yours"
 	title="Your connectors"
-	description="Connect once and every agent can use it. Sign-in tokens stay on Synus and never reach your servers."
+	description="Connect once and every bot can use it. Sign-in tokens stay on Synus and never reach your servers."
 >
 	{#if loading}
 		<div class="flex justify-center py-10 text-subtle"><Spinner size={18} /></div>
@@ -239,7 +239,7 @@
 		<ConnectorCard
 			testid="builtin-card"
 			name="Google"
-			description="Gmail, Calendar and Drive. You choose what the agent can do."
+			description="Gmail, Calendar and Drive. You choose what your bots can do."
 			badge="Sign in"
 			connected={hasType('google')}
 			busy={busy === 'google'}
@@ -327,7 +327,7 @@
 <ConfirmModal
 	open={!!toRemove}
 	title="Disconnect {toRemove?.label ?? ''}?"
-	body="Synus deletes the stored access and, where the provider allows it, revokes it. Your agents can no longer use it."
+	body="Synus deletes the stored access and, where the provider allows it, revokes it. Your bots can no longer use it."
 	confirmLabel="Disconnect"
 	danger
 	onconfirm={remove}

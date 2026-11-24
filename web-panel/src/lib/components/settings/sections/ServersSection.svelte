@@ -47,7 +47,7 @@
 	}
 </script>
 
-<SettingsSection id="srv-updates" title="Updates" description="Keep the agent on your servers current.">
+<SettingsSection id="srv-updates" title="Updates" description="Keep the Synus agent on your servers current.">
 	<div class="border-y border-border">
 		<SettingsRow label="Update my servers automatically" hint="Never while a server is working on something.">
 			{#snippet below()}
@@ -62,7 +62,7 @@
 	id="srv-fleet"
 	testid="fleet-intro"
 	title="Many servers at once"
-	description="Tag servers (like “web” or “eu”) and the agent can run one job on all of them in parallel, then report back in one chat."
+	description="Tag servers (like “web” or “eu”) and your bot can run one job on all of them in parallel, then report back in one chat."
 >
 	<p class="max-w-xl text-sm text-muted">
 		If a server drops offline mid-way, its part moves once to another server with the same tag. Tasks that need the same site or database wait for each other.

@@ -37,7 +37,7 @@
 		<div>
 			<h2 class="text-label">Activity</h2>
 			<p class="mt-1 max-w-xl text-sm text-muted">
-				Every time a connector is used, Synus writes it down here: which server (or your cloud agent), which tool, and when. Kept for 90 days.
+				Every time a connector is used, Synus writes it down here: which server (or Synus cloud), which tool, and when. Kept for 90 days.
 			</p>
 		</div>
 		<div class="flex items-center gap-2">
@@ -62,7 +62,7 @@
 	{:else if error}
 		<p class="text-sm text-danger" role="alert">{error}</p>
 	{:else if rows.length === 0}
-		<EmptyState icon="clock" title="Nothing used yet" body="When an agent uses one of your connectors, it shows up here." />
+		<EmptyState icon="clock" title="Nothing used yet" body="When a bot uses one of your connectors, it shows up here." />
 	{:else}
 		<ul class="divide-y divide-border overflow-hidden rounded-card border border-border bg-surface" aria-label="Connector activity" data-testid="activity-list">
 			{#each rows as e, i (i)}

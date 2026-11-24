@@ -122,7 +122,7 @@ export function refreshErrorText(e: { status?: number; code?: string; message?: 
 		return `We already tried recently. You can try again in ${retryText(after)}.`;
 	}
 	if (code === 'site_busy') return 'That site is being signed in to right now. Try again in a minute.';
-	if (code === 'no_session_node') return 'None of your servers can sign in to this site yet. Use it once through your agent first.';
+	if (code === 'no_session_node') return 'None of your servers can sign in to this site yet. Use it once through one of your bots first.';
 	if (code === 'node_offline') return 'The server that holds this session is offline. Bring it back online and try again.';
 	return e.message || 'Could not start the refresh. Try again.';
 }

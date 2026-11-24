@@ -17,8 +17,10 @@
 		loaded: FileInfo[];
 		onclose: () => void;
 		ondeleted?: (id: string) => void;
+		/** render the list in place (the right panel's Files tab) instead of a dialog */
+		inline?: boolean;
 	}
-	let { open, threadId, loaded, onclose, ondeleted }: Props = $props();
+	let { open, threadId, loaded, onclose, ondeleted, inline = false }: Props = $props();
 
 	interface Group {
 		key: string;
@@ -88,9 +90,9 @@
 	}
 </script>
 
-<Modal {open} title="Files in this chat" description="What you attached, what Synus created, and what its helpers wrote." {onclose} width="max-w-xl">
+{#snippet body()}
 	{#if total}
-		<div class="space-y-5 pb-2" data-testid="files-list">
+		<div class="space-y-5 pb-2" data-testid={inline ? 'files-list-inline' : 'files-list'}>
 			{#each groups as g (g.key)}
 				<section data-testid="files-group" data-group={g.key} aria-label={showHeadings ? g.label : undefined}>
 					{#if showHeadings}
@@ -112,7 +114,15 @@
 	{:else}
 		<p class="rounded-card border border-dashed border-border-strong px-4 py-6 text-center text-sm text-muted">No files yet. Attach one with the + button, or ask Synus to make a Word, PDF or Excel file.</p>
 	{/if}
-</Modal>
+{/snippet}
+
+{#if inline}
+	<div class="px-4 py-3">{@render body()}</div>
+{:else}
+	<Modal {open} title="Files in this chat" description="What you attached, what Synus created, and what its helpers wrote." {onclose} width="max-w-xl">
+		{@render body()}
+	</Modal>
+{/if}
 
 <ConfirmModal
 	open={!!deleting}

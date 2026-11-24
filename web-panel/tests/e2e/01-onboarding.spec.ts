@@ -85,8 +85,8 @@ test('signup lands in the app; guided setup (SSH + fingerprint confirm + install
 	await posted;
 
 	// ---- step 3: agent name ----
-	await expect(page.getByRole('heading', { name: 'Name your agent' })).toBeVisible();
-	await page.getByLabel('Agent name').fill('Nova');
+	await expect(page.getByRole('heading', { name: 'Name your bot' })).toBeVisible();
+	await page.getByLabel('Bot name').fill('Nova');
 	await page.getByRole('button', { name: 'Finish setup' }).click();
 
 	await expect(page).toHaveURL(/\/chat$/);

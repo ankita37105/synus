@@ -36,7 +36,7 @@
 	<div class="mx-auto grid w-full max-w-5xl gap-10 px-6 py-12 sm:grid-cols-[1.4fr_repeat(3,1fr)]">
 		<div class="max-w-xs">
 			<Logo href="/" size={20} />
-			<p class="mt-3 text-sm text-muted">An agent that works on your server.</p>
+			<p class="mt-3 text-sm text-muted">Bots that work on your server.</p>
 		</div>
 		{#each groups as g (g.title)}
 			<nav aria-labelledby="footer-{g.title.toLowerCase()}">

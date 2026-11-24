@@ -26,7 +26,7 @@
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
 		error = '';
-		if (!name.trim()) return void (error = 'Give your agent a name.');
+		if (!name.trim()) return void (error = 'Give your bot a name.');
 		busy = true;
 		try {
 			app.agent = await api.putAgent({ name: name.trim(), avatar: { shape, color } });
@@ -44,7 +44,7 @@
 <form class="space-y-6" onsubmit={submit}>
 	<div class="flex items-center gap-5">
 		<AgentAvatar avatar={{ shape, color }} size={64} />
-		<Input class="flex-1" label="Agent name" bind:value={name} placeholder="Nova, Atlas, Pixel…" autocomplete="off" />
+		<Input class="flex-1" label="Bot name" bind:value={name} placeholder="Nova, Atlas, Pixel…" autocomplete="off" />
 	</div>
 
 	<div>

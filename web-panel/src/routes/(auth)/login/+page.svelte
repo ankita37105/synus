@@ -29,7 +29,7 @@
 
 <header class="text-center">
 	<h1 class="text-title font-semibold tracking-tight">Welcome back</h1>
-	<p class="mt-2 text-sm text-muted">Log in to pick up where your agent left off.</p>
+	<p class="mt-2 text-sm text-muted">Log in to pick up where your bots left off.</p>
 </header>
 
 <form class="mt-8 space-y-4" onsubmit={submit}>

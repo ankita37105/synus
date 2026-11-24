@@ -120,7 +120,7 @@
 <div class="mx-auto w-full max-w-3xl px-5 py-10 sm:px-8">
 	<PageHeader
 		title="Memory"
-		subtitle="One memory shared by every agent on every server. They read it before they act and add to it while they work."
+		subtitle="One memory shared by every bot on every server. They read it before they act and add to it while they work."
 	/>
 
 	<label class="relative block">
@@ -129,7 +129,7 @@
 		<input
 			type="search"
 			class="h-11 w-full rounded-full border border-border-strong bg-surface pl-10 pr-4 text-base text-fg placeholder:text-subtle focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent-soft"
-			placeholder="Search what your agents remember"
+			placeholder="Search what your bots remember"
 			bind:value={q}
 			oninput={onsearch}
 			data-testid="memory-search"
@@ -169,7 +169,7 @@
 
 	{#if entities.length}
 		<section class="mt-8" aria-labelledby="mem-entities">
-			<h2 id="mem-entities" class="meta mb-2">Things your agents know about</h2>
+			<h2 id="mem-entities" class="meta mb-2">Things your bots know about</h2>
 			<EntityChips {entities} selected={graph?.entity?.id ?? null} onselect={openEntity} />
 		</section>
 	{/if}
@@ -215,7 +215,7 @@
 				<EmptyState
 					icon="archive"
 					title="Nothing remembered yet"
-					body="As your agents work, the facts, decisions and results they find show up here."
+					body="As your bots work, the facts, decisions and results they find show up here."
 				/>
 			{/if}
 		{:else}

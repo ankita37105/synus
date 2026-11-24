@@ -81,7 +81,7 @@
 <ConfirmModal
 	open={!!pending}
 	title="Delete this memory?"
-	body={pending ? `Your agents on every server will stop seeing it: “${pending.text.length > 140 ? `${pending.text.slice(0, 139)}…` : pending.text}”` : ''}
+	body={pending ? `Your bots on every server will stop seeing it: “${pending.text.length > 140 ? `${pending.text.slice(0, 139)}…` : pending.text}”` : ''}
 	confirmLabel="Delete"
 	danger
 	onconfirm={confirm}

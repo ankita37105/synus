@@ -341,7 +341,7 @@
 		<ConfirmModal
 			open={removing}
 			title="Remove {node.name}?"
-			body="Your agent stops working there and Synus uninstalls itself from the server if it's online. Keys stored for this server are deleted from it. Files the agent created are left untouched."
+			body="Your bots stop working there and Synus uninstalls itself from the server if it's online. Keys stored for this server are deleted from it. Files your bots created are left untouched."
 			confirmLabel="Remove server"
 			danger
 			onconfirm={remove}

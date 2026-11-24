@@ -74,7 +74,7 @@
 	const selectedName = $derived(servers.find((s) => s.id === onlyServer)?.name);
 
 	const subtitle = $derived.by(() => {
-		if (!data) return 'Everything your agents are doing, on every server.';
+		if (!data) return 'Everything your bots are doing, on every server.';
 		const parts = [`${counts.working} working`];
 		if (counts.needs) parts.unshift(`${counts.needs} need you`);
 		if (counts.queued) parts.push(`${counts.queued} queued`);
