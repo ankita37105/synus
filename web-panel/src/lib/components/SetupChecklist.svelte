@@ -51,7 +51,7 @@
 						data-done={i.done}
 						class="pressable flex items-center gap-2.5 rounded-md border border-border px-3 py-2 text-sm hover:border-border-strong hover:bg-hover {i.done ? 'text-muted' : 'text-fg'}"
 					>
-						<span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border {i.done ? 'border-transparent bg-done text-[var(--on-waiting)]' : 'border-border-strong'}">
+						<span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border {i.done ? 'border-transparent bg-done text-on-waiting' : 'border-border-strong'}">
 							{#if i.done}<Icon name="check" size={12} />{/if}
 						</span>
 						<span class="min-w-0 flex-1 truncate {i.done ? 'line-through decoration-border-strong' : ''}">{i.label}{#if i.optional && !i.done}<span class="ml-1.5 text-xs text-subtle no-underline">(optional)</span>{/if}</span>

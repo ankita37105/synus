@@ -66,6 +66,14 @@ const maxContextServers = 100
 // and the user's servers. exclude lists chunk ids already present in the run's
 // own message history.
 func (o *Orch) BuildContext(ctx context.Context, userID, query, projectID string, exclude map[string]bool) wire.RunContext {
+	return o.BuildContextFor(ctx, userID, "", query, projectID, exclude)
+}
+
+// BuildContextFor is BuildContext for a run of bot botID ("" = default bot).
+// Recall is not bot-scoped yet (Phase 4 adds shared + own-bot scopes); the id
+// is passed through so callers already provide it.
+func (o *Orch) BuildContextFor(ctx context.Context, userID, botID, query, projectID string, exclude map[string]bool) wire.RunContext {
+	_ = botID // Phase 4: memories.scope = bot
 	rc := wire.RunContext{Memory: o.mergedRecall(ctx, userID, query, exclude), Servers: []wire.ServerRef{}}
 	if projectID != "" {
 		if p, err := o.st.GetProject(ctx, userID, projectID); err == nil {

@@ -44,7 +44,7 @@
 <div
 	use:portal
 	data-keep-live
-	class="pointer-events-none fixed inset-x-0 top-3 z-[60] flex flex-col items-center gap-2 px-4"
+	class="pointer-events-none fixed inset-x-0 top-3 z-toast flex flex-col items-center gap-2 px-4"
 >
 	<div role="status" aria-live="polite" class="flex flex-col items-center gap-2">
 		{#each calm as t (t.id)}{@render card(t, undefined)}{/each}

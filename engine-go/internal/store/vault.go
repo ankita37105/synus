@@ -95,14 +95,17 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 	if created.IsZero() {
 		created = time.Now().UTC()
 	}
+	if m.AuthorKind == "" {
+		m.AuthorKind = authorKindForRole(m.Role)
+	}
 	// An existing id may only be rewritten in place (same thread, role and task).
 	res, err := v.db.ExecContext(ctx,
-		`INSERT INTO messages(id, thread_id, role, content, task_id, created_at)
-		 VALUES(?,?,?,?,?,?)
+		`INSERT INTO messages(id, thread_id, role, content, task_id, created_at, author_kind, author_bot_id)
+		 VALUES(?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET content=excluded.content
 		 WHERE messages.thread_id=excluded.thread_id AND messages.role=excluded.role
 		   AND messages.task_id=excluded.task_id`,
-		m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created.Unix(),
+		m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created.Unix(), m.AuthorKind, m.AuthorBotID,
 	)
 	if err != nil {
 		return fmt.Errorf("store: save message: %w", err)
@@ -111,5 +114,28 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 		return fmt.Errorf("store: save message: %w: id belongs to another message", contracts.ErrConflict)
 	}
 	_, _ = v.db.ExecContext(ctx, `UPDATE threads SET updated_at = ? WHERE id = ? AND updated_at < ?`, created.Unix(), m.ThreadID, created.Unix())
+	if p := messagePreview(m); p != "" {
+		_, _ = v.db.ExecContext(ctx, `UPDATE threads SET last_preview = ? WHERE id = ?`, p, m.ThreadID)
+	}
 	return nil
+}
+
+// authorKindForRole derives Message.AuthorKind from a legacy role.
+func authorKindForRole(role string) string {
+	switch role {
+	case "user":
+		return contracts.AuthorUser
+	case "assistant":
+		return contracts.AuthorBot
+	}
+	return contracts.AuthorSystem
+}
+
+// messagePreview is the one-line sidebar preview for user/assistant messages;
+// "" (system rows, blank content) leaves the thread's preview unchanged.
+func messagePreview(m contracts.Message) string {
+	if m.Role != "user" && m.Role != "assistant" {
+		return ""
+	}
+	return contracts.PreviewLine(m.Content)
 }

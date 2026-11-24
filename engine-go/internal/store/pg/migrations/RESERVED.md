@@ -18,3 +18,4 @@ SQLite: each feature creates its own tables lazily in its own store file
 - 024 shared memory (`memories`, `mem_entities`, `mem_edges`, `mem_mentions`, `notes`; optional pgvector `halfvec(384)` embedding, else `bytea`)
 - 025 Private Vault peer delivery (`pv_peer`)
 - 026 message read receipts (`messages.read_at`)
+- 027 bots (`bots`, `bot_folders`; threads.bot_id/kind/summary/session_epoch/last_preview; tasks.bot_id/origin/hop; messages.author_kind/author_bot_id)

@@ -78,6 +78,11 @@ upstream test suite).
 - `overlay/SYNUS.md` + `overlay/SOUL.md`: "Missions and long jobs" (do real work each cycle, fan out 8-16 helpers,
   TRACKER.md, no closing questions, `synus-mission block/report/done`), model roster per helper, follow-up on a
   finished helper, key-findings-first final answers. Test: `tests/synus/test_synus_mission_cli.py`.
+- Bots (Phase 1): `overlay/SOUL.md` no longer binds one name: "Your name and job for each conversation are given at
+  the start of the run. If none is given, you are {{AGENT_NAME}}" (placeholder kept for the fallback; synus-link
+  appends the same note to older templates that lack it). `overlay/SYNUS.md` gains "Bots": speak as the bot the run
+  instructions name ("You are <Name> (<Label>)." + a fenced job block from run.bot), other bots exist, never claim to
+  be another bot, build on the "Earlier in this chat (summary)" block of a fresh session.
 
 ## Deployment defaults (what a Synus install gets)
 

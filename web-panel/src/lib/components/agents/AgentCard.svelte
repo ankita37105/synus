@@ -103,7 +103,7 @@
 
 	<div class="flex min-h-6 items-center gap-2 text-xs tabular-nums text-subtle">
 		<span class="pointer-events-none min-w-0 truncate" data-testid="agent-card-detail" title={agent.kind !== 'task' && tokens ? `${agent.tokens_in} in, ${agent.tokens_out} out` : undefined}>{detail.join(' · ') || '–'}</span>
-		<span class="relative z-10 ml-auto shrink-0 {selected ? '' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100'}">
+		<span class="relative z-sticky ml-auto shrink-0 {selected ? '' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100'}">
 			<AgentControls taskId={agent.task_id} {agent} compact />
 		</span>
 	</div>

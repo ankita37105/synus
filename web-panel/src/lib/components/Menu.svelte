@@ -192,7 +192,7 @@
 			bind:this={panel}
 			id={uid}
 			role="menu"
-			class="absolute z-40 flex max-w-[calc(100vw-1rem)] flex-col overflow-hidden {width} {align === 'end' ? 'right-0' : 'left-0'} {dir === 'up'
+			class="absolute z-popover flex max-w-[calc(100vw-1rem)] flex-col overflow-hidden {width} {align === 'end' ? 'right-0' : 'left-0'} {dir === 'up'
 				? 'bottom-full mb-2'
 				: 'top-full mt-2'} rounded-card border border-border bg-raised shadow-pop"
 			style="max-height:{maxH}px;translate:{shiftX}px 0"

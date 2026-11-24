@@ -545,7 +545,7 @@
 						<MessageBubble message={m} />
 						{@const steer = steerNote(m, m.task_id ? live.tasks[m.task_id] : undefined, app.agentName)}
 						{#if steer}
-							<p class="-mt-1 text-right text-[11px] text-subtle" data-testid="steer-note">
+							<p class="-mt-1 text-right text-micro text-subtle" data-testid="steer-note">
 								{steer}
 							</p>
 						{/if}
@@ -636,16 +636,16 @@
 </div>
 
 {#if agentsSheet && panelTaskId}
-	<div class="fixed inset-0 z-40 flex flex-col justify-end" data-testid="agents-sheet">
-		<button type="button" class="absolute inset-0 bg-black/40" aria-label="Close the agents panel" tabindex="-1" onclick={closeAgents}></button>
-		<div class="relative flex max-h-[85dvh] min-h-[50dvh] flex-col overflow-hidden rounded-t-xl border-t border-border bg-bg shadow-lg">
+	<div class="fixed inset-0 z-modal flex flex-col justify-end" data-testid="agents-sheet">
+		<button type="button" class="absolute inset-0 bg-overlay" aria-label="Close the agents panel" tabindex="-1" onclick={closeAgents}></button>
+		<div class="relative flex max-h-[85dvh] min-h-[50dvh] flex-col overflow-hidden rounded-t-xl border-t border-border bg-bg shadow-pop">
 			<AgentsPanel taskId={panelTaskId} layout="sheet" onclose={closeAgents} />
 		</div>
 	</div>
 {/if}
 
 {#if agentsFull && panelTaskId}
-	<div class="fixed inset-0 z-50 flex flex-col bg-bg" data-testid="agents-full">
+	<div class="fixed inset-0 z-modal flex flex-col bg-bg" data-testid="agents-full">
 		<AgentsPanel taskId={panelTaskId} layout="full" onclose={closeAgents} />
 	</div>
 {/if}

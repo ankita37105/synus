@@ -36,9 +36,9 @@
 		bind:value
 		aria-invalid={error ? 'true' : undefined}
 		aria-describedby={error || hint ? descId : undefined}
-		class="pressable w-full resize-y rounded-ctl border bg-transparent px-3 py-2.5 text-base text-fg placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft {error
+		class="pressable w-full resize-y rounded-ctl border bg-transparent px-3 py-2.5 text-base text-fg placeholder:text-subtle hover:border-input-border-hover focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft {error
 			? 'border-danger'
-			: 'border-[var(--input-border)]'} {mono ? 'font-mono text-sm' : ''}"
+			: 'border-input-border'} {mono ? 'font-mono text-sm' : ''}"
 	></textarea>
 	{#if error}
 		<p class="text-sm text-danger" id={descId}>{error}</p>

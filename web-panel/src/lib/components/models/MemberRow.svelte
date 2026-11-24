@@ -7,7 +7,7 @@
 	import Icon from '../Icon.svelte';
 	import Input from '../Input.svelte';
 	import Select from '../Select.svelte';
-	import Switch from '../agent/Switch.svelte';
+	import Switch from '$lib/components/Switch.svelte';
 
 	interface Props {
 		member: MemberDraft;

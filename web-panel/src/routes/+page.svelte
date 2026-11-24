@@ -50,12 +50,12 @@
 <div class="landing flex min-h-dvh flex-col">
 	<a
 		href="#main"
-		class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-[60] focus:rounded-md focus:bg-raised focus:px-3 focus:py-2 focus:text-sm"
+		class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-modal focus:rounded-md focus:bg-raised focus:px-3 focus:py-2 focus:text-sm"
 		>Skip to content</a
 	>
 
 	<header
-		class="site-header sticky top-0 z-50 w-full border-b transition-colors duration-200"
+		class="site-header sticky top-0 z-panel w-full border-b transition-colors duration-200"
 		class:scrolled={scrolled || menuOpen}
 	>
 		<div class="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-6">

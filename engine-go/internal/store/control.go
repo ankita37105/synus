@@ -79,6 +79,13 @@ func (s *Store) GetAgentProfile(ctx context.Context, userID string) (contracts.A
 	if err := validateUserID(userID); err != nil {
 		return contracts.AgentProfile{}, err
 	}
+	// Once the default bot exists it is the source of truth (it can be
+	// renamed or re-coloured from the bots UI).
+	if bp, ok, err := s.defaultBotProfile(ctx, userID); err != nil {
+		return contracts.AgentProfile{}, err
+	} else if ok {
+		return bp, nil
+	}
 	var p contracts.AgentProfile
 	err := s.control.QueryRowContext(ctx,
 		`SELECT name, shape, color FROM agent_profiles WHERE user_id = ?`, userID,
@@ -106,6 +113,10 @@ func (s *Store) SaveAgentProfile(ctx context.Context, userID string, p contracts
 	)
 	if err != nil {
 		return fmt.Errorf("store: save agent profile: %w", err)
+	}
+	// Compatibility shim for PUT /api/agent: mirror onto the default bot.
+	if err := s.syncDefaultBotFromProfile(ctx, userID, p); err != nil {
+		return fmt.Errorf("store: sync default bot: %w", err)
 	}
 	return nil
 }

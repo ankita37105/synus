@@ -32,9 +32,9 @@ and reject unsigned, mismatched, or `seq <= last_installed_seq` (no downgrade). 
 | POST | /api/register | `{email, password, name}` | `{token, user}` |
 | POST | /api/login | `{email, password}` | `{token, user}` |
 | POST | /api/logout | – | 204 |
-| GET | /api/me | – | `{user, onboarding:{has_model, has_node, has_agent_name}}` |
+| GET | /api/me | – | `{user, is_admin, bots_enabled, onboarding:{has_model, has_node, has_agent_name}}` — `bots_enabled` true when the hub serves `/api/bots` (see "Bots") |
 | GET, PATCH | /api/me/settings | PATCH `{auto_update_servers: bool}` (default true) | 200 `{auto_update_servers}` — "Update my servers automatically"; off stops automatic server updates, manual update still works |
-| GET/PUT | /api/agent | `{name, avatar:{shape:"orb"|"square"|"blob"|"spark", color:"#rrggbb"}}` | agent profile |
+| GET/PUT | /api/agent | `{name, avatar:{shape:"orb"|"square"|"blob"|"spark", color:"#rrggbb"}}` | agent profile — compatibility view of the **default bot** (see "Bots"): GET maps the bot's shape to orb when it is not one of the four, and its colour to the saved legacy hex or the palette hex; PUT also renames/re-skins the default bot (hex → nearest palette index, hex kept as `legacy_color`) |
 | GET | /api/health | – | `{ok:true, version}` |
 | GET | /api/version | – | public: `{version, commit, built_at}`. `version` is `dev` locally, else a 12-char commit or `build-<hash>` when the deploy has no commit; `commit` (full SHA) and `built_at` (UTC) are `""` when unknown. No secrets |
 
@@ -69,14 +69,14 @@ Install progress arrives as sync events `node_status` (see below).
 | DELETE | /api/secrets/{id} | – | 204 (sends `delete_secret` to nodes) |
 
 ## Threads, chat, tasks
-`thread = {id, title, node_id, created_at, updated_at}`
-`message = {id, thread_id, role:"user"|"assistant"|"system", content, task_id?, created_at}`
+`thread = {id, title, node_id, project_id, created_at, updated_at, bot_id, kind:"dm"|"topic"|"routine"|"channel", last_preview}` — `bot_id` is resolved to the default bot for pre-bot chats; `kind` "" is reported as `topic`
+`message = {id, thread_id, role:"user"|"assistant"|"system", content, task_id?, created_at, author_kind:"user"|"bot"|"system", author_bot_id?}` — `author_kind` is derived from `role` on old rows
 `task = {id, thread_id, node_id, title, status:"queued"|"running"|"waiting"|"done"|"failed"|"stopped", mode, model, started_at, finished_at?, steps_done, error?}`
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| GET | /api/threads | – | `{threads:[thread]}` |
-| POST | /api/threads | `{title?, node_id}` | 201 `{thread}` |
+| GET | /api/threads?bot=<id> | – | `{threads:[thread]}` — `bot` keeps one bot's threads (404 when not the user's); `routine` threads are never listed |
+| POST | /api/threads | `{title?, node_id?, project_id?, bot_id?}` | 201 `{thread}` — `kind` topic; `bot_id` defaults to the default bot (400 `invalid_bot_id` when not the user's, 409 `bot_archived`); `node_id` defaults to the bot's `node_id` |
 | GET | /api/threads/{id}/messages | – | `{messages:[message]}` |
 | DELETE | /api/threads/{id} | – | 204 |
 | POST | /api/threads/{id}/messages | `{content, node_id?, model_secret_id?, model?: "<id>"|"auto", mode:"fast"|"deep"|"team"}` | 202 `{message, task}` (while the thread's cloud run works: 202 with that running task, see Cloud mode) |
@@ -98,6 +98,8 @@ Event: `{seq_id, thread_id?, kind, payload, created_at}`. Kinds:
 - `task_update` — task object
 - `node_status` — `{node, phase?:"connecting"|"installing_deps"|"installing_agent"|"starting"|"done", log_line?}`
 - `secret_ack` — `{secret_id, node_id, ok, error?}`
+- `bot_update` — bot object (create, edit, archive, DM thread linked, folder removed); no `thread_id`
+- `bot_folder_update` — folder object, or `{id, deleted:true}`; no `thread_id`
 
 ## Node daemon (synus-link ↔ hub)
 | Method | Path | Notes |
@@ -845,3 +847,38 @@ Errors: `401 unauthorized`, `403 task_not_active|task_not_on_node|account_suspen
   final answer through the node API.
 - `run.context.memory`: the top 8 shared memories first (`source` = provenance such as `decision, server alpha, 2026-11-20`),
   then the message / task-summary recall (`message` / `task_summary`), deduplicated by text, <= 12 snippets, ~6 KB total.
+
+## Bots (Phase 1): named, long-lived bots
+
+A user has many bots. Each has one main chat (its DM thread, `kind:"dm"`) plus extra threads (`kind:"topic"`).
+The old single agent profile is the user's **default bot** (`is_default`); `GET/PUT /api/agent` stay as a view over it.
+Pre-bot chats (no `bot_id` stored) belong to the default bot. Hubs whose store has no bot support answer
+`501 not_implemented` on these routes and `GET /api/me` reports `bots_enabled:false`.
+
+`bot = {id, handle, name, label, instructions, avatar:{shape, color, legacy_color?}, folder_id, pinned, hidden, sort, model, node_id, notify, is_default, dm_thread_id, memory_policy, created_at, updated_at, archived_at}`
+- `name` 1–40 chars (required); `label` ≤ 24 (role chip); `instructions` ≤ 8000 (the job description).
+- `avatar.shape` ∈ orb square blob spark diamond hex petal ring; `avatar.color` palette index 1..10 (web `--av-1..--av-10`:
+  1 #f97316, 2 #e8706a, 3 #eab308, 4 #22c55e, 5 #14b8a6, 6 #2f7bff, 7 #8b5cf6, 8 #ec4899, 9 #c9a27e, 10 #a1a1a1);
+  `legacy_color` is the hex of a migrated profile (cleared when a palette colour is set).
+- `model` "" = Auto / account default (≤ 200 chars); `node_id` "" = Auto server, `cloud` = Synus cloud, else one of the user's servers.
+- `memory_policy` `shared+private` (default) | `private`. `folder_id`, `dm_thread_id`, `archived_at` are null when unset. Timestamps unix seconds.
+
+`folder = {id, name, sort, collapsed}` (name 1–40 chars, ≤ 50 folders)
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /api/bots?archived=1 | – | `{bots:[bot], folders:[folder]}` — ordered by `sort` then creation; archived bots only with `archived=1`. Creates the default bot on first call |
+| POST | /api/bots | `{name, label?, instructions?, avatar?, model?, node_id?, notify? (default true), memory_policy?, folder_id?, pinned?}` | 201 `{bot}`. Errors 400 `invalid_name|invalid_label|invalid_instructions|invalid_avatar|invalid_model|invalid_node_id|invalid_folder_id|invalid_memory_policy`, 409 `too_many_bots` (200) |
+| GET | /api/bots/{id} | – | `{bot}` / 404 |
+| PATCH | /api/bots/{id} | any of `{name, label, instructions, avatar, folder_id, pinned, hidden, sort, model, node_id, notify, memory_policy, archived}` | `{bot}`; `archived:false` restores an archived bot |
+| DELETE | /api/bots/{id} | – | 204 — archives (chats stay). 409 `default_bot` (the default bot), 409 `last_bot` (the only non-archived bot). Archiving an archived bot is a no-op |
+| POST | /api/bots/{id}/dm | – | `{thread, created}` — the bot's main chat, created on first call (title = bot name, `node_id` = bot's, `kind:"dm"`) and saved as `dm_thread_id`; idempotent. 409 `bot_archived` when it would have to create one for an archived bot |
+| GET | /api/bots/{id}/threads | – | `{threads:[thread]}` — DM first, then topics newest first; `routine` threads excluded |
+| GET | /api/bot-folders | – | `{folders:[folder]}` |
+| POST | /api/bot-folders | `{name, sort?, collapsed?}` | 201 `{folder}`; 409 `too_many_folders` |
+| PATCH | /api/bot-folders/{id} | `{name?, sort?, collapsed?}` | `{folder}` / 404 |
+| DELETE | /api/bot-folders/{id} | – | 204; its bots move to Unassigned (each gets a `bot_update`) |
+
+Chat: `POST /api/threads/{id}/messages` stores the user message with `author_kind:"user"` and the task with the thread's
+bot (`bot_id`, the default bot for pre-bot chats) and `origin:"user"`. Sync: `bot_update` / `bot_folder_update` (see "Live sync").
+Create, edit and archive are written to the audit log (`audit: bot created|updated|archived user=… bot=…`).

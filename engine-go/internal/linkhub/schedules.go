@@ -97,6 +97,7 @@ func (h *Hub) scheduleRunTask(ctx context.Context, c *conn, d wire.ScheduleRunDa
 		ID: id, UserID: c.userID, ThreadID: th.ID, NodeID: c.nodeID, Title: title,
 		Status: contracts.TaskQueued, Mode: "fast", StartedAt: started,
 		Prompt: SchedulePromptPrefix + clip(d.ScheduleID, 128),
+		BotID:  th.BotID, Origin: contracts.OriginRoutine,
 	})
 	if err != nil {
 		return contracts.Task{}, err

@@ -26,6 +26,7 @@ const (
 	CapHubLLM          = "hub_llm"          // the node can use the hub LLM proxy (HubLLMProvider)
 	CapPrivileged      = "privileged"       // the root broker is installed (privileged approvals)
 	CapReattach        = "reattach"         // runs survive a link restart (hello.active_tasks is authoritative)
+	CapBots            = "bots"             // run.bot + run.fresh_session understood (Phase 1)
 )
 
 // HasCap reports whether caps contains c.

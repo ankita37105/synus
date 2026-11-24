@@ -3,7 +3,8 @@
 	// face itself (turning arc = working, amber ring = needs you, dashed ring = paused, tiny badge =
 	// done or problem). Decorative; the row next to it says the state in words.
 	import type { AgentStatus } from '$lib/api/types';
-	import { agentHue, monogram } from './meta';
+	import { colorFromId } from '$lib/bots/look';
+	import { monogram } from './meta';
 
 	interface Props {
 		id: string;
@@ -14,14 +15,15 @@
 		cut?: string;
 	}
 	let { id, name, status, size = 32, cut = 'var(--sidebar)' }: Props = $props();
-	const hue = $derived(agentHue(id));
+	// tint from the --av-N palette (theme-aware), stable per agent id
+	const tint = $derived(colorFromId(id));
 	const dim = $derived(status === 'stopped' || status === 'queued');
 	const badge = $derived(Math.max(10, Math.round(size * 0.4)));
 </script>
 
 <span
 	class="face-root relative inline-grid shrink-0 place-items-center"
-	style="width:{size}px;height:{size}px;--h:{hue};--cut:{cut}"
+	style="width:{size}px;height:{size}px;--av:var(--av-{tint});--av-soft:var(--av-{tint}-soft);--cut:{cut}"
 	aria-hidden="true"
 	data-testid="agent-face"
 	data-status={status}
@@ -39,7 +41,7 @@
 	{/if}
 	{#if status === 'done' || status === 'failed'}
 		<span
-			class="face-badge absolute -bottom-px -right-px grid place-items-center rounded-full text-white {status === 'done' ? 'bg-done' : 'bg-danger'}"
+			class="face-badge absolute -bottom-px -right-px grid place-items-center rounded-full text-bg {status === 'done' ? 'bg-done' : 'bg-danger'}"
 			style="width:{badge}px;height:{badge}px"
 		>
 			{#if status === 'done'}
@@ -54,27 +56,18 @@
 <style>
 	/* flat tint, hairline edge: no heavy fills */
 	.face {
-		background: hsl(var(--h) 70% 58% / 0.2);
-		color: hsl(var(--h) 80% 74%);
-		box-shadow: inset 0 0 0 1px hsl(var(--h) 70% 62% / 0.3);
+		background: var(--av-soft);
+		color: var(--av);
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--av) 32%, transparent);
 		letter-spacing: -0.02em;
-	}
-	:global([data-theme='light']) .face {
-		background: hsl(var(--h) 70% 52% / 0.15);
-		color: hsl(var(--h) 70% 30%);
-		box-shadow: inset 0 0 0 1px hsl(var(--h) 60% 40% / 0.22);
 	}
 	.face-badge {
 		box-shadow: 0 0 0 2px var(--cut);
 	}
 	.face-spin {
-		border-top-color: hsl(var(--h) 80% 66%);
-		border-right-color: hsl(var(--h) 80% 66% / 0.35);
+		border-top-color: var(--av);
+		border-right-color: color-mix(in srgb, var(--av) 35%, transparent);
 		animation: face-spin 1.1s linear infinite;
-	}
-	:global([data-theme='light']) .face-spin {
-		border-top-color: hsl(var(--h) 70% 42%);
-		border-right-color: hsl(var(--h) 70% 42% / 0.3);
 	}
 	.face-wait {
 		border-color: var(--st-waiting);

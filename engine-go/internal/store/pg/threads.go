@@ -95,14 +95,16 @@ func (s *Store) HeadSeq(ctx context.Context, userID string) (int64, error) {
 
 // ---- threads ----
 
-const threadSel = `id, title, node_id, project_id, created_at, GREATEST(updated_at, created_at)`
+const threadSel = `id, title, node_id, project_id, created_at, GREATEST(updated_at, created_at),
+	bot_id, kind, summary, session_epoch, last_preview`
 
 func scanThread(r pgx.Row, userID string) (contracts.Thread, error) {
 	var (
 		t       contracts.Thread
 		cr, upd time.Time
 	)
-	if err := r.Scan(&t.ID, &t.Title, &t.NodeID, &t.ProjectID, &cr, &upd); err != nil {
+	if err := r.Scan(&t.ID, &t.Title, &t.NodeID, &t.ProjectID, &cr, &upd,
+		&t.BotID, &t.Kind, &t.Summary, &t.SessionEpoch, &t.LastPreview); err != nil {
 		return contracts.Thread{}, mapErr("scan thread", err)
 	}
 	t.UserID = userID
@@ -125,8 +127,10 @@ func (s *Store) CreateThread(ctx context.Context, userID string, t contracts.Thr
 	t.UpdatedAt = t.CreatedAt
 	t.UserID = userID
 	if _, err := s.pool.Exec(ctx,
-		`INSERT INTO threads(user_id, id, title, node_id, project_id, created_at, updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-		userID, t.ID, t.Title, t.NodeID, t.ProjectID, t.CreatedAt, t.UpdatedAt); err != nil {
+		`INSERT INTO threads(user_id, id, title, node_id, project_id, created_at, updated_at,
+		   bot_id, kind, summary, session_epoch, last_preview) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		userID, t.ID, t.Title, t.NodeID, t.ProjectID, t.CreatedAt, t.UpdatedAt,
+		t.BotID, t.Kind, t.Summary, t.SessionEpoch, t.LastPreview); err != nil {
 		return contracts.Thread{}, mapErr("create thread", err)
 	}
 	return t, nil
@@ -205,7 +209,7 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 		return nil, mapErr("list messages", err)
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, thread_id, role, content, task_id, created_at, read_at FROM messages
+		`SELECT id, thread_id, role, content, task_id, created_at, read_at, author_kind, author_bot_id FROM messages
 		 WHERE user_id = $1 AND thread_id = $2 ORDER BY created_at ASC, ord ASC`, userID, threadID)
 	if err != nil {
 		return nil, mapErr("list messages", err)
@@ -218,7 +222,7 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 			cr time.Time
 			ra *time.Time
 		)
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra); err != nil {
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra, &m.AuthorKind, &m.AuthorBotID); err != nil {
 			return nil, mapErr("scan message", err)
 		}
 		m.CreatedAt = cr.UTC()
@@ -248,12 +252,12 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 	// An existing id may only be rewritten in place: a different thread, role or
 	// task means the caller is trying to hijack another message.
 	tag, err := s.pool.Exec(ctx,
-		`INSERT INTO messages(user_id, id, thread_id, role, content, task_id, created_at)
-		 VALUES($1,$2,$3,$4,$5,$6,$7)
+		`INSERT INTO messages(user_id, id, thread_id, role, content, task_id, created_at, author_kind, author_bot_id)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		 ON CONFLICT (user_id, id) DO UPDATE SET content = EXCLUDED.content
 		 WHERE messages.thread_id = EXCLUDED.thread_id AND messages.role = EXCLUDED.role
 		   AND messages.task_id = EXCLUDED.task_id`,
-		userID, m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created)
+		userID, m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created, m.AuthorKind, m.AuthorBotID)
 	if err != nil {
 		return mapErr("save message", err)
 	}
@@ -264,6 +268,46 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 	_, _ = s.pool.Exec(ctx,
 		`UPDATE threads SET updated_at = $3 WHERE user_id = $1 AND id = $2 AND updated_at < $3`,
 		userID, m.ThreadID, created)
+	if m.Role == "user" || m.Role == "assistant" {
+		if p := contracts.PreviewLine(m.Content); p != "" {
+			_, _ = s.pool.Exec(ctx, `UPDATE threads SET last_preview = $3 WHERE user_id = $1 AND id = $2`,
+				userID, m.ThreadID, p)
+		}
+	}
+	return nil
+}
+
+// SetThreadSession records a DM rollover (session_epoch + summary).
+func (s *Store) SetThreadSession(ctx context.Context, userID, threadID string, epoch int, summary string) error {
+	if err := validateUserID(userID); err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE threads SET session_epoch = $3, summary = $4 WHERE user_id = $1 AND id = $2`,
+		userID, threadID, epoch, contracts.ClipSummary(summary))
+	if err != nil {
+		return mapErr("set thread session", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return contracts.ErrNotFound
+	}
+	return nil
+}
+
+// SetThreadPreview sets the thread's sidebar preview line.
+func (s *Store) SetThreadPreview(ctx context.Context, userID, threadID, preview string) error {
+	if err := validateUserID(userID); err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE threads SET last_preview = $3 WHERE user_id = $1 AND id = $2`,
+		userID, threadID, contracts.PreviewLine(preview))
+	if err != nil {
+		return mapErr("set thread preview", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return contracts.ErrNotFound
+	}
 	return nil
 }
 

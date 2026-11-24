@@ -58,7 +58,7 @@
 
 {#if open}
 	<!-- Moved to <body> so everything behind it can be made inert while it is open. -->
-	<div bind:this={root} use:portal class="fixed inset-0 z-50 flex items-stretch justify-center p-0 md:items-center md:p-6">
+	<div bind:this={root} use:portal class="fixed inset-0 z-modal flex items-stretch justify-center p-0 md:items-center md:p-6">
 		<button
 			type="button"
 			tabindex="-1"

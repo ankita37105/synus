@@ -13,7 +13,7 @@
 	import Spinner from '$lib/components/Spinner.svelte';
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
 	import AgentNotice from '$lib/components/agent/AgentNotice.svelte';
-	import Switch from '$lib/components/agent/Switch.svelte';
+	import Switch from '$lib/components/Switch.svelte';
 	import type { Loader } from '$lib/components/agent/load.svelte';
 	import { lastRunText, lastRunTone, nextRunText } from './ScheduleTime';
 

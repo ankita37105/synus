@@ -66,7 +66,7 @@
 			{#each rules as r, i (r.id)}
 				<li class="rise flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:gap-3">
 					<input
-						class="pressable h-10 min-w-0 flex-1 rounded-ctl border border-[var(--input-border)] bg-transparent px-3 text-[16px] md:text-base placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft)]"
+						class="pressable h-10 min-w-0 flex-1 rounded-ctl border border-input-border bg-transparent px-3 text-[16px] md:text-base placeholder:text-subtle hover:border-input-border-hover focus:border-accent focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft)]"
 						placeholder="e.g. Delete files outside my projects folder"
 						aria-label="Action"
 						bind:value={rules[i]!.action}

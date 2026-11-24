@@ -161,12 +161,12 @@
 						{#if st === 'running'}
 							<div class="mt-2.5 flex items-center gap-1.5">
 								<span
-									class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted"
+									class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-micro text-muted"
 								>
 									<Icon name="compose" size={11} /> Steer
 								</span>
 								<span
-									class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] {isPaused
+									class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-micro {isPaused
 										? 'border-waiting text-waiting'
 										: 'border-border text-muted'}"
 								>

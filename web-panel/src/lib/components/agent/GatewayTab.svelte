@@ -18,7 +18,7 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import AgentNotice from './AgentNotice.svelte';
-	import Switch from './Switch.svelte';
+	import Switch from '$lib/components/Switch.svelte';
 	import { Loader } from './load.svelte';
 
 	let { node }: { node: SynusNode } = $props();

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -49,6 +50,9 @@ func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":     toUserView(u),
 		"is_admin": isAdmin,
+		// bots_enabled: the hub serves /api/bots (Phase 1); the web shows the
+		// bot sidebar when true.
+		"bots_enabled": s.botsEnabled(),
 		"onboarding": map[string]bool{
 			// has_model: a model secret acked on >=1 node. has_node: any node
 			// that ever registered (online or not).
@@ -99,7 +103,16 @@ func (s *server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not load agent profile")
 		return
 	}
-	writeJSON(w, http.StatusOK, toAgentView(prof))
+	// With bots the store answers from the default bot (compatibility view);
+	// its shape may be one the old view lacks and its colour a palette index.
+	v := toAgentView(prof)
+	if !validShapes[v.Avatar.Shape] {
+		v.Avatar.Shape = defaultShape
+	}
+	if !colorPattern.MatchString(v.Avatar.Color) {
+		v.Avatar.Color = defaultColor
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 type putAgentRequest struct {
@@ -124,6 +137,15 @@ func (s *server) handlePutAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := toAgentView(cur)
+	bs, haveBots := s.botStore()
+	var def contracts.Bot
+	if haveBots {
+		if def, err = bs.DefaultBot(r.Context(), userID); err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not load agent profile")
+			return
+		}
+		next.Avatar = legacyAvatar(def.Avatar)
+	}
 	next.Name = name
 	if in.Avatar != nil {
 		if !validShapes[in.Avatar.Shape] {
@@ -140,6 +162,23 @@ func (s *server) handlePutAgent(w http.ResponseWriter, r *http.Request) {
 	if err := s.deps.Store.SaveAgentProfile(r.Context(), userID, p); err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not save agent profile")
 		return
+	}
+	if haveBots {
+		// Keep the default bot in step (idempotent if the store already did).
+		// Without an avatar the bot keeps its own look (the store's profile
+		// mirror would otherwise flatten a new-only shape to the legacy view).
+		look := def.Avatar
+		if in.Avatar != nil {
+			look = contracts.BotAvatar{Shape: next.Avatar.Shape, Color: paletteIndex(next.Avatar.Color), LegacyColor: next.Avatar.Color}
+		}
+		patch := contracts.BotPatch{Name: &next.Name, Avatar: &look}
+		b, err := bs.UpdateBot(r.Context(), userID, def.ID, patch)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not save agent profile")
+			return
+		}
+		log.Printf("audit: bot updated user=%s bot=%s via=agent", userID, b.ID)
+		s.emitBot(r.Context(), userID, b)
 	}
 	if s.deps.Link != nil {
 		// The agent's name is part of what nodes are configured with.

@@ -191,7 +191,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block truncate {n ? 'font-medium' : 'font-normal'}">{t.title || 'New chat'}</span>
 				{#if ml}
-					<span class="mt-px block truncate text-[11px] {ml.needs ? 'text-waiting' : 'text-subtle'}" data-testid="thread-mission">{ml.text}</span>
+					<span class="mt-px block truncate text-micro {ml.needs ? 'text-waiting' : 'text-subtle'}" data-testid="thread-mission">{ml.text}</span>
 				{/if}
 			</span>
 			{#if st === 'waiting' && !ml?.needs}<span class="sr-only">Waiting for you</span>{:else if st === 'running' && !ml}<span class="sr-only">Running</span>{/if}
@@ -235,7 +235,7 @@
 	<h2 class="eyebrow px-2 pb-1">
 		<button
 			type="button"
-			class="pressable flex w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 text-left uppercase hover:text-fg"
+			class="pressable flex w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 text-left hover:text-fg"
 			style="font:inherit;letter-spacing:inherit;text-transform:inherit"
 			aria-expanded={sidebarSections.isOpen('menu')}
 			aria-controls="sb-menu-body"
@@ -260,7 +260,7 @@
 				<Icon name={n.icon} size={15} />
 				<span class="flex-1">{n.label}</span>
 				{#if n.href === '/activity' && app.waitingCount > 0}
-					<span class="flex h-4 min-w-4 items-center justify-center rounded-full bg-waiting px-1 text-[10px] font-semibold text-[var(--on-waiting)]">{app.waitingCount}<span class="sr-only"> waiting for you</span></span>
+					<span class="flex h-4 min-w-4 items-center justify-center rounded-full bg-waiting px-1 text-[10px] font-semibold text-on-waiting">{app.waitingCount}<span class="sr-only"> waiting for you</span></span>
 				{/if}
 			</a>
 		{/each}
@@ -272,7 +272,7 @@
 		<h2 class="eyebrow flex items-center justify-between px-2 pb-1">
 			<button
 				type="button"
-				class="pressable flex w-full items-center justify-between rounded-md px-2.5 py-0.5 text-left uppercase hover:text-fg"
+				class="pressable flex w-full items-center justify-between rounded-md px-2.5 py-0.5 text-left hover:text-fg"
 				style="font:inherit;letter-spacing:inherit;text-transform:inherit"
 				aria-expanded={sidebarSections.isOpen('chats')}
 				aria-controls="sb-chats-body"
@@ -283,7 +283,7 @@
 					<Icon name="chevron-right" size={10} class="shrink-0 transition-transform {sidebarSections.isOpen('chats') ? 'rotate-90' : ''}" />
 					Chats
 				</span>
-				{#if unread.total > 0}<span class="text-[11px] normal-case tracking-normal text-accent">{unread.total} new</span>{/if}
+				{#if unread.total > 0}<span class="text-micro normal-case tracking-normal text-accent">{unread.total} new</span>{/if}
 			</button>
 		</h2>
 		<div id="sb-chats-body" class="px-2 pb-3" hidden={!sidebarSections.isOpen('chats')}>
@@ -292,12 +292,12 @@
 				{@const open = isOpen(key, true, g.items)}
 				{@const fresh = g.items.reduce((s, t) => s + unreadOf(t.id), 0)}
 				<h3 class="pt-2 first:pt-0" data-testid="thread-group-project">
-					<button type="button" class="pressable flex w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 text-left text-[11px] font-normal text-subtle hover:text-fg" aria-expanded={open} onclick={() => toggleFold(key, true, g.items)}>
+					<button type="button" class="pressable flex w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 text-left text-micro font-normal text-subtle hover:text-fg" aria-expanded={open} onclick={() => toggleFold(key, true, g.items)}>
 						<Icon name="chevron-right" size={10} class="shrink-0 transition-transform {open ? 'rotate-90' : ''}" />
 						<Icon name="folder" size={11} /> <span class="flex-1 truncate">{g.name}</span>
 						{#if !open}
 							{#if fresh}<span class="h-1.5 w-1.5 rounded-full bg-accent"><span class="sr-only">New results</span></span>{/if}
-							<span class="text-[11px]">{g.items.length}</span>
+							<span class="text-micro">{g.items.length}</span>
 						{/if}
 					</button>
 				</h3>
@@ -313,12 +313,12 @@
 				{@const open = isOpen(key, def, g.items)}
 				{@const fresh = g.items.reduce((s, t) => s + unreadOf(t.id), 0)}
 				<h3 class="pt-2 first:pt-0" data-testid="thread-group">
-					<button type="button" class="pressable flex w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 text-left text-[11px] font-normal text-subtle hover:text-fg" aria-expanded={open} onclick={() => toggleFold(key, def, g.items)}>
+					<button type="button" class="pressable flex w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 text-left text-micro font-normal text-subtle hover:text-fg" aria-expanded={open} onclick={() => toggleFold(key, def, g.items)}>
 						<Icon name="chevron-right" size={10} class="shrink-0 transition-transform {open ? 'rotate-90' : ''}" />
 						<span class="flex-1">{g.label}</span>
 						{#if !open}
 							{#if fresh}<span class="h-1.5 w-1.5 rounded-full bg-accent"><span class="sr-only">New results</span></span>{/if}
-							<span class="text-[11px]">{g.items.length}</span>
+							<span class="text-micro">{g.items.length}</span>
 						{/if}
 					</button>
 				</h3>
@@ -367,7 +367,7 @@
 			<Avatar name={app.user?.name ?? ''} size={26} />
 			<span class="min-w-0 flex-1">
 				<span class="block truncate text-[13px] text-fg">{app.user?.name}</span>
-				<span class="flex items-center gap-1.5 text-[11px] text-subtle">
+				<span class="flex items-center gap-1.5 text-micro text-subtle">
 					<AgentAvatar avatar={app.agent.avatar} size={12} />
 					<span class="truncate">{app.agentName}</span>
 				</span>
@@ -405,16 +405,12 @@
 />
 
 <style>
-	/* sidebar tokens: rows wash faintly on hover and a touch more when selected (works in both
-	   themes because it mixes the text colour); sections are split by hairlines, never fills */
-	.sb {
-		--sb-hover: color-mix(in srgb, var(--text) 4.5%, transparent);
-		--sb-on: color-mix(in srgb, var(--text) 8%, transparent);
-	}
+	/* rows wash faintly on hover and a touch more when selected (--row-hover / --row-on in
+	   tokens.css); sections are split by hairlines, never fills */
 	.sb :global(.sb-row:hover) {
-		background: var(--sb-hover);
+		background: var(--row-hover);
 	}
 	.sb :global(.sb-row.is-on) {
-		background: var(--sb-on);
+		background: var(--row-on);
 	}
 </style>

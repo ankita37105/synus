@@ -96,7 +96,7 @@ func buildRunRequestOpts(d RunData, sessionExists bool) (hermes.RunRequest, erro
 		return hermes.RunRequest{}, errors.New("run has no user message")
 	}
 	rr := hermes.RunRequest{Input: msgs[last].Content, Instructions: modeInstructions[d.Mode], Model: d.Model.Model,
-		SessionKey: d.ThreadID, IdempotencyKey: d.TaskID}
+		SessionKey: runSessionKey(d), IdempotencyKey: d.TaskID}
 	for _, m := range msgs[:last] {
 		if sessionExists {
 			break

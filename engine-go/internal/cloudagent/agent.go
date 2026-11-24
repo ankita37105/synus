@@ -20,6 +20,7 @@ import (
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/files"
 	"github.com/synus/hub/internal/llm"
+	"github.com/synus/hub/internal/orch/botrun"
 	"github.com/synus/hub/internal/tools"
 	"github.com/synus/hub/internal/transcribe"
 	"github.com/synus/hub/internal/wire"
@@ -93,6 +94,8 @@ type Config struct {
 	ApprovalWait time.Duration
 	// MaxDuration overrides the 20 minute wall-clock limit (tests).
 	MaxDuration time.Duration
+	// Rollover overrides the DM rollover policy (tests); nil = botrun.DefaultPolicy.
+	Rollover *botrun.Policy
 }
 
 // Agent runs cloud tasks.
@@ -839,13 +842,15 @@ func (a *Agent) callTool(ctx context.Context, r *run, env tools.Env, conn []conn
 // saveAssistant stores and announces an assistant message of the run.
 func (a *Agent) saveAssistant(r *run, msgID, content string) (contracts.Message, error) {
 	t := r.in.Task
-	m := contracts.Message{ID: msgID, ThreadID: t.ThreadID, Role: "assistant", Content: content, TaskID: t.ID, CreatedAt: a.cfg.Now().UTC()}
+	m := contracts.Message{ID: msgID, ThreadID: t.ThreadID, Role: "assistant", Content: content, TaskID: t.ID, CreatedAt: a.cfg.Now().UTC(),
+		AuthorKind: contracts.AuthorBot, AuthorBotID: t.BotID}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(a.base), 15*time.Second)
 	defer cancel()
 	if err := a.cfg.Store.SaveMessage(sctx, t.UserID, m); err != nil {
 		log.Printf("cloudagent: save answer of %s: %v", t.ID, err)
 		return m, err
 	}
+	botrun.SetPreview(sctx, a.cfg.Store, t.UserID, t.ThreadID, content)
 	a.emit(r, wire.KindMessage, wire.MessageOf(m))
 	if a.cfg.Memory != nil {
 		a.cfg.Memory.IndexMessage(sctx, t.UserID, m)

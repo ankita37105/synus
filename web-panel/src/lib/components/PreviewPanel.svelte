@@ -129,7 +129,7 @@
 <svelte:window {onkeydown} />
 
 <aside
-	class="fixed inset-0 z-40 flex flex-col bg-bg md:static md:inset-auto md:z-auto md:h-full md:w-[min(50%,56rem)] md:min-w-[22rem] md:shrink-0 md:border-l md:border-border"
+	class="fixed inset-0 z-modal flex flex-col bg-bg md:static md:inset-auto md:z-auto md:h-full md:w-[min(50%,56rem)] md:min-w-[22rem] md:shrink-0 md:border-l md:border-border"
 	aria-label="Preview of {file.name}"
 	data-testid="preview-panel"
 	data-preview
@@ -175,6 +175,7 @@
 			<pre tabindex="0" aria-label="Source of {file.name}" data-testid="preview-code" class="min-h-full whitespace-pre-wrap break-words px-4 py-3 font-mono text-[12.5px] leading-relaxed text-fg" style="letter-spacing:0">{source}</pre>
 		{:else if kind === 'html' || kind === 'svg'}
 			<div class="flex h-full justify-center {width === 'mobile' ? 'p-4' : ''}">
+				<!-- Explicit white canvas (not a theme token): previews are user HTML/SVG that assumes a white page. -->
 				<iframe
 					title="Preview of {file.name}"
 					sandbox="allow-scripts"
@@ -182,7 +183,7 @@
 					{srcdoc}
 					data-testid="preview-frame"
 					data-width={width}
-					class="h-full border-0 bg-white {width === 'mobile' ? 'w-[390px] max-w-full rounded-lg border border-border shadow-pop' : 'w-full'}"
+					class="h-full border-0 bg-[#fff] {width === 'mobile' ? 'w-[390px] max-w-full rounded-lg border border-border shadow-pop' : 'w-full'}"
 				></iframe>
 			</div>
 		{:else if kind === 'markdown'}

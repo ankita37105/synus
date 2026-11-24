@@ -20,8 +20,10 @@ func (s *Store) GetThread(ctx context.Context, userID, threadID string) (contrac
 		cr, upd int64
 	)
 	err = v.ro.QueryRowContext(ctx,
-		`SELECT id, title, node_id, project_id, created_at, MAX(updated_at, created_at) FROM threads WHERE id = ?`, threadID,
-	).Scan(&t.ID, &t.Title, &t.NodeID, &t.ProjectID, &cr, &upd)
+		`SELECT id, title, node_id, project_id, created_at, MAX(updated_at, created_at),
+		   bot_id, kind, summary, session_epoch, last_preview FROM threads WHERE id = ?`, threadID,
+	).Scan(&t.ID, &t.Title, &t.NodeID, &t.ProjectID, &cr, &upd,
+		&t.BotID, &t.Kind, &t.Summary, &t.SessionEpoch, &t.LastPreview)
 	if errors.Is(err, sql.ErrNoRows) {
 		return contracts.Thread{}, ErrNotFound
 	}

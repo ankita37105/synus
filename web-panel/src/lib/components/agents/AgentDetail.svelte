@@ -202,7 +202,7 @@
 							<Badge tone={st.tone}><Dot state={st.dot} pulse={st.pulse} size={6} /> {st.label}</Badge>
 						</div>
 						<div class="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-subtle">
-							{#if agent.model}<span class="truncate rounded-sm bg-raised px-1.5 py-px font-mono text-[11px] text-muted" style="letter-spacing:0" data-testid="agent-model">{agent.model}</span>{/if}
+							{#if agent.model}<span class="truncate rounded-sm bg-raised px-1.5 py-px font-mono text-micro text-muted" style="letter-spacing:0" data-testid="agent-model">{agent.model}</span>{/if}
 							{#if stats}<span class="truncate tabular-nums" title={costTitle} data-testid="agent-stats">{stats}</span>{/if}
 						</div>
 					</div>
@@ -385,7 +385,7 @@
 													<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 													<pre tabindex="0" aria-label="What came back" class="max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface px-3 py-2 font-mono text-[12px] leading-relaxed text-subtle" style="letter-spacing:0">{s.result}</pre>
 												{/if}
-												{#if s.tool}<p class="font-mono text-[11px] text-subtle" style="letter-spacing:0">{s.tool}</p>{/if}
+												{#if s.tool}<p class="font-mono text-micro text-subtle" style="letter-spacing:0">{s.tool}</p>{/if}
 											</div>
 										{/if}
 									</li>

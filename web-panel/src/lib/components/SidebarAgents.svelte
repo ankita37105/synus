@@ -180,7 +180,7 @@
 			</span>
 			<span class="min-w-0 flex-1 leading-tight">
 				<span class="block truncate text-[13px] text-fg">{app.agentName} <span class="text-subtle">· {g.title}</span></span>
-				<span class="block truncate text-[11px] {needsMain ? 'text-waiting' : 'text-subtle'}">{mainLine(g)}</span>
+				<span class="block truncate text-micro {needsMain ? 'text-waiting' : 'text-subtle'}">{mainLine(g)}</span>
 			</span>
 		</button>
 		<button
@@ -210,7 +210,7 @@
 			<AgentFace id={a.id} name={a.name} status={a.status} size={n.depth ? 16 : 18} />
 			<span class="min-w-0 flex-1 truncate text-[13px] leading-tight">
 				<span class={news ? 'font-semibold text-fg' : 'text-fg-2'}>{a.name}</span>
-				<span class="text-[11px] {tone(a)}">· {plainStatus(a)}</span>
+				<span class="text-micro {tone(a)}">· {plainStatus(a)}</span>
 			</span>
 			{#if news}<span class="h-1.5 w-1.5 shrink-0 rounded-full {a.status === 'waiting' ? 'bg-waiting' : 'bg-accent'}"><span class="sr-only">New</span></span>{/if}
 		</button>
@@ -218,11 +218,11 @@
 {/snippet}
 
 {#snippet moreBtn(g: Group, hidden: number)}
-	<button type="button" class="pressable h-6 w-full rounded-md px-1.5 text-left text-[11px] text-subtle hover:text-fg" onclick={() => (expanded = { ...expanded, [g.threadId]: true })}>+{hidden} more</button>
+	<button type="button" class="pressable h-6 w-full rounded-md px-1.5 text-left text-micro text-subtle hover:text-fg" onclick={() => (expanded = { ...expanded, [g.threadId]: true })}>+{hidden} more</button>
 {/snippet}
 
 {#snippet lessBtn(g: Group)}
-	<button type="button" class="pressable h-6 w-full rounded-md px-1.5 text-left text-[11px] text-subtle hover:text-fg" onclick={() => (expanded = { ...expanded, [g.threadId]: false })}>Show less</button>
+	<button type="button" class="pressable h-6 w-full rounded-md px-1.5 text-left text-micro text-subtle hover:text-fg" onclick={() => (expanded = { ...expanded, [g.threadId]: false })}>Show less</button>
 {/snippet}
 
 {#if groups.length}
@@ -230,7 +230,7 @@
 		<h2 class="eyebrow pb-1" id="sb-agents">
 			<button
 				type="button"
-				class="pressable flex w-full items-center justify-between rounded-md px-2.5 py-0.5 text-left uppercase hover:text-fg"
+				class="pressable flex w-full items-center justify-between rounded-md px-2.5 py-0.5 text-left hover:text-fg"
 				style="font:inherit;letter-spacing:inherit;text-transform:inherit"
 				aria-expanded={sectionOpen}
 				aria-controls="sb-agents-body"
@@ -241,7 +241,7 @@
 					<Icon name="chevron-right" size={10} class="shrink-0 transition-transform {sectionOpen ? 'rotate-90' : ''}" />
 					Agents
 				</span>
-				{#if totalWorking}<span class="inline-flex items-center gap-1 text-[11px] normal-case tracking-normal text-subtle"><span class="h-1.5 w-1.5 rounded-full bg-running" style="animation: pulse-dot 1.4s infinite"></span>{totalWorking} working</span>{/if}
+				{#if totalWorking}<span class="inline-flex items-center gap-1 text-micro normal-case tracking-normal text-subtle"><span class="h-1.5 w-1.5 rounded-full bg-running" style="animation: pulse-dot 1.4s infinite"></span>{totalWorking} working</span>{/if}
 			</button>
 		</h2>
 		<div id="sb-agents-body" hidden={!sectionOpen}>
@@ -298,16 +298,12 @@
 {/if}
 
 <style>
-	/* sidebar row tokens: faint wash on hover, a touch more when selected; no heavy fills */
-	.sba {
-		--sb-hover: color-mix(in srgb, var(--text) 4.5%, transparent);
-		--sb-on: color-mix(in srgb, var(--text) 8%, transparent);
-	}
+	/* row states come from tokens.css (--row-hover / --row-on): faint wash, no heavy fills */
 	.sba-row:hover {
-		background: var(--sb-hover);
+		background: var(--row-hover);
 	}
 	.sba-row.is-on {
-		background: var(--sb-on);
+		background: var(--row-on);
 	}
 	/* the hairline the helpers hang from */
 	.sba-tree::before {

@@ -5,7 +5,7 @@
 	import type { SynusNode } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
 	import { toast } from '$lib/state/toast.svelte';
-	import Switch from './agent/Switch.svelte';
+	import Switch from '$lib/components/Switch.svelte';
 	import Button from './Button.svelte';
 
 	interface Props {

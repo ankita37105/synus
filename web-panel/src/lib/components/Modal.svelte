@@ -57,7 +57,7 @@
 	<div
 		bind:this={root}
 		use:portal
-		class="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-6"
+		class="fixed inset-0 z-modal flex items-end justify-center p-0 sm:items-center sm:p-6"
 	>
 		<button
 			type="button"

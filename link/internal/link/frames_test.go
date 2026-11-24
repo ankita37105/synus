@@ -217,12 +217,12 @@ func TestPushConfigWritesRulesPermissionsAndSoul(t *testing.T) {
 	}
 	push("Nova")
 	soul, _ := os.ReadFile(filepath.Join(e.home, "SOUL.md"))
-	if string(soul) != "I am Nova. Hi from Nova." {
+	if !strings.HasPrefix(string(soul), "I am Nova. Hi from Nova.") || !strings.Contains(string(soul), "If none is given, you are Nova.") {
 		t.Fatalf("SOUL.md: %q", soul)
 	}
 	push("Orion\x07") // rename re-renders from the template; control chars stripped
 	soul, _ = os.ReadFile(filepath.Join(e.home, "SOUL.md"))
-	if string(soul) != "I am Orion. Hi from Orion." {
+	if !strings.HasPrefix(string(soul), "I am Orion. Hi from Orion.") || strings.Contains(string(soul), "Nova") {
 		t.Fatalf("SOUL.md after rename: %q", soul)
 	}
 	rules, _ := os.ReadFile(filepath.Join(e.home, "synus-rules.md"))

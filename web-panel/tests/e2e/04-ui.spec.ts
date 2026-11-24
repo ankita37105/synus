@@ -18,6 +18,21 @@ test('theme toggle flips data-theme, persists across reload', async ({ page }) =
 	await expect(html).toHaveAttribute('data-theme', initial);
 });
 
+test.describe('first visit follows the OS theme', () => {
+	test.use({ colorScheme: 'light' });
+
+	test('light OS gives light theme, nothing saved until a toggle', async ({ page }) => {
+		await page.goto('/chat');
+		await page.evaluate(() => localStorage.removeItem('synus.theme'));
+		await page.reload();
+		const html = page.locator('html');
+		await expect(page.getByLabel('Message')).toBeVisible();
+		await expect(html).toHaveAttribute('data-theme', 'light');
+		await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f9f8f7');
+		expect(await page.evaluate(() => localStorage.getItem('synus.theme'))).toBeNull();
+	});
+});
+
 test.describe('mobile (390px)', () => {
 	test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import ServersPanel from '../../ServersPanel.svelte';
-	import Switch from '../../agent/Switch.svelte';
+	import Switch from '$lib/components/Switch.svelte';
 	import SettingsSection from '../SettingsSection.svelte';
 	import SettingsRow from '../SettingsRow.svelte';
 	import { api, settingsApi } from '$lib/api';

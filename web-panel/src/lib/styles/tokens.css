@@ -41,6 +41,24 @@
 	--st-waiting-soft: rgba(227, 166, 67, 0.13);
 	--st-done-soft: rgba(92, 184, 127, 0.13);
 	--st-error-soft: rgba(232, 112, 106, 0.13);
+	/* v2: chat bubbles */
+	--bubble-user: var(--inverse);
+	--on-bubble-user: var(--on-inverse);
+	--bubble-bot: var(--surface);
+	/* v2: list row states (sidebar rows): a wash of the text colour, so it works in both themes */
+	--row-hover: color-mix(in srgb, var(--text) 4.5%, transparent);
+	--row-on: color-mix(in srgb, var(--text) 8%, transparent);
+	/* v2: bot avatar palette (fill / soft tint). Fills keep 3:1 against --bg. */
+	--av-1: #fa7500; --av-1-soft: rgba(250, 117, 0, 0.16); /* ember (brand) */
+	--av-2: #e8706a; --av-2-soft: rgba(232, 112, 106, 0.16); /* coral */
+	--av-3: #e3a643; --av-3-soft: rgba(227, 166, 67, 0.16); /* amber */
+	--av-4: #5cb87f; --av-4-soft: rgba(92, 184, 127, 0.16); /* moss */
+	--av-5: #3fb8aa; --av-5-soft: rgba(63, 184, 170, 0.16); /* teal */
+	--av-6: #7ea6f2; --av-6-soft: rgba(126, 166, 242, 0.16); /* sky */
+	--av-7: #9d8cf0; --av-7-soft: rgba(157, 140, 240, 0.16); /* iris */
+	--av-8: #e07bb8; --av-8-soft: rgba(224, 123, 184, 0.16); /* rose */
+	--av-9: #c9a27e; --av-9-soft: rgba(201, 162, 126, 0.16); /* sand */
+	--av-10: #a3a3a3; --av-10-soft: rgba(163, 163, 163, 0.16); /* stone */
 	color-scheme: dark;
 }
 
@@ -79,6 +97,23 @@
 	--st-waiting-soft: rgba(161, 92, 7, 0.1);
 	--st-done-soft: rgba(47, 125, 74, 0.1);
 	--st-error-soft: rgba(194, 54, 43, 0.1);
+	--bubble-user: var(--inverse);
+	--on-bubble-user: var(--on-inverse);
+	--bubble-bot: var(--surface);
+	/* v2: list row states */
+	--row-hover: color-mix(in srgb, var(--text) 4.5%, transparent);
+	--row-on: color-mix(in srgb, var(--text) 8%, transparent);
+	/* darker fills so shapes keep 3:1 on the light page */
+	--av-1: #c85d00; --av-1-soft: rgba(200, 93, 0, 0.12);
+	--av-2: #c4473f; --av-2-soft: rgba(196, 71, 63, 0.12);
+	--av-3: #a8740f; --av-3-soft: rgba(168, 116, 15, 0.12);
+	--av-4: #2f8a52; --av-4-soft: rgba(47, 138, 82, 0.12);
+	--av-5: #1f8a7e; --av-5-soft: rgba(31, 138, 126, 0.12);
+	--av-6: #3563c9; --av-6-soft: rgba(53, 99, 201, 0.12);
+	--av-7: #6a55d6; --av-7-soft: rgba(106, 85, 214, 0.12);
+	--av-8: #b8458a; --av-8-soft: rgba(184, 69, 138, 0.12);
+	--av-9: #8f6a45; --av-9-soft: rgba(143, 106, 69, 0.12);
+	--av-10: #6d6964; --av-10-soft: rgba(109, 105, 100, 0.12);
 	color-scheme: light;
 }
 
@@ -103,8 +138,33 @@
 	--fw-medium: 525;
 	--fw-strong: 650;
 	--fs-meta: 12px;
+	--fs-micro: 11px; /* v2: chips, counts, timestamps in dense rows */
+	/* v2 spacing: 4px base */
+	--sp-1: 4px;
+	--sp-2: 8px;
+	--sp-3: 12px;
+	--sp-4: 16px;
+	--sp-5: 20px;
+	--sp-6: 24px;
+	--sp-7: 32px;
+	--sp-8: 48px;
+	/* v2 z-index scale: use these, never raw numbers */
+	--z-base: 0;
+	--z-sticky: 10;
+	--z-panel: 30; /* right panel / drawers over content */
+	--z-popover: 50; /* menus, tooltips */
+	--z-modal: 60;
+	--z-toast: 70;
+	/* v2 avatar + tile sizes */
+	--avatar-sm: 24px;
+	--avatar-md: 40px;
+	--avatar-lg: 64px;
+	--tile: 76px; /* pinned bot tile */
 	/* layout */
-	--sidebar-w: 260px;
+	--sidebar-w: 260px; /* old shell; the bot-first shell uses --sidebar-w2 */
+	--sidebar-w2: 300px;
+	--rail-w: 56px; /* collapsed sidebar: avatars only */
+	--panel-w: 360px; /* right panel */
 	--col-w: 768px;
 	--font-sans: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
 	--font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;

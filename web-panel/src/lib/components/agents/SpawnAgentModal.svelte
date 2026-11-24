@@ -177,7 +177,7 @@
 				aria-invalid={errors.model ? 'true' : undefined}
 				class="pressable h-10 w-full rounded-md border bg-transparent px-3 font-mono text-sm text-fg placeholder:text-subtle hover:border-fg focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent {errors.model
 					? 'border-danger'
-					: 'border-[var(--input-border)]'}"
+					: 'border-input-border'}"
 				data-testid="spawn-model"
 			/>
 			<datalist id="{uid}-models">

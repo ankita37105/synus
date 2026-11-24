@@ -293,6 +293,11 @@ type Task struct {
 	ModelSecretID string // model key chosen at creation (queued tasks start later)
 	Prompt        string // delegated child tasks: the goal; chat tasks read the thread
 	Summary       string // node-reported task summary (<= 2 KB)
+
+	// Bots (Phase 1). BotID "" = the user's default bot.
+	BotID  string
+	Origin string // Origin*; "" = user
+	Hop    int    // bot-to-bot hop count (Phase 3 loop guard)
 }
 
 // TaskPatch updates the non-nil fields. A Status change is validated against

@@ -143,6 +143,10 @@ func New(dataDir string, masterKey []byte) (contracts.Store, error) {
 		control.Close()
 		return nil, fmt.Errorf("store: migrate projects: %w", err)
 	}
+	if err := migrateBotColumns(control); err != nil {
+		control.Close()
+		return nil, fmt.Errorf("store: migrate bot columns: %w", err)
+	}
 
 	return &Store{
 		dataDir:   dataDir,
@@ -282,10 +286,21 @@ func applyVaultSchema(db *sql.DB) (vecOK bool, err error) {
 		{"messages", "task_id", "TEXT NOT NULL DEFAULT ''"},
 		{"threads", "project_id", "TEXT NOT NULL DEFAULT ''"},
 		{"messages", "read_at", "INTEGER"},
+		// Bots (Phase 1).
+		{"threads", "bot_id", "TEXT NOT NULL DEFAULT ''"},
+		{"threads", "kind", "TEXT NOT NULL DEFAULT ''"},
+		{"threads", "summary", "TEXT NOT NULL DEFAULT ''"},
+		{"threads", "session_epoch", "INTEGER NOT NULL DEFAULT 0"},
+		{"threads", "last_preview", "TEXT NOT NULL DEFAULT ''"},
+		{"messages", "author_kind", "TEXT NOT NULL DEFAULT ''"},
+		{"messages", "author_bot_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := ensureColumn(db, m[0], m[1], m[2]); err != nil {
 			return false, err
 		}
+	}
+	if err := vaultBotBackfill(db); err != nil {
+		return false, fmt.Errorf("bots backfill: %w", err)
 	}
 	return vecOK, nil
 }

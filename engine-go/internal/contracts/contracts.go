@@ -50,6 +50,12 @@ type Thread struct {
 	ProjectID string // "" = quick chat (no project)
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// Bots (Phase 1). BotID "" = the user's default bot.
+	BotID        string
+	Kind         string // ThreadKind*; "" = topic
+	Summary      string // rolling summary used as hand-over on a fresh session
+	SessionEpoch int    // bumped to start a fresh agent session (DM rollover)
+	LastPreview  string // one-line preview of the last message, for the sidebar
 }
 
 type Message struct {
@@ -62,6 +68,9 @@ type Message struct {
 	// ReadAt is when the running agent read this user message (a steer sent
 	// mid-run); nil until then and for every other message.
 	ReadAt *time.Time `json:"read_at,omitempty"`
+	// Bots (Phase 1). AuthorKind "" is derived from Role.
+	AuthorKind  string // AuthorUser | AuthorBot | AuthorSystem
+	AuthorBotID string // the bot that wrote it (channels, bot-to-bot)
 }
 
 // SyncEvent is the append-only unit replayed to clients by seq_id.
@@ -114,6 +123,14 @@ type ThreadStore interface {
 	// to threadID AND taskID and are not read yet; any other id is ignored. It
 	// returns the ids it newly marked.
 	MarkMessagesRead(ctx context.Context, userID, threadID, taskID string, ids []string, at time.Time) ([]string, error)
+	// SetThreadSession records a DM rollover: it sets the thread's SessionEpoch
+	// and Summary (clipped to MaxThreadSummaryRunes). ErrNotFound if the thread
+	// is absent or not the user's.
+	SetThreadSession(ctx context.Context, userID, threadID string, epoch int, summary string) error
+	// SetThreadPreview sets the thread's LastPreview (stored as PreviewLine).
+	// SaveMessage already maintains it for user/assistant messages. ErrNotFound
+	// if the thread is absent or not the user's.
+	SetThreadPreview(ctx context.Context, userID, threadID, preview string) error
 }
 
 // RAGStore is hybrid (vector + keyword) memory over chunked content.

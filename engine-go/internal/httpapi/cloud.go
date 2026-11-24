@@ -308,12 +308,14 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, f
 	task, err := s.deps.Store.CreateTask(ctx, contracts.Task{
 		UserID: userID, ID: randomHex(16), ThreadID: m.thread.ID, NodeID: cloudagent.NodeID, Title: taskTitle(m.content),
 		Status: contracts.TaskQueued, Mode: m.mode, Model: model, ModelSecretID: secretID,
+		BotID: s.threadBotID(ctx, userID, m.thread), Origin: contracts.OriginUser,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not create task")
 		return true
 	}
-	msg := contracts.Message{ID: randomHex(16), ThreadID: m.thread.ID, Role: "user", Content: m.content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: m.thread.ID, Role: "user", Content: m.content, TaskID: task.ID, CreatedAt: time.Now().UTC(),
+		AuthorKind: contracts.AuthorUser}
 	if err := s.deps.Store.SaveMessage(ctx, userID, msg); err != nil {
 		s.failCloudTask(userID, task, "could not save the message")
 		writeErr(w, http.StatusInternalServerError, "could not save message")
@@ -462,7 +464,8 @@ func (s *server) cloudInject(w http.ResponseWriter, r *http.Request, nodeID stri
 	if err != nil || task.ThreadID != m.thread.ID || contracts.TaskTerminal(task.Status) {
 		return false
 	}
-	msg := contracts.Message{ID: randomHex(16), ThreadID: m.thread.ID, Role: "user", Content: m.content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: m.thread.ID, Role: "user", Content: m.content, TaskID: task.ID, CreatedAt: time.Now().UTC(),
+		AuthorKind: contracts.AuthorUser}
 	if !s.cloud.Inject(task.ID, msg) {
 		return false // the run is finishing: start a new one
 	}

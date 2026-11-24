@@ -183,7 +183,8 @@
 					</div>
 				{:else if enrol}
 					<div class="flex max-w-xl flex-wrap items-start gap-5">
-						{#if enrol.qr}<img src={enrol.qr} alt="QR code to add Synus to your authenticator app" width="144" height="144" class="rounded-md border border-border bg-white" />{/if}
+						<!-- QR codes need a light quiet zone to scan in both themes, so the white is explicit (not a theme token). -->
+						{#if enrol.qr}<img src={enrol.qr} alt="QR code to add Synus to your authenticator app" width="144" height="144" class="rounded-md border border-border bg-[#fff]" />{/if}
 						<div class="min-w-[14rem] flex-1 space-y-3">
 							<p class="text-sm text-muted">Scan the code with your authenticator app, or enter this key:</p>
 							<p class="break-all font-mono text-sm" style="letter-spacing:0" data-testid="totp-secret">{enrol.secret}</p>

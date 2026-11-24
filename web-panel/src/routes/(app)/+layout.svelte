@@ -54,7 +54,7 @@
 <a
 	href="#main"
 	onclick={skip}
-	class="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[70] focus:rounded-md focus:bg-inverse focus:px-3 focus:py-2 focus:text-label focus:text-on-inverse"
+	class="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-toast focus:rounded-md focus:bg-inverse focus:px-3 focus:py-2 focus:text-label focus:text-on-inverse"
 	>Skip to main content</a
 >
 <div class="flex h-dvh flex-col overflow-hidden">
@@ -65,7 +65,7 @@
 	</aside>
 
 	{#if drawer}
-		<div class="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true" aria-label="Menu" bind:this={drawerEl}>
+		<div class="fixed inset-0 z-modal md:hidden" role="dialog" aria-modal="true" aria-label="Menu" bind:this={drawerEl}>
 			<button
 				type="button"
 				aria-label="Close menu"

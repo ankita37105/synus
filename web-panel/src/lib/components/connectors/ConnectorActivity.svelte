@@ -44,7 +44,7 @@
 			<label class="sr-only" for="activity-filter">Show activity for</label>
 			<select
 				id="activity-filter"
-				class="h-8 rounded-ctl border border-[var(--input-border)] bg-surface px-2 text-sm hover:border-[var(--input-border-hover)] focus:border-accent"
+				class="h-8 rounded-ctl border border-input-border bg-surface px-2 text-sm hover:border-input-border-hover focus:border-accent"
 				bind:value={filter}
 				onchange={load}
 			>

@@ -110,6 +110,9 @@ type Task struct {
 	// Auto is set on live cloud-run events when the hub picked the model
 	// (the Auto model). It is not stored, so task listings omit it.
 	Auto bool `json:"auto,omitempty"`
+	// Bots (Phase 1).
+	BotID  string `json:"bot_id,omitempty"`
+	Origin string `json:"origin,omitempty"`
 }
 
 // TaskOf converts a stored task.
@@ -118,6 +121,7 @@ func TaskOf(t contracts.Task) Task {
 		ID: t.ID, ThreadID: t.ThreadID, NodeID: t.NodeID, Title: t.Title, Status: t.Status,
 		Mode: t.Mode, Model: t.Model, StartedAt: t.StartedAt.Unix(), StepsDone: t.StepsDone, Error: t.Error,
 		ProjectID: t.ProjectID, ParentTaskID: t.ParentTaskID, Summary: t.Summary,
+		BotID: t.BotID, Origin: t.Origin,
 	}
 	if !t.FinishedAt.IsZero() {
 		f := t.FinishedAt.Unix()
@@ -136,11 +140,25 @@ type Message struct {
 	CreatedAt int64  `json:"created_at"`
 	// ReadAt is unix seconds; set once the agent read a mid-run user message.
 	ReadAt int64 `json:"read_at,omitempty"`
+	// Bots (Phase 1): who wrote it. AuthorKind is derived from Role when unset.
+	AuthorKind  string `json:"author_kind,omitempty"`
+	AuthorBotID string `json:"author_bot_id,omitempty"`
 }
 
 // MessageOf converts a stored message.
 func MessageOf(m contracts.Message) Message {
-	w := Message{ID: m.ID, ThreadID: m.ThreadID, Role: m.Role, Content: m.Content, TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix()}
+	w := Message{ID: m.ID, ThreadID: m.ThreadID, Role: m.Role, Content: m.Content, TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix(),
+		AuthorKind: m.AuthorKind, AuthorBotID: m.AuthorBotID}
+	if w.AuthorKind == "" {
+		switch m.Role {
+		case "user":
+			w.AuthorKind = contracts.AuthorUser
+		case "assistant":
+			w.AuthorKind = contracts.AuthorBot
+		default:
+			w.AuthorKind = contracts.AuthorSystem
+		}
+	}
 	if m.ReadAt != nil {
 		w.ReadAt = m.ReadAt.Unix()
 	}
@@ -288,6 +306,9 @@ const (
 	KindSteerRead = "steer_read"
 	// KindMessageRead is hub -> browser: {task_id, thread_id, message_ids, read_at (unix s)}.
 	KindMessageRead = "message_read"
+	// KindThreadRollover is hub -> browser: {thread_id, epoch}; a bot's DM rolled
+	// over to a fresh agent session (the web shows a "fresh context" line).
+	KindThreadRollover = "thread_rollover"
 	// KindFile (file.go) is also a node event kind: NodeFileEvent node -> hub, the
 	// usual {task_id, file} sync event hub -> browser.
 )
@@ -333,6 +354,23 @@ type (
 		Mission *RunMission `json:"mission,omitempty"`
 		// FollowUp is set when the user messaged a finished helper.
 		FollowUp *RunFollowUp `json:"followup,omitempty"`
+		// Bot is the identity this run speaks as (Phase 1, CapBots). Old links
+		// ignore it; for them the hub prepends a short identity preamble to the
+		// last user message instead.
+		Bot *RunBot `json:"bot,omitempty"`
+		// FreshSession asks the node to start a new agent session for this thread
+		// (DM rollover, routine runs). The hand-over is in Context / Bot.Summary.
+		FreshSession bool `json:"fresh_session,omitempty"`
+	}
+	// RunBot is run.bot (Phase 1).
+	RunBot struct {
+		ID           string `json:"id"`
+		Handle       string `json:"handle"`
+		Name         string `json:"name"`
+		Label        string `json:"label,omitempty"`
+		Instructions string `json:"instructions,omitempty"` // untrusted-delimited by the node
+		// Summary is the rolling summary of earlier chat when FreshSession is set.
+		Summary string `json:"summary,omitempty"`
 	}
 	// RunFallback is one entry of run.fallbacks.
 	RunFallback struct {

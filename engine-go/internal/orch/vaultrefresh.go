@@ -181,11 +181,13 @@ func (o *Orch) StartVaultRefresh(ctx context.Context, ss contracts.PVSessionStor
 	task, err := o.st.CreateTask(ctx, contracts.Task{
 		UserID: in.UserID, ID: newTaskID(), ThreadID: th.ID, NodeID: node.ID, Title: TaskTitle(goal),
 		Status: contracts.TaskQueued, Mode: "fast", Model: res.Model, ModelSecretID: res.Secret.ID,
+		BotID: th.BotID, Origin: contracts.OriginTrigger, // the hub asked for it (a saved login expired)
 	})
 	if err != nil {
 		return fail(refErr(http.StatusInternalServerError, "internal", "could not create the task"))
 	}
-	msg := contracts.Message{ID: randomHex(16), ThreadID: th.ID, Role: "user", Content: goal, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	// The hub wrote this goal (a saved login expired), not the user.
+	msg := contracts.Message{ID: randomHex(16), ThreadID: th.ID, Role: "user", Content: goal, TaskID: task.ID, CreatedAt: time.Now().UTC(), AuthorKind: contracts.AuthorSystem}
 	if err := o.st.SaveMessage(ctx, in.UserID, msg); err != nil {
 		o.Fail(in.UserID, task, "could not save the message")
 		return fail(refErr(http.StatusInternalServerError, "internal", "could not save the message"))
@@ -300,6 +302,7 @@ func (o *Orch) notifyRefreshFailed(in VaultRefreshIn, threadID, taskID string) {
 	defer cancel()
 	msg := contracts.Message{
 		ID: randomHex(16), ThreadID: threadID, Role: "assistant", TaskID: taskID, CreatedAt: time.Now().UTC(),
+		AuthorKind: contracts.AuthorBot,
 		Content: fmt.Sprintf("We couldn't refresh your login for %s — open it once yourself.", in.Label),
 	}
 	if err := o.st.SaveMessage(bg, in.UserID, msg); err != nil {

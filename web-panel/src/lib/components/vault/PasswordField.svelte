@@ -36,7 +36,7 @@
 		</span>
 	</div>
 	{#if multiline && show}
-		<textarea id={uid} rows="3" bind:value class="rounded-md border border-[var(--input-border)] bg-transparent px-3 py-2 font-mono text-[16px] text-fg md:text-sm focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" {autocomplete}></textarea>
+		<textarea id={uid} rows="3" bind:value class="rounded-md border border-input-border bg-transparent px-3 py-2 font-mono text-[16px] text-fg md:text-sm focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" {autocomplete}></textarea>
 	{:else}
 		<input
 			id={uid}
@@ -45,7 +45,7 @@
 			{autocomplete}
 			spellcheck="false"
 			autocapitalize="off"
-			class="pressable h-10 w-full rounded-md border border-[var(--input-border)] bg-transparent px-3 font-mono text-sm text-fg placeholder:text-subtle hover:border-fg focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+			class="pressable h-10 w-full rounded-md border border-input-border bg-transparent px-3 font-mono text-sm text-fg placeholder:text-subtle hover:border-fg focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
 		/>
 	{/if}
 	{#if hint}<p class="text-sm text-subtle">{hint}</p>{/if}

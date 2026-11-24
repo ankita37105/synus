@@ -614,12 +614,14 @@ func (s *server) handleFollowupAgent(w http.ResponseWriter, r *http.Request) {
 	nt, err := s.deps.Store.CreateTask(r.Context(), contracts.Task{
 		UserID: userID, ID: randomHex(16), ThreadID: thread.ID, NodeID: t.NodeID, Title: taskTitle(orch.FollowUpTitlePrefix + name),
 		Status: contracts.TaskQueued, Mode: mode, Model: t.Model, ProjectID: t.ProjectID, ModelSecretID: t.ModelSecretID,
+		BotID: s.threadBotID(r.Context(), userID, thread), Origin: contracts.OriginUser,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not create task")
 		return
 	}
-	msg := contracts.Message{ID: randomHex(16), ThreadID: thread.ID, Role: "user", Content: in.Text, TaskID: nt.ID, CreatedAt: time.Now().UTC()}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: thread.ID, Role: "user", Content: in.Text, TaskID: nt.ID, CreatedAt: time.Now().UTC(),
+		AuthorKind: contracts.AuthorUser}
 	if err := s.deps.Store.SaveMessage(r.Context(), userID, msg); err != nil {
 		s.failTask(userID, nt, "could not save the message")
 		writeErr(w, http.StatusInternalServerError, "could not save message")

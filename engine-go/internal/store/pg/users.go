@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -83,15 +84,34 @@ func (s *Store) GetAgentProfile(ctx context.Context, userID string) (contracts.A
 	return p, nil
 }
 
-// SaveAgentProfile upserts the profile.
+// SaveAgentProfile upserts the profile and mirrors name and avatar onto the
+// user's default bot when it exists (compat shim for PUT /api/agent; the bot's
+// handle is kept). Without a default bot, DefaultBot later creates it from
+// this profile.
 func (s *Store) SaveAgentProfile(ctx context.Context, userID string, p contracts.AgentProfile) error {
 	if err := validateUserID(userID); err != nil {
 		return err
 	}
-	_, err := s.pool.Exec(ctx,
-		`INSERT INTO agent_profiles(user_id, name, shape, color, updated_at) VALUES($1,$2,$3,$4,$5)
-		 ON CONFLICT (user_id) DO UPDATE SET
-		   name = EXCLUDED.name, shape = EXCLUDED.shape, color = EXCLUDED.color, updated_at = EXCLUDED.updated_at`,
-		userID, p.Name, p.Shape, p.Color, nowSec())
+	now := nowSec()
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO agent_profiles(user_id, name, shape, color, updated_at) VALUES($1,$2,$3,$4,$5)
+			 ON CONFLICT (user_id) DO UPDATE SET
+			   name = EXCLUDED.name, shape = EXCLUDED.shape, color = EXCLUDED.color, updated_at = EXCLUDED.updated_at`,
+			userID, p.Name, p.Shape, p.Color, now); err != nil {
+			return err
+		}
+		a := clampAvatar(contracts.BotAvatar{Shape: p.Shape, Color: legacyToIndex(p.Color), LegacyColor: p.Color})
+		name := strings.TrimSpace(p.Name)
+		if len(name) > 40 {
+			name = strings.TrimSpace(name[:40])
+		}
+		_, err := tx.Exec(ctx,
+			`UPDATE bots SET name = CASE WHEN $2 = '' THEN name ELSE $2 END,
+			   avatar_shape = $3, avatar_color = $4, avatar_legacy_color = $5, updated_at = $6
+			 WHERE user_id = $1 AND is_default`,
+			userID, name, a.Shape, a.Color, a.LegacyColor, now)
+		return err
+	})
 	return mapErr("save agent profile", err)
 }

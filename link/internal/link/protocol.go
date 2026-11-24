@@ -129,6 +129,13 @@ type RunData struct {
 	// FollowUp is set when the user messaged a finished helper.
 	FollowUp *RunFollowUp `json:"followup,omitempty"`
 
+	// Phase 1 bots (CapBots). Bot is the identity this run speaks as (runcontext.go adds it at
+	// the top of the run instructions); nil = the server's default agent, as before.
+	Bot *RunBot `json:"bot,omitempty"`
+	// FreshSession starts a new agent session for this thread (DM rollover, routine runs): no
+	// history is sent; the hand-over is in Context and Bot.Summary (cyclesession.go).
+	FreshSession bool `json:"fresh_session,omitempty"`
+
 	// reportKey is set by the link (never sent by the hub): the --task value a mission cycle
 	// passes to synus-mission, the task id plus a per-run nonce (mission.go).
 	reportKey string
@@ -159,6 +166,17 @@ type RunMission struct {
 	FreshSession bool `json:"fresh_session,omitempty"`
 	// Notes is the hub's summary of the mission's team notes board (untrusted, <= 3000 chars).
 	Notes string `json:"notes,omitempty"`
+}
+
+// RunBot is run.bot (Phase 1). Instructions and Summary are user/hub text: the node fences them.
+type RunBot struct {
+	ID           string `json:"id"`
+	Handle       string `json:"handle"`
+	Name         string `json:"name"`
+	Label        string `json:"label,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+	// Summary is the rolling summary of earlier chat when FreshSession is set.
+	Summary string `json:"summary,omitempty"`
 }
 
 // RunFollowUp is run.followup.
@@ -324,6 +342,7 @@ const (
 	CapHubLLM          = "hub_llm"
 	CapPrivileged      = "privileged"
 	CapReattach        = "reattach"
+	CapBots            = "bots" // run.bot + run.fresh_session understood (Phase 1)
 )
 
 // Ack codes (ack.code).

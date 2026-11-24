@@ -10,7 +10,8 @@ export const LEGAL_PATHS = [
 	'/subprocessors',
 	'/what-synus-does'
 ];
-export const PUBLIC_PATHS = ['/', '/login', '/signup', ...LEGAL_PATHS];
+// /dev/kit is the static design-system kit (no data, no API calls).
+export const PUBLIC_PATHS = ['/', '/login', '/signup', '/dev/kit', ...LEGAL_PATHS];
 // Onboarding is optional: signed-in users land in the app and may open /onboarding any time
 // until they have finished it (after that it bounces to /chat). It is never forced.
 const AUTH_ONLY_REDIRECT = ['/login', '/signup'];

@@ -36,7 +36,7 @@
 		// quiet by default: hairline edges, fills only on hover; the accent is for the rare main action
 		primary: 'bg-inverse text-on-inverse hover:opacity-90 border border-transparent',
 		accent: 'bg-accent text-on-accent hover:bg-accent-hover border border-transparent',
-		secondary: 'bg-transparent text-fg border border-border-strong hover:bg-hover hover:border-[var(--input-border)]',
+		secondary: 'bg-transparent text-fg border border-border-strong hover:bg-hover hover:border-input-border',
 		ghost: 'bg-transparent text-muted hover:text-fg hover:bg-hover border border-transparent',
 		danger: 'bg-transparent text-danger border border-border-strong hover:bg-danger-soft hover:border-transparent'
 	};

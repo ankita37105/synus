@@ -22,7 +22,7 @@
 
 			<!-- 1. model key -->
 			<li class="step relative flex flex-col rounded-xl border border-border bg-surface p-6" style="--d:0ms">
-				<span class="num relative z-10 flex h-[54px] w-[54px] items-center justify-center self-center rounded-full border border-border bg-bg text-accent md:self-start">
+				<span class="num relative z-sticky flex h-[54px] w-[54px] items-center justify-center self-center rounded-full border border-border bg-bg text-accent md:self-start">
 					<Icon name="key" size={20} />
 				</span>
 				<p class="mt-5 text-xs font-medium uppercase tracking-wide text-subtle">Step 1</p>
@@ -41,7 +41,7 @@
 
 			<!-- 2. optional server -->
 			<li class="step relative flex flex-col rounded-xl border border-border bg-surface p-6" style="--d:90ms">
-				<span class="num relative z-10 flex h-[54px] w-[54px] items-center justify-center self-center rounded-full border border-border bg-bg text-accent md:self-start">
+				<span class="num relative z-sticky flex h-[54px] w-[54px] items-center justify-center self-center rounded-full border border-border bg-bg text-accent md:self-start">
 					<Icon name="server" size={20} />
 				</span>
 				<p class="mt-5 text-xs font-medium uppercase tracking-wide text-subtle">
@@ -62,7 +62,7 @@
 
 			<!-- 3. tell maya -->
 			<li class="step relative flex flex-col rounded-xl border border-border bg-surface p-6" style="--d:180ms">
-				<span class="num relative z-10 flex h-[54px] w-[54px] items-center justify-center self-center rounded-full border border-border bg-bg text-accent md:self-start">
+				<span class="num relative z-sticky flex h-[54px] w-[54px] items-center justify-center self-center rounded-full border border-border bg-bg text-accent md:self-start">
 					<Icon name="chat" size={20} />
 				</span>
 				<p class="mt-5 text-xs font-medium uppercase tracking-wide text-subtle">Step 3</p>

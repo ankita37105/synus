@@ -229,6 +229,9 @@ func (o *Orch) createChild(ctx context.Context, userID string, parent contracts.
 		UserID: userID, ID: newTaskID(), ThreadID: parent.ThreadID, NodeID: res.Node.ID,
 		Title: TaskTitle(goal), Status: contracts.TaskQueued, Mode: parent.Mode, Model: model,
 		ProjectID: projectID, ParentTaskID: parent.ID, ModelSecretID: res.Secret.ID, Prompt: goal,
+		// The child works for the same bot; Hop is the bot-to-bot count (Phase 3),
+		// unchanged by a same-bot delegation.
+		BotID: parent.BotID, Origin: contracts.OriginDelegate, Hop: parent.Hop,
 	})
 	if err != nil {
 		return contracts.Task{}, errf(http.StatusInternalServerError, "internal", "could not create the child task")

@@ -37,7 +37,14 @@ export default {
 			'running-soft': 'var(--st-running-soft)',
 			'waiting-soft': 'var(--st-waiting-soft)',
 			'done-soft': 'var(--st-done-soft)',
-			'danger-soft': 'var(--st-error-soft)'
+			'danger-soft': 'var(--st-error-soft)',
+			'on-waiting': 'var(--on-waiting)',
+			'input-border': 'var(--input-border)',
+			'input-border-hover': 'var(--input-border-hover)',
+			overlay: 'var(--overlay)',
+			'bubble-user': 'var(--bubble-user)',
+			'on-bubble-user': 'var(--on-bubble-user)',
+			'bubble-bot': 'var(--bubble-bot)'
 		},
 		borderRadius: {
 			none: '0',
@@ -56,6 +63,7 @@ export default {
 			mono: 'var(--font-mono)'
 		},
 		fontSize: {
+			micro: ['11px', { lineHeight: '1.35' }],
 			meta: ['12px', { lineHeight: '1.4' }],
 			xs: ['12px', { lineHeight: '1.5' }],
 			sm: ['13px', { lineHeight: '1.5' }],
@@ -70,7 +78,21 @@ export default {
 			ringOffsetColor: { DEFAULT: 'var(--bg)' },
 			fontWeight: { normal: '425', medium: '525', semibold: '650' },
 			maxWidth: { col: 'var(--col-w)' },
-			width: { sidebar: 'var(--sidebar-w)' },
+			width: {
+				sidebar: 'var(--sidebar-w)',
+				sidebar2: 'var(--sidebar-w2)',
+				rail: 'var(--rail-w)',
+				panel: 'var(--panel-w)',
+				tile: 'var(--tile)'
+			},
+			zIndex: {
+				base: 'var(--z-base)',
+				sticky: 'var(--z-sticky)',
+				panel: 'var(--z-panel)',
+				popover: 'var(--z-popover)',
+				modal: 'var(--z-modal)',
+				toast: 'var(--z-toast)'
+			},
 			boxShadow: { pop: 'var(--pop-shadow)', island: 'var(--island-shadow)' },
 			transitionTimingFunction: { out: 'var(--ease)' },
 			transitionDuration: {

@@ -13,12 +13,12 @@
 
 <a
 	href="#main"
-	class="sr-only z-50 rounded-md bg-inverse px-4 py-2 text-sm font-medium text-on-inverse focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
+	class="sr-only z-modal rounded-md bg-inverse px-4 py-2 text-sm font-medium text-on-inverse focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
 	>Skip to content</a
 >
 
 <div class="flex min-h-dvh flex-col">
-	<header class="sticky top-0 z-40 border-b border-border backdrop-blur" style="background: color-mix(in srgb, var(--bg) 88%, transparent)">
+	<header class="sticky top-0 z-panel border-b border-border backdrop-blur" style="background: color-mix(in srgb, var(--bg) 88%, transparent)">
 		<div class="mx-auto flex h-16 w-full max-w-5xl items-center justify-between gap-4 px-6">
 			<Logo href="/" size={22} />
 			<nav aria-label="Account" class="flex items-center gap-1">

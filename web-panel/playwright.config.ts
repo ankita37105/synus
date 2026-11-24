@@ -36,6 +36,8 @@ export default defineConfig({
 	use: {
 		baseURL,
 		...(channel ? { channel } : {}),
+		// First visits follow the OS theme; pin dark so specs keep their dark baseline.
+		colorScheme: 'dark',
 		trace: 'retain-on-failure',
 		screenshot: 'only-on-failure'
 	},

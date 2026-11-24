@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/orch/botrun"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -507,11 +508,13 @@ func (h *Hub) storeMessage(ctx context.Context, c *conn, task contracts.Task, pa
 		// output does not become part of the parent thread's history.
 		return
 	}
-	m := contracts.Message{ID: id, ThreadID: task.ThreadID, Role: "assistant", Content: in.Content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	m := contracts.Message{ID: id, ThreadID: task.ThreadID, Role: "assistant", Content: in.Content, TaskID: task.ID, CreatedAt: time.Now().UTC(),
+		AuthorKind: contracts.AuthorBot, AuthorBotID: task.BotID}
 	if err := h.st.SaveMessage(ctx, c.userID, m); err != nil {
 		log.Printf("linkhub: save assistant message: %v", err)
 		return
 	}
+	botrun.SetPreview(ctx, h.st, c.userID, task.ThreadID, m.Content)
 	h.Emit(ctx, c.userID, task.ThreadID, wire.KindMessage, wire.MessageOf(m))
 	if x := h.hdl(); x != nil {
 		x.MessageSaved(ctx, c.userID, m)

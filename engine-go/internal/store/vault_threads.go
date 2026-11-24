@@ -27,8 +27,10 @@ func (s *Store) CreateThread(ctx context.Context, userID string, t contracts.Thr
 	t.UpdatedAt = t.CreatedAt
 	t.UserID = userID
 	if _, err := v.db.ExecContext(ctx,
-		`INSERT INTO threads(id, title, node_id, project_id, created_at, updated_at) VALUES(?,?,?,?,?,?)`,
+		`INSERT INTO threads(id, title, node_id, project_id, created_at, updated_at,
+		   bot_id, kind, summary, session_epoch, last_preview) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.Title, t.NodeID, t.ProjectID, t.CreatedAt.Unix(), t.UpdatedAt.Unix(),
+		t.BotID, t.Kind, t.Summary, t.SessionEpoch, t.LastPreview,
 	); err != nil {
 		return contracts.Thread{}, fmt.Errorf("store: create thread: %w", err)
 	}
@@ -42,7 +44,8 @@ func (s *Store) ListThreads(ctx context.Context, userID string) ([]contracts.Thr
 		return nil, err
 	}
 	rows, err := v.ro.QueryContext(ctx,
-		`SELECT id, title, node_id, project_id, created_at, MAX(updated_at, created_at) AS upd
+		`SELECT id, title, node_id, project_id, created_at, MAX(updated_at, created_at) AS upd,
+		   bot_id, kind, summary, session_epoch, last_preview
 		 FROM threads ORDER BY upd DESC, rowid DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list threads: %w", err)
@@ -54,7 +57,8 @@ func (s *Store) ListThreads(ctx context.Context, userID string) ([]contracts.Thr
 			t       contracts.Thread
 			cr, upd int64
 		)
-		if err := rows.Scan(&t.ID, &t.Title, &t.NodeID, &t.ProjectID, &cr, &upd); err != nil {
+		if err := rows.Scan(&t.ID, &t.Title, &t.NodeID, &t.ProjectID, &cr, &upd,
+			&t.BotID, &t.Kind, &t.Summary, &t.SessionEpoch, &t.LastPreview); err != nil {
 			return nil, err
 		}
 		t.UserID = userID
@@ -131,7 +135,7 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 		return nil, err
 	}
 	rows, err := v.ro.QueryContext(ctx,
-		`SELECT id, thread_id, role, content, task_id, created_at, read_at FROM messages
+		`SELECT id, thread_id, role, content, task_id, created_at, read_at, author_kind, author_bot_id FROM messages
 		 WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC`, threadID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list messages: %w", err)
@@ -144,8 +148,11 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 			cr int64
 			ra sql.NullInt64
 		)
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra); err != nil {
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra, &m.AuthorKind, &m.AuthorBotID); err != nil {
 			return nil, err
+		}
+		if m.AuthorKind == "" {
+			m.AuthorKind = authorKindForRole(m.Role)
 		}
 		m.CreatedAt = time.Unix(cr, 0).UTC()
 		if ra.Valid {
@@ -188,4 +195,38 @@ func (s *Store) MarkMessagesRead(ctx context.Context, userID, threadID, taskID s
 		return nil, err
 	}
 	return marked, nil
+}
+
+// SetThreadSession records a DM rollover (session_epoch + summary).
+func (s *Store) SetThreadSession(ctx context.Context, userID, threadID string, epoch int, summary string) error {
+	v, err := s.vault(userID)
+	if err != nil {
+		return err
+	}
+	res, err := v.db.ExecContext(ctx, `UPDATE threads SET session_epoch = ?, summary = ? WHERE id = ?`,
+		epoch, contracts.ClipSummary(summary), threadID)
+	if err != nil {
+		return fmt.Errorf("store: set thread session: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetThreadPreview sets the thread's sidebar preview line.
+func (s *Store) SetThreadPreview(ctx context.Context, userID, threadID, preview string) error {
+	v, err := s.vault(userID)
+	if err != nil {
+		return err
+	}
+	res, err := v.db.ExecContext(ctx, `UPDATE threads SET last_preview = ? WHERE id = ?`,
+		contracts.PreviewLine(preview), threadID)
+	if err != nil {
+		return fmt.Errorf("store: set thread preview: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

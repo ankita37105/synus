@@ -23,6 +23,10 @@ type threadView struct {
 	ProjectID *string `json:"project_id"`
 	CreatedAt int64   `json:"created_at"`
 	UpdatedAt int64   `json:"updated_at"`
+	// Bots (Phase 1). bot_id "" only on hubs without bot support.
+	BotID       string `json:"bot_id"`
+	Kind        string `json:"kind"` // dm | topic | routine | channel
+	LastPreview string `json:"last_preview"`
 }
 
 func toThreadView(t contracts.Thread) threadView {
@@ -33,6 +37,10 @@ func toThreadView(t contracts.Thread) threadView {
 	v := threadView{
 		ID: t.ID, Title: title, NodeID: t.NodeID,
 		CreatedAt: t.CreatedAt.Unix(), UpdatedAt: t.UpdatedAt.Unix(),
+		BotID: t.BotID, Kind: t.Kind, LastPreview: t.LastPreview,
+	}
+	if v.Kind == "" {
+		v.Kind = contracts.ThreadKindTopic
 	}
 	if t.ProjectID != "" {
 		p := t.ProjectID
@@ -49,16 +57,70 @@ type messageView struct {
 	Content   string `json:"content"`
 	TaskID    string `json:"task_id,omitempty"`
 	CreatedAt int64  `json:"created_at"`
+	// Bots (Phase 1): who wrote it. author_kind is derived from role on old rows.
+	AuthorKind  string `json:"author_kind"`
+	AuthorBotID string `json:"author_bot_id,omitempty"`
 }
 
+// messageAuthorKind is m.AuthorKind, derived from Role when unset.
+func messageAuthorKind(m contracts.Message) string {
+	if m.AuthorKind != "" {
+		return m.AuthorKind
+	}
+	switch m.Role {
+	case "user":
+		return contracts.AuthorUser
+	case "assistant":
+		return contracts.AuthorBot
+	default:
+		return contracts.AuthorSystem
+	}
+}
+
+// handleListThreads lists the user's threads; ?bot=<id> keeps one bot's.
+// Routine transcripts (kind routine) are hidden.
 func (s *server) handleListThreads(w http.ResponseWriter, r *http.Request) {
-	ts, err := s.deps.Store.ListThreads(r.Context(), userIDFrom(r.Context()))
+	userID := userIDFrom(r.Context())
+	var bot *contracts.Bot
+	if id := r.URL.Query().Get("bot"); id != "" {
+		bs, ok := s.needBots(w)
+		if !ok {
+			return
+		}
+		b, err := bs.GetBot(r.Context(), userID, id)
+		if err != nil {
+			s.botErr(w, err)
+			return
+		}
+		bot = &b
+	}
+	ts, err := s.deps.Store.ListThreads(r.Context(), userID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not load threads")
 		return
 	}
+	defBot := ""
+	if bot != nil && bot.IsDefault {
+		defBot = bot.ID
+	} else {
+		for _, t := range ts {
+			if t.BotID == "" {
+				defBot = s.defaultBotID(r.Context(), userID)
+				break
+			}
+		}
+	}
 	out := make([]threadView, 0, len(ts))
 	for _, t := range ts {
+		if t.Kind == contracts.ThreadKindRoutine {
+			continue
+		}
+		if bot != nil && !botOwnsThread(*bot, t) {
+			continue
+		}
+		if t.BotID == "" {
+			t.BotID = defBot
+		}
 		out = append(out, toThreadView(t))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"threads": out})
@@ -68,6 +130,8 @@ type createThreadRequest struct {
 	Title     string `json:"title"`
 	NodeID    string `json:"node_id"`
 	ProjectID string `json:"project_id"`
+	// BotID is the bot the thread belongs to; "" = the default bot.
+	BotID string `json:"bot_id"`
 }
 
 // handleCreateThread creates a thread bound to a node. node_id is stored as
@@ -98,11 +162,46 @@ func (s *server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	t, err := s.deps.Store.CreateThread(r.Context(), userIDFrom(r.Context()),
-		contracts.Thread{Title: title, NodeID: nodeID, ProjectID: projectID})
+	userID := userIDFrom(r.Context())
+	botID := strings.TrimSpace(in.BotID)
+	if bs, ok := s.botStore(); ok {
+		var b contracts.Bot
+		var err error
+		if botID == "" {
+			b, err = bs.DefaultBot(r.Context(), userID)
+		} else if len(botID) > maxNodeIDLen {
+			err = contracts.ErrNotFound
+		} else {
+			b, err = bs.GetBot(r.Context(), userID, botID)
+		}
+		if errors.Is(err, contracts.ErrNotFound) {
+			writeErrCode(w, http.StatusBadRequest, "invalid_bot_id", "no such bot")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not load bot")
+			return
+		}
+		if b.ArchivedAt != nil {
+			writeErrCode(w, http.StatusConflict, "bot_archived", "the bot is archived")
+			return
+		}
+		botID = b.ID
+		if nodeID == "" && b.NodeID != "auto" {
+			nodeID = b.NodeID // the bot's server, unless the thread names one
+		}
+	} else if botID != "" {
+		writeErrCode(w, http.StatusNotImplemented, "not_implemented", "bots are not available on this hub")
+		return
+	}
+	t, err := s.deps.Store.CreateThread(r.Context(), userID,
+		contracts.Thread{Title: title, NodeID: nodeID, ProjectID: projectID, BotID: botID, Kind: contracts.ThreadKindTopic})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not create thread")
 		return
+	}
+	if t.BotID == "" {
+		t.BotID = botID
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"thread": toThreadView(t)})
 }
@@ -135,6 +234,7 @@ func (s *server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		out = append(out, messageView{
 			ID: m.ID, ThreadID: m.ThreadID, Role: m.Role, Content: m.Content,
 			TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix(),
+			AuthorKind: messageAuthorKind(m), AuthorBotID: m.AuthorBotID,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": out})

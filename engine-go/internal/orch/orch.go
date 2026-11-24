@@ -26,6 +26,7 @@ import (
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/files"
 	"github.com/synus/hub/internal/linkhub"
+	"github.com/synus/hub/internal/orch/botrun"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -145,6 +146,9 @@ type Orch struct {
 	// memSearch, when set, is the shared memory used for run.context.memory (memory.go).
 	memSearch MemorySearcher
 
+	// rollover is when a chat thread starts a fresh agent session (botrun.DefaultPolicy).
+	rollover botrun.Policy
+
 	mu         sync.Mutex
 	runOpts    map[string]RunOptions  // task id -> extras for its run frame (guarded by mu)
 	resultSent map[string]resultState // child task id -> delegate_result delivery state
@@ -165,7 +169,7 @@ func New(st contracts.Store, link Link, emb contracts.Embedder) *Orch {
 		ackRecheckDelay: defaultAckRecheck,
 		resultRetry:     []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute},
 		ctx:             ctx, cancel: cancel, resultSent: map[string]resultState{}, accepted: map[string]acceptedDelegation{},
-		runOpts: map[string]RunOptions{}}
+		runOpts: map[string]RunOptions{}, rollover: botrun.DefaultPolicy()}
 }
 
 // RunOptions are run-frame extras a launch carries that the task row does not
@@ -429,6 +433,19 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 		run.Mission = missionBlock
 	}
 
+	// Who the run speaks as (Phase 1 bots): the task's bot, else the thread's,
+	// else the user's default bot. A node with CapBots gets run.bot; an older
+	// link gets a short identity preamble on the last user message instead.
+	var th contracts.Thread
+	if t.ThreadID != "" {
+		th, _ = o.st.GetThread(ctx, t.UserID, t.ThreadID)
+	}
+	bot, hasBot := botrun.Resolve(ctx, o.st, t.UserID, t.BotID, th.BotID)
+	node, nerr := o.st.GetNode(ctx, t.UserID, t.NodeID)
+	botsCap := nerr == nil && wire.HasCap(node.Caps, wire.CapBots)
+	var freshSummary string
+	rolledEpoch := -1
+
 	var query, ownContent string
 	exclude := map[string]bool{}
 	if t.ParentTaskID != "" {
@@ -474,6 +491,16 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 			kept = append(kept, *own)
 		}
 		history = kept
+		// DM rollover: a long or long-idle chat starts a fresh agent session
+		// seeded with the rolling summary + the last messages (botrun).
+		if own != nil && th.ID != "" && botsCap && o.mayRollOver(ctx, t, opts, isMission) {
+			if d := botrun.Decide(history, o.rollover); d.Fresh {
+				freshSummary = botrun.Summary(ctx, o.st, t.UserID, th.Summary, history[d.PrevStart:d.EpochStart], botrun.KeepMessages-1)
+				rolledEpoch = botrun.RollThread(ctx, o.st, t.UserID, th, freshSummary)
+				run.FreshSession = true
+				history = botrun.Tail(history, d.EpochStart)
+			}
+		}
 		if len(history) > maxHistory {
 			history = history[len(history)-maxHistory:]
 		}
@@ -495,11 +522,35 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 			query = history[len(history)-1].Content
 		}
 	}
-	rc := o.BuildContext(ctx, t.UserID, query, t.ProjectID, exclude)
+	if hasBot {
+		if botsCap {
+			rb := botrun.RunBot(bot)
+			if run.FreshSession {
+				rb.Summary = freshSummary
+			}
+			run.Bot = rb
+		} else {
+			botrun.PrependPreamble(run.Messages, botrun.Preamble(bot))
+		}
+	}
+	rc := o.BuildContextFor(ctx, t.UserID, bot.ID, query, t.ProjectID, exclude)
 	run.Context = &rc
 	run.Attachments = o.attachmentsFor(ctx, t, ownContent)
 	o.scopeRun(ctx, t, &run)
+	if rolledEpoch >= 0 {
+		o.link.Emit(ctx, t.UserID, t.ThreadID, botrun.KindThreadRollover, map[string]any{"thread_id": t.ThreadID, "epoch": rolledEpoch})
+	}
 	return run, nil
+}
+
+// mayRollOver reports whether a top-level chat run may start a fresh session:
+// never mission cycles or turns (cyclesession handles them), delegated
+// children, helper follow-ups or hub-written tasks.
+func (o *Orch) mayRollOver(ctx context.Context, t contracts.Task, opts RunOptions, isMission bool) bool {
+	if t.ParentTaskID != "" || t.ThreadID == "" || isMission || opts.FollowUp != nil || IsFollowUpTask(t) || t.Prompt != "" {
+		return false
+	}
+	return !o.MissionActive(ctx, t.UserID, t.ThreadID)
 }
 
 // ---- finishing runs ----
@@ -708,7 +759,7 @@ func (o *Orch) Steer(ctx context.Context, userID, threadID, nodeReq, content str
 	if err != nil || !wire.HasCap(node.Caps, wire.CapSteer) || !o.link.IsOnline(node.ID) {
 		return contracts.Message{}, task, false, nil
 	}
-	msg := contracts.Message{ID: randomHex(16), ThreadID: threadID, Role: "user", Content: content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: threadID, Role: "user", Content: content, TaskID: task.ID, CreatedAt: time.Now().UTC(), AuthorKind: contracts.AuthorUser}
 	type result struct {
 		ack linkhub.Ack
 		err error

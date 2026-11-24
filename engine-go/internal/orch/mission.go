@@ -455,6 +455,7 @@ func (o *Orch) launchCycleLocked(ctx context.Context, m contracts.Mission, now t
 		Title:  fmt.Sprintf("%s%d", MissionTitlePrefix, m.Cycle),
 		Status: contracts.TaskQueued, Mode: mode, Model: model, ModelSecretID: secretID,
 		ProjectID: thread.ProjectID, Prompt: missionInput(m, id),
+		BotID: thread.BotID, Origin: contracts.OriginRoutine, // a hub-scheduled cycle of the thread's bot
 	})
 	if err != nil {
 		log.Printf("orch: create mission task for %s: %v", m.ThreadID, err)

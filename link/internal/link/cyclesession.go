@@ -11,6 +11,8 @@ package link
 // The thread then remembers that session: every later run of the thread (a user message between
 // cycles, a mission turn) names it too, so it lands in the latest cycle's conversation. Threads
 // that never ran a fresh cycle keep the old behaviour (no session_id: the agent resolves the key).
+//
+// Phase 1 bots: run.fresh_session (any run, not only missions) gets the same fresh session.
 
 import (
 	"strings"
@@ -38,9 +40,33 @@ func cycleSessionID(threadID, taskID string) string {
 	return id
 }
 
-// freshCycle reports whether the run starts a new agent session (hub-scheduled mission cycle).
+// freshCycle reports whether the run starts a new agent session: a hub-scheduled mission cycle
+// (run.mission.fresh_session) or any run the hub marks run.fresh_session (Phase 1 bots: DM
+// rollover, routine runs; the hand-over is in the context and run.bot.summary). Both get the same
+// treatment: a new session id, no history, the thread key unchanged.
 func freshCycle(d RunData) bool {
-	return d.Mission != nil && d.Mission.FreshSession && d.TaskID != "" && d.ThreadID != ""
+	if d.TaskID == "" || d.ThreadID == "" {
+		return false
+	}
+	return d.FreshSession || (d.Mission != nil && d.Mission.FreshSession)
+}
+
+// sessionKey is the X-Hermes-Session-Key of a run: the thread id, or thread~bot when one thread
+// holds several bots' conversations (future channel threads). botID "" = the thread id.
+func sessionKey(threadID, botID string) string {
+	if botID == "" || threadID == "" {
+		return threadID
+	}
+	return threadID + "~" + botID
+}
+
+// runSessionKey is the session key a run uses. Today always the thread id so existing sessions,
+// memory scope, cron origin threads and bypass grants are unchanged.
+// TODO(phase2 channels): when the run names a channel thread (one thread, several bots), return
+// sessionKey(d.ThreadID, d.Bot.ID) so each bot keeps its own conversation in the channel (and
+// make drain.go's resume keep req.SessionKey instead of resetting it to the thread id).
+func runSessionKey(d RunData) string {
+	return sessionKey(d.ThreadID, "")
 }
 
 // threadSession is the agent session the thread's runs continue ("" = resolve by key).

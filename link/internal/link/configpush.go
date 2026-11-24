@@ -192,8 +192,27 @@ func renderSoul(home, name string) error {
 	} else if err != nil {
 		return err
 	}
-	out := strings.ReplaceAll(string(tmpl), agentNamePlaceholder, name)
+	out := strings.ReplaceAll(neutralSoul(string(tmpl)), agentNamePlaceholder, name)
 	return fsutil.WriteFileAtomic(soul, []byte(out), 0o644)
+}
+
+// linkHasBots: this build announces CapBots, so one agent profile may speak as several named
+// bots (the run instructions name the bot per run).
+const linkHasBots = true
+
+// soulBotsMarker is in a SOUL template that already handles per-run bot names (agent/overlay/SOUL.md).
+const soulBotsMarker = "given at the start of the run"
+
+// soulBotsNote is appended to an older template that binds one fixed name, so the bot named
+// in a run's instructions wins over it.
+const soulBotsNote = "\n\nBots. Your name and job for each conversation are given at the start of the run. If none is given, you are " + agentNamePlaceholder + ". Speak as the bot the run names; never claim to be another of the user's bots.\n"
+
+// neutralSoul makes a SOUL template name-neutral for a bots-capable link (see soulBotsNote).
+func neutralSoul(tmpl string) string {
+	if !linkHasBots || strings.Contains(tmpl, soulBotsMarker) {
+		return tmpl
+	}
+	return strings.TrimRight(tmpl, "\n") + soulBotsNote
 }
 
 // applyMCP writes (or, for nil, removes) the synus-connectors MCP server entry and its token.

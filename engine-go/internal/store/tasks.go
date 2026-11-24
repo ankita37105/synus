@@ -12,7 +12,7 @@ import (
 )
 
 const taskCols = `id, user_id, thread_id, node_id, title, status, mode, model, started_at, finished_at, steps_done, error,
-	project_id, parent_task_id, model_secret_id, prompt, summary`
+	project_id, parent_task_id, model_secret_id, prompt, summary, bot_id, origin, hop`
 
 func scanTask(r rowScanner) (contracts.Task, error) {
 	var (
@@ -21,7 +21,7 @@ func scanTask(r rowScanner) (contracts.Task, error) {
 	)
 	err := r.Scan(&t.ID, &t.UserID, &t.ThreadID, &t.NodeID, &t.Title, &t.Status, &t.Mode, &t.Model,
 		&st, &fin, &t.StepsDone, &t.Error,
-		&t.ProjectID, &t.ParentTaskID, &t.ModelSecretID, &t.Prompt, &t.Summary)
+		&t.ProjectID, &t.ParentTaskID, &t.ModelSecretID, &t.Prompt, &t.Summary, &t.BotID, &t.Origin, &t.Hop)
 	if errors.Is(err, sql.ErrNoRows) {
 		return contracts.Task{}, ErrNotFound
 	}
@@ -55,10 +55,10 @@ func (s *Store) CreateTask(ctx context.Context, t contracts.Task) (contracts.Tas
 		fin = t.FinishedAt.Unix()
 	}
 	if _, err := s.control.ExecContext(ctx,
-		`INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.UserID, t.ThreadID, t.NodeID, t.Title, t.Status, t.Mode, t.Model,
 		t.StartedAt.Unix(), fin, t.StepsDone, t.Error,
-		t.ProjectID, t.ParentTaskID, t.ModelSecretID, t.Prompt, t.Summary); err != nil {
+		t.ProjectID, t.ParentTaskID, t.ModelSecretID, t.Prompt, t.Summary, t.BotID, t.Origin, t.Hop); err != nil {
 		return contracts.Task{}, fmt.Errorf("store: insert task: %w", err)
 	}
 	return t, nil

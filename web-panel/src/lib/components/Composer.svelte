@@ -319,7 +319,7 @@
 		</p>
 	{/if}
 	<div
-		class="composer-island island relative z-20 transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong {bypassOn ? 'is-bypass' : ''} {large ? 'p-2' : 'p-1.5'}"
+		class="composer-island island relative z-panel transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong {bypassOn ? 'is-bypass' : ''} {large ? 'p-2' : 'p-1.5'}"
 		data-testid="composer"
 	>
 		{#if bypassAsk}
@@ -330,7 +330,7 @@
 				tabindex="-1"
 				bind:this={bypassDialog}
 				data-testid="bypass-confirm"
-				class="absolute inset-x-2 bottom-full z-30 mb-2 rounded-card border border-border-strong bg-raised p-3 text-sm shadow-[var(--pop-shadow)] sm:left-auto sm:right-2 sm:w-72"
+				class="absolute inset-x-2 bottom-full z-popover mb-2 rounded-card border border-border-strong bg-raised p-3 text-sm shadow-pop sm:left-auto sm:right-2 sm:w-72"
 				onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeBypassAsk(); } }}
 			>
 				<p class="text-fg">Run every command without asking? Dangerous commands are still blocked.</p>
@@ -489,7 +489,7 @@
 								{#if m.pool}
 									<span class="block truncate text-xs text-muted">Spreads requests over several keys</span>
 								{:else if where || r.id}
-									<span class="block truncate text-xs text-muted">{where}{#if where && r.id}<span aria-hidden="true"> · </span>{/if}{#if r.id}<span class="font-mono text-[11px] opacity-70 group-hover:opacity-100 group-focus-visible:opacity-100">{r.id}</span>{/if}</span>
+									<span class="block truncate text-xs text-muted">{where}{#if where && r.id}<span aria-hidden="true"> · </span>{/if}{#if r.id}<span class="font-mono text-micro opacity-70 group-hover:opacity-100 group-focus-visible:opacity-100">{r.id}</span>{/if}</span>
 								{/if}
 							</span>
 							{#if picked}<Icon name="check" size={14} class="shrink-0 text-accent" />{/if}
@@ -507,7 +507,7 @@
 					{/if}
 					{#each modelSections as sec (sec.id)}
 						<div role="group" aria-labelledby="mg-{sec.id}">
-							<p id="mg-{sec.id}" class="meta sticky top-0 z-10 -mx-1.5 flex items-baseline gap-1.5 bg-raised px-4 pb-1 pt-2"><span class="shrink-0 font-medium text-muted">{sec.title}</span>{#if sec.note}<span class="truncate">{sec.note}</span>{/if}</p>
+							<p id="mg-{sec.id}" class="meta sticky top-0 z-sticky -mx-1.5 flex items-baseline gap-1.5 bg-raised px-4 pb-1 pt-2"><span class="shrink-0 font-medium text-muted">{sec.title}</span>{#if sec.note}<span class="truncate">{sec.note}</span>{/if}</p>
 							{#each sec.models as m (sec.id + '::' + modelId(m))}
 								{@render row(m, sec)}
 							{/each}

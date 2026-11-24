@@ -5,7 +5,7 @@
 	import Badge from '../Badge.svelte';
 	import Dot from '../Dot.svelte';
 	import Button from '../Button.svelte';
-	import Switch from '../agent/Switch.svelte';
+	import Switch from '$lib/components/Switch.svelte';
 	import ConnectorIcon from './ConnectorIcon.svelte';
 
 	interface Props {

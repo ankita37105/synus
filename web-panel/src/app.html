@@ -20,15 +20,19 @@
 		<meta name="twitter:description" content="Run your own AI agent. Chat on Synus with your own model key, or connect your own server." />
 		<title>Synus</title>
 		<script>
-			// Apply the saved theme before first paint to avoid a flash, and
-			// keep the browser chrome colour in step with it.
+			// Apply the theme before first paint to avoid a flash, and keep the browser
+			// chrome colour in step with it. Saved choice wins; first visit follows the OS
+			// (nothing is saved until the user toggles). Hex values mirror THEME_COLOR in
+			// src/lib/state/theme.svelte.ts (this script cannot import it).
 			try {
-				var t = localStorage.getItem('synus.theme');
-				if (t === 'light' || t === 'dark') {
-					document.documentElement.setAttribute('data-theme', t);
-					var m = document.querySelector('meta[name="theme-color"]');
-					if (m) m.setAttribute('content', t === 'light' ? '#f9f8f7' : '#131211');
+				var t = null;
+				try { t = localStorage.getItem('synus.theme'); } catch (e) {}
+				if (t !== 'light' && t !== 'dark') {
+					t = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 				}
+				document.documentElement.setAttribute('data-theme', t);
+				var m = document.querySelector('meta[name="theme-color"]');
+				if (m) m.setAttribute('content', t === 'light' ? '#f9f8f7' : '#131211');
 			} catch (e) {}
 		</script>
 		%sveltekit.head%

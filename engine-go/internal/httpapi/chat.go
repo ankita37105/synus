@@ -177,13 +177,14 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	task, err := s.deps.Store.CreateTask(r.Context(), contracts.Task{
 		UserID: userID, ID: randomHex(16), ThreadID: thread.ID, NodeID: node.ID, Title: taskTitle(content),
 		Status: contracts.TaskQueued, Mode: mode, Model: res.Model, ProjectID: projectID, ModelSecretID: sec.ID,
-		Prompt: prompt,
+		Prompt: prompt, BotID: s.threadBotID(r.Context(), userID, thread), Origin: contracts.OriginUser,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not create task")
 		return
 	}
-	msg := contracts.Message{ID: randomHex(16), ThreadID: thread.ID, Role: "user", Content: content, TaskID: task.ID, CreatedAt: time.Now().UTC()}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: thread.ID, Role: "user", Content: content, TaskID: task.ID, CreatedAt: time.Now().UTC(),
+		AuthorKind: contracts.AuthorUser}
 	if err := s.deps.Store.SaveMessage(r.Context(), userID, msg); err != nil {
 		s.failTask(userID, task, "could not save the message")
 		writeErr(w, http.StatusInternalServerError, "could not save message")

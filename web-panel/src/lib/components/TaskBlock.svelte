@@ -190,7 +190,7 @@
 					{:else}
 						<span class="min-w-0 flex-1 truncate text-sm {s.state === 'running' ? 'text-fg' : 'text-muted'}">{s.title}</span>
 					{/if}
-					{#if s.tool && showAll}<span class="rounded-sm border border-border px-1.5 font-mono text-[11px] text-subtle" style="letter-spacing:0">{s.tool}</span>{/if}
+					{#if s.tool && showAll}<span class="rounded-sm border border-border px-1.5 font-mono text-micro text-subtle" style="letter-spacing:0">{s.tool}</span>{/if}
 					{#if s.state !== 'running' && s.elapsed_ms}<span class="text-xs tabular-nums text-subtle">{duration(s.elapsed_ms)}</span>{/if}
 				</button>
 				{#if openSteps[s.step_id] && view?.url}
@@ -296,7 +296,7 @@
 							<AgentFace id={a.id} name={a.name} status={a.status} size={22} />
 							<span class="min-w-0">
 								<span class="block truncate text-xs font-medium text-fg">{a.name}</span>
-								<span class="block truncate text-[11px] leading-tight {a.status === 'waiting' ? 'text-waiting' : 'text-subtle'}">{plainStatus(a)}</span>
+								<span class="block truncate text-micro leading-tight {a.status === 'waiting' ? 'text-waiting' : 'text-subtle'}">{plainStatus(a)}</span>
 							</span>
 						</button>
 					{/each}

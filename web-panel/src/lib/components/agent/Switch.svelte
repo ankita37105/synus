@@ -1,5 +1,6 @@
 <script lang="ts">
-	// On/off switch (same look as the one on the Scheduled page).
+	// Kept for old imports: the primitive lives at $lib/components/Switch.svelte.
+	import Switch from '../Switch.svelte';
 	interface Props {
 		checked: boolean;
 		label: string;
@@ -9,14 +10,4 @@
 	let { checked, label, disabled = false, onchange }: Props = $props();
 </script>
 
-<button
-	type="button"
-	role="switch"
-	aria-checked={checked}
-	aria-label={label}
-	{disabled}
-	class="pressable relative h-6 w-10 shrink-0 rounded-full border border-border-strong disabled:opacity-50 {checked ? 'bg-inverse' : 'bg-raised'}"
-	onclick={() => onchange(!checked)}
->
-	<span class="absolute top-[3px] h-4 w-4 rounded-full transition-all duration-150 {checked ? 'left-[19px] bg-on-inverse' : 'left-[3px] bg-subtle'}"></span>
-</button>
+<Switch {checked} {label} {disabled} {onchange} />

@@ -166,6 +166,16 @@ POST /v1/runs   Authorization: Bearer <API_SERVER_KEY>
   "provider": "custom:synus-<hex(id)>", "model": "<model>" }
 ```
 
+Bots (Phase 1, cap `bots`): optional `run.bot {id, handle, name, label?, instructions?, summary?}` opens the run
+instructions with "You are <name> (<label>)." (name falls back to handle), "Your job, written by the user:" and the
+instructions as a fenced block (role brief; cannot override safety or permission rules), and, only with
+`run.fresh_session`, "Earlier in this chat (summary):" with the summary fenced as untrusted data. No `bot` = output
+unchanged. `run.fresh_session: true` (any run, like `run.mission.fresh_session` on mission cycles) starts a new agent
+session for the thread: body `session_id` = `synus_<thread>_<task>`, no `conversation_history`, header
+`X-Hermes-Session-Key` still the thread id; later runs of the thread continue that session (`cyclesession.go`). The
+session key stays the thread id for bot runs too (`sessionKey(thread, bot)` = `thread~bot` is reserved for channel
+threads with several bots). `push_config` renders a name-neutral `SOUL.md` (agent name only as the fallback).
+
 The agent address is `SYNUS_AGENT_URL` (unit: `http://127.0.0.1:8650`) or, in development, `$SYNUS_HOME/.env`
 (`API_SERVER_HOST`/`PORT`; non-loopback hosts are ignored). The API key comes from `$SYNUS_LINK_STATE/agent-api-key`
 (written by the installer, since link cannot read `.env`), falling back to `.env` in development.
