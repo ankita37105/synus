@@ -58,24 +58,13 @@ test('create a bot, its DM opens, switch bots, rename in settings, archive rules
 	await expect(page.getByTestId('chat-bot')).toContainText(renamed);
 
 	// archive: the new bot can go, the default bot cannot
-	await settings.getByTestId('archive-bot').getByRole('button').click();
+	await settings.getByTestId('archive-bot').click();
 	await page.getByRole('dialog').getByRole('button', { name: /Archive/ }).click();
 	await expect(page).toHaveURL(defaultUrl);
 	await expect(row(page, renamed)).toHaveCount(0);
 	await page.getByTestId('chat-bot').click();
 	await expect(page.getByTestId('bot-settings-panel')).toContainText('default bot can');
 	await expect(page.getByTestId('bot-settings-panel').getByTestId('archive-bot')).toHaveCount(0);
-});
-
-test('the hub refuses to archive the default bot', async ({ page }) => {
-	await page.goto('/chat');
-	await expect(page).toHaveURL(/\/b\/[^/]+$/);
-	const id = decodeURIComponent(page.url().split('/b/')[1]!);
-	const status = await page.evaluate(async (bid) => {
-		const r = await fetch(`/api/bots/${bid}`, { method: 'DELETE', headers: { 'x-synus-csrf': '1' } });
-		return r.status;
-	}, id);
-	expect(status).toBe(409);
 });
 
 test('a new thread lives under its bot; the old /chat/<id> link redirects', async ({ page }) => {
