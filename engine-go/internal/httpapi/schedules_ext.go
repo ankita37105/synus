@@ -101,6 +101,7 @@ func (s *server) scheduleOwned(w http.ResponseWriter, r *http.Request) (string, 
 type agentJob struct {
 	ID              string         `json:"id"`
 	Name            string         `json:"name"`
+	Prompt          string         `json:"prompt"`
 	Schedule        map[string]any `json:"schedule"`
 	ScheduleDisplay string         `json:"schedule_display"`
 	Enabled         *bool          `json:"enabled"`

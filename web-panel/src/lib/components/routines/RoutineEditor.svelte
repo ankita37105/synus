@@ -3,7 +3,7 @@
 	// Name, Instruction, When to run, quiet flag, next run, run history, bot-made banner,
 	// and a Save/Cancel bar once something changed.
 	import { tick, untrack } from 'svelte';
-	import type { RoutineRun, RoutineSchedule } from '$lib/bots/types';
+	import type { NewTrigger, RoutineRun, RoutineSchedule, RoutineTrigger } from '$lib/bots/types';
 	import Button from '$lib/components/Button.svelte';
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -12,6 +12,7 @@
 	import Switch from '$lib/components/agent/Switch.svelte';
 	import { nextRunText } from '$lib/components/ScheduleTime';
 	import SchedulePicker from './SchedulePicker.svelte';
+	import TriggersSection from './TriggersSection.svelte';
 	import { OUTCOME_LABEL, awaitingEnable, runTime, type EditableRoutine } from './schedule';
 
 	interface Props {
@@ -37,6 +38,14 @@
 		tz?: string;
 		/** how many runs to list before "Show all" */
 		historyLimit?: number;
+		/**
+		 * Webhook triggers: shown for a saved routine when `ontriggeradd` is given. `triggers` is the
+		 * current list; add resolves with the token and URL, which are shown once.
+		 */
+		triggers?: RoutineTrigger[];
+		ontriggeradd?: (b: { name: string; secret?: string }) => Promise<NewTrigger>;
+		ontriggertoggle?: (t: RoutineTrigger, enabled: boolean) => void | Promise<void>;
+		ontriggerdelete?: (t: RoutineTrigger) => void | Promise<void>;
 	}
 	let {
 		routine,
@@ -50,7 +59,11 @@
 		error,
 		validateNow = false,
 		tz,
-		historyLimit = 8
+		historyLimit = 8,
+		triggers = [],
+		ontriggeradd,
+		ontriggertoggle,
+		ontriggerdelete
 	}: Props = $props();
 
 	const uid = `re${Math.random().toString(36).slice(2, 8)}`;
@@ -350,6 +363,16 @@
 			{nextLine}{#if scheduleDirty}<span class="text-subtle"> · updates when you save</span>{/if}
 		</p>
 
+		{#if ontriggeradd && routine.id}
+			<TriggersSection
+				id="{uid}-t"
+				{triggers}
+				onadd={ontriggeradd}
+				ontoggle={(t, on) => ontriggertoggle?.(t, on)}
+				ondelete={(t) => ontriggerdelete?.(t)}
+			/>
+		{/if}
+
 		<!-- run history -->
 		<section aria-labelledby={ids.hist} class="flex flex-col gap-1">
 			<h4 id={ids.hist} class="label pb-1">Run history</h4>
@@ -373,6 +396,8 @@
 										<Icon name="check" size={15} class="text-done" />
 									{:else if run.outcome === 'failed'}
 										<Icon name="x" size={15} class="text-danger" />
+									{:else if run.outcome === 'running'}
+										<Spinner size={13} />
 									{:else if run.outcome === 'skipped'}
 										<span class="text-sm leading-none text-muted">⦸</span>
 									{:else}

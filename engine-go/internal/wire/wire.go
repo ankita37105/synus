@@ -143,6 +143,8 @@ type Message struct {
 	// Bots (Phase 1): who wrote it. AuthorKind is derived from Role when unset.
 	AuthorKind  string `json:"author_kind,omitempty"`
 	AuthorBotID string `json:"author_bot_id,omitempty"`
+	// Meta is the structured part of a system line (Message.Meta), raw JSON.
+	Meta json.RawMessage `json:"meta,omitempty"`
 }
 
 // MessageOf converts a stored message.
@@ -161,6 +163,9 @@ func MessageOf(m contracts.Message) Message {
 	}
 	if m.ReadAt != nil {
 		w.ReadAt = m.ReadAt.Unix()
+	}
+	if m.Meta != "" && json.Valid([]byte(m.Meta)) {
+		w.Meta = json.RawMessage(m.Meta)
 	}
 	return w
 }
@@ -361,6 +366,9 @@ type (
 		// FreshSession asks the node to start a new agent session for this thread
 		// (DM rollover, routine runs). The hand-over is in Context / Bot.Summary.
 		FreshSession bool `json:"fresh_session,omitempty"`
+		// Routine is set on routine runs (Phase 2, CapRoutines). Old links run
+		// them as ordinary fresh-session chats (no quiet report).
+		Routine *RunRoutine `json:"routine,omitempty"`
 	}
 	// RunBot is run.bot (Phase 1).
 	RunBot struct {

@@ -6,6 +6,7 @@
 import type { AgentMockState } from './agent';
 import type { MissionsMockStore, registerMissionsMock } from './missions';
 import type { registerAgentsMock } from './agents';
+import type { RoutinesMockStore } from './routines';
 import type { registerPoolsMock } from './pools';
 import type {
 	Agent,
@@ -63,6 +64,8 @@ export interface MockState {
 	threadSettings: MissionsMockStore['threadSettings'];
 	seen: MissionsMockStore['seen'];
 	finishSeq: MissionsMockStore['finishSeq'];
+	/** routines, runs, triggers and bot DMs (mock/routines.ts) */
+	routinesMock?: RoutinesMockStore;
 }
 export interface MockEvent {
 	user_id: string;

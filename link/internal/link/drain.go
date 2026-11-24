@@ -268,7 +268,7 @@ func (h *Handler) resumeParked(t *taskState) {
 	t.mu.Unlock()
 	t.resuming.Store(false)
 	h.runs().putTask(&savedTask{TaskID: t.taskID, ThreadID: t.threadID, RunID: runID, LastSeq: -1, Mode: t.mode, Model: t.model,
-		MessageID: t.messageID, StartedAt: time.Now().Unix(), WorkDir: t.workDir, ReportKey: t.reportKey})
+		MessageID: t.messageID, StartedAt: time.Now().Unix(), WorkDir: t.workDir, ReportKey: t.reportKey, RoutineKey: t.routineKey})
 	h.Log.Info("task continued after the update", "task_id", t.taskID, "run_id", runID)
 	h.sendStream(event(t, KindStep, map[string]any{
 		"step_id": "update-" + t.taskID, "title": "Server updated, continuing", "state": "done", "tool": "",
@@ -306,7 +306,7 @@ func (h *Handler) resumeSaved(st *savedTask) {
 		taskID: st.TaskID, threadID: st.ThreadID, mode: st.Mode, model: st.Model, runID: st.RunID,
 		messageID: firstNonEmpty(st.MessageID, "m_"+st.TaskID), lastSeq: st.LastSeq,
 		approvals: map[string]pendingControl{}, stepTitle: map[string]string{},
-		workDir: st.WorkDir, reportKey: st.ReportKey, baseReq: st.Resume.Req, attempt: st.Resume.Tries, bypass: st.Resume.Bypass,
+		workDir: st.WorkDir, reportKey: st.ReportKey, routineKey: st.RoutineKey, baseReq: st.Resume.Req, attempt: st.Resume.Tries, bypass: st.Resume.Bypass,
 	}
 	t.resuming.Store(true)
 	h.mu.Lock()

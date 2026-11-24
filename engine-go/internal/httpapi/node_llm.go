@@ -243,8 +243,23 @@ var nodeLLMBudgetFn = func() int {
 // The persisted counter is used when the store has one; on error (or without
 // it) the in-memory counter decides.
 func (s *server) spendLLMBudget(ctx context.Context, user string) bool {
+	return s.spendLLMBudgetBot(ctx, user, "")
+}
+
+// spendLLMBudgetBot is spendLLMBudget that also attributes the request to the
+// bot (contracts.BotUsageStore); the daily budget stays per user across bots.
+func (s *server) spendLLMBudgetBot(ctx context.Context, user, bot string) bool {
 	day := time.Now().UTC().Format("2006-01-02")
 	limit := int64(nodeLLMBudgetFn())
+	if bu, ok := any(s.deps.Store).(contracts.BotUsageStore); ok && bu != nil {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		n, err := bu.AddBotLLMUsage(dctx, user, bot, day, 1, 0, 0)
+		cancel()
+		if err == nil {
+			return n <= limit
+		}
+		log.Printf("node_llm: usage counter for user=%s failed, using in-memory count: %v", user, err)
+	}
 	if us, ok := any(s.deps.Store).(llmUsageStore); ok && us != nil {
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		n, err := us.IncrLLMUsage(dctx, user, day, 1)
@@ -288,6 +303,52 @@ type llmRecorder struct {
 	status int
 	secret string
 	model  string
+	// bot is the bot the task belongs to (usage metering); addTokens records
+	// the model tokens of a finished call against it. Both may be unset.
+	bot       string
+	addTokens func(in, out int)
+}
+
+// recBot is the metering bot of a request's recorder ("" when unknown).
+func recBot(w http.ResponseWriter) string {
+	if rec, ok := w.(*llmRecorder); ok {
+		return rec.bot
+	}
+	return ""
+}
+
+func noteTokens(w http.ResponseWriter, u llm.Usage) {
+	if rec, ok := w.(*llmRecorder); ok && rec.addTokens != nil && (u.InputTokens > 0 || u.OutputTokens > 0) {
+		rec.addTokens(u.InputTokens, u.OutputTokens)
+	}
+}
+
+// llmBotFor names the bot a proxy request is for: the task's bot (from the
+// scoped token or X-Synus-Task-Id), else its thread's bot, else the default bot.
+func (s *server) llmBotFor(r *http.Request, userID string) string {
+	if _, ok := any(s.deps.Store).(contracts.BotUsageStore); !ok {
+		return ""
+	}
+	taskID := ""
+	if cl, ok := claimsFrom(r); ok {
+		taskID = cl.Task
+	} else {
+		taskID = strings.TrimSpace(r.Header.Get("X-Synus-Task-Id"))
+	}
+	ctx := r.Context()
+	if taskID != "" {
+		if t, err := s.deps.Store.GetTask(ctx, userID, taskID); err == nil {
+			if t.BotID != "" {
+				return t.BotID
+			}
+			if t.ThreadID != "" {
+				if th, err := s.deps.Store.GetThread(ctx, userID, t.ThreadID); err == nil && th.BotID != "" {
+					return th.BotID
+				}
+			}
+		}
+	}
+	return s.defaultBotID(ctx, userID)
 }
 
 func (w *llmRecorder) WriteHeader(code int) {
@@ -327,13 +388,24 @@ func (s *server) llmBegin(w http.ResponseWriter, r *http.Request, wireName strin
 		llmAuditf("node_llm user=%s node=%s secret=- model=- status=429 reason=rate_limited", node.UserID, node.ID)
 		return nil, nil, false
 	}
-	if !s.spendLLMBudget(r.Context(), node.UserID) {
+	bot := s.llmBotFor(r, node.UserID)
+	if !s.spendLLMBudgetBot(r.Context(), node.UserID, bot) {
 		w.Header().Set("Retry-After", strconv.Itoa(secondsToUTCMidnight(time.Now())))
 		llmErr(w, wireName, http.StatusTooManyRequests, "daily_budget_exceeded", nodeLLMBudgetMsg)
 		llmAuditf("node_llm user=%s node=%s secret=- model=- status=429 reason=daily_budget", node.UserID, node.ID)
 		return nil, nil, false
 	}
-	rec := &llmRecorder{ResponseWriter: w}
+	rec := &llmRecorder{ResponseWriter: w, bot: bot}
+	if bu, ok := any(s.deps.Store).(contracts.BotUsageStore); ok && bot != "" {
+		user := node.UserID
+		rec.addTokens = func(in, out int) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if _, err := bu.AddBotLLMUsage(ctx, user, bot, time.Now().UTC().Format("2006-01-02"), 0, int64(in), int64(out)); err != nil {
+				log.Printf("node_llm: bot token usage: %v", err)
+			}
+		}
+	}
 	return rec, func() {
 		st := rec.status
 		if st == 0 {
@@ -1253,6 +1325,7 @@ func runTranslatedOpt(w http.ResponseWriter, r *http.Request, c llm.Client, req 
 			return fail(err)
 		}
 		writeJSON(w, http.StatusOK, em.body(msg, usage))
+		noteTokens(w, usage)
 		fo.ok(start, usage.InputTokens+usage.OutputTokens)
 		return nil
 	}
@@ -1296,6 +1369,7 @@ func runTranslatedOpt(w http.ResponseWriter, r *http.Request, c llm.Client, req 
 		em.begin(sw)
 	}
 	em.end(sw, msg, usage)
+	noteTokens(w, usage)
 	fo.ok(start, usage.InputTokens+usage.OutputTokens)
 	return nil
 }

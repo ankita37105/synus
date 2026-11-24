@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""synus-routine: tell Synus a routine run has nothing worth reporting.
+
+    synus-routine quiet --task <report key> "<short reason>"
+
+The report key is printed in the routine block of the run instructions (task id plus a nonce);
+it is not the bare task id. Writes ~/.synus/routines/<report key>.json (atomically) with
+{"task_id", "kind": "quiet", "reason"}; the reason is clipped to 500 characters. synus-link reads
+it when the run ends, sends it to the hub (the chat stays quiet) and deletes it.
+SYNUS_ROUTINES_DIR overrides the folder. --task defaults to $SYNUS_TASK_ID.
+Exit codes: 0 written, 2 bad usage.
+"""
+# SYNUS: Synus-only overlay CLI (bot-first plan, Phase 2 routines).
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+TASK_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+MAX_REASON = 500
+KINDS = ("quiet",)
+
+
+def routines_dir() -> Path:
+    override = os.environ.get("SYNUS_ROUTINES_DIR", "").strip()
+    return Path(override) if override else Path.home() / ".synus" / "routines"
+
+
+def fail(msg: str) -> int:
+    print("synus-routine: " + msg, file=sys.stderr)
+    return 2
+
+
+def clip(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def write_atomic(path: Path, record: dict) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".routine-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(record, fh, ensure_ascii=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        # A shared $SYNUS_ROUTINES_DIR (setgid, group of synus-link) needs the file group-readable.
+        os.chmod(tmp, 0o640 if os.environ.get("SYNUS_ROUTINES_DIR", "").strip() else 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="synus-routine",
+        description="Tell Synus this routine run has nothing worth reporting (the chat stays quiet).",
+    )
+    parser.add_argument("kind", choices=KINDS)
+    parser.add_argument("--task", default=os.environ.get("SYNUS_TASK_ID", ""),
+                        help="the report key from the routine block of your run instructions")
+    parser.add_argument("text", nargs="*", help="short reason (why there is nothing to report)")
+    try:
+        args = parser.parse_intermixed_args(argv)  # text may come before or after --task
+    except SystemExit as exc:
+        return 0 if exc.code == 0 else 2
+
+    task = (args.task or "").strip()
+    if not task:
+        return fail("--task is required (the report key is in the routine block of your run instructions)")
+    if not TASK_RE.match(task) or not task.strip("."):
+        return fail("invalid task id (allowed: letters, digits, _ . : -, up to 128 chars)")
+
+    reason = " ".join(args.text)
+    if len(" ".join(reason.split())) > MAX_REASON:
+        print("synus-routine: reason is longer than %d characters, shortened" % MAX_REASON, file=sys.stderr)
+    reason = clip(reason, MAX_REASON)
+
+    write_atomic(routines_dir() / (task + ".json"), {"task_id": task, "kind": args.kind, "reason": reason})
+    print("synus-routine: %s saved" % args.kind)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

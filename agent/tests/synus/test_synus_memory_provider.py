@@ -368,7 +368,9 @@ def test_provider_fails_soft_without_hub():
     with bind_subagent_parent(dead):
         provider.on_turn_start(3, "what did we decide about the db")
         assert provider.prefetch("what did we decide about the db") == ""
-    assert provider.is_available() and provider.get_tool_schemas() == []
+    # Only the routine tools are provider tools (routines.py); the synus_* memory tools are core tools.
+    assert provider.is_available()
+    assert [t["name"] for t in provider.get_tool_schemas()] == ["routine_create", "routine_list", "routine_update"]
 
 
 def test_loader_finds_provider_in_user_plugins_dir(tmp_path, monkeypatch):

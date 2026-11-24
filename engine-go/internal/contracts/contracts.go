@@ -71,6 +71,10 @@ type Message struct {
 	// Bots (Phase 1). AuthorKind "" is derived from Role.
 	AuthorKind  string // AuthorUser | AuthorBot | AuthorSystem
 	AuthorBotID string // the bot that wrote it (channels, bot-to-bot)
+	// Meta is optional JSON for structured system lines, e.g.
+	// {"type":"routine_created","routine_id":...} (see contracts/routines.go,
+	// SystemMeta*). "" for ordinary messages. Stored as given (<= 4 KB).
+	Meta string
 }
 
 // SyncEvent is the append-only unit replayed to clients by seq_id.

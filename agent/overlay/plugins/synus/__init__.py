@@ -15,11 +15,17 @@ Installed by scripts/synus/install_overlay.sh into ``$SYNUS_HOME/plugins/synus/`
 - Only the primary agent writes automatically; helpers use the core ``synus_*`` tools
   (``tools/synus_memory.py``), which every agent and helper has.
 
+Routines (bot-first plan, Phase 2): the provider also exposes ``routine_create`` / ``routine_list`` /
+``routine_update`` (``routines.py``), primary agent only, calling the hub's ``/api/node/routines`` routes.
+They are provider tools (not plugin-registered ones) so they reach the tool surface of every agent this
+provider is built for, including the first one in a process.
+
 Hub origin + auth: the run's own model route (see ``tools/synus_memory.py``).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -40,6 +46,25 @@ _WS = re.compile(r"\s+")
 def _client():
     from tools import synus_memory
     return synus_memory
+
+
+def _routines():
+    """The sibling ``routines`` module (a relative import when loaded as a package, else by path)."""
+    try:
+        from . import routines  # type: ignore[no-redef]
+        return routines
+    except ImportError:
+        import importlib.util
+        import sys
+        from pathlib import Path
+        name = __name__ + "__routines"
+        mod = sys.modules.get(name)
+        if mod is None:
+            spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("routines.py"))
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[name] = mod
+            spec.loader.exec_module(mod)
+        return mod
 
 
 def _clean(text: Any) -> str:
@@ -133,7 +158,31 @@ class SynusMemoryProvider(MemoryProvider):
             self._turn = 0
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
-        return []  # the synus_* tools are core registry tools so helpers (no provider) have them too
+        # The synus_* memory tools are core registry tools so helpers (no provider) have them too. Only the
+        # routine tools live here: routines belong to the bot, so helpers do not get them.
+        if self._agent_context != "primary":
+            return []
+        try:
+            return [dict(s) for s in _routines().SCHEMAS]
+        except Exception:
+            logger.debug("synus routines: schemas unavailable", exc_info=True)
+            return []
+
+    def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs) -> str:
+        try:
+            routines = _routines()
+        except Exception:
+            logger.debug("synus routines: module unavailable", exc_info=True)
+            return json.dumps({"error": "routines unavailable on this server"})
+        if tool_name not in routines.TOOL_NAMES:
+            return json.dumps({"error": "unknown tool %s" % tool_name})
+        try:
+            auth, _ = self._current()
+        except Exception:
+            auth = None
+        if auth is None:
+            auth = self._snapshot[0]
+        return routines.handle(tool_name, auth, args or {})
 
     # ------------------------------------------------------------------ context capture
 

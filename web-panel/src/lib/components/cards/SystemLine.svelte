@@ -109,7 +109,7 @@
 			<span>Created routine</span>
 			{#if text}<span class="truncate font-medium text-muted">{text}</span>{/if}
 		{:else if kind === 'routine_ran'}
-			<span>Routine ran</span>
+			<span>From routine</span>
 			{#if text}<span aria-hidden="true">·</span><span>{text}</span>{/if}
 		{:else if kind === 'joined'}
 			<span>Added</span>

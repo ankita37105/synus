@@ -41,7 +41,7 @@ Test ids: `system-line` (root, `data-kind`), `system-line-toggle`, `system-line-
 | `message_from` | (chat) Message from ● Analytics Agent |
 | `exchange` | (users) 2 messages with ●● 2 bots (one bot: its name) |
 | `routine_created` | (clock) Created routine **Overnight PRs** |
-| `routine_ran` | (clock) Routine ran · quiet |
+| `routine_ran` | (clock) From routine · Overnight PRs |
 | `joined` | (plus) Added ● Coder to the channel |
 | `rollover` | (layers) Fresh context — earlier chat summarised (or `text`) |
 | `note` | free `text` |

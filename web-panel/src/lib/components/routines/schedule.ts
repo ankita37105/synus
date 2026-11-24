@@ -2,8 +2,8 @@
 // Pure helpers (no DOM, no Svelte) so they can be unit tested.
 import type { Routine, RoutineRun, RoutineSchedule } from '$lib/bots/types';
 
-/** Local extension until the shared Routine type gains it: "stay quiet unless something needs me". */
-export type EditableRoutine = Routine & { quiet?: boolean };
+/** A routine the editor works on (the shared type already carries `quiet`). */
+export type EditableRoutine = Routine;
 
 /** A per-server cron job from today's Scheduled page, shown read-only in the routine list until moved. */
 export interface LegacyJob {
@@ -332,7 +332,8 @@ export const OUTCOME_LABEL: Record<RoutineRun['outcome'], string> = {
 	quiet: 'Nothing to report',
 	posted: 'Posted',
 	failed: 'Failed',
-	skipped: 'Skipped'
+	skipped: 'Skipped',
+	running: 'Running'
 };
 
 /** "Nov 24, 9:00 AM" (adds the year when it isn't this year). */

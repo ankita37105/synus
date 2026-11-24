@@ -35,6 +35,7 @@ import { registerFileRoutes } from './files';
 import { registerTaskRoutes } from './tasks';
 import { registerConnectorRoutes } from './connectors';
 import { registerScheduleRoutes } from './schedules';
+import { registerRoutinesMock } from './routines';
 import { registerAccountRoutes } from './account';
 import { registerAdminRoutes, registerReleaseRoutes } from './admin';
 import { installTestHooks } from './testHooks';
@@ -54,6 +55,7 @@ registerFileRoutes();
 registerTaskRoutes();
 registerConnectorRoutes();
 registerScheduleRoutes(); // schedules + rules
+registerRoutinesMock(); // routines, triggers, bot usage, move-to-routine
 registerAccountRoutes(); // sessions, password, account delete, announcements
 registerAdminRoutes();
 registerReleaseRoutes();

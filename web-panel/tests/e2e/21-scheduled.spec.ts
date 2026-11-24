@@ -8,7 +8,7 @@ type Hooks = {
 
 async function openScheduled(page: Page) {
 	await page.goto('/scheduled');
-	await expect(page.getByRole('heading', { level: 1, name: 'Scheduled' })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: 'Server jobs (legacy)' })).toBeVisible();
 	await expect(page.getByTestId('job-row').first()).toBeVisible();
 }
 const row = (page: Page, name: string) => page.getByTestId('job-row').filter({ hasText: name });

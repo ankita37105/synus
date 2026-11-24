@@ -26,6 +26,7 @@ strings, ids, timings and seed data here, so treat them as part of the contract.
 | `tasks.ts` | `/api/tasks` list, stop and respond |
 | `files.ts` | File upload, list, download and delete; `mockPng` |
 | `connectors.ts` | Google / GitHub fake OAuth, MCP servers, catalog (`connectors-catalog/catalog.json` via `import.meta.glob`), read-only, audit and private mode |
+| `routines.ts` | Phase 2: routines per bot (seeded for the default bot `bot_main`), test runs, webhook triggers (token shown once), usage, move-to-routine, bot DM system lines (`meta`); hooks `botMakesRoutine()`, `routines()` |
 | `schedules.ts` | Schedules and approval rules |
 | `submocks.ts` | Connects the self-contained sub-mocks below to the store and sets `svc.missions` / `svc.agents` / `svc.pools` |
 | `testHooks.ts` | `window.__synusMock` for the e2e specs |

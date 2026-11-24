@@ -12,7 +12,7 @@
 #     and the file lacks (approvals.* such as cron_mode and timeout, the approvals.deny patterns,
 #     clarify and synus_memory in platform_toolsets.api_server). Values the user already set are never changed.
 #   - copies helper scripts (backup.sh, uptime_check.sh) to $SYNUS_WORKDIR/bin
-#   - installs overlay CLIs (overlay/bin/*: synus-mission) to $SYNUS_WORKDIR/bin and ~/.local/bin
+#   - installs overlay CLIs (overlay/bin/*: synus-mission, synus-routine) to $SYNUS_WORKDIR/bin and ~/.local/bin
 #   - installs overlay plugins (overlay/plugins/*: the `synus` memory provider) to $SYNUS_HOME/plugins/;
 #     an existing config with no memory.provider gets memory.provider: synus
 #   - seeds SYNUS_GATEWAY_PLATFORMS= (empty) in $SYNUS_HOME/.env if absent; upserts API server settings (only when SYNUS_API_SERVER_KEY is set)
@@ -442,6 +442,7 @@ if [ -d "$OVERLAY_SRC/bin" ]; then
   say "overlay CLIs -> $SYNUS_WORKDIR/bin${USER_BIN:+, $USER_BIN}"
 fi
 mkdir -p "$SYNUS_HOME/missions"; chmod 700 "$SYNUS_HOME/missions"
+mkdir -p "$SYNUS_HOME/routines"; chmod 700 "$SYNUS_HOME/routines"
 
 # 5c. overlay plugins (overlay/plugins/<name>/, e.g. the `synus` shared-memory provider): replaced wholesale in
 #     $SYNUS_HOME/plugins/<name> (the agent's user plugin dir; upstream plugins/memory/ is closed to new providers).

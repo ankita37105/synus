@@ -136,6 +136,13 @@ type RunData struct {
 	// history is sent; the hand-over is in Context and Bot.Summary (cyclesession.go).
 	FreshSession bool `json:"fresh_session,omitempty"`
 
+	// Routine is set on runs a routine started (Phase 2, CapRoutines; routine.go).
+	Routine *RunRoutine `json:"routine,omitempty"`
+
+	// routineKey is set by the link (routine.go): the --task value a routine run passes to
+	// synus-routine (the hub's report key when it is a safe file name, else task id + nonce).
+	routineKey string
+
 	// reportKey is set by the link (never sent by the hub): the --task value a mission cycle
 	// passes to synus-mission, the task id plus a per-run nonce (mission.go).
 	reportKey string
@@ -342,7 +349,8 @@ const (
 	CapHubLLM          = "hub_llm"
 	CapPrivileged      = "privileged"
 	CapReattach        = "reattach"
-	CapBots            = "bots" // run.bot + run.fresh_session understood (Phase 1)
+	CapBots            = "bots"     // run.bot + run.fresh_session understood (Phase 1)
+	CapRoutines        = "routines" // run.routine understood, routine_report sent (Phase 2)
 )
 
 // Ack codes (ack.code).

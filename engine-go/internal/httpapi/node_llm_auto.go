@@ -90,7 +90,7 @@ func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, wireName st
 		if rf != nil {
 			continue
 		}
-		if !free && !s.spendLLMBudget(ctx, node.UserID) {
+		if !free && !s.spendLLMBudgetBot(ctx, node.UserID, recBot(w)) {
 			break
 		}
 		free = false

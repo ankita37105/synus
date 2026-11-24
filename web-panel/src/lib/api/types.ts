@@ -246,6 +246,8 @@ export interface Message {
 	created_at: string | number;
 	/** set when a running agent read this (steer) message mid-run, RFC3339 */
 	read_at?: string | number;
+	/** structured part of a system line, e.g. {type:"routine_created", routine_id, ...} */
+	meta?: Record<string, unknown>;
 	/** UI-only: still receiving deltas. */
 	streaming?: boolean;
 }
@@ -448,7 +450,10 @@ export type SyncKind =
 	| 'agent_step'
 	| 'agent_message'
 	| 'agent_finished'
-	| 'mission_updated';
+	| 'mission_updated'
+	| 'routine_updated'
+	| 'routine_deleted'
+	| 'routine_run';
 
 export interface SyncEvent {
 	seq_id: number;

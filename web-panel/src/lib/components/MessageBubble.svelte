@@ -8,6 +8,8 @@
 	import Markdown from './Markdown.svelte';
 	import Icon from './Icon.svelte';
 	import ImageThumb from './ImageThumb.svelte';
+	import RoutineSystemLine from './routines/RoutineSystemLine.svelte';
+	import { routineMeta } from '$lib/api/routines';
 	import { isImage } from '$lib/util/files';
 
 	interface Props {
@@ -73,7 +75,11 @@
 		</div>
 	</div>
 {:else if message.role === 'system'}
-	<p class="text-center text-sm text-subtle">{message.content}</p>
+	{#if routineMeta(message.meta)}
+		<RoutineSystemLine {message} />
+	{:else}
+		<p class="text-center text-sm text-subtle">{message.content}</p>
+	{/if}
 {:else}
 	<div class="group rise text-base" data-testid="assistant-reply">
 		{#if thinking}
