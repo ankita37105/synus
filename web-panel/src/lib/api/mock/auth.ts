@@ -4,6 +4,7 @@ import { sha256Hex } from '$lib/crypto/seal';
 import { S, save, rid, json, fail, type MockSession, type MockUser } from './state';
 import { route } from './router';
 import type { User } from '../types';
+import { syncDefaultFromAgent } from './bots';
 
 export const pubUser = (u: MockUser): User => ({
 	id: u.id,
@@ -127,7 +128,7 @@ export function registerAuthRoutes() {
 	});
 	route('GET', '/api/me', true, ({ uid }) => {
 		const u = S.users.find((x) => x.id === uid);
-		return u ? json(200, { user: pubUser(u), onboarding: onboarding(uid) }) : fail(401, 'unauthorized', 'Please log in.');
+		return u ? json(200, { user: pubUser(u), onboarding: onboarding(uid), bots_enabled: true }) : fail(401, 'unauthorized', 'Please log in.');
 	});
 	route('GET', '/api/agent', true, ({ uid }) => json(200, S.agents[uid] ?? { name: '', avatar: { shape: 'orb', color: '#2f7bff' } }));
 	route('PUT', '/api/agent', true, ({ uid, body }) => {
@@ -135,6 +136,7 @@ export function registerAuthRoutes() {
 		if (!name) return fail(400, 'invalid_name', 'Give your agent a name.');
 		S.agents[uid] = { name, avatar: body.avatar };
 		save();
+		syncDefaultFromAgent(uid);
 		return json(200, S.agents[uid]);
 	});
 }

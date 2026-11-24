@@ -31,6 +31,7 @@ import { registerSubmocks, registerMemoryAndPools } from './submocks';
 import { registerSecretListRoute, registerSecretRoutes } from './secrets';
 import { registerProjectRoutes } from './projects';
 import { registerThreadRoutes } from './threads';
+import { registerBotRoutes } from './bots';
 import { registerFileRoutes } from './files';
 import { registerTaskRoutes } from './tasks';
 import { registerConnectorRoutes } from './connectors';
@@ -49,6 +50,7 @@ registerSecretListRoute(); // GET /api/secrets
 registerMemoryAndPools(); // shared memory, model pools
 registerSecretRoutes(); // secrets CRUD + key test + GET /api/models
 registerProjectRoutes();
+registerBotRoutes(); // bots, folders, DMs
 registerThreadRoutes(); // chats + messages (starts runs)
 registerFileRoutes();
 registerTaskRoutes();

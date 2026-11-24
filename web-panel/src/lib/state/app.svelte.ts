@@ -21,6 +21,7 @@ import { live } from './live.svelte';
 import { toast } from './toast.svelte';
 import { pins } from './pins.svelte';
 import { announcements } from './announcements.svelte';
+import { bots } from './bots.svelte';
 import { sealableNodes } from '$lib/crypto/seal';
 
 const DEFAULT_AGENT: Agent = { name: '', avatar: { shape: 'orb', color: '#2f7bff' } };
@@ -61,7 +62,7 @@ class App {
 		return {
 			server: this.nodes.some((n) => n.status === 'online'),
 			key: this.secrets.some((s) => s.kind === 'model'),
-			agent: !!this.agent.name
+			agent: !!(this.agent.name || bots.default?.name)
 		};
 	}
 	/** the user has a model key stored on Synus, so chats can run in the cloud without a server */
@@ -86,14 +87,16 @@ class App {
 	get isAdmin(): boolean {
 		return !!this.user?.is_admin;
 	}
+	/** the name of the bot on screen (the default bot when none is open) */
 	get agentName(): string {
-		return this.agent.name || 'Synus';
+		return bots.current?.name || this.agent.name || 'Synus';
 	}
 	get waitingCount(): number {
 		return Object.values(live.tasks).filter((t) => t.status === 'waiting').length;
 	}
 
 	constructor() {
+		bots.bindThreads(() => this.threads);
 		setUnauthorizedHandler((reason: SignOutReason) => {
 			if (this.status === 'authed') {
 				void this.signOut(false);
@@ -113,6 +116,21 @@ class App {
 			},
 			secretAck: () => this.refreshSecretsSoon(),
 			unknownThread: () => this.refreshThreadsSoon(),
+			message: (m) => {
+				const i = this.threads.findIndex((t) => t.id === m.thread_id);
+				const t = i >= 0 ? this.threads[i] : undefined;
+				const line = (m.content ?? '').split(/\s+/).join(' ').trim();
+				if (!t || !line || t.last_preview === line.slice(0, 140)) return;
+				const updated = [...this.threads];
+				updated[i] = { ...t, last_preview: line.length > 140 ? line.slice(0, 139) + '…' : line };
+				this.threads = updated;
+			},
+			bot: (kind, payload) => {
+				if (kind === 'thread_rollover') return this.refreshThreadsSoon();
+				bots.apply(kind, payload);
+				// a DM linked to a bot we haven't listed yet
+				if (kind === 'bot_update') this.refreshThreadsSoon();
+			},
 			threadTouched: (id, at) => {
 				const i = this.threads.findIndex((t) => t.id === id);
 				if (i < 0) return this.refreshThreadsSoon();
@@ -155,6 +173,7 @@ class App {
 		this.user = null;
 		this.onboarding = null;
 		this.agent = DEFAULT_AGENT;
+		bots.reset();
 		this.nodes = [];
 		this.secrets = [];
 		this.models = [];
@@ -189,6 +208,11 @@ class App {
 	}
 	async refreshAgent() {
 		this.agent = await api.getAgent();
+		bots.fallback(this.agent.name, this.agent.avatar);
+	}
+	async refreshBots() {
+		await bots.load();
+		bots.fallback(this.agent.name, this.agent.avatar);
 	}
 	refreshNodesSoon = debounce(() => void this.refreshNodes().catch(() => {}), 250);
 	refreshSecretsSoon = debounce(() => {
@@ -211,6 +235,7 @@ class App {
 			this.refreshThreads(),
 			this.refreshProjects(),
 			this.refreshAgent(),
+			this.refreshBots(),
 			api.tasks().then((t) => live.setTasks(t))
 		]);
 		this.dataLoaded = true;
@@ -225,7 +250,8 @@ class App {
 			this.refreshNodes(),
 			this.refreshSecrets(),
 			this.refreshModels(),
-			this.refreshAgent()
+			this.refreshAgent(),
+			this.refreshBots()
 		]);
 	}
 

@@ -78,6 +78,10 @@ export interface LiveHooks {
 	secretAck?: (a: SecretAckPayload) => void;
 	unknownThread?: (threadId: string) => void;
 	threadTouched?: (threadId: string, at: number) => void;
+	/** a chat message arrived (live or replayed): the bot sidebar keeps its preview line */
+	message?: (m: Message) => void;
+	/** bot_update / bot_folder_update / thread_rollover (docs/SYNUS-API.md "Live sync") */
+	bot?: (kind: 'bot_update' | 'bot_folder_update' | 'thread_rollover', payload: unknown) => void;
 }
 
 class Live {
@@ -249,7 +253,14 @@ class Live {
 					streaming: false
 				});
 				this.hooks.threadTouched?.(threadId, ev.createdAt);
+				this.hooks.message?.({ ...m, thread_id: threadId });
 				if (!known) this.hooks.unknownThread?.(threadId);
+				break;
+			}
+			case 'bot_update':
+			case 'bot_folder_update':
+			case 'thread_rollover': {
+				this.hooks.bot?.(ev.kind, ev.payload);
 				break;
 			}
 			case 'message_read': {
