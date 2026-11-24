@@ -882,3 +882,16 @@ Pre-bot chats (no `bot_id` stored) belong to the default bot. Hubs whose store h
 Chat: `POST /api/threads/{id}/messages` stores the user message with `author_kind:"user"` and the task with the thread's
 bot (`bot_id`, the default bot for pre-bot chats) and `origin:"user"`. Sync: `bot_update` / `bot_folder_update` (see "Live sync").
 Create, edit and archive are written to the audit log (`audit: bot created|updated|archived user=… bot=…`).
+
+## Bot templates (Phase 5): gallery, share links, install, New bot
+
+Full format and route list: [docs/specs/BOT-TEMPLATES.md](specs/BOT-TEMPLATES.md). Summary:
+
+- `GET /api/templates/gallery` — the built-in starters (`bot-templates/*.json`, embedded).
+- `POST /api/bots/{id}/template` — export a bot as `synus.bot/v1`; 422 `secret_found` (with `error.findings`) when a key/token is found; personal data is stripped and listed in `stripped`.
+- `GET/DELETE /api/templates[/{id}]`, `POST/DELETE /api/templates/{id}/link` — my shared templates and their unlisted, revocable links.
+- `POST /api/templates/preview` and `POST /api/templates/install` — body `{slug}` | `{link_id}` (id or pasted URL) | `{manifest, source}`; install creates the bot, its playbook memories (source `template`) and its routines **disabled**, and lists missing connectors.
+- `POST /api/templates/propose` — the New-bot interview answers → a proposed manifest (no LLM).
+- Public: `GET /api/t/{link}` (JSON) and `GET /t/{link}` (web page, or the manifest with `?format=json`). `Cache-Control: no-store`, `noindex`, 60 reads/min per IP.
+
+Needs a store that implements `contracts.TemplateStore` (migration 032); 501 otherwise. Routines need `Deps.TemplateRoutines` (Phase 2); without it routines are recorded on the install only (`created: false`).

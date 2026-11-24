@@ -9,11 +9,13 @@ import { envelopeLog } from './secrets';
 import { respondLog } from './tasks';
 import { sendLog } from './threads';
 import { setConnectorEnabled as setEnabled } from './connectors';
+import { templateHooks } from './templates';
 import type { SynusNode } from '../types';
 
 export function installTestHooks() {
 	if (typeof window !== 'undefined') {
 		(window as unknown as { __synusMock: unknown }).__synusMock = {
+			templates: templateHooks,
 			nodes: () => S.nodes.map((n) => ({ id: n.id, name: n.name, status: n.status, pubkey: n.pubkey })),
 			/** the hub starts reporting a different public key for this node */
 			async rotateNodeKey(nodeId: string) {

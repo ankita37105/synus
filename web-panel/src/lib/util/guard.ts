@@ -23,6 +23,8 @@ export interface GuardState {
 	isAdmin?: boolean;
 }
 
+// /t/{link}: public read-only page of a shared bot template (works logged out)
+const isPublic = (path: string) => PUBLIC_PATHS.includes(path) || /^\/t\/[^/]+$/.test(path);
 const isAdminPath = (path: string) => path === '/admin' || path.startsWith('/admin/');
 const bounced = (s: GuardState, path: string) =>
 	AUTH_ONLY_REDIRECT.includes(path) || (path === '/onboarding' && s.onboardingDone);
@@ -30,7 +32,7 @@ const bounced = (s: GuardState, path: string) =>
 /** Where to send the user (replaceState), or null to stay put. */
 export function guardRedirect(s: GuardState, path: string): string | null {
 	if (s.status === 'loading') return null;
-	if (s.status === 'anon') return PUBLIC_PATHS.includes(path) ? null : '/login';
+	if (s.status === 'anon') return isPublic(path) ? null : '/login';
 	if (isAdminPath(path) && !s.isAdmin) return '/chat';
 	return bounced(s, path) ? '/chat' : null;
 }
@@ -38,6 +40,6 @@ export function guardRedirect(s: GuardState, path: string): string | null {
 /** Whether the page for `path` may render for this state (otherwise a spinner shows). */
 export function guardReady(s: GuardState, path: string): boolean {
 	if (s.status === 'loading') return false;
-	if (s.status === 'anon') return PUBLIC_PATHS.includes(path);
+	if (s.status === 'anon') return isPublic(path);
 	return !bounced(s, path) && !(isAdminPath(path) && !s.isAdmin);
 }
