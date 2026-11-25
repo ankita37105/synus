@@ -239,7 +239,7 @@ func (o *Orch) MessageBot(ctx context.Context, in contracts.BotMessageIn) (contr
 	}
 	key := ""
 	if in.RequestID != "" {
-		key = in.UserID + "\x00" + in.Sender.ID + "\x00" + in.RequestID
+		key = in.UserID + "\x1f" + in.Sender.ID + "\x1f" + in.RequestID // \x1f: Postgres text refuses NUL
 	}
 	res, err := o.sendBot(ctx, botSend{
 		UserID: in.UserID, From: from, To: target,

@@ -267,7 +267,7 @@ func bmLinks(t *testing.T, st BotMsgStore, u, other string) {
 func bmRequestKey(t *testing.T, st BotMsgStore, u, other string) {
 	ctx := context.Background()
 	l := bmLink(u, "a", "b")
-	l.RequestKey = "task1\x00req1"
+	l.RequestKey = "task1\x1freq1"
 	first, dup, err := st.CreateBotLink(ctx, l)
 	if err != nil || dup {
 		t.Fatalf("first = %v dup=%v", err, dup)
