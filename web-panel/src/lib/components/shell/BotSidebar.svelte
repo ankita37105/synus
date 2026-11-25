@@ -6,7 +6,7 @@
 	import type { Bot, BotFolder } from '$lib/api/types';
 	import type { BotSummary } from '$lib/bots/types';
 	import { app } from '$lib/state/app.svelte';
-	import { bots, botHref } from '$lib/state/bots.svelte';
+	import { bots, botHref, botLook } from '$lib/state/bots.svelte';
 	import { live } from '$lib/state/live.svelte';
 	import { theme } from '$lib/state/theme.svelte';
 	import { prefs } from '$lib/state/prefs.svelte';
@@ -23,6 +23,11 @@
 	import Modal from '../Modal.svelte';
 	import SidebarAgents from '../SidebarAgents.svelte';
 	import SidebarChannels from '../channels/SidebarChannels.svelte';
+	import NewChannelModal from '../channels/NewChannelModal.svelte';
+	import BotAvatar from '../bots/BotAvatar.svelte';
+	import { channels } from '$lib/state/channels.svelte';
+	import { channelHref } from '$lib/channels/rows';
+	import { toast } from '$lib/state/toast.svelte';
 	import BotListItem from '../bots/BotListItem.svelte';
 	import BotTile from '../bots/BotTile.svelte';
 	import FolderHeader from '../bots/FolderHeader.svelte';
@@ -140,6 +145,83 @@
 		}
 	}
 
+	// ---- folder rename / delete ----
+	let renameFor = $state<BotFolder | null>(null);
+	let renameName = $state('');
+	let renameBusy = $state(false);
+	let renameErr = $state('');
+	function openRename(f: BotFolder) {
+		renameFor = f;
+		renameName = f.name;
+		renameErr = '';
+	}
+	async function saveRename(e?: Event) {
+		e?.preventDefault();
+		const f = renameFor;
+		const name = renameName.trim();
+		if (!f) return;
+		if (!name) {
+			renameErr = 'Give the folder a name.';
+			return;
+		}
+		renameBusy = true;
+		try {
+			await bots.renameFolder(f.id, name);
+			renameFor = null;
+		} catch (err) {
+			renameErr = errMessage(err);
+		} finally {
+			renameBusy = false;
+		}
+	}
+	let deleteFor = $state<BotFolder | null>(null);
+	let deleteBusy = $state(false);
+	async function confirmDelete() {
+		const f = deleteFor;
+		if (!f) return;
+		deleteBusy = true;
+		try {
+			await bots.deleteFolder(f.id);
+			deleteFor = null;
+		} catch (err) {
+			toast.err(err);
+		} finally {
+			deleteBusy = false;
+		}
+	}
+
+	// ---- move a bot into a folder ----
+	async function moveBot(b: Bot, folderId: string | null) {
+		try {
+			await bots.moveToFolder(b.id, folderId);
+		} catch (err) {
+			toast.err(err);
+		}
+	}
+
+	// ---- archived bots: loaded once the list is, restored from the group at the bottom ----
+	let archivedLoaded = false;
+	$effect(() => {
+		if (!bots.loaded || bots.unsupported || archivedLoaded) return;
+		archivedLoaded = true;
+		void bots.loadArchived();
+	});
+	let archivedOpen = $state(false);
+	let restoring = $state<string | null>(null);
+	async function restoreBot(b: Bot) {
+		restoring = b.id;
+		try {
+			await bots.restore(b.id);
+		} catch (err) {
+			toast.err(err);
+		} finally {
+			restoring = null;
+		}
+	}
+
+	// ---- new channel (the "+" menu; the Channels section has its own "+") ----
+	let newChannelOpen = $state(false);
+
 	// ---- bottom nav + account ----
 	const settingsActive = $derived(settings.open);
 	const steps = $derived(setupSteps(app.setup));
@@ -170,8 +252,41 @@
 </script>
 
 {#snippet botRow(b: Bot)}
-	<div data-bot-id={b.id}>
+	<div data-bot-id={b.id} class="group relative">
 		<BotListItem bot={summaryOf(b)} href={botHref(b)} selected={bots.currentId === b.id} onclick={onnavigate} />
+		<div class="absolute right-1 top-1.5">
+			<Menu align="end" width="w-56">
+				{#snippet trigger({ toggle, open, controls })}
+					<button
+						type="button"
+						class="pressable grid h-7 w-7 place-items-center rounded-full bg-sidebar text-subtle hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {open ? 'opacity-100' : 'opacity-0'}"
+						aria-label="Options for {b.name}"
+						aria-haspopup="menu"
+						aria-expanded={open}
+						aria-controls={open ? controls : undefined}
+						data-testid="bot-row-menu"
+						onclick={toggle}><Icon name="more" size={14} /></button
+					>
+				{/snippet}
+				{#snippet children({ close })}
+					{#each bots.folders.filter((f) => f.id !== b.folder_id) as f (f.id)}
+						<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-to" data-folder-id={f.id} onclick={() => { close(); void moveBot(b, f.id); }}>
+							<Icon name="folder" size={14} class="text-muted" /><span class="truncate">Move to {f.name}</span>
+						</button>
+					{/each}
+					{#if b.folder_id && folderIds.has(b.folder_id)}
+						<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-out" onclick={() => { close(); void moveBot(b, null); }}>
+							<Icon name="folder" size={14} class="text-muted" />Remove from folder
+						</button>
+					{/if}
+					{#if !bots.folders.length}
+						<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); openNewFolder(); }}>
+							<Icon name="folder" size={14} class="text-muted" />New folder
+						</button>
+					{/if}
+				{/snippet}
+			</Menu>
+		</div>
 	</div>
 	{#if bots.currentId === b.id}<SidebarAgents {onnavigate} />{/if}
 {/snippet}
@@ -208,10 +323,8 @@
 				<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); openNewFolder(); }}>
 					<Icon name="folder" size={14} /> New folder
 				</button>
-				<button type="button" role="menuitem" class="{itemCls} cursor-not-allowed text-subtle hover:bg-transparent" disabled>
-					<Icon name="users" size={14} />
-					<span class="flex-1">New channel</span>
-					<span class="text-micro">Coming soon</span>
+				<button type="button" role="menuitem" class={itemCls} data-testid="sidebar-new-channel" onclick={() => { close(); newChannelOpen = true; }}>
+					<Icon name="users" size={14} /> New channel
 				</button>
 			{/snippet}
 		</Menu>
@@ -253,7 +366,17 @@
 					ontoggle={() => void bots.toggleFolder(f)}
 					onadd={() => openNewBot(f.id)}
 					addLabel="New bot in {f.name}"
-				/>
+					menuLabel="Options for folder {f.name}"
+				>
+					{#snippet menu({ close })}
+						<button type="button" role="menuitem" class={itemCls} data-testid="folder-rename" onclick={() => { close(); openRename(f); }}>
+							<Icon name="compose" size={14} class="text-muted" />Rename folder
+						</button>
+						<button type="button" role="menuitem" class={itemCls} data-testid="folder-delete" onclick={() => { close(); deleteFor = f; }}>
+							<Icon name="trash" size={14} class="text-muted" />Delete folder
+						</button>
+					{/snippet}
+				</FolderHeader>
 			{:else if hasFolders}
 				<FolderHeader name="Unassigned" count={s.total} {collapsed} controls={listId} ontoggle={() => (unassignedOpen = !unassignedOpen)} />
 			{/if}
@@ -285,6 +408,29 @@
 				{#if searching || hiddenOpen}
 					<ul id="sb-list-hidden" class="flex flex-col gap-px">
 						{#each shownHidden as b (b.id)}<li>{@render botRow(b)}</li>{/each}
+					</ul>
+				{/if}
+			</div>
+		{/if}
+
+		{#if bots.archived.length && !searching}
+			<div class="mt-2 border-t border-border pt-2" data-testid="archived-bots">
+				<FolderHeader
+					name="Archived bots"
+					count={bots.archived.length}
+					collapsed={!archivedOpen}
+					controls="sb-list-archived"
+					ontoggle={() => (archivedOpen = !archivedOpen)}
+				/>
+				{#if archivedOpen}
+					<ul id="sb-list-archived" class="flex flex-col gap-px">
+						{#each bots.archived as b (b.id)}
+							<li class="flex items-center gap-2.5 rounded-card px-2 py-1.5" data-testid="archived-bot-row" data-bot-id={b.id}>
+								<BotAvatar look={botLook(b)} size="sm" class="shrink-0 opacity-60" />
+								<span class="min-w-0 flex-1 truncate text-sm text-muted">{b.name}</span>
+								<button type="button" class="pressable h-8 shrink-0 rounded-full px-3 text-sm text-accent hover:bg-hover disabled:opacity-50 [@media(pointer:coarse)]:h-11" disabled={restoring === b.id} aria-label="Restore {b.name}" data-testid="restore-bot" onclick={() => restoreBot(b)}>Restore</button>
+							</li>
+						{/each}
 					</ul>
 				{/if}
 			</div>
@@ -401,6 +547,39 @@
 </div>
 
 <NewBotDialog bind:open={newBotOpen} folderId={newBotFolder} />
+
+<NewChannelModal
+	open={newChannelOpen}
+	onclose={() => (newChannelOpen = false)}
+	oncreated={(c) => {
+		newChannelOpen = false;
+		channels.upsert(c);
+		app.refreshThreadsSoon();
+		onnavigate?.();
+		void goto(channelHref(c.id));
+	}}
+/>
+
+<Modal open={!!renameFor} title="Rename folder" width="max-w-sm" onclose={() => (renameFor = null)}>
+	<form onsubmit={saveRename} novalidate>
+		<Input label="Name" bind:value={renameName} required autocomplete="off" error={renameErr || undefined} />
+		<button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">Save</button>
+	</form>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (renameFor = null)}>Cancel</Button>
+		<Button variant="primary" loading={renameBusy} onclick={() => saveRename()}>Save</Button>
+	{/snippet}
+</Modal>
+
+<Modal open={!!deleteFor} title="Delete folder" width="max-w-sm" onclose={() => (deleteFor = null)}>
+	<p class="text-sm text-muted">
+		Delete “{deleteFor?.name}”? Its bots are not deleted. They move to Unassigned.
+	</p>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (deleteFor = null)}>Cancel</Button>
+		<Button variant="danger" loading={deleteBusy} onclick={confirmDelete}>Delete folder</Button>
+	{/snippet}
+</Modal>
 
 <Modal open={folderOpen} title="New folder" width="max-w-sm" onclose={() => (folderOpen = false)}>
 	<form onsubmit={createFolder} novalidate>

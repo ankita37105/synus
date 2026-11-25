@@ -68,6 +68,24 @@ test('create a channel from the sidebar', async () => {
 	await expect(page.getByTestId('thread-row').filter({ hasText: 'Launch' })).toHaveCount(0);
 });
 
+test('rename the channel from its header', async () => {
+	await page.getByTestId('channel-rename').click();
+	const dlg = page.getByRole('dialog', { name: 'Rename channel' });
+	await expect(dlg.getByLabel('Name')).toHaveValue('Launch');
+	await dlg.getByLabel('Name').fill('Launch week');
+	await dlg.getByRole('button', { name: 'Save' }).click();
+	await expect(dlg).toHaveCount(0);
+	await expect(page.getByTestId('channel-name')).toHaveText('Launch week');
+	await expect(page.getByTestId('channel-row').filter({ hasText: 'Launch week' })).toBeVisible();
+	// an empty name is refused in the dialog
+	await page.getByTestId('channel-rename').click();
+	await dlg.getByLabel('Name').fill('  ');
+	await dlg.getByRole('button', { name: 'Save' }).click();
+	await expect(dlg).toContainText('Give the channel a name');
+	await dlg.getByRole('button', { name: 'Cancel' }).click();
+	await expect(page.getByTestId('channel-name')).toHaveText('Launch week');
+});
+
 test('add and remove members, change the lead', async () => {
 	await page.getByTestId('channel-members-toggle').click();
 	await expect(page.getByTestId('channel-members')).toBeVisible();

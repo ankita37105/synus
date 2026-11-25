@@ -40,6 +40,8 @@ const persist = () => {
 
 export const controlHooks = {
 	transcribeFail: null as string | null,
+	/** an older hub: POST /api/transcribe answers 501 */
+	transcribeMissing: false,
 	connectorFail: false,
 	/** what the last transcribe call carried: blob size and type */
 	lastAudio: null as { size: number; type: string } | null
@@ -129,6 +131,7 @@ export function registerBotControlsMock() {
 	});
 
 	route('POST', '/api/transcribe', true, ({ form }) => {
+		if (controlHooks.transcribeMissing) return json(501, { error: 'not_implemented' });
 		const audio = form?.get('audio');
 		if (!(audio instanceof Blob)) return json(400, { error: 'send the recording in the audio field' });
 		if (audio.size > 25 * 1024 * 1024) return json(400, { error: 'The recording is over 25 MB' });

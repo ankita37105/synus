@@ -9,6 +9,7 @@ type Hooks = {
 	fastOnboard(): Promise<void>;
 	seedBots(list: { id: string; name: string }[]): Promise<void>;
 	setTranscribeFail(m: string | null): void;
+	setTranscribeMissing(on: boolean): void;
 	setBotConnectorFail(on: boolean): void;
 	lastAudio(): { size: number; type: string } | null;
 };
@@ -162,6 +163,55 @@ test.describe('voice to text', () => {
 		await comp.getByTestId('mic-button').click();
 		await expect(comp.getByTestId('composer-v2-note')).toContainText(msg);
 		await expect(page.getByRole('alert').filter({ hasText: 'Add an OpenAI or Groq key' })).toBeVisible();
+		await expect(input).toHaveValue('');
+		await ctx.close();
+	});
+
+	// the real chat composer (ChatView): same flow, with a stand-in microphone
+	test('the chat composer mic gives editable text, and falls back to a file on a hub without transcribe', async ({ browser }) => {
+		const { ctx, page } = await setup(browser, 'mic-chat@example.com');
+		await page.addInitScript(() => {
+			class FakeMR {
+				state = 'inactive';
+				mimeType = 'audio/webm';
+				ondataavailable: ((e: { data: Blob }) => void) | null = null;
+				onstop: (() => void) | null = null;
+				static isTypeSupported() {
+					return true;
+				}
+				start() {
+					this.state = 'recording';
+				}
+				stop() {
+					this.state = 'inactive';
+					this.ondataavailable?.({ data: new Blob([new Uint8Array(4096)], { type: 'audio/webm' }) });
+					this.onstop?.();
+				}
+			}
+			(globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = FakeMR;
+			Object.defineProperty(navigator, 'mediaDevices', {
+				configurable: true,
+				value: { getUserMedia: async () => ({ getTracks: () => [] }) }
+			});
+		});
+		await page.goto('/chat');
+		await expect(page).toHaveURL(/\/b\/[^/]+$/);
+		const comp = page.getByTestId('composer');
+		const input = comp.getByRole('textbox', { name: 'Message' });
+
+		await comp.getByTestId('mic-button').click();
+		await expect(comp.getByTestId('mic')).toHaveAttribute('data-state', 'recording');
+		await comp.getByTestId('mic-button').click();
+		await expect(input).toHaveValue('Please summarise this week pull requests.');
+		// editable, and not sent by itself
+		await expect(page.getByTestId('message-user')).toHaveCount(0);
+		await input.fill('');
+
+		// older hub: the recording is attached as an audio file instead
+		await mock(page, (m) => m.setTranscribeMissing(true));
+		await comp.getByTestId('mic-button').click();
+		await comp.getByTestId('mic-button').click();
+		await expect(comp.getByText(/\.webm/)).toBeVisible();
 		await expect(input).toHaveValue('');
 		await ctx.close();
 	});

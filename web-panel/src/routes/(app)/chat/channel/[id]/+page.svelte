@@ -25,6 +25,11 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import Modal from '$lib/components/Modal.svelte';
+	import Input from '$lib/components/Input.svelte';
+	import Button from '$lib/components/Button.svelte';
+	import { app } from '$lib/state/app.svelte';
+	import { errMessage } from '$lib/api/client';
 
 	const id = $derived(page.params.id ?? '');
 	let channel = $state<Channel | null>(null);
@@ -126,6 +131,37 @@
 	const remove = (b: BotSummary) => roster(() => channelsApi.removeMember(id, b.id));
 	const setLead = (b: BotSummary) => roster(() => channelsApi.setLead(id, b.id));
 
+	// ---- rename (PATCH /api/channels/{id}) ----
+	let renaming = $state(false);
+	let renameName = $state('');
+	let renameBusy = $state(false);
+	let renameErr = $state('');
+	function openRename() {
+		renameName = channel?.name ?? '';
+		renameErr = '';
+		renaming = true;
+	}
+	async function saveRename(e?: Event) {
+		e?.preventDefault();
+		const name = renameName.trim();
+		if (!name) {
+			renameErr = 'Give the channel a name.';
+			return;
+		}
+		renameBusy = true;
+		try {
+			const c = await channelsApi.rename(id, name);
+			channel = c;
+			channels.upsert(c);
+			app.refreshThreadsSoon();
+			renaming = false;
+		} catch (err) {
+			renameErr = errMessage(err);
+		} finally {
+			renameBusy = false;
+		}
+	}
+
 	// who wrote an answer: the member, or any bot the directory knows
 	function author(m: Message): { name: string; look: BotSummary['look'] } | null {
 		if (m.role !== 'assistant') return null;
@@ -179,6 +215,16 @@
 		{#if summary}
 			<ChannelHeader channel={summary} {leadId} compact={!desktop} ontitleclick={() => (membersOpen = !membersOpen)}>
 				{#snippet actions()}
+					<button
+						type="button"
+						class={headBtn}
+						aria-label="Rename channel"
+						title="Rename channel"
+						data-testid="channel-rename"
+						onclick={openRename}
+					>
+						<Icon name="compose" size={12} /> <span class="hidden sm:inline">Rename</span>
+					</button>
 					<button
 						type="button"
 						class="{headBtn} {membersOpen ? 'border-border-strong bg-raised !text-fg' : ''}"
@@ -262,3 +308,14 @@
 		{/if}
 	{/if}
 </div>
+
+<Modal open={renaming} title="Rename channel" width="max-w-sm" onclose={() => (renaming = false)}>
+	<form onsubmit={saveRename} novalidate>
+		<Input label="Name" bind:value={renameName} required autocomplete="off" error={renameErr || undefined} />
+		<button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">Save</button>
+	</form>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (renaming = false)}>Cancel</Button>
+		<Button variant="primary" loading={renameBusy} onclick={() => saveRename()}>Save</Button>
+	{/snippet}
+</Modal>
