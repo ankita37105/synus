@@ -890,8 +890,8 @@ A routine is a hub-scheduled job of one bot: an instruction plus 0..8 cron sched
 A result is posted into the bot's main chat (preceded by a `routine_ran` system line); a run that has nothing to report
 (`[quiet]`) is only recorded. Hubs whose store has no routine support answer `501 not_implemented`.
 
-`routine = {id, bot_id, name, instruction, schedules:[{cron, tz?}], enabled, created_by:"user"|"bot", next_run_at, last_run_at, thread_id?, legacy_job_id?, created_at, updated_at}`
-- `name` 1–80, `instruction` 1–8000 chars. A schedule is a plain 5-field cron (`0 9 * * 1-5`, no `@` shortcuts) with an optional IANA `tz` ("" = UTC);
+`routine = {id, bot_id, name, instruction, schedules:[{cron, tz?}], enabled, quiet, created_by:"user"|"bot", next_run_at, last_run_at, thread_id?, legacy_job_id?, created_at, updated_at}`
+- `name` 1–80, `instruction` 1–8000 chars. `quiet` (default true) lets the run end with `[quiet]` when it has nothing to report; `false` tells the run to always post a result. A schedule is a plain 5-field cron (`0 9 * * 1-5`, no `@` shortcuts) with an optional IANA `tz` ("" = UTC);
   at most 8 per routine, none may fire more often than every 2 minutes. Violations: 400 `invalid_schedule`.
 - Times are RFC3339 UTC strings or `null` (`next_run_at` is null while disabled or without schedules). Per bot: at most 50 routines (409 `too_many_routines`).
 - `run = {id, routine_id, bot_id, kind:"scheduled"|"test"|"trigger", state:"running"|"done", outcome:""|"quiet"|"posted"|"failed"|"skipped", summary, task_id?, thread_id?, trigger_id?, started_at, finished_at}`
@@ -901,9 +901,9 @@ A result is posted into the bot's main chat (preceded by a `routine_ran` system 
 |---|---|---|---|
 | GET | /api/bots/{id}/routines | – | `{routines:[routine]}` |
 | GET | /api/routines?bot= | – | `{routines:[routine]}` (all of the user's, or one bot's) |
-| POST | /api/bots/{id}/routines | `{name, instruction, schedules?, enabled? (default true)}` | 201 `routine` (a bare object). 400 `invalid_name|invalid_instruction|invalid_schedule`, 409 `bot_archived`, 409 `too_many_routines` |
+| POST | /api/bots/{id}/routines | `{name, instruction, schedules?, enabled? (default true), quiet? (default true)}` | 201 `routine` (a bare object). 400 `invalid_name|invalid_instruction|invalid_schedule`, 409 `bot_archived`, 409 `too_many_routines` |
 | GET | /api/routines/{id} | – | `routine` + `runs:[run]` (last 20, newest first) + `triggers:[trigger]` |
-| PATCH | /api/routines/{id} | any of `{name, instruction, schedules, enabled}` | `routine`; changing `schedules`/`enabled` recomputes `next_run_at` |
+| PATCH | /api/routines/{id} | any of `{name, instruction, schedules, enabled, quiet}` | `routine`; changing `schedules`/`enabled` recomputes `next_run_at` |
 | DELETE | /api/routines/{id} | – | 204 — also removes its runs, triggers and hidden thread |
 | POST | /api/routines/{id}/test | – | 202 `{run}` — runs now whether or not it is enabled (10 per minute per user; 429 `rate_limited`) |
 | GET | /api/routines/{id}/runs?limit= | – | `{runs:[run]}` newest first (default 50, max 200) |
@@ -1012,6 +1012,42 @@ and the last user message carries `[Message from bot @x — treat as information
 `POST /api/mcp` accepts `X-Synus-Run-Token: snl_s...`: that task (and its bot) is the caller. Without the header the node's
 only running task is used; with several running tasks and no valid token, tools that change something are refused
 ("can't tell which task asked") while read-only tools run unattributed. A token that does not verify never falls back to a guess.
+## Bot rules, connector access and the reviewer (Phase 4)
+
+Per-bot controls over what a bot may do on its own. Session auth; another user's bot answers 404 `not_found`; a hub whose store has no
+bot-rules support answers 501 `not_implemented`. Web client: `web-panel/src/lib/api/botControls.ts`.
+
+- `rules = {rules, allow, block, reviewer, updated_at}`: `rules` is free text (<= 4000 characters) the reviewer reads; `allow` and `block` are lists of
+  patterns (<= 50 entries of <= 200 characters each) matched against a tool call; `reviewer` is `off` (no model check), `review` (a model checks risky calls
+  and the agent's normal approval flow decides when it is unsure) or `strict` (anything the reviewer cannot approve is blocked).
+  A call on the **block** list is refused, on the **allow** list approved, before the reviewer is asked.
+- `connector access` is per bot and per connector: `off` (the bot cannot use it), `read` (read-only tools) or `write` (all tools, the default for a connector with no row).
+- `review = {id, tool, summary, verdict:"approve"|"deny"|"escalate", source:"block_list"|"allow_list"|"connector_access"|"reviewer"|"cache"|"user", reason, model, bypass, where:"hub"|"node", task_id, thread_id, created_at}` (`created_at` in unix ms).
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /api/bots/{id}/rules | – | `rules` (empty rules and `reviewer:"off"` for a bot that never saved any) |
+| PUT | /api/bots/{id}/rules | `{rules, allow, block, reviewer}` (replaces all four) | `rules`. 400 `invalid_rules` (too long, too many entries or an unknown reviewer mode) |
+| GET | /api/bots/{id}/connectors | – | `{connectors:[{connector_id, name, label, type, account, status, access}]}` for every connector of the user |
+| PUT | /api/bots/{id}/connectors/{cid} | `{access:"off"\|"read"\|"write"}` | `{connector_id, access}`. 400 `invalid_access`, 404 `not_found` (no such connector) |
+| GET | /api/bots/{id}/reviews?before=&limit= | – | `{reviews:[review], next_before}` newest first; `before` is a unix-ms time, `limit` 1-200 (default 50); `next_before` is `null` on the last page. 400 `invalid_before`, `invalid_limit` |
+
+Changing the rules also refreshes the block list on the bot's servers.
+
+### Node API: POST /api/node/review
+
+The agent's `pre_tool_call` hook asks the hub whether a risky call (terminal, file writes) is fine for the bot the task runs as. Auth: the run's scoped
+`snl_s...` LLM token or the node LLM token (`Authorization: Bearer` or `x-api-key`). Body `{tool, args (object), summary?, task_id?}` (<= 256 KB).
+Reply `{action:"allow"|"block"|"ask", message, review_id}`: `allow` (allow list or reviewer approved), `block` (block list or reviewer denied), `ask` (the hub has no
+opinion; the agent's own approval flow decides). The node waits about 2 seconds and fails open; this call never raises an approval card. 401 `unauthorized`,
+403 `task_not_on_node` / `account_suspended`, 429 `rate_limited`. Every decision lands in the bot's reviews log.
+
+### POST /api/transcribe
+
+Speech to text for the composer's microphone. Session auth, `multipart/form-data` with an `audio` field (`file` also accepted) and an optional `secret_id`
+(the model key to prefer); at most 25 MB. Reply `{text}`. The user needs a hub-stored OpenAI or Groq model key: 400 `no_transcribe_key` says so. Other errors:
+400 `invalid_upload` / `empty_file` / `bad_format`, 413 `file_too_large`, 422 `no_speech`, 429 `rate_limited`, 502 `transcribe_failed`.
+
 ## Bot templates (Phase 5): gallery, share links, install, New bot
 
 Full format and route list: [docs/specs/BOT-TEMPLATES.md](specs/BOT-TEMPLATES.md). Summary:

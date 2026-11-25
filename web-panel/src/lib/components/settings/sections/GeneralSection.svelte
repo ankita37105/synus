@@ -11,6 +11,7 @@
 	import Icon from '../../Icon.svelte';
 	import SettingsSection from '../SettingsSection.svelte';
 	import SettingsRow from '../SettingsRow.svelte';
+	import BriefSettings from '../../board/BriefSettings.svelte';
 
 	async function logout() {
 		await app.signOut();
@@ -42,6 +43,10 @@
 			/>
 		</SettingsRow>
 	</div>
+</SettingsSection>
+
+<SettingsSection id="gen-brief" title="Daily brief" description="A short summary of what your bots did, sent once a day.">
+	<div class="border-y border-border py-3.5"><BriefSettings /></div>
 </SettingsSection>
 
 <SettingsSection id="gen-agent" title="Your bot" description="Its name and avatar, shown in chats.">

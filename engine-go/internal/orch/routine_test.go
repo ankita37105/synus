@@ -421,3 +421,16 @@ func TestRoutine_PostSystemLineAndEnsureDM(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutineInput_QuietHint(t *testing.T) {
+	r := contracts.Routine{Name: "n", Instruction: "check"}
+	run := contracts.RoutineRun{}
+	if got := routineInput(r, run, RoutineRunInput{}, "", time.Now()); !strings.Contains(got, "synus-routine quiet") {
+		t.Fatalf("quiet-allowed input has no quiet hint: %q", got)
+	}
+	r.AlwaysReport = true
+	got := routineInput(r, run, RoutineRunInput{}, "", time.Now())
+	if strings.Contains(got, "If nothing is worth telling") || !strings.Contains(got, "Always report") {
+		t.Fatalf("always-report input = %q", got)
+	}
+}

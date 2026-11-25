@@ -82,7 +82,11 @@ type Routine struct {
 	Instruction string
 	Schedules   []RoutineSchedule // never nil when read from a store
 	Enabled     bool
-	CreatedBy   string // RoutineByUser | RoutineByBot
+	// AlwaysReport turns the quiet option off: the run is told to post a result
+	// every time. The zero value keeps the original behaviour (a run may answer
+	// quiet), so existing rows and callers that never set it are unchanged.
+	AlwaysReport bool
+	CreatedBy    string // RoutineByUser | RoutineByBot
 	// CreatedTaskID is the task whose agent created the routine (bot-made only).
 	CreatedTaskID string
 	// ThreadID is the hidden ThreadKindRoutine thread holding the run
@@ -102,13 +106,14 @@ type Routine struct {
 
 // RoutinePatch updates the non-nil fields.
 type RoutinePatch struct {
-	Name        *string
-	Instruction *string
-	Schedules   *[]RoutineSchedule
-	Enabled     *bool
-	ThreadID    *string
-	NextRunAt   *int64
-	LastRunAt   *int64
+	Name         *string
+	Instruction  *string
+	Schedules    *[]RoutineSchedule
+	Enabled      *bool
+	AlwaysReport *bool
+	ThreadID     *string
+	NextRunAt    *int64
+	LastRunAt    *int64
 }
 
 // RoutineRun is one run (or skip) of a routine.

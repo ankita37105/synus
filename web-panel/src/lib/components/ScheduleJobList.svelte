@@ -4,6 +4,8 @@
 	import { agentApi, api, scheduleText, type AgentJob, type AgentJobRun } from '$lib/api';
 	import type { SynusNode } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
+	import { bots } from '$lib/state/bots.svelte';
+	import Modal from '$lib/components/Modal.svelte';
 	import { toast } from '$lib/state/toast.svelte';
 	import { ago } from '$lib/util/time';
 	import Button from '$lib/components/Button.svelte';
@@ -63,10 +65,19 @@
 		}
 	}
 
-	async function moveToRoutine(j: AgentJob) {
+	/** the job waiting for a bot to be picked; the pick defaults to the default bot */
+	let moving = $state<AgentJob | null>(null);
+	let moveBot = $state('');
+	function askMove(j: AgentJob) {
+		moving = j;
+		moveBot = bots.default?.id ?? bots.active[0]?.id ?? '';
+	}
+
+	async function moveToRoutine(j: AgentJob, botId: string) {
 		busy = j.id;
+		moving = null;
 		try {
-			await api.moveJobToRoutine(node.id, j.id);
+			await api.moveJobToRoutine(node.id, j.id, botId || undefined);
 			replace({ ...j, enabled: false, state: 'paused', next_run_at: null });
 			toast.ok(`Moved “${j.name}” to a routine. It is paused here.`);
 		} catch (e) {
@@ -184,7 +195,7 @@
 						aria-label="History of {j.name}"
 						onclick={() => toggleHistory(j)}>History</button
 					>
-					<Button size="sm" variant="ghost" label="Move {j.name} to a routine" onclick={() => moveToRoutine(j)}>Move to routine</Button>
+					<Button size="sm" variant="ghost" label="Move {j.name} to a routine" onclick={() => askMove(j)}>Move to routine</Button>
 					<Button size="sm" variant="ghost" label="Delete {j.name}" onclick={() => (deleting = j)}>Delete</Button>
 				</div>
 				{#if open === j.id}
@@ -215,6 +226,24 @@
 		{/each}
 	</ul>
 {/if}
+
+<Modal open={!!moving} title="Move to a routine" description="The job is switched off on {node.name} and runs as a routine of the bot you pick." width="max-w-md" onclose={() => (moving = null)}>
+	<div class="flex flex-col gap-1.5" data-testid="move-routine-form">
+		<label for="move-routine-bot" class="text-label text-fg">Which bot should run it?</label>
+		<select
+			id="move-routine-bot"
+			class="h-9 rounded-ctl border border-input-border bg-bg px-2 text-sm text-fg"
+			bind:value={moveBot}
+			data-testid="move-routine-bot"
+		>
+			{#each bots.active as b (b.id)}<option value={b.id}>{b.name}</option>{/each}
+		</select>
+	</div>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (moving = null)}>Cancel</Button>
+		<Button variant="primary" onclick={() => moving && moveToRoutine(moving, moveBot)}>Move to routine</Button>
+	{/snippet}
+</Modal>
 
 <ConfirmModal
 	open={!!deleting}

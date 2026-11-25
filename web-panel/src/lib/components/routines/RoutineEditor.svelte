@@ -45,6 +45,7 @@
 		triggers?: RoutineTrigger[];
 		ontriggeradd?: (b: { name: string; secret?: string }) => Promise<NewTrigger>;
 		ontriggertoggle?: (t: RoutineTrigger, enabled: boolean) => void | Promise<void>;
+		ontriggerrate?: (t: RoutineTrigger, perHour: number) => void | Promise<void>;
 		ontriggerdelete?: (t: RoutineTrigger) => void | Promise<void>;
 	}
 	let {
@@ -63,6 +64,7 @@
 		triggers = [],
 		ontriggeradd,
 		ontriggertoggle,
+		ontriggerrate,
 		ontriggerdelete
 	}: Props = $props();
 
@@ -138,13 +140,13 @@
 			? ''
 			: !instruction.trim()
 				? 'Say what the bot should do each time.'
-				: instruction.length > 5000
-					? 'Keep the instruction under 5000 characters.'
+				: instruction.length > 8000
+					? 'Keep the instruction under 8000 characters.'
 					: ''
 	);
 	const whenErr = $derived(attempted && schedules.length === 0 ? 'Add at least one time to run.' : '');
 	const valid = $derived(
-		!!name.trim() && !!instruction.trim() && instruction.length <= 5000 && schedules.length > 0 && schedulesValid
+		!!name.trim() && !!instruction.trim() && instruction.length <= 8000 && schedules.length > 0 && schedulesValid
 	);
 
 	let root = $state<HTMLElement | null>(null);
@@ -370,6 +372,7 @@
 				onadd={ontriggeradd}
 				ontoggle={(t, on) => ontriggertoggle?.(t, on)}
 				ondelete={(t) => ontriggerdelete?.(t)}
+				onrate={ontriggerrate ? (t, n) => ontriggerrate?.(t, n) : undefined}
 			/>
 		{/if}
 

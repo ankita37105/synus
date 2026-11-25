@@ -599,3 +599,45 @@ func TestE2E_Hooks_NoSecretAndDisabledRoutine(t *testing.T) {
 		}
 	}
 }
+
+// The routine "quiet" option round-trips (default on), and a webhook trigger's per_hour can be changed later.
+func TestE2E_Routines_QuietAndTriggerRate(t *testing.T) {
+	e := newE2E(t, e2eOpts{})
+	useFakeRoutineOrch(t, e)
+	tok := e.user("rq@example.com")
+	bot := defaultBot(t, e, tok)
+
+	rt := newRoutine(t, e, tok, bot, nil)
+	rid := rt["id"].(string)
+	if rt["quiet"] != true {
+		t.Fatalf("default quiet = %v", rt["quiet"])
+	}
+	code, m := e.do("PATCH", "/api/routines/"+rid, tok, map[string]any{"quiet": false})
+	e.expectStatus(200, "", code, m, "patch quiet")
+	if m["quiet"] != false {
+		t.Fatalf("patched quiet = %v", m["quiet"])
+	}
+	code, m = e.do("GET", "/api/routines/"+rid, tok, nil)
+	e.expectStatus(200, "", code, m, "get routine")
+	if m["quiet"] != false {
+		t.Fatalf("stored quiet = %v", m["quiet"])
+	}
+	off := newRoutine(t, e, tok, bot, map[string]any{"name": "Always", "quiet": false})
+	if off["quiet"] != false {
+		t.Fatalf("created quiet = %v", off["quiet"])
+	}
+
+	code, m = e.do("POST", "/api/routines/"+rid+"/triggers", tok, map[string]any{"name": "GH", "per_hour": 3})
+	e.expectStatus(201, "", code, m, "create trigger")
+	tid := m["trigger"].(map[string]any)["id"].(string)
+	code, m = e.do("PATCH", "/api/triggers/"+tid, tok, map[string]any{"per_hour": 120})
+	e.expectStatus(200, "", code, m, "patch per_hour")
+	if m["trigger"].(map[string]any)["per_hour"] != float64(120) {
+		t.Fatalf("per_hour = %v", m)
+	}
+	code, m = e.do("GET", "/api/routines/"+rid+"/triggers", tok, nil)
+	e.expectStatus(200, "", code, m, "list triggers")
+	if l := m["triggers"].([]any); len(l) != 1 || l[0].(map[string]any)["per_hour"] != float64(120) {
+		t.Fatalf("stored per_hour = %v", m)
+	}
+}

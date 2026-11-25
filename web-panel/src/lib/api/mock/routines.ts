@@ -274,7 +274,7 @@ export function registerRoutinesMock() {
 			thread_id: '',
 			created_at: iso(now),
 			updated_at: iso(now),
-			...(typeof body.quiet === 'boolean' ? { quiet: body.quiet } : {})
+			quiet: body.quiet !== false
 		};
 		st().routines.push(r);
 		save();
@@ -367,7 +367,11 @@ export function registerRoutinesMock() {
 		if (!t) return fail(404, 'not_found', 'Trigger not found.');
 		if (typeof body.name === 'string' && body.name.trim()) t.name = body.name.trim();
 		if (typeof body.enabled === 'boolean') t.enabled = body.enabled;
-		if (typeof body.per_hour === 'number') t.per_hour = body.per_hour;
+		if (body.per_hour !== undefined) {
+			const n = Number(body.per_hour);
+			if (!Number.isInteger(n) || n < 1 || n > 600) return fail(400, 'invalid_per_hour', 'per_hour must be 1-600');
+			t.per_hour = n;
+		}
 		if (typeof body.secret === 'string') {
 			if (body.secret) t.secret = body.secret;
 			else delete t.secret;

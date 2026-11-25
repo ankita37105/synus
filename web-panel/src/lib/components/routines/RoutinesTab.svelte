@@ -161,6 +161,14 @@
 			toast.err(e);
 		}
 	}
+	async function rateTrigger(routineId: string, t: RoutineTrigger, perHour: number) {
+		try {
+			const next = await api.updateTrigger(t.id, { per_hour: perHour });
+			triggers = { ...triggers, [routineId]: (triggers[routineId] ?? []).map((x) => (x.id === t.id ? next : x)) };
+		} catch (e) {
+			toast.err(e);
+		}
+	}
 	async function dropTrigger(routineId: string, t: RoutineTrigger) {
 		try {
 			await api.deleteTrigger(t.id);
@@ -212,6 +220,7 @@
 			triggers={triggers[current.id] ?? []}
 			ontriggeradd={current.id ? (b) => addTrigger(current.id, b) : undefined}
 			ontriggertoggle={(t, on) => flipTrigger(current.id, t, on)}
+			ontriggerrate={(t, n) => rateTrigger(current.id, t, n)}
 			ontriggerdelete={(t) => dropTrigger(current.id, t)}
 		/>
 	{:else}

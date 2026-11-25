@@ -17,10 +17,12 @@
 		onadd: (b: { name: string; secret?: string }) => Promise<NewTrigger>;
 		ontoggle: (t: RoutineTrigger, enabled: boolean) => void | Promise<void>;
 		ondelete: (t: RoutineTrigger) => void | Promise<void>;
+		/** change how many calls per hour the trigger accepts (1-600) */
+		onrate?: (t: RoutineTrigger, perHour: number) => void | Promise<void>;
 		/** id prefix (several editors on one page) */
 		id?: string;
 	}
-	let { triggers, onadd, ontoggle, ondelete, id = 'trg' }: Props = $props();
+	let { triggers, onadd, ontoggle, ondelete, onrate, id = 'trg' }: Props = $props();
 
 	let adding = $state(false);
 	let name = $state('');
@@ -75,6 +77,23 @@
 		rowBusy = t.id;
 		try {
 			await ontoggle(t, on);
+		} finally {
+			rowBusy = null;
+		}
+	}
+	let rateErr = $state<{ id: string; msg: string } | null>(null);
+	async function setRate(t: RoutineTrigger, el: HTMLInputElement) {
+		const n = Number(el.value);
+		if (!Number.isInteger(n) || n < 1 || n > 600) {
+			rateErr = { id: t.id, msg: 'Pick a whole number from 1 to 600.' };
+			el.value = String(t.perHour);
+			return;
+		}
+		rateErr = null;
+		if (n === t.perHour) return;
+		rowBusy = t.id;
+		try {
+			await onrate?.(t, n);
 		} finally {
 			rowBusy = null;
 		}
@@ -192,6 +211,22 @@
 							…{t.tokenHint}{t.lastFiredAt ? ` · fired ${ago(t.lastFiredAt)}` : ' · never fired'}
 						</span>
 					</span>
+					{#if onrate}
+						<label class="flex shrink-0 items-center gap-1 text-micro text-muted">
+							<input
+								type="number"
+								min="1"
+								max="600"
+								class="h-7 w-16 rounded-ctl border border-input-border bg-bg px-1.5 text-sm text-fg disabled:opacity-50"
+								value={t.perHour}
+								disabled={rowBusy === t.id}
+								aria-label="Calls per hour for {t.name}"
+								data-testid="trigger-per-hour"
+								onchange={(e) => setRate(t, e.currentTarget)}
+							/>
+							/ hour
+						</label>
+					{/if}
 					<Switch checked={t.enabled} label="{t.enabled ? 'Turn off' : 'Turn on'} trigger {t.name}" disabled={rowBusy === t.id} onchange={(v) => flip(t, v)} />
 					<button
 						type="button"
@@ -203,6 +238,7 @@
 						<Icon name="trash" size={15} />
 					</button>
 				</li>
+				{#if rateErr?.id === t.id}<li class="px-2 text-sm text-danger" role="alert" data-testid="trigger-rate-error">{rateErr.msg}</li>{/if}
 			{/each}
 		</ul>
 	{/if}

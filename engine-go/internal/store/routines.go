@@ -118,6 +118,9 @@ func (s *Store) rdb(ctx context.Context) (*sql.DB, error) {
 	if _, err := s.control.ExecContext(ctx, schemaRoutines); err != nil {
 		return nil, fmt.Errorf("store: apply routines schema: %w", err)
 	}
+	if err := ensureColumn(s.control, "routines", "always_report", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return nil, fmt.Errorf("store: apply routines schema: %w", err)
+	}
 	routineSchemaDone.Store(s, struct{}{})
 	return s.control, nil
 }
@@ -160,20 +163,22 @@ func decodeSchedules(s string) []contracts.RoutineSchedule {
 }
 
 const routineCols = `id, user_id, bot_id, name, instruction, schedules, enabled, created_by, created_task_id,
-  thread_id, next_run_at, last_run_at, legacy_node_id, legacy_job_id, created_at, updated_at`
+  thread_id, next_run_at, last_run_at, legacy_node_id, legacy_job_id, created_at, updated_at, always_report`
 
 func scanRoutine(r rowScanner) (contracts.Routine, error) {
 	var (
 		x      contracts.Routine
 		sched  string
 		enable int
+		always int
 	)
 	err := r.Scan(&x.ID, &x.UserID, &x.BotID, &x.Name, &x.Instruction, &sched, &enable, &x.CreatedBy,
 		&x.CreatedTaskID, &x.ThreadID, &x.NextRunAt, &x.LastRunAt, &x.LegacyNodeID, &x.LegacyJobID,
-		&x.CreatedAt, &x.UpdatedAt)
+		&x.CreatedAt, &x.UpdatedAt, &always)
 	if err != nil {
 		return x, err
 	}
+	x.AlwaysReport = always != 0
 	x.Schedules = decodeSchedules(sched)
 	x.Enabled = enable != 0
 	return x, nil
@@ -205,10 +210,10 @@ func (s *Store) CreateRoutine(ctx context.Context, r contracts.Routine) (contrac
 		r.Schedules = []contracts.RoutineSchedule{}
 	}
 	_, err = db.ExecContext(ctx,
-		`INSERT INTO routines(`+routineCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO routines(`+routineCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, r.UserID, r.BotID, r.Name, r.Instruction, encodeSchedules(r.Schedules), boolInt(r.Enabled),
 		r.CreatedBy, r.CreatedTaskID, r.ThreadID, r.NextRunAt, r.LastRunAt, r.LegacyNodeID, r.LegacyJobID,
-		r.CreatedAt, r.UpdatedAt)
+		r.CreatedAt, r.UpdatedAt, boolInt(r.AlwaysReport))
 	if err != nil {
 		return contracts.Routine{}, fmt.Errorf("store: create routine: %w", err)
 	}
@@ -283,6 +288,9 @@ func (s *Store) UpdateRoutine(ctx context.Context, userID, routineID string, p c
 	}
 	if p.Enabled != nil {
 		sets, args = append(sets, "enabled = ?"), append(args, boolInt(*p.Enabled))
+	}
+	if p.AlwaysReport != nil {
+		sets, args = append(sets, "always_report = ?"), append(args, boolInt(*p.AlwaysReport))
 	}
 	if p.ThreadID != nil {
 		sets, args = append(sets, "thread_id = ?"), append(args, *p.ThreadID)
