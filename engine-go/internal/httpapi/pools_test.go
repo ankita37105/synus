@@ -63,6 +63,18 @@ func newMemberStub(t *testing.T, reply string) *memberStub {
 			w.Header().Set("Retry-After", "120")
 			w.WriteHeader(429)
 			fmt.Fprint(w, `{"error":{"message":"slow down"}}`)
+		case "reasoning400":
+			if strings.Contains(string(b), "reasoning_effort") {
+				w.WriteHeader(400)
+				fmt.Fprint(w, `{"error":{"message":"DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100] in chat_template_kwargs"}}`)
+				return
+			}
+			if stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", m.reply)
+				return
+			}
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, m.reply)
 		case "400":
 			w.WriteHeader(400)
 			fmt.Fprint(w, `{"error":{"message":"bad request"}}`)

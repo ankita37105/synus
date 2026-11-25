@@ -66,15 +66,39 @@ func TestFixedRun_QuotaDoesNotFailOver(t *testing.T) {
 	}
 }
 
-// A bad request is not retried on other keys.
-func TestAutoRun_BadRequestDoesNotFailOver(t *testing.T) {
+// A model that refuses the request (a 4xx such as an unsupported value) is
+// skipped for the next model: the user never sees one model's refusal while
+// another can answer.
+func TestAutoRun_BadRequestFailsOverToNextModel(t *testing.T) {
 	p := autoEnv(t)
 	p.task("auto2", contracts.TaskRunning, "ka", "gpt-a")
 	tok := p.scopedToken(llmClaims{Task: "auto2", Secret: "ka", Auto: true})
 	p.a.set("400")
-	code, _ := p.call("POST", pChat, tok, nil, `{"model":"gpt-a","messages":[{"role":"user","content":"hi"}]}`)
-	if code != 400 || p.b.n() != 0 {
-		t.Fatalf("%d (b calls %d)", code, p.b.n())
+	code, raw := p.call("POST", pChat, tok, nil, `{"model":"gpt-a","messages":[{"role":"user","content":"hi"}]}`)
+	if code != 200 || !strings.Contains(raw, "from-B") {
+		t.Fatalf("%d %s (b calls %d)", code, raw, p.b.n())
+	}
+}
+
+// A provider that rejects the reasoning settings gets the request again
+// without them, on the same model (fixed and Auto runs alike).
+func TestRun_ReasoningRejectRetriesWithoutReasoning(t *testing.T) {
+	p := autoEnv(t)
+	p.task("fixed2", contracts.TaskRunning, "ka", "gpt-a")
+	tok := p.scopedToken(llmClaims{Task: "fixed2", Secret: "ka"})
+	p.a.set("reasoning400")
+	for _, stream := range []bool{false, true} {
+		body := `{"model":"gpt-a","reasoning_effort":"medium","chat_template_kwargs":{"reasoning_effort":"medium"},"messages":[{"role":"user","content":"hi"}]}`
+		if stream {
+			body = `{"model":"gpt-a","stream":true,"reasoning_effort":"medium","messages":[{"role":"user","content":"hi"}]}`
+		}
+		code, raw := p.call("POST", pChat, tok, nil, body)
+		if code != 200 || !strings.Contains(raw, "from-A") {
+			t.Fatalf("stream=%v: %d %s", stream, code, raw)
+		}
+	}
+	if p.b.n() != 0 {
+		t.Fatalf("fixed run moved to another key (%d calls)", p.b.n())
 	}
 }
 

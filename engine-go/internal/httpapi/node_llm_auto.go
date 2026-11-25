@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/synus/hub/internal/hubkeys"
@@ -189,6 +191,27 @@ func (s *server) attemptTarget(w http.ResponseWriter, r *http.Request, ep llmEnd
 		fail = serveMessages(w, r, t, body, fo)
 	}
 	end()
+	// A provider that rejects the reasoning settings (an effort level or
+	// thinking switch it does not know, e.g. DeepSeek refusing "medium") gets
+	// the same request once more without them, instead of failing the turn.
+	if fail != nil && reasoningReject(fail) {
+		if nb, ok := stripReasoning(body); ok {
+			end = h.Begin(dep)
+			switch ep {
+			case epChat:
+				fail = serveChat(w, r, t, nb, fo)
+			case epResponses:
+				fail = serveResponses(w, r, t, nb, fo)
+			default:
+				fail = serveMessages(w, r, t, nb, fo)
+			}
+			end()
+			if fail == nil {
+				llmAuditf("node_llm retried without reasoning params: %s/%s", dep.SecretID, dep.Model)
+				return nil
+			}
+		}
+	}
 	if fail != nil && !fail.skip {
 		o := fail.outcome
 		if !o.Quota && fail.msg != "" {
@@ -201,9 +224,13 @@ func (s *server) attemptTarget(w http.ResponseWriter, r *http.Request, ep llmEnd
 	return fail
 }
 
-// failoverWorthy reports whether another key may succeed where this attempt
-// failed: rate limits and used-up quotas, provider errors, network failures
-// and empty replies (not a bad request, which every key would refuse).
+// failoverWorthy reports whether another model may succeed where this attempt
+// failed. For an Auto run every provider error is: rate limits, used-up
+// quotas, outages, network failures, empty replies, bad keys, and also 4xx
+// refusals, which are usually model-specific at OpenAI-compatible gateways
+// (an unsupported parameter or value, an unknown model id, a smaller context
+// window). The chain is capped (maxAutoFailover), so a request every model
+// refuses costs a few extra calls, never a loop.
 func failoverWorthy(f *attemptFail) bool {
 	if f == nil {
 		return false
@@ -213,12 +240,47 @@ func failoverWorthy(f *attemptFail) bool {
 	}
 	o := f.outcome
 	switch {
-	case o.Quota, o.Stale, o.Failed, o.Status == 429, o.Status == 402, o.Status == 408, o.Status >= 500:
+	case o.Quota, o.Stale, o.Failed, o.Kind == llm.KindEmpty:
 		return true
-	case o.Status == 401 || o.Status == 403:
-		return true // this key is broken; another may work
-	case o.Kind == llm.KindEmpty:
+	case o.Status >= 400:
 		return true
 	}
 	return false
+}
+
+// reasoningReject: a 400/422 complaining about the reasoning settings.
+func reasoningReject(f *attemptFail) bool {
+	if f == nil || f.skip || (f.outcome.Status != 400 && f.outcome.Status != 422) {
+		return false
+	}
+	l := strings.ToLower(f.msg)
+	return strings.Contains(l, "reasoning") || strings.Contains(l, "effort") ||
+		strings.Contains(l, "thinking") || strings.Contains(l, "chat_template_kwargs")
+}
+
+// reasoningKeys are the request fields that carry reasoning settings.
+var reasoningKeys = []string{"reasoning_effort", "reasoning", "thinking", "enable_thinking", "chat_template_kwargs"}
+
+// stripReasoning drops the reasoning settings from a JSON request body;
+// ok=false when there were none (a retry would change nothing).
+func stripReasoning(body []byte) ([]byte, bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return body, false
+	}
+	changed := false
+	for _, k := range reasoningKeys {
+		if _, ok := m[k]; ok {
+			delete(m, k)
+			changed = true
+		}
+	}
+	if !changed {
+		return body, false
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body, false
+	}
+	return out, true
 }
