@@ -79,11 +79,13 @@ func RunBot(b contracts.Bot) *wire.RunBot {
 		Instructions: clipRunes(strings.TrimSpace(b.Instructions), maxInstructions)}
 }
 
-// NeedsIdentity reports whether a run must tell the model who it is beyond
-// what the node already knows: the default bot is the legacy agent profile,
-// whose name reaches the node through the pushed config (SOUL.md).
+// NeedsIdentity reports whether a run on an old node (no CapBots) must tell the model who it is.
+// Every named bot does, the default one too: live testing showed the name an old node has in
+// SOUL.md does not hold (model providers can inject their own identity). Only the stock default
+// ("Synus", no instructions) is left alone.
 func NeedsIdentity(b contracts.Bot) bool {
-	return !b.IsDefault || strings.TrimSpace(b.Instructions) != ""
+	name := strings.TrimSpace(b.Name)
+	return !b.IsDefault || strings.TrimSpace(b.Instructions) != "" || (name != "" && name != "Synus")
 }
 
 // Preamble is the identity line prepended to the last user message for a node
@@ -103,7 +105,9 @@ func Preamble(b contracts.Bot) string {
 		sb.WriteString(", ")
 		sb.WriteString(l)
 	}
-	sb.WriteString(".")
+	sb.WriteString(". In this chat your name is ")
+	sb.WriteString(name)
+	sb.WriteString(": use it, not any other agent name from your setup.")
 	if ins := clipRunes(strings.TrimSpace(b.Instructions), MaxPreambleInstructions); ins != "" {
 		sb.WriteString(" Follow these instructions from the user:\n<<<\n")
 		sb.WriteString(ins)

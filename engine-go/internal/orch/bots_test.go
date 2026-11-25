@@ -236,7 +236,7 @@ func TestBuildRun_OldNodeGetsPreamble(t *testing.T) {
 		t.Fatalf("old node got run.bot %+v", run.Bot)
 	}
 	last := run.Messages[len(run.Messages)-1].Content
-	if !strings.HasPrefix(last, "[You are Ada, Researcher. Follow these instructions from the user:") ||
+	if !strings.HasPrefix(last, "[You are Ada, Researcher. In this chat your name is Ada: use it, not any other agent name from your setup. Follow these instructions from the user:") ||
 		!strings.Contains(last, ada.Instructions) || !strings.HasSuffix(last, "]\n\nfind papers on RAG") {
 		t.Fatalf("preamble missing: %q", last)
 	}
@@ -250,10 +250,14 @@ func TestBuildRun_OldNodeGetsPreamble(t *testing.T) {
 		t.Fatalf("instructions not clipped: %d", strings.Count(last, "x"))
 	}
 
-	// The default bot without instructions already has its name on the node (SOUL.md).
+	// The stock default bot ("Synus", no instructions) gets no preamble; a renamed one does
+	// (an old node's SOUL.md name did not hold live).
 	task.BotID = ""
 	if got := e.build(task).Messages; got[len(got)-1].Content != "find papers on RAG" {
-		t.Fatalf("default bot got a preamble: %q", got[len(got)-1].Content)
+		t.Fatalf("stock default bot got a preamble: %q", got[len(got)-1].Content)
+	}
+	if !botrun.NeedsIdentity(contracts.Bot{IsDefault: true, Name: "maya"}) || botrun.NeedsIdentity(contracts.Bot{IsDefault: true, Name: "Synus"}) {
+		t.Fatal("NeedsIdentity: a renamed default bot needs its name restated, the stock one does not")
 	}
 }
 
