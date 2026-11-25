@@ -44,6 +44,11 @@ type RunRequest struct {
 	// fields above. Never set without them, never set them without it.
 	BypassGrant string `json:"bypass_grant,omitempty"`
 
+	// ConnectorRunToken is the run's scoped hub token (snl_...). The agent sends it as
+	// X-Synus-Run-Token on connector (MCP) calls so the hub attributes each call to this task
+	// (agent/tools/synus_run_token.py). Never logged; old agents ignore the field.
+	ConnectorRunToken string `json:"connector_run_token,omitempty"`
+
 	// SessionID names the agent transcript to continue (or start, when it does not exist yet). Set
 	// for threads whose runs moved to a per-cycle session (link/cyclesession.go); "" = the agent
 	// picks the thread's conversation from SessionKey.

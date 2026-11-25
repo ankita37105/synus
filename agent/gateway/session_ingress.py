@@ -338,6 +338,7 @@ async def execute_admission(authority, ref, row):
     event._turn_marker_handoff = True
     handed = False
     bypass_tokens = None
+    run_token_reset = None
     try:
         async with _admission_scope(authority, home, row, event, captured):
             if is_api:
@@ -347,6 +348,8 @@ async def execute_admission(authority, ref, row):
                 # SYNUS: the grant-verified Bypass POST /v1/runs parked for this admission.
                 from gateway.platforms.api_server_bypass_grant import bind_admitted_run_bypass
                 bypass_tokens = bind_admitted_run_bypass(row)
+                from tools.synus_run_token import set_run_token, take_run_token  # SYNUS: connector token
+                run_token_reset = set_run_token(take_run_token(row.get('request_id')))
                 if isinstance(event.text, list):
                     # The durable transcript keeps the committed media references (the same
                     # ``[Image attached ...]`` hints native transports persist), not only the caption.
@@ -394,6 +397,9 @@ async def execute_admission(authority, ref, row):
             _take_post_delivery(authority, row['admission_id'], event.source, route)
         if not handed:
             await _release_turn_marker(authority, event)
+        if run_token_reset is not None:
+            from tools.synus_run_token import reset_run_token
+            reset_run_token(run_token_reset)
         if bypass_tokens is not None:
             from tools.approval_context import reset_run_approval_bypass
             reset_run_approval_bypass(bypass_tokens)

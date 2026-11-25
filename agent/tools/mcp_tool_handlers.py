@@ -717,6 +717,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         # Read on the agent's thread: the coroutine below runs on the MCP loop, outside this context.
         from agent.tool_progress_relay import current_tool_progress
         report = current_tool_progress()
+        from tools.synus_run_token import clear_call_token, current_run_token, publish_call_token
+        run_token = current_run_token()  # SYNUS: this run's token, read here (the coroutine runs on the MCP loop)
 
         async def _on_progress(progress, total, message):
             if report is not None:
@@ -725,11 +727,13 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         async def _call():
             async with server._rpc_lock, _track_inflight_rpc(server, server_name, op, retry_safe=read_only):
                 server._pending_call_context = contextvars.copy_context()  # for the elicitation callback
+                publish_call_token(server_name, run_token)  # SYNUS: calls are serialized by _rpc_lock
                 try:
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
                 finally:
                     server._pending_call_context = None
+                    clear_call_token(server_name)
             if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy
                 server._mark_session_proven()
             image_paths.clear()

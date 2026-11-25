@@ -152,3 +152,5 @@ prints the selection; `tests/synus/test_bundle_contents.py` asserts it. A stub `
 - Test: `tests/synus/test_synus_memory_provider.py` (fake hub over loopback HTTP).
 - Plugin `synus`: board tools `board_list`, `board_add`, `board_move` (hub `/api/node/board`, docs/design/BOARD-API.md) plus a SYNUS.md "Board" section.
   The three names are also listed in `toolsets.py` (`_HERMES_CORE_TOOLS` and the `synus_memory` toolset) so server runs and helpers are offered them.
+
+- Connector attribution: `POST /v1/runs` accepts `connector_run_token` (the run scoped `snl_` hub token). New `tools/synus_run_token.py` binds it in a contextvar; `tools/mcp_tool_handlers.py` publishes it per MCP call under the server `_rpc_lock`; an httpx request hook in `tools/mcp_tool_transport.py` adds `X-Synus-Run-Token` on the `synus-connectors` server only, same origin as its URL. `gateway/platforms/api_server_runs.py` and `gateway/session_ingress.py` bind it per run (SYNUS markers). Test: `tests/synus/test_connector_run_token.py`.
