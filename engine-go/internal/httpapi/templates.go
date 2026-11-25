@@ -69,7 +69,7 @@ func (s *server) templateSvc() (*templates.Service, bool) {
 	if !ok {
 		return nil, false
 	}
-	svc := &templates.Service{Bots: bs, Templates: ts, Routines: s.deps.TemplateRoutines}
+	svc := &templates.Service{Bots: bs, Templates: ts, Routines: s.templateRoutinesFor()}
 	if ms, ok := s.deps.Store.(contracts.MemoryStore); ok {
 		svc.Memory = ms
 	}

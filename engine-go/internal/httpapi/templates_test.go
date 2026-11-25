@@ -210,7 +210,7 @@ func TestTemplatesExportRefusesSecrets(t *testing.T) {
 }
 
 func TestTemplatesGalleryInstallAndFile(t *testing.T) {
-	b := newTemplateHarness(t, nil) // no routines backend
+	b := newTemplateHarness(t, nil) // no backend in Deps: the store's own routines are used
 	tok := b.register("gal-tpl@example.com")
 	g := b.must(200, b.call("GET", "/api/templates/gallery", tok, nil), "gallery")["templates"].([]any)
 	if len(g) < 16 {
@@ -220,9 +220,23 @@ func TestTemplatesGalleryInstallAndFile(t *testing.T) {
 	if ins["bot"].(map[string]any)["name"] != "Morning Note" || ins["source"] != "gallery" {
 		t.Fatalf("install %v", ins)
 	}
-	for _, r := range ins["routines"].([]any) {
-		if r.(map[string]any)["created"] != false || r.(map[string]any)["enabled"] != false {
-			t.Fatalf("routine without backend %v", r)
+	rts := ins["routines"].([]any)
+	if len(rts) == 0 {
+		t.Fatalf("daily-brief installed without routines: %v", ins)
+	}
+	for _, r := range rts {
+		if r.(map[string]any)["created"] != true || r.(map[string]any)["enabled"] != false {
+			t.Fatalf("installed routine must be created and off: %v", r)
+		}
+	}
+	botID := ins["bot"].(map[string]any)["id"].(string)
+	got := b.must(200, b.call("GET", "/api/bots/"+botID+"/routines", tok, nil), "routines")["routines"].([]any)
+	if len(got) != len(rts) {
+		t.Fatalf("bot has %d routines, install reported %d", len(got), len(rts))
+	}
+	for _, r := range got {
+		if r.(map[string]any)["enabled"] != false || r.(map[string]any)["next_run_at"] != nil {
+			t.Fatalf("installed routine is scheduled: %v", r)
 		}
 	}
 	b.wantErr(404, "not_found", b.call("POST", "/api/templates/install", tok, map[string]any{"slug": "nope"}), "unknown slug")
