@@ -56,7 +56,7 @@ export default defineConfig({
 		command: `npx vite dev --config vite.e2e.config.js --mode mock --host 127.0.0.1 --port ${port} --strictPort`,
 		url: baseURL,
 		reuseExistingServer: false,
-		timeout: 120_000,
+		timeout: Number(process.env.E2E_SERVER_TIMEOUT) || 120_000,
 		stdout: 'ignore',
 		stderr: 'pipe'
 	}

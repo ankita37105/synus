@@ -43,7 +43,24 @@ func (a *Agent) callConnector(ctx context.Context, r *run, ct connectortools.Too
 	if len(bytes.TrimSpace(args)) == 0 {
 		args = []byte(`{}`)
 	}
-	if ct.SideEffect {
+	if a.cfg.ConnectorGate != nil {
+		canon, err := connectortools.CanonicalArgs(args)
+		if err != nil {
+			return "", nil, errors.New(redact(err.Error()))
+		}
+		args = canon
+		ask, summary, err := a.cfg.ConnectorGate(ctx, r.in.Task, ct, args)
+		if err != nil {
+			return "", nil, err
+		}
+		if ask {
+			shown, err := a.approve(ctx, r, ct, args, summary)
+			if err != nil {
+				return "", nil, err
+			}
+			args = shown
+		}
+	} else if ct.SideEffect {
 		var rules []contracts.Rule
 		if rs, err := a.cfg.Store.GetRules(ctx, r.in.Task.UserID); err == nil {
 			rules = rs
@@ -54,7 +71,7 @@ func (a *Agent) callConnector(ctx context.Context, r *run, ct connectortools.Too
 		case connectortools.HandOff:
 			return "", nil, errors.New("the user's permission rules say they do this themselves: do not do it, tell the user what needs doing and let them do it")
 		case connectortools.Ask:
-			shown, err := a.approve(ctx, r, ct, args)
+			shown, err := a.approve(ctx, r, ct, args, "")
 			if err != nil {
 				return "", nil, err
 			}
@@ -96,11 +113,14 @@ func (a *Agent) Respond(userID, taskID, approvalID, decision string) bool {
 // or the run ends. The task is "waiting" meanwhile and the run clock is paused.
 // It returns the canonical arguments that were shown, which are the ones the
 // tool must run with.
-func (a *Agent) approve(ctx context.Context, r *run, ct connectortools.Tool, args []byte) ([]byte, error) {
+func (a *Agent) approve(ctx context.Context, r *run, ct connectortools.Tool, args []byte, summaryOverride string) ([]byte, error) {
 	t := r.in.Task
 	summary, command, canon, err := connectortools.ApprovalPrompt(ctx, ct, t.UserID, args)
 	if err != nil {
 		return nil, errors.New("not done, nothing was approved: " + redact(err.Error()))
+	}
+	if summaryOverride != "" {
+		summary = summaryOverride
 	}
 	apID := "cloud-" + randomHex(8)
 	p := &pending{userID: t.UserID, taskID: t.ID, ch: make(chan string, 1)}

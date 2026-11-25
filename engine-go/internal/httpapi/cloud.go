@@ -61,6 +61,7 @@ func (s *server) initCloud() {
 		Store: s.deps.Store, Emit: s.deps.Link, Memory: s.orch, Tools: tb, Files: s.deps.Files,
 	}
 	cfg.Transcribe = transcribeResolver(s.deps.Store, s.deps.HubKeys, nil)
+	cfg.ConnectorGate = s.cloudConnectorGate
 	if f := s.orch.Fleet(); f != nil {
 		cfg.Fleet = f
 	}

@@ -37,6 +37,7 @@ import { registerConnectorRoutes } from './connectors';
 import { registerScheduleRoutes } from './schedules';
 import { registerAccountRoutes } from './account';
 import { registerAdminRoutes, registerReleaseRoutes } from './admin';
+import { registerBotControlsMock } from './botControls';
 import { installTestHooks } from './testHooks';
 
 export { MockSocket } from './socket';
@@ -57,6 +58,7 @@ registerScheduleRoutes(); // schedules + rules
 registerAccountRoutes(); // sessions, password, account delete, announcements
 registerAdminRoutes();
 registerReleaseRoutes();
+registerBotControlsMock(); // bot rules / connector access / reviews / transcribe (Phase 4); keep last
 
 export async function mockFetch(input: string, init: RequestInit = {}): Promise<Response> {
 	await sleep(60 + Math.random() * 120);

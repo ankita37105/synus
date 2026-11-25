@@ -56,5 +56,50 @@ func ensureVector(ctx context.Context, pool *pgxpool.Pool) (hasVector, iterative
   USING hnsw (embedding halfvec_cosine_ops) WITH (m = 16, ef_construction = 64)`); err != nil {
 		return disabled("create hnsw index", "err", err)
 	}
+	convertMemoriesToHalfvec(ctx, conn, log)
 	return true, versionAtLeast(ver, 0, 8)
+}
+
+// convertMemoriesToHalfvec upgrades memories.embedding from bytea to
+// halfvec(384) when the hub was first installed without pgvector (migration
+// 024 falls back to bytea) and pgvector is available now. The old float32
+// blobs are dropped and every row is queued for re-embedding (embed_model reset
+// and emb_skip = false put it back in MemoriesMissingEmbedding, which the
+// memory service sweep drains). Idempotent and best effort: the caller holds
+// the vector advisory lock; any failure rolls back and keeps the bytea column.
+// It runs inside Open, before any Store (and its memVecMode cache) exists.
+func convertMemoriesToHalfvec(ctx context.Context, conn *pgxpool.Conn, log *slog.Logger) {
+	var typ string
+	err := conn.QueryRow(ctx, `SELECT format_type(atttypid, atttypmod) FROM pg_attribute
+		WHERE attrelid = to_regclass('memories') AND attname = 'embedding' AND NOT attisdropped`).Scan(&typ)
+	if err != nil || typ != "bytea" {
+		return // no memories table / already halfvec / unexpected type
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		log.Warn("memories embedding upgrade: begin failed", "err", err)
+		return
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, q := range []string{
+		`ALTER TABLE memories DROP COLUMN embedding`,
+		`ALTER TABLE memories ADD COLUMN embedding halfvec(384)`,
+		`CREATE INDEX IF NOT EXISTS memories_embedding_hnsw_idx ON memories
+  USING hnsw (embedding halfvec_cosine_ops) WITH (m = 16, ef_construction = 64)`,
+	} {
+		if _, err := tx.Exec(ctx, q); err != nil {
+			log.Warn("memories embedding upgrade failed, keeping bytea", "err", err)
+			return
+		}
+	}
+	tag, err := tx.Exec(ctx, `UPDATE memories SET embed_model = '', emb_skip = false`)
+	if err != nil {
+		log.Warn("memories embedding upgrade failed, keeping bytea", "err", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		log.Warn("memories embedding upgrade: commit failed, keeping bytea", "err", err)
+		return
+	}
+	log.Info("memories.embedding upgraded from bytea to halfvec(384); rows queued for re-embedding", "rows", tag.RowsAffected())
 }

@@ -9,12 +9,16 @@ import (
 	"unicode"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/orch/botrun"
 	"github.com/synus/hub/internal/wire"
 )
 
-// Memory sizing. The run context's memory section is capped at ~6 KB of text.
+// Memory sizing. The run context's memory section is capped at ~1.5K tokens,
+// estimated at ~4 bytes per token (a safe over-estimate for multibyte text).
 const (
-	memoryBudgetBytes = 6000
+	memoryBudgetTokens = 1500
+	memoryBytesPerTok  = 4
+	memoryBudgetBytes  = memoryBudgetTokens * memoryBytesPerTok
 	memorySearchK     = 12
 	snippetMaxRunes   = 1200
 	indexMaxRunes     = 3000
@@ -70,11 +74,15 @@ func (o *Orch) BuildContext(ctx context.Context, userID, query, projectID string
 }
 
 // BuildContextFor is BuildContext for a run of bot botID ("" = default bot).
-// Recall is not bot-scoped yet (Phase 4 adds shared + own-bot scopes); the id
-// is passed through so callers already provide it.
+// Shared memory recall is scoped to the bot: shared memories plus the bot's
+// own (a bot with MemoryPolicy "private" gets only its own).
 func (o *Orch) BuildContextFor(ctx context.Context, userID, botID, query, projectID string, exclude map[string]bool) wire.RunContext {
-	_ = botID // Phase 4: memories.scope = bot
-	rc := wire.RunContext{Memory: o.mergedRecall(ctx, userID, query, exclude), Servers: []wire.ServerRef{}}
+	scope := MemoryScope{BotID: botID}
+	if b, ok := botrun.Resolve(ctx, o.st, userID, botID, ""); ok {
+		scope.BotID = b.ID
+		scope.OwnOnly = b.MemoryPolicy == contracts.MemoryPrivate
+	}
+	rc := wire.RunContext{Memory: o.mergedRecall(ctx, userID, scope, query, exclude), Servers: []wire.ServerRef{}}
 	if projectID != "" {
 		if p, err := o.st.GetProject(ctx, userID, projectID); err == nil {
 			rc.Project = &wire.ProjectRef{ID: p.ID, Name: p.Name, Slug: p.Slug}
@@ -107,15 +115,24 @@ const sharedMemoryK = 8
 // the memory text plus its provenance. The hub wiring adapts the memory package's
 // snippets to it.
 type MemoryHit struct {
+	ID        string // memory id ("" = unknown; used to mark it as recalled)
 	Kind      string // fact|decision|result|file|preference|note
 	Text      string
 	Node      string    // name of the server that wrote it ("" = unknown / web)
 	CreatedAt time.Time // zero = unknown
 }
 
+// MemoryScope scopes a recall to one bot's run: shared memories plus the bot's
+// own; OwnOnly (bots with MemoryPolicy "private") drops the shared ones. The
+// zero value is the unscoped view.
+type MemoryScope struct {
+	BotID   string
+	OwnOnly bool
+}
+
 // MemorySearcher is the shared memory store: top-k memories of a user for a query.
 type MemorySearcher interface {
-	Search(ctx context.Context, userID, query string, k int) ([]MemoryHit, error)
+	Search(ctx context.Context, userID, query string, k int, scope MemoryScope) ([]MemoryHit, error)
 }
 
 // SetMemorySearcher adds the shared memory to BuildContext (merged ahead of the
@@ -125,41 +142,76 @@ func (o *Orch) SetMemorySearcher(m MemorySearcher) { o.memSearch = m }
 // mergedRecall is run.context.memory: the shared memories first (with
 // provenance), then the message/task-summary recall, deduplicated by text and
 // packed into one memoryBudgetBytes budget (at most memorySearchK snippets).
-func (o *Orch) mergedRecall(ctx context.Context, userID, query string, exclude map[string]bool) []wire.MemorySnippet {
+func (o *Orch) mergedRecall(ctx context.Context, userID string, scope MemoryScope, query string, exclude map[string]bool) []wire.MemorySnippet {
 	out := []wire.MemorySnippet{}
 	seen := map[string]bool{}
+	var touched []string
 	used := 0
 	// add packs one snippet; false = the budget or the count is exhausted.
-	add := func(sn wire.MemorySnippet) bool {
+	add := func(sn wire.MemorySnippet, id string) bool {
 		key := dedupeKey(sn.Text)
 		if key == "" || seen[key] {
 			return true
 		}
-		if used+len(sn.Text) > memoryBudgetBytes {
+		if used+snippetBytes(sn) > memoryBudgetBytes {
 			// Keep what fits of the first overflowing snippet, then stop.
-			if room := memoryBudgetBytes - used; room > 200 {
+			if room := memoryBudgetBytes - used - len(sn.Source); room > 200 {
 				sn.Text = cutBytes(sn.Text, room)
-				used += len(sn.Text)
+				used += snippetBytes(sn)
 				out = append(out, sn)
+				if id != "" {
+					touched = append(touched, id)
+				}
 			}
 			return false
 		}
 		seen[key] = true
-		used += len(sn.Text)
+		used += snippetBytes(sn)
 		out = append(out, sn)
+		if id != "" {
+			touched = append(touched, id)
+		}
 		return len(out) < memorySearchK
 	}
-	for _, sn := range o.sharedRecall(ctx, userID, query) {
-		if !add(sn) {
+	defer func() { o.touchMemories(userID, touched) }()
+	for _, r := range o.sharedRecall(ctx, userID, scope, query) {
+		if !add(r.sn, r.id) {
 			return out
 		}
 	}
 	for _, sn := range o.recall(ctx, userID, query, exclude) {
-		if !add(sn) {
+		if !add(sn, "") {
 			break
 		}
 	}
 	return out
+}
+
+// snippetBytes is what a snippet costs in the memory budget.
+func snippetBytes(sn wire.MemorySnippet) int { return len(sn.Source) + len(sn.Text) }
+
+// recalled is one shared-memory snippet with the id of the memory behind it.
+type recalled struct {
+	sn wire.MemorySnippet
+	id string
+}
+
+// touchMemories marks recalled memories as used (last_used_at) without ever
+// blocking the run; stores without a consolidator skip it.
+func (o *Orch) touchMemories(userID string, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	mc, ok := o.st.(contracts.MemoryConsolidator)
+	if !ok {
+		return
+	}
+	ids = append([]string(nil), ids...)
+	o.async(func(ctx context.Context) {
+		if err := mc.TouchMemories(ctx, userID, ids, 0); err != nil {
+			log.Printf("orch: touch memories: %v", err)
+		}
+	})
 }
 
 // dedupeKey normalizes snippet text for duplicate detection (case and
@@ -171,27 +223,28 @@ func dedupeKey(s string) string {
 // sharedRecall returns the top shared memories for query with provenance in Source
 // ("decision, server alpha, 2026-11-20"), or nil when there is no searcher, it fails
 // or finds nothing (mergedRecall then has only the message/summary recall).
-func (o *Orch) sharedRecall(ctx context.Context, userID, query string) []wire.MemorySnippet {
+func (o *Orch) sharedRecall(ctx context.Context, userID string, scope MemoryScope, query string) []recalled {
 	if o.memSearch == nil || strings.TrimSpace(query) == "" {
 		return nil
 	}
-	hits, err := o.memSearch.Search(ctx, userID, clip(query, queryMaxRunes), sharedMemoryK)
+	hits, err := o.memSearch.Search(ctx, userID, clip(query, queryMaxRunes), sharedMemoryK, scope)
 	if err != nil {
 		log.Printf("orch: shared memory search: %v", err)
 		return nil
 	}
-	var out []wire.MemorySnippet
+	var out []recalled
 	used := 0
 	for _, h := range hits {
 		text := clip(h.Text, snippetMaxRunes)
 		if text == "" {
 			continue
 		}
-		if used+len(text) > memoryBudgetBytes {
+		sn := wire.MemorySnippet{Source: memoryProvenance(h), Text: text}
+		if used+snippetBytes(sn) > memoryBudgetBytes {
 			break
 		}
-		used += len(text)
-		out = append(out, wire.MemorySnippet{Source: memoryProvenance(h), Text: text})
+		used += snippetBytes(sn)
+		out = append(out, recalled{sn: sn, id: h.ID})
 		if len(out) == sharedMemoryK {
 			break
 		}
@@ -243,14 +296,14 @@ func (o *Orch) recall(ctx context.Context, userID, query string, exclude map[str
 		if strings.HasPrefix(c.ID, chunkSumPrefix) {
 			src = "task_summary"
 		}
-		if used+len(text) > memoryBudgetBytes {
+		if used+len(src)+len(text) > memoryBudgetBytes {
 			// Keep what fits of the first overflowing snippet, then stop.
-			if room := memoryBudgetBytes - used; room > 200 {
+			if room := memoryBudgetBytes - used - len(src); room > 200 {
 				out = append(out, wire.MemorySnippet{Source: src, Text: cutBytes(text, room)})
 			}
 			break
 		}
-		used += len(text)
+		used += len(src) + len(text)
 		out = append(out, wire.MemorySnippet{Source: src, Text: text})
 		if len(out) == memorySearchK {
 			break

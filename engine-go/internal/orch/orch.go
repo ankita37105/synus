@@ -528,6 +528,12 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 			if run.FreshSession {
 				rb.Summary = freshSummary
 			}
+			// Phase 4: the bot's standing rules (best effort; the node fences them as user policy).
+			if rs, ok := o.st.(contracts.BotRuleStore); ok {
+				if br, err := rs.GetBotRules(ctx, t.UserID, bot.ID); err == nil {
+					rb.Rules = strings.TrimSpace(br.Rules)
+				}
+			}
 			run.Bot = rb
 		} else {
 			botrun.PrependPreamble(run.Messages, botrun.Preamble(bot))

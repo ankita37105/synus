@@ -177,6 +177,8 @@ type RunBot struct {
 	Instructions string `json:"instructions,omitempty"`
 	// Summary is the rolling summary of earlier chat when FreshSession is set.
 	Summary string `json:"summary,omitempty"`
+	// Rules are the user's standing rules for this bot (Phase 4): fenced as user policy.
+	Rules string `json:"rules,omitempty"`
 }
 
 // RunFollowUp is run.followup.

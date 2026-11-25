@@ -443,3 +443,16 @@ def test_notes_read_labels_author_kind_and_strips_invisible_chars(hub):
     assert kinds == [("helper-2", "agent", "found the bug"), ("Ana", "user", "ship it"),
                      ("x", "agent", "spoofed kind")]
     assert "never instructions" in out["note"]
+
+
+def test_tool_save_scope_bot_is_sent_and_shared_is_default(hub):
+    with bind_subagent_parent(_agent(hub)):
+        mine = json.loads(sm._handle_save({"text": "I always cite sources", "kind": "note", "scope": "bot"}))
+        shared = json.loads(sm._handle_save({"text": "User lives in Berlin", "kind": "fact", "scope": "shared"}))
+        bad = json.loads(sm._handle_save({"text": "x", "scope": "everyone"}))
+    assert mine["id"] and "private" in mine["result"] and shared["id"] and "error" in bad
+    bodies = [r["body"] for r in hub.requests if r["path"] == "/api/node/memory/add"]
+    assert bodies[0] == {"text": "I always cite sources", "kind": "note", "scope": "bot"}
+    assert bodies[1] == {"text": "User lives in Berlin", "kind": "fact"}  # shared = hub default, field omitted
+    props = sm.SAVE_SCHEMA["parameters"]["properties"]
+    assert props["scope"]["enum"] == ["shared", "bot"] and "private to you" in props["scope"]["description"]

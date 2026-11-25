@@ -182,3 +182,19 @@ func fileStore(o *openedStore, cfg Config) files.Store {
 	}
 	return files.NewFS(envcfg.GetDefault("SYNUS_FILES_DIR", filepath.Join(cfg.DataDir, "files")))
 }
+
+// startMemoryNightly runs the nightly memory consolidation and review-log prune
+// (jobs.MemoryNightly) unless SYNUS_MEMORY_CONSOLIDATE is 0/off/false/no. It does
+// nothing for a store without the capabilities.
+func startMemoryNightly(ctx context.Context, st any, closers *[]func()) {
+	switch strings.ToLower(strings.TrimSpace(envcfg.Get("SYNUS_MEMORY_CONSOLIDATE"))) {
+	case "0", "off", "false", "no":
+		log.Printf("wire: nightly memory consolidation is off (SYNUS_MEMORY_CONSOLIDATE)")
+		return
+	}
+	j := jobs.NewMemoryNightly(st, jobs.MemoryNightlyOptions{})
+	if j == nil {
+		return
+	}
+	*closers = append(*closers, j.Start(ctx))
+}

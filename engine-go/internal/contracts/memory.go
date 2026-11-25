@@ -76,6 +76,16 @@ type Memory struct {
 	Importance int      `json:"importance"` // 1-5; 0 on write means 3
 	Source     string   `json:"source,omitempty"`
 
+	// Scope (Phase 4): MemScopeShared (every bot of the user may recall it;
+	// "" on write and on pre-031 rows) or MemScopeBot (private to BotID: how
+	// that bot does its job). BotID is the bot that wrote it ("" = unknown /
+	// the user); with MemScopeBot it is required.
+	Scope string `json:"scope"`
+	BotID string `json:"bot_id,omitempty"`
+	// LastUsedAt (unix ms) is the last time a run recalled it (0 = never);
+	// consolidation decays the importance of long-unused agent memories.
+	LastUsedAt int64 `json:"last_used_at,omitempty"`
+
 	ValidFrom    int64  `json:"valid_from"`         // 0 on write means now
 	ValidTo      int64  `json:"valid_to,omitempty"` // 0 = current
 	SupersededBy string `json:"superseded_by,omitempty"`
@@ -91,6 +101,17 @@ type Memory struct {
 
 	// Score is set by SearchMemories only (higher is better).
 	Score float64 `json:"score,omitempty"`
+}
+
+// Memory scopes (Memory.Scope).
+const (
+	MemScopeShared = "shared"
+	MemScopeBot    = "bot"
+)
+
+// ValidMemoryScope reports whether s is a scope ("" counts as shared).
+func ValidMemoryScope(s string) bool {
+	return s == "" || s == MemScopeShared || s == MemScopeBot
 }
 
 // MemorySearch tunes SearchMemories. The zero value is a sensible default.
@@ -109,6 +130,13 @@ type MemorySearch struct {
 	// Expand adds 1-hop graph expansion: memories that mention an entity whose
 	// name/alias matches the query join the fusion as a third ranked list.
 	Expand bool
+	// BotID scopes recall to one bot's run (Phase 4): shared memories plus the
+	// bot's own (scope bot, bot_id = BotID); other bots' private memories are
+	// never returned. "" = no scope filter (the user's own views).
+	BotID string
+	// OwnOnly (with BotID): only the bot's own memories, no shared ones (bots
+	// with MemoryPolicy "private").
+	OwnOnly bool
 }
 
 // MemoryList filters ListMemories (newest updated first).
@@ -118,6 +146,54 @@ type MemoryList struct {
 	Before    int64    // unix ms cursor on updated_at (exclusive); 0 = from the newest
 	Limit     int      // <= 0 means 50, capped at 500
 	AllValid  bool     // true = include superseded memories
+	// Scope: "" = any, MemScopeShared or MemScopeBot (exact).
+	Scope string
+	// BotID: "" = any bot, else memories written by / private to that bot
+	// (bot_id = BotID).
+	BotID string
+}
+
+// ConsolidateOpts tunes ConsolidateMemories. The zero value uses the defaults
+// in brackets. Times are unix ms; Now 0 = time.Now().
+type ConsolidateOpts struct {
+	Now int64
+	// MergeCosine: two current memories in the same scope (same bot for
+	// scope bot) embedded with the same model at cosine >= MergeCosine are
+	// near-duplicates [0.92]: the older one is superseded by the newer, which
+	// takes max(importance) and the union of tags. A user memory is never
+	// superseded by an agent one (MemoryTrust).
+	MergeCosine float64
+	// StaleAfter: agent-written result/note memories with importance <= 2 not
+	// updated nor used for this long are retired (valid_to = now,
+	// superseded_by = "") [90 days].
+	StaleAfter int64
+	// DecayAfter: agent-written memories not used nor updated for this long
+	// lose one importance point (never below 1), at most once per DecayAfter
+	// [30 days].
+	DecayAfter int64
+	// Limit caps how many current memories of the user are scanned [2000].
+	Limit int
+}
+
+// ConsolidateReport counts what ConsolidateMemories changed.
+type ConsolidateReport struct {
+	Merged  int `json:"merged"`
+	Retired int `json:"retired"`
+	Decayed int `json:"decayed"`
+}
+
+// MemoryConsolidator is the nightly consolidation boundary (optional; both
+// stores implement it next to MemoryStore).
+type MemoryConsolidator interface {
+	// MemoryUsers lists users that have at least one current memory.
+	MemoryUsers(ctx context.Context) ([]string, error)
+	// ConsolidateMemories merges near-duplicates, retires stale agent
+	// memories and decays unused ones for one user (see ConsolidateOpts).
+	// Idempotent: a second run right after changes nothing.
+	ConsolidateMemories(ctx context.Context, userID string, opts ConsolidateOpts) (ConsolidateReport, error)
+	// TouchMemories sets last_used_at = at (0 = now) on the user's memories
+	// (ids of other users are ignored).
+	TouchMemories(ctx context.Context, userID string, ids []string, at int64) error
 }
 
 // MemEntity is a node of the user's knowledge graph. Unique per
@@ -171,6 +247,11 @@ type MemoryStore interface {
 	// given, one embedded with the same model at cosine >= 0.95 — no row is
 	// inserted: the existing one gets updated_at = now and
 	// importance = max(old, new), and (existingID, true) is returned.
+	//
+	// Phase 4: dedup is per scope — (user, scope-bot, text) where scope-bot is
+	// BotID for MemScopeBot and "" for shared — so the same text may exist
+	// once shared and once privately in each bot. Scope "" is stored as
+	// shared; MemScopeBot without BotID is an error.
 	AddMemory(ctx context.Context, m Memory) (id string, duplicate bool, err error)
 	// GetMemory returns one memory; ErrNotFound when absent or not the user's.
 	GetMemory(ctx context.Context, userID, id string) (Memory, error)

@@ -1071,6 +1071,8 @@ export interface FleetView {
 export type MemoryKind = 'fact' | 'decision' | 'result' | 'file' | 'preference' | 'note';
 export const MEMORY_KINDS: MemoryKind[] = ['fact', 'decision', 'result', 'file', 'preference', 'note'];
 
+export type MemoryScope = 'shared' | 'bot';
+
 export interface Memory {
 	id: string;
 	text: string;
@@ -1097,6 +1099,9 @@ export interface Memory {
 	/** unix ms after which the memory is no longer current (superseded); absent = current */
 	valid_to?: number;
 	superseded_by?: string;
+	/** "shared" = every bot reads it; "bot" = only the bot in bot_id (Phase 4) */
+	scope?: MemoryScope;
+	bot_id?: string | null;
 }
 
 export interface MemEntity {
@@ -1127,6 +1132,10 @@ export interface MemoryFilters {
 	limit?: number;
 	/** unix ms: only memories created before this (paging) */
 	before?: number;
+	/** only this bot's own memories (hub: ?bot=<bot id>) */
+	bot?: string;
+	/** shared (every bot) or bot (one bot's own) memories (hub: ?scope=) */
+	scope?: MemoryScope;
 }
 
 export interface MemoryGraph {
@@ -1142,6 +1151,43 @@ export interface Note {
 	/** "main", a helper's name, or "you" */
 	author: string;
 	text: string;
+	/** unix ms */
+	created_at: number;
+}
+
+// ---- bot rules, per-bot connector access, the reviewer's log, transcribe (Phase 4) ----
+export type ReviewerMode = 'off' | 'review' | 'strict';
+export interface BotRules {
+	rules: string;
+	allow: string[];
+	block: string[];
+	reviewer: ReviewerMode;
+}
+export const BOT_RULES_LIMITS = { rules: 4000, entries: 50, entry: 200 } as const;
+
+export type ConnectorAccess = 'off' | 'read' | 'write';
+export interface BotConnector {
+	connector_id: string;
+	name: string;
+	type: string;
+	access: ConnectorAccess;
+}
+
+export type ReviewVerdict = 'approve' | 'deny' | 'escalate';
+export type ReviewSource = 'block_list' | 'allow_list' | 'connector_access' | 'reviewer' | 'cache' | 'user';
+export interface BotReview {
+	id: string;
+	tool: string;
+	summary: string;
+	verdict: ReviewVerdict;
+	source: ReviewSource;
+	reason: string;
+	model?: string;
+	/** the chat was in Bypass mode, so a block here is a hard stop that Bypass cannot lift */
+	bypass: boolean;
+	where: 'hub' | 'node';
+	task_id?: string;
+	thread_id?: string;
 	/** unix ms */
 	created_at: number;
 }

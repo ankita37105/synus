@@ -104,7 +104,9 @@ export async function request<T = unknown>(path: string, opts: RequestOpts = {})
 		}
 	}
 	if (!res.ok) {
-		const err = (data as { error?: { code?: string; message?: string } } | undefined)?.error;
+		const rawErr = (data as { error?: unknown } | undefined)?.error;
+		// the Phase 4 endpoints answer {"error": "plain message"}; the older ones {"error": {code, message}}
+		const err = (typeof rawErr === 'string' ? { message: rawErr } : rawErr) as { code?: string; message?: string } | undefined;
 		const code = err?.code ?? `http_${res.status}`;
 		if (!opts.anonymous) {
 			// 401: missing/revoked session. 403 account_suspended: the account was suspended.

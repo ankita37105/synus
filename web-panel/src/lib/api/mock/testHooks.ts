@@ -9,6 +9,7 @@ import { envelopeLog } from './secrets';
 import { respondLog } from './tasks';
 import { sendLog } from './threads';
 import { setConnectorEnabled as setEnabled } from './connectors';
+import { controlHooks } from './botControls';
 import type { SynusNode } from '../types';
 
 export function installTestHooks() {
@@ -136,6 +137,12 @@ export function installTestHooks() {
 			connectors: () => S.connectors.map((c) => ({ id: c.id, type: c.type, label: c.label, catalog_id: c.catalog_id })),
 			files: () => S.files.map((f) => ({ id: f.id, name: f.name, size: f.size, thread_id: f.thread_id })),
 			projects: () => S.projects.map((p) => ({ id: p.id, name: p.name, node_id: p.node_id, status: p.status })),
+			/** Phase 4: make POST /api/transcribe answer 400 with this message (null = work again) */
+			setTranscribeFail: (message: string | null) => void (controlHooks.transcribeFail = message),
+			/** Phase 4: make PUT /api/bots/{id}/connectors/{cid} fail with a 500 */
+			setBotConnectorFail: (on: boolean) => void (controlHooks.connectorFail = on),
+			/** Phase 4: size and type of the last audio blob sent to /api/transcribe */
+			lastAudio: () => controlHooks.lastAudio,
 			/** what the mock "database" holds for passwords/sessions (must be hashes) */
 			dbDump: () => JSON.stringify({ users: S.users, sessions: S.sessions })
 		};

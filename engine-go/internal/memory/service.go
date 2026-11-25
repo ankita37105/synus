@@ -275,7 +275,7 @@ func (s *Service) Add(ctx context.Context, m contracts.Memory) (string, bool, er
 	}
 	j := job{userID: m.UserID, memoryID: id, kind: m.Kind, text: m.Text,
 		embed:   s.emb != nil && m.Embedding == nil,
-		extract: s.cfg.Keys != nil && extractKind(m.Kind)}
+		extract: s.cfg.Keys != nil && extractKind(m.Kind) && m.Scope != contracts.MemScopeBot} // a bot-private memory never feeds the shared graph
 	if j.embed || j.extract {
 		s.enqueue(j)
 	}
@@ -348,6 +348,14 @@ type Query struct {
 	Before    int64
 	// AllValid (List only) includes superseded memories.
 	AllValid bool
+	// Scope filters the user's own views (List and Search): "" = any,
+	// contracts.MemScopeShared or contracts.MemScopeBot. BotID with Scope bot
+	// (or alone on List) narrows to that bot's memories.
+	Scope string
+	// BotID: on List a filter (see Scope); on Search it scopes recall to a bot's
+	// run: shared memories plus that bot's own (OwnOnly: its own only).
+	BotID   string
+	OwnOnly bool
 }
 
 // Result is a search answer. Partial is true when the budget ran out before
@@ -357,6 +365,24 @@ type Result struct {
 	Entities []contracts.MemEntity
 	Vector   bool // the query embedding took part
 	Partial  bool
+}
+
+// filterScope keeps the memories of one scope ("" keeps all).
+func filterScope(ms []contracts.Memory, scope string) []contracts.Memory {
+	if scope == "" {
+		return ms
+	}
+	out := ms[:0:0]
+	for _, m := range ms {
+		sc := m.Scope
+		if sc == "" {
+			sc = contracts.MemScopeShared
+		}
+		if sc == scope {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func filterNode(ms []contracts.Memory, node string, k int) []contracts.Memory {
@@ -407,8 +433,12 @@ func (s *Service) Search(ctx context.Context, userID, query string, q Query, bud
 	}
 
 	var res Result
-	opts := contracts.MemorySearch{K: q.K, ProjectID: q.ProjectID, IncludeGlobal: q.ProjectID != "", Kinds: q.Kinds, Expand: true}
-	if q.NodeID != "" {
+	opts := contracts.MemorySearch{K: q.K, ProjectID: q.ProjectID, IncludeGlobal: q.ProjectID != "", Kinds: q.Kinds, Expand: true, BotID: q.BotID, OwnOnly: q.OwnOnly}
+	if q.Scope == contracts.MemScopeBot && q.BotID != "" {
+		opts.OwnOnly = true
+	}
+	post := q.NodeID != "" || q.Scope != ""
+	if post {
 		opts.K = q.K * nodeOverfetch
 	}
 	var emb []float32
@@ -437,7 +467,7 @@ func (s *Service) Search(ctx context.Context, userID, query string, q Query, bud
 			}
 			res.Partial = true
 		}
-		res.Memories = filterNode(mo.ms, q.NodeID, q.K)
+		res.Memories = filterNode(filterScope(mo.ms, q.Scope), q.NodeID, q.K)
 	case <-ctx.Done():
 		res.Partial = true
 	}
@@ -505,7 +535,7 @@ func (s *Service) List(ctx context.Context, userID string, q Query) ([]contracts
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	l := contracts.MemoryList{ProjectID: q.ProjectID, Kinds: q.Kinds, Before: q.Before, Limit: limit, AllValid: q.AllValid}
+	l := contracts.MemoryList{ProjectID: q.ProjectID, Kinds: q.Kinds, Before: q.Before, Limit: limit, AllValid: q.AllValid, Scope: q.Scope, BotID: q.BotID}
 	if q.NodeID != "" {
 		l.Limit = min(limit*nodeOverfetch, 500)
 	}

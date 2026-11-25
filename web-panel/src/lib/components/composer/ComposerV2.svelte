@@ -13,6 +13,8 @@
 	import MicButton from './MicButton.svelte';
 	import { activeMention, insertMention, mentionHandle } from './mentions';
 	import { pasteFiles, pasteHasText, splitUploadable } from './files';
+	import { toast } from '$lib/state/toast.svelte';
+	import { errMessage } from '$lib/api/client';
 	import { voiceFile, type RecorderEnv, type RecorderSnapshot } from './recorder';
 
 	interface Props {
@@ -33,6 +35,9 @@
 		/** browser APIs for the mic (tests/kit); default: the real browser */
 		micEnv?: RecorderEnv;
 		maxRecordMs?: number;
+		/** speech to text (api.transcribe). Given: a recording becomes editable text in the field, not
+		 *  an attachment, and is never sent by itself. Not given: the recording is attached as a file. */
+		transcribe?: (audio: Blob) => Promise<string>;
 	}
 	let {
 		botName,
@@ -46,7 +51,8 @@
 		previewMention = false,
 		micPreview,
 		micEnv,
-		maxRecordMs
+		maxRecordMs,
+		transcribe
 	}: Props = $props();
 
 	const uid = $props.id();
@@ -128,7 +134,7 @@
 	}
 
 	async function submit() {
-		if (!hasContent || sending || disabled) return;
+		if (!hasContent || sending || disabled || transcribing) return;
 		const content = text.trim();
 		const out = [...files];
 		sending = true;
@@ -147,9 +153,38 @@
 		}
 	}
 
-	function onRecorded(blob: Blob) {
-		files = [...files, voiceFile(blob)];
-		void tick().then(() => el?.focus());
+	let transcribing = $state(false);
+	async function onRecorded(blob: Blob) {
+		if (!transcribe) {
+			files = [...files, voiceFile(blob)];
+			void tick().then(() => el?.focus());
+			return;
+		}
+		transcribing = true;
+		note = null;
+		try {
+			const said = (await transcribe(blob)).trim();
+			if (!said) {
+				note = 'Could not hear anything in that recording. Try again.';
+			} else {
+				// insert where the caret is, with a space between it and the neighbouring words
+				const at = Math.min(caret, text.length);
+				const before = text.slice(0, at);
+				const after = text.slice(at);
+				const lead = before && !/\s$/.test(before) ? ' ' : '';
+				const tail = after && !/^\s/.test(after) ? ' ' : '';
+				text = `${before}${lead}${said}${tail}${after}`;
+				caret = (before + lead + said).length;
+			}
+		} catch (e) {
+			note = errMessage(e);
+			toast.err(e);
+		} finally {
+			transcribing = false;
+		}
+		await tick();
+		el?.focus();
+		el?.setSelectionRange(caret, caret);
 	}
 
 	export function focus() {
@@ -226,7 +261,7 @@
 						aria-label={running ? `Send, ${botName} picks it up at its next step` : 'Send'}
 						title="Send (Enter)"
 						data-testid="composer-v2-send"
-						disabled={sending || disabled}
+						disabled={sending || disabled || transcribing}
 						onclick={submit}
 					>
 						<Icon name="arrow-up" size={17} />
@@ -256,7 +291,9 @@
 				{/if}
 			</div>
 		</div>
-		{#if note || micNote}
+		{#if transcribing}
+			<p class="px-3 pb-0.5 pt-1.5 text-micro text-muted" role="status" data-testid="composer-v2-transcribing">Transcribing…</p>
+		{:else if note || micNote}
 			<p class="px-3 pb-0.5 pt-1.5 text-micro text-muted" role="status" data-testid="composer-v2-note">{note ?? micNote}</p>
 		{/if}
 		{#if menuOpen && mention}

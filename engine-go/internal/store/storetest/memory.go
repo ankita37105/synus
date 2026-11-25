@@ -69,6 +69,8 @@ func RunMemory(t *testing.T, st MemoryStore) {
 		return out
 	}
 
+	runBotMemory(t, st, user, mustAdd, ids)
+
 	t.Run("dedup_and_owner_scope", func(t *testing.T) {
 		u, other := user(t), user(t)
 		id := mustAdd(t, contracts.Memory{UserID: u, Kind: contracts.MemFact, Text: "Deploy uses Coolify.",

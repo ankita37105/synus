@@ -7,12 +7,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/synus/hub/internal/connectors"
 	"github.com/synus/hub/internal/connectortools"
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/review"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -30,11 +32,21 @@ const (
 
 var mcpVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 
+// mcpTestHook, set only by tests, runs at the end of registerMCP so a test can
+// swap the reviewer's model picker and budgets.
+var mcpTestHook func(*server)
+
 // mcpState is the per-server state of the MCP endpoint.
 type mcpState struct {
 	tokens *connectortools.Tokens
 
 	approvalWait time.Duration // tests shorten it
+
+	// reviewer is the bot reviewer (nil: reviewer off everywhere); nodeBudget
+	// is how long POST /api/node/review may wait for it.
+	reviewer   *review.Reviewer
+	nodeBudget time.Duration
+	nodeLim    Limiter
 
 	mu    sync.Mutex
 	cache map[string]mcpCacheEntry
@@ -57,11 +69,17 @@ func (s *server) registerMCP(mux *http.ServeMux) {
 		approvalWait: mcpApprovalWait,
 		cache:        map[string]mcpCacheEntry{},
 		pend:         map[string]*mcpPending{},
+		nodeBudget:   nodeReviewBudget,
+		nodeLim:      newRateLimiter(240, time.Minute, nodeLLMRateKeys),
 	}
+	st.reviewer = review.New(hubReviewPicker{s})
 	if st.tokens == nil {
 		st.tokens = connectortools.NewTokens()
 	}
 	s.mcp = st
+	if mcpTestHook != nil {
+		mcpTestHook(s)
+	}
 	mux.HandleFunc("POST /api/mcp", s.handleMCP)
 	mux.HandleFunc("GET /api/mcp", mcpNoStream)
 	mux.HandleFunc("DELETE /api/mcp", mcpNoStream)
@@ -243,8 +261,13 @@ func (s *server) mcpOne(ctx context.Context, id connectortools.NodeIdentity, raw
 		if err != nil {
 			return rpcFail(req.ID, -32603, "could not load connector tools")
 		}
+		task, have := s.nodeTask(ctx, id.UserID, id.NodeID)
+		pol := s.botPolicyFor(ctx, id.UserID, id.NodeID, task, have)
 		list := make([]map[string]any, 0, len(ts))
 		for _, t := range ts {
+			if pol != nil && pol.connAccess(t.ConnectorID) != contracts.ConnWrite && (pol.connAccess(t.ConnectorID) == contracts.ConnOff || t.SideEffect) {
+				continue // off hides the connector, read hides its side-effect tools
+			}
 			list = append(list, map[string]any{
 				"name": t.Name, "description": t.Description, "inputSchema": t.Params,
 				"annotations": map[string]any{"readOnlyHint": !t.SideEffect},
@@ -346,6 +369,13 @@ func (s *server) mcpCall(ctx context.Context, id connectortools.NodeIdentity, to
 	// Purpose binding: keyd mints credentials only for (user, connector, this
 	// server, this tool) and logs each use.
 	ctx = connectors.WithUse(ctx, connectors.Use{NodeID: id.NodeID, Tool: tool.Name, TaskID: task.ID, Purpose: connectors.UseMCPCall})
+	if pol := s.botPolicyFor(ctx, id.UserID, id.NodeID, task, haveTask); pol != nil {
+		if why := pol.connectorRefusal(tool); why != "" {
+			s.logReview(ctx, pol, contracts.ReviewEntry{Tool: tool.Name, Summary: "Use " + tool.Name, ArgsDigest: review.ArgsDigest(args),
+				Verdict: contracts.VerdictDeny, Source: contracts.ReviewByConnector, Reason: why, Where: "hub"})
+			return toolResult(why, true)
+		}
+	}
 	if tool.SideEffect {
 		if err := s.mcpApprove(ctx, id, task, haveTask, tool, args); err != nil {
 			return toolResult(err.Error(), true)
@@ -362,23 +392,94 @@ func (s *server) mcpCall(ctx context.Context, id connectortools.NodeIdentity, to
 // emits an approval_request for the node's running task and blocks
 // until the user decides via POST /api/tasks/{id}/respond (resolveMCPApproval),
 // the wait expires, or the request is cancelled.
-func (s *server) mcpApprove(ctx context.Context, id connectortools.NodeIdentity, task contracts.Task, haveTask bool, tool connectortools.Tool, args json.RawMessage) error {
+// connectorGate runs the hub decision for one side-effect connector call
+// (user rules, the bot's block/allow lists, the reviewer, always-ask) for a
+// node run (mcpApprove) or a cloud run (cloud.go). It returns ask=false and
+// err=nil when the call may run now, err when it is refused, or ask=true with
+// the card's summary and command when the user must decide.
+func (s *server) connectorGate(ctx context.Context, id connectortools.NodeIdentity, task contracts.Task, haveTask bool, tool connectortools.Tool, args json.RawMessage) (ask bool, summary, command string, err error) {
 	var rules []contracts.Rule
 	if rs, err := s.deps.Store.GetRules(ctx, id.UserID); err == nil {
 		rules = rs
 	}
-	switch connectortools.Decide(rules, tool.Name) {
-	case connectortools.Auto:
-		return nil
+	pol := s.botPolicyFor(ctx, id.UserID, id.NodeID, task, haveTask)
+	in := connectortools.DecideInput{Tool: tool.Name, Rules: rules}
+	if pol != nil {
+		in.Allow, in.Block = pol.rules.Allow, pol.rules.Block
+	}
+	dec := connectortools.DecideFor(in)
+	digest := review.ArgsDigest(args)
+	switch dec.Verdict {
+	case connectortools.Blocked:
+		s.logReview(ctx, pol, contracts.ReviewEntry{Tool: tool.Name, Summary: "Use " + tool.Name, ArgsDigest: digest, Verdict: contracts.VerdictDeny,
+			Source: contracts.ReviewByBlockList, Reason: "on the block list: " + dec.Entry, Where: "hub"})
+		return false, "", "", errors.New("this action is on the bot's block list: do not do it, tell the user what needs doing and let them do it")
 	case connectortools.HandOff:
-		return errors.New("the user's permission rules say they do this themselves: do not do it, tell the user what needs doing and let them do it")
+		return false, "", "", errors.New("the user's permission rules say they do this themselves: do not do it, tell the user what needs doing and let them do it")
+	}
+	// The reviewer (never loosened by Bypass): review mode checks calls that
+	// would otherwise ask, strict mode also the ones already allowed.
+	note := ""
+	always := connectortools.AlwaysAsk(tool.Name)
+	explicitAsk := dec.Verdict == connectortools.Ask && dec.Source == connectortools.SourceRule && !dec.AlwaysAsk
+	mode := contracts.ReviewerOff
+	if pol != nil {
+		mode = pol.reviewerMode()
+	}
+	run := false
+	if s.mcp.reviewer != nil && pol != nil {
+		run = mode == contracts.ReviewerStrict || (mode == contracts.ReviewerReview && dec.Verdict == connectortools.Ask)
+	}
+	var promptErr error
+	if run || dec.Verdict != connectortools.Auto {
+		summary, command, _, promptErr = connectortools.ApprovalPrompt(ctx, tool, id.UserID, args)
+	}
+	if run {
+		line := summary
+		if promptErr != nil {
+			line = "Use " + tool.Name
+		}
+		v := s.mcp.reviewer.Review(ctx, pol.reviewRequest(tool.Name, line, args))
+		entry := contracts.ReviewEntry{Tool: tool.Name, Summary: line, ArgsDigest: digest, Verdict: v.Verdict, Source: reviewSource(v),
+			Reason: v.Reason, Model: v.Model, Where: "hub"}
+		switch v.Verdict {
+		case contracts.VerdictDeny:
+			s.logReview(ctx, pol, entry)
+			return false, "", "", errors.New("the bot's reviewer refused this call (" + v.Reason + "): do not do it, tell the user")
+		case contracts.VerdictApprove:
+			s.logReview(ctx, pol, entry)
+			if dec.Verdict == connectortools.Auto {
+				return false, "", "", nil
+			}
+			if !always && !explicitAsk {
+				return false, "", "", nil
+			}
+		default:
+			s.logReview(ctx, pol, entry)
+			note = " Reviewer: " + v.Reason
+		}
+	} else if dec.Verdict == connectortools.Auto {
+		return false, "", "", nil
+	}
+	if always && note == "" {
+		note = " Asked every time: it sends, publishes, pays or deletes."
+	}
+	if promptErr != nil {
+		return false, "", "", promptErr // too large to show in full: denied
+	}
+	if note != "" {
+		summary = clipRunes(strings.TrimSuffix(summary, "?"), 200) + "?" + clipRunes(note, 250)
+	}
+	return true, summary, command, nil
+}
+
+func (s *server) mcpApprove(ctx context.Context, id connectortools.NodeIdentity, task contracts.Task, haveTask bool, tool connectortools.Tool, args json.RawMessage) error {
+	ask, summary, command, err := s.connectorGate(ctx, id, task, haveTask, tool, args)
+	if err != nil || !ask {
+		return err
 	}
 	if !haveTask || s.deps.Link == nil {
 		return errors.New("approval required: this action needs the user's approval but no running task on this server can ask for it")
-	}
-	summary, command, _, err := connectortools.ApprovalPrompt(ctx, tool, id.UserID, args)
-	if err != nil {
-		return err // too large to show in full: denied
 	}
 	st := s.mcp
 	apID := randomID("mcp")

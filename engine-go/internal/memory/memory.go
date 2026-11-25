@@ -104,6 +104,16 @@ func normalize(m contracts.Memory) (contracts.Memory, error) {
 	if !validSource(m.Source) {
 		m.Source = SourceAgent // unknown = least trusted
 	}
+	if !contracts.ValidMemoryScope(m.Scope) {
+		return m, &ErrInvalid{"scope must be shared or bot"}
+	}
+	if m.Scope == "" {
+		m.Scope = contracts.MemScopeShared
+	}
+	m.BotID = strings.TrimSpace(m.BotID)
+	if m.Scope == contracts.MemScopeBot && m.BotID == "" {
+		return m, &ErrInvalid{"a bot memory needs a bot"}
+	}
 	return m, nil
 }
 

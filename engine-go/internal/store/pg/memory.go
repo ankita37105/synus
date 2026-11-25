@@ -53,7 +53,7 @@ func (p *pargs) add(v any) string {
 
 const memCols = `m.id, m.user_id, m.project_id, m.thread_id, m.node_id, m.agent_id, m.task_id, m.session_id,
   m.kind, m.text, m.tags, m.importance, m.source, m.valid_from, m.valid_to, m.superseded_by,
-  m.created_at, m.updated_at, m.embed_model, (m.embedding IS NOT NULL)`
+  m.created_at, m.updated_at, m.embed_model, (m.embedding IS NOT NULL), m.scope, m.bot_id, m.last_used_at`
 
 func scanMemory(r pgx.Row, extra ...any) (contracts.Memory, error) {
 	var m contracts.Memory
@@ -63,7 +63,7 @@ func scanMemory(r pgx.Row, extra ...any) (contracts.Memory, error) {
 	dest := []any{&m.ID, &m.UserID, &m.ProjectID, &m.ThreadID, &m.NodeID, &m.AgentID,
 		&m.TaskID, &m.SessionID, &m.Kind, &m.Text, &tags, &imp, &m.Source,
 		&m.ValidFrom, &validTo, &m.SupersededBy, &m.CreatedAt, &m.UpdatedAt,
-		&m.EmbedModel, &m.HasEmbedding}
+		&m.EmbedModel, &m.HasEmbedding, &m.Scope, &m.BotID, &m.LastUsedAt}
 	if err := r.Scan(append(dest, extra...)...); err != nil {
 		return m, err
 	}
@@ -88,8 +88,18 @@ func checkMemoryInput(m contracts.Memory) error {
 	if len(m.Embedding) > 0 && !memcore.ValidVector(m.Embedding) {
 		return fmt.Errorf("store: memory embedding must be %d finite floats", EmbeddingDim)
 	}
+	if !contracts.ValidMemoryScope(m.Scope) {
+		return fmt.Errorf("store: invalid memory scope %q", m.Scope)
+	}
+	if m.Scope == contracts.MemScopeBot && m.BotID == "" {
+		return errors.New("store: a bot-private memory needs a bot id")
+	}
 	return nil
 }
+
+// memScopeKeySQL is the dedup scope of a memory row (memcore.ScopeKey in SQL);
+// it is the expression of memories_current_scope_hash_idx (migration 031).
+const memScopeKeySQL = `(CASE WHEN scope = 'bot' THEN bot_id ELSE '' END)`
 
 // embArg is the SQL expression + value for an embedding in the active mode.
 func embArg(p *pargs, hv bool, emb []float32) (string, error) {
@@ -125,6 +135,8 @@ func (s *Store) AddMemory(ctx context.Context, m contracts.Memory) (string, bool
 	now := time.Now().UnixMilli()
 	imp := memcore.Importance(m.Importance)
 	hash := memcore.Hash(m.Text)
+	scope := memcore.Scope(m.Scope)
+	sk := memcore.ScopeKey(scope, m.BotID)
 	var id string
 	var dup bool
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -137,7 +149,7 @@ func (s *Store) AddMemory(ctx context.Context, m contracts.Memory) (string, bool
 		if len(m.Embedding) > 0 {
 			// Near-duplicate (cosine >= 0.95, same model) among current memories.
 			var p pargs
-			uP, mP := p.add(m.UserID), p.add(m.EmbedModel)
+			uP, mP, skP := p.add(m.UserID), p.add(m.EmbedModel), p.add(sk)
 			if hv {
 				e, err := embArg(&p, hv, m.Embedding)
 				if err != nil {
@@ -147,6 +159,7 @@ func (s *Store) AddMemory(ctx context.Context, m contracts.Memory) (string, bool
 				var sim float64
 				err = tx.QueryRow(ctx, `SELECT id, 1 - (embedding <=> `+e+`) FROM memories
 					WHERE user_id = `+uP+` AND valid_to IS NULL AND embedding IS NOT NULL AND embed_model = `+mP+`
+					  AND `+memScopeKeySQL+` = `+skP+`
 					ORDER BY embedding <=> `+e+` LIMIT 1`, p.a...).Scan(&bid, &sim)
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return err
@@ -157,6 +170,7 @@ func (s *Store) AddMemory(ctx context.Context, m contracts.Memory) (string, bool
 			} else {
 				rows, err := tx.Query(ctx, `SELECT id, embedding FROM memories
 					WHERE user_id = `+uP+` AND valid_to IS NULL AND embedding IS NOT NULL AND embed_model = `+mP+`
+					  AND `+memScopeKeySQL+` = `+skP+`
 					ORDER BY updated_at DESC LIMIT 500`, p.a...)
 				if err != nil {
 					return err
@@ -200,12 +214,12 @@ func (s *Store) AddMemory(ctx context.Context, m contracts.Memory) (string, bool
 			}
 			embSQL, model = e, m.EmbedModel
 		}
-		vals = append(vals, embSQL, p.add(model))
+		vals = append(vals, embSQL, p.add(model), p.add(scope), p.add(m.BotID))
 		nowP, impP := p.add(now), p.add(imp)
 		return tx.QueryRow(ctx, `INSERT INTO memories(id, user_id, project_id, thread_id, node_id, agent_id,
 			task_id, session_id, kind, text, text_hash, tags, importance, source, valid_from, created_at,
-			updated_at, embedding, embed_model) VALUES(`+strings.Join(vals, ",")+`)
-			ON CONFLICT (user_id, text_hash) WHERE valid_to IS NULL DO UPDATE
+			updated_at, embedding, embed_model, scope, bot_id) VALUES(`+strings.Join(vals, ",")+`)
+			ON CONFLICT (user_id, (CASE WHEN scope = 'bot' THEN bot_id ELSE '' END), text_hash) WHERE valid_to IS NULL DO UPDATE
 			  SET updated_at = `+nowP+`, importance = GREATEST(memories.importance, `+impP+`)
 			RETURNING id, (xmax <> 0)`, p.a...).Scan(&id, &dup)
 	})
@@ -250,6 +264,20 @@ func memFilter(p *pargs, userID, projectID string, includeGlobal bool, kinds []s
 		w = append(w, "m.updated_at >= "+p.add(since))
 	}
 	return strings.Join(w, " AND ")
+}
+
+// searchWhere is memFilter plus the bot scope of a bot's run (see
+// contracts.MemorySearch.BotID/OwnOnly).
+func searchWhere(p *pargs, userID string, o contracts.MemorySearch) string {
+	w := memFilter(p, userID, o.ProjectID, o.IncludeGlobal, o.Kinds, o.Since, o.AsOf, false)
+	switch {
+	case o.BotID == "":
+	case o.OwnOnly:
+		w += " AND m.scope = 'bot' AND m.bot_id = " + p.add(o.BotID)
+	default:
+		w += " AND (m.scope <> 'bot' OR m.bot_id = " + p.add(o.BotID) + ")"
+	}
+	return w
 }
 
 func queryIDs(ctx context.Context, q interface {
@@ -302,7 +330,7 @@ func (s *Store) SearchMemories(ctx context.Context, userID, query string, emb []
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if text != "" {
 			var p pargs
-			where := memFilter(&p, userID, o.ProjectID, o.IncludeGlobal, o.Kinds, o.Since, o.AsOf, false)
+			where := searchWhere(&p, userID, o)
 			tq := p.add(text)
 			ids, err := queryIDs(ctx, tx, `SELECT m.id FROM memories m, websearch_to_tsquery('simple', `+tq+`::text) AS q(query)
 				WHERE `+where+` AND m.tsv @@ q.query ORDER BY ts_rank_cd(m.tsv, q.query) DESC, m.id LIMIT `+p.add(capN), p.a)
@@ -313,7 +341,7 @@ func (s *Store) SearchMemories(ctx context.Context, userID, query string, emb []
 		}
 		if o.Expand && len(toks) > 0 {
 			var p pargs
-			where := memFilter(&p, userID, o.ProjectID, o.IncludeGlobal, o.Kinds, o.Since, o.AsOf, false)
+			where := searchWhere(&p, userID, o)
 			padded := p.add(" " + strings.Join(toks, " ") + " ")
 			ids, err := queryIDs(ctx, tx, `WITH ents AS (
 				  SELECT e.id FROM mem_entities e WHERE e.user_id = $1 AND (
@@ -337,7 +365,7 @@ func (s *Store) SearchMemories(ctx context.Context, userID, query string, emb []
 				}
 			}
 			var p pargs
-			where := memFilter(&p, userID, o.ProjectID, o.IncludeGlobal, o.Kinds, o.Since, o.AsOf, false)
+			where := searchWhere(&p, userID, o)
 			if o.EmbedModel != "" {
 				where += " AND m.embed_model = " + p.add(o.EmbedModel)
 			}
@@ -354,7 +382,7 @@ func (s *Store) SearchMemories(ctx context.Context, userID, query string, emb []
 		}
 		if (len(emb) > 0 && !hv) || text == "" {
 			var p pargs
-			where := memFilter(&p, userID, o.ProjectID, o.IncludeGlobal, o.Kinds, o.Since, o.AsOf, false)
+			where := searchWhere(&p, userID, o)
 			ids, err := queryIDs(ctx, tx, `SELECT m.id FROM memories m WHERE `+where+
 				` ORDER BY m.updated_at DESC LIMIT `+p.add(capN), p.a)
 			if err != nil {
@@ -434,6 +462,12 @@ func (s *Store) ListMemories(ctx context.Context, userID string, q contracts.Mem
 	}
 	var p pargs
 	where := memFilter(&p, userID, q.ProjectID, false, q.Kinds, 0, 0, q.AllValid)
+	if q.Scope != "" {
+		where += " AND m.scope = " + p.add(q.Scope)
+	}
+	if q.BotID != "" {
+		where += " AND m.bot_id = " + p.add(q.BotID)
+	}
 	if q.Before > 0 {
 		where += " AND m.updated_at < " + p.add(q.Before)
 	}
@@ -556,7 +590,8 @@ func purgeMemories(ctx context.Context, tx pgx.Tx, userID string, ids []string) 
 			}
 			tag, err := tx.Exec(ctx, `UPDATE memories m SET valid_to = NULL, superseded_by = '', updated_at = $1
 				WHERE m.user_id = $2 AND m.id = $3 AND NOT EXISTS (
-				  SELECT 1 FROM memories c WHERE c.user_id = m.user_id AND c.text_hash = m.text_hash AND c.valid_to IS NULL)`,
+				  SELECT 1 FROM memories c WHERE c.user_id = m.user_id AND c.text_hash = m.text_hash AND c.valid_to IS NULL
+				    AND (CASE WHEN c.scope = 'bot' THEN c.bot_id ELSE '' END) = (CASE WHEN m.scope = 'bot' THEN m.bot_id ELSE '' END))`,
 				now, userID, p.id)
 			if err != nil {
 				return 0, err

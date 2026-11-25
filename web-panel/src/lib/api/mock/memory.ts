@@ -166,6 +166,9 @@ function seed(): UserState {
 			tags: ENTITIES.filter(([n]) => text.includes(n)).map(([n]) => n.toLowerCase()),
 			embedded: i % 6 !== 5,
 			agent_id: i % 4 === 0 ? `helper-${i}` : null,
+			// Phase 4: most memories are shared; some belong to one bot (ids match mock/botControls.ts)
+			scope: i % 6 === 1 || i % 6 === 4 ? ('bot' as const) : ('shared' as const),
+			bot_id: i % 6 === 1 ? 'bot-ana' : i % 6 === 4 ? 'bot-ron' : null,
 			importance: (i % 5) + 1,
 			source: kind === 'result' ? 'task summary' : 'agent',
 			created_at: now - (i * 97 + (i % 7) * 13) * 60_000
@@ -205,11 +208,13 @@ export function registerMemoryMock({ route, json, fail }: MemoryMockCtx) {
 		const project = q.get('project') ?? '';
 		const server = q.get('server') ?? '';
 		const before = Number(q.get('before') ?? 0);
+		const bot = q.get('bot') ?? '';
+		const scope = q.get('scope') ?? '';
 		if (q.get('before') && !(before >= 0)) return fail(400, 'invalid_before', 'before must be a unix time in milliseconds');
 		const lim = Number(q.get('limit') ?? 0);
 		const limit = lim > 0 && lim <= 100 ? lim : 50;
 		const list = s.memories
-			.filter((m) => (!kind || kind.split(',').includes(m.kind)) && (!before || m.created_at < before) && (!project || m.project_id === project) && (!server || m.node_id === server))
+			.filter((m) => (!kind || kind.split(',').includes(m.kind)) && (!before || m.created_at < before) && (!project || m.project_id === project) && (!server || m.node_id === server) && (!bot || m.bot_id === bot) && (!scope || m.scope === scope))
 			.map((m) => ({ ...m, score: matches(m.text, query) }))
 			.filter((m) => m.score > 0)
 			.sort((a, b) => (query ? b.score - a.score : 0) || b.created_at - a.created_at)

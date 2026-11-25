@@ -16,10 +16,11 @@ type fakeMemSearch struct {
 	gotK  int
 	gotQ  string
 	gotID string
+	gotScope MemoryScope
 }
 
-func (f *fakeMemSearch) Search(_ context.Context, userID, query string, k int) ([]MemoryHit, error) {
-	f.gotID, f.gotQ, f.gotK = userID, query, k
+func (f *fakeMemSearch) Search(_ context.Context, userID, query string, k int, scope MemoryScope) ([]MemoryHit, error) {
+	f.gotID, f.gotQ, f.gotK, f.gotScope = userID, query, k, scope
 	return f.hits, f.err
 }
 

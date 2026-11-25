@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -25,6 +26,9 @@ var AgentConfigKeys = []string{
 	"approvals.mode", "approvals.timeout", "approvals.allow_always", "approvals.cron_mode",
 	"disabled_toolsets", "platform_toolsets", "delegation.enabled", "delegation.max_concurrent_children",
 	"web.backend", "mcp_servers", "platforms.telegram.enabled", "platforms.discord.enabled",
+	// Phase 4: command globs refused unconditionally (also under Bypass), and the subset Synus
+	// added from bot block lists (bookkeeping, so the hub removes only its own entries).
+	"approvals.deny", "synus.bot_deny",
 }
 
 // GatewayPlatformsEnv is the allowlist the agent's gateway reads (gateway/run.py
@@ -292,6 +296,35 @@ var cfgSpecs = map[string]cfgSpec{
 	"delegation.max_concurrent_children": {[]string{"delegation", "max_concurrent_children"}, intV(1, 32)},
 	"web.backend":                        {[]string{"web", "backend"}, webBackendV},
 	"mcp_servers":                        {[]string{"mcp_servers"}, mcpServersV},
+	"approvals.deny":                     {[]string{"approvals", "deny"}, denyListV},
+	"synus.bot_deny":                     {[]string{"synus", "bot_deny"}, denyListV},
+}
+
+// Bounds of approvals.deny (mirror engine-go wire.MaxDenyEntries / MaxDenyRunes).
+const (
+	maxDenyEntries = 200
+	maxDenyRunes   = 256
+)
+
+// denyListV: a list (or null) of non-empty single-line fnmatch globs ("rm -rf *").
+func denyListV(raw json.RawMessage) (any, error) {
+	if isNull(raw) {
+		return []string{}, nil
+	}
+	var l []string
+	if err := json.Unmarshal(raw, &l); err != nil || len(l) > maxDenyEntries {
+		return nil, ErrConfigValue
+	}
+	for _, s := range l {
+		if strings.TrimSpace(s) == "" || utf8.RuneCountInString(s) > maxDenyRunes ||
+			strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return nil, ErrConfigValue
+		}
+	}
+	if l == nil {
+		l = []string{}
+	}
+	return l, nil
 }
 
 // gatewayPlatformKeys maps the platforms.<p>.enabled keys to the gateway platform name.

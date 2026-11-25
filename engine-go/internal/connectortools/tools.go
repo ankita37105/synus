@@ -33,6 +33,9 @@ type Tool struct {
 	Name        string
 	Description string
 	Params      json.RawMessage // JSON Schema (object)
+	// ConnectorID is the connector the tool belongs to (filled by ForUserWith);
+	// per-bot connector access is checked against it.
+	ConnectorID string
 	// SideEffect tools change something outside Synus (send, create, update,
 	// upload); callers must obtain the user's approval first.
 	SideEffect bool
@@ -103,12 +106,15 @@ func ForUserWith(ctx context.Context, svc connectors.Service, userID string, opt
 	var out []Tool
 	seenType := map[string]bool{}
 	names := map[string]bool{}
-	add := func(ts []Tool) {
+	add := func(connID string, ts []Tool) {
 		for _, t := range ts {
 			if names[t.Name] {
 				continue
 			}
 			names[t.Name] = true
+			if t.ConnectorID == "" {
+				t.ConnectorID = connID
+			}
 			out = append(out, t)
 		}
 	}
@@ -120,12 +126,12 @@ func ForUserWith(ctx context.Context, svc connectors.Service, userID string, opt
 		case connectors.TypeGoogle:
 			if !seenType[c.Type] { // one Google account's tools; first connected wins
 				seenType[c.Type] = true
-				add(e.googleTools(c))
+				add(c.ID, e.googleTools(c))
 			}
 		case connectors.TypeGitHub:
 			if !seenType[c.Type] {
 				seenType[c.Type] = true
-				add(e.githubTools(c))
+				add(c.ID, e.githubTools(c))
 			}
 		case connectors.TypeMCP:
 			lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -135,7 +141,7 @@ func ForUserWith(ctx context.Context, svc connectors.Service, userID string, opt
 				log.Printf("connectortools: mcp connector %s: %v", c.ID, err)
 				continue
 			}
-			add(ts)
+			add(c.ID, ts)
 		}
 	}
 	return out, nil

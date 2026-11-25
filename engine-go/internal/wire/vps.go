@@ -3,6 +3,7 @@ package wire
 import (
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 )
 
 // ---- v3.3: VPS runtime (docs/SYNUS-API.md "VPS runtime") ----
@@ -271,7 +272,24 @@ var AgentConfigKeys = []string{
 	"mcp_servers",                        // {name: {...}} (synus-connectors stays hub-managed)
 	"platforms.telegram.enabled",         // bool; the token is a sealed platform_token secret
 	"platforms.discord.enabled",          // bool
+	// Phase 4: command globs (fnmatch, like "rm -rf *") the agent refuses
+	// unconditionally, also under Bypass. The hub merges the bots' block
+	// lists into it (httpapi/botrules_deny.go) next to the user's own entries.
+	ApprovalsDenyKey, // [string]
+	// The entries of approvals.deny that Synus added from bot block lists, so
+	// a removed block entry removes only Synus's copy. Bookkeeping only.
+	SynusBotDenyKey, // [string]
 }
+
+// Agent config keys of the bot block lists (Phase 4). Older links do not know
+// them and refuse a set naming them (CodeNotAllowed).
+const (
+	ApprovalsDenyKey = "approvals.deny"
+	SynusBotDenyKey  = "synus.bot_deny"
+	// MaxDenyEntries / MaxDenyRunes bound approvals.deny (the link checks again).
+	MaxDenyEntries = 200
+	MaxDenyRunes   = 256
+)
 
 // AgentConfigKeyAllowed reports whether k is in AgentConfigKeys.
 func AgentConfigKeyAllowed(k string) bool {
@@ -294,6 +312,8 @@ const (
 // enforces (the link checks every key again). Keys without a rule pass.
 func AgentConfigValueValid(k string, v json.RawMessage) bool {
 	switch k {
+	case ApprovalsDenyKey, SynusBotDenyKey:
+		return DenyListValid(v)
 	case "delegation.max_concurrent_children":
 		var x any
 		d := json.NewDecoder(strings.NewReader(string(v)))
@@ -486,3 +506,24 @@ type NodeFileEvent struct {
 	// hub relays it so the panel can attach the file to that helper.
 	AgentID string `json:"agent_id,omitempty"`
 }
+
+// DenyListValid reports whether v is a JSON list (or null) of at most
+// MaxDenyEntries non-empty single-line strings of at most MaxDenyRunes runes.
+func DenyListValid(v json.RawMessage) bool {
+	if strings.TrimSpace(string(v)) == "null" {
+		return true
+	}
+	var l []string
+	if err := json.Unmarshal(v, &l); err != nil || len(l) > MaxDenyEntries {
+		return false
+	}
+	for _, s := range l {
+		if strings.TrimSpace(s) == "" || utf8.RuneCountInString(s) > MaxDenyRunes || strings.IndexFunc(s, isCtl) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// isCtl: control characters (newlines included) are never part of a deny glob.
+func isCtl(r rune) bool { return r < 0x20 || r == 0x7f }
