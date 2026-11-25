@@ -25,6 +25,7 @@ type memberStub struct {
 	models []string
 	auths  []string
 	reply  string
+	list   []string // model ids /models lists (default: gpt-a)
 }
 
 func newMemberStub(t *testing.T, reply string) *memberStub {
@@ -33,7 +34,18 @@ func newMemberStub(t *testing.T, reply string) *memberStub {
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		if strings.HasSuffix(r.URL.Path, "/models") {
-			fmt.Fprint(w, `{"data":[{"id":"gpt-a"}]}`)
+			m.mu.Lock()
+			list := m.list
+			m.mu.Unlock()
+			if len(list) == 0 {
+				fmt.Fprint(w, `{"data":[{"id":"gpt-a"}]}`)
+				return
+			}
+			var ids []string
+			for _, id := range list {
+				ids = append(ids, fmt.Sprintf(`{"id":%q}`, id))
+			}
+			fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(ids, ","))
 			return
 		}
 		m.mu.Lock()

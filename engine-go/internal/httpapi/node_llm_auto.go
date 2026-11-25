@@ -20,11 +20,28 @@ import (
 // stop at the first key: when the chosen (key, model) fails before any byte
 // reached the node (429, quota, 5xx, network, empty reply), the proxy moves on
 // to the next of the owner's hub keys in Auto order (orch.AutoFailover, the
-// same trust ranking as the pick). The node cannot choose these keys; only the
-// hub fails over, for the run's own task.
+// same trust ranking as the pick), one model per provider first: a provider
+// that refuses as a whole (429, quota, bad key) is not retried with its other
+// models. The node cannot choose these keys; only the hub fails over, for the
+// run's own task.
 
-// maxAutoFailover caps the extra upstream attempts of one Auto request.
-const maxAutoFailover = 3
+// maxAutoFailover caps the extra upstream attempts of one Auto request (one
+// per provider first, see serveTarget); maxCoolingTries caps the last-resort
+// attempts on models the hub is briefly skipping.
+const (
+	maxAutoFailover = 6
+	maxCoolingTries = 2
+)
+
+// keyWideFail: the failure refuses every model of the key, not just this one
+// (a rate limit, a used-up quota or plan, a rejected key).
+func keyWideFail(f *attemptFail) bool {
+	if f == nil || f.skip {
+		return false
+	}
+	o := f.outcome
+	return o.Quota || o.Status == 429 || o.Status == 402 || o.Status == 401 || o.Status == 403
+}
 
 // serveTarget answers one request on target t (see above).
 func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, wireName string, ep llmEndpoint, body []byte, t *llmTarget) {
@@ -64,48 +81,87 @@ func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, wireName st
 	node := nodeFrom(ctx)
 	free := fail == nil // the request's own budget charge is still unused
 	tried := map[string]bool{t.secretID + "|" + llm.ModelKey(model): true}
-	extra := 0
-	for _, c := range s.orch.AutoFailover(ctx, node.UserID, node.ID, "") {
-		if extra >= maxAutoFailover || ctx.Err() != nil {
-			break
+	// Keys this request already used, and keys it saw refuse as a whole (rate
+	// limit, used-up quota, bad key): another model of a refusing key would be
+	// refused the same way, so the chain moves to the next provider instead.
+	usedKey := map[string]bool{}
+	deadKey := map[string]bool{}
+	if fail != nil {
+		usedKey[t.secretID] = true
+		if keyWideFail(fail) {
+			deadKey[t.secretID] = true
 		}
-		if stale > 0 {
-			// The chain's time budget: later attempts get what is left of it.
-			if rem := time.Until(chainEnd); rem < autoMinAttempt {
-				break
-			} else if rem < stale {
-				stale = rem
+	}
+	cands := s.orch.AutoFailover(ctx, node.UserID, node.ID, "")
+	extra, coolTries := 0, 0
+chain:
+	// Pass 1: one healthy model on each provider not used yet, so a rate
+	// limited provider with many models cannot use up the whole chain.
+	// Pass 2: the other healthy models of providers that did not refuse.
+	// Pass 3 (last resort): models the hub is only briefly skipping (a
+	// rate limit or a slow reply, not a used-up quota) on other providers;
+	// a likely refusal beats a certain one.
+	for pass := 1; pass <= 3; pass++ {
+		for _, c := range cands {
+			if extra >= maxAutoFailover || ctx.Err() != nil {
+				break chain
 			}
-		}
-		k := c.SecretID + "|" + llm.ModelKey(c.Model)
-		if tried[k] {
-			continue
-		}
-		tried[k] = true
-		dep := pool.Deployment{SecretID: c.SecretID, Model: c.Model}
-		if h.Cooling(dep) {
-			continue // includes every model of a key whose quota ran out
-		}
-		nt, rf := s.targetFor(ctx, node.UserID, c.SecretID)
-		if rf != nil {
-			continue
-		}
-		if !free && !s.spendLLMBudgetBot(ctx, node.UserID, recBot(w)) {
-			break
-		}
-		free = false
-		extra++
-		llmAuditf("node_llm user=%s node=%s task=%s auto_failover from=%s/%s to=%s/%s", node.UserID, node.ID, cl.Task, t.secretID, model, c.SecretID, c.Model)
-		if rec != nil {
-			rec.secret, rec.model = c.SecretID, c.Model
-		}
-		f := s.attemptTarget(w, r, ep, nt, setBodyModel(body, c.Model), dep, h, stale)
-		if f == nil {
-			return
-		}
-		fail = f
-		if !failoverWorthy(f) {
-			break
+			k := c.SecretID + "|" + llm.ModelKey(c.Model)
+			if tried[k] || deadKey[c.SecretID] {
+				continue
+			}
+			dep := pool.Deployment{SecretID: c.SecretID, Model: c.Model}
+			cooling := h.Cooling(dep)
+			switch pass {
+			case 1:
+				if usedKey[c.SecretID] || cooling {
+					continue
+				}
+			case 2:
+				if cooling {
+					continue
+				}
+			case 3:
+				if _, out := h.KeyCooling(c.SecretID); out || usedKey[c.SecretID] || coolTries >= maxCoolingTries {
+					continue
+				}
+				coolTries++
+			}
+			if stale > 0 {
+				// The chain's time budget: later attempts get what is left of it.
+				if rem := time.Until(chainEnd); rem < autoMinAttempt {
+					break chain
+				} else if rem < stale {
+					stale = rem
+				}
+			}
+			tried[k] = true
+			nt, rf := s.targetFor(ctx, node.UserID, c.SecretID)
+			if rf != nil {
+				deadKey[c.SecretID] = true
+				continue
+			}
+			if !free && !s.spendLLMBudgetBot(ctx, node.UserID, recBot(w)) {
+				break chain
+			}
+			free = false
+			extra++
+			usedKey[c.SecretID] = true
+			llmAuditf("node_llm user=%s node=%s task=%s auto_failover from=%s/%s to=%s/%s pass=%d", node.UserID, node.ID, cl.Task, t.secretID, model, c.SecretID, c.Model, pass)
+			if rec != nil {
+				rec.secret, rec.model = c.SecretID, c.Model
+			}
+			f := s.attemptTarget(w, r, ep, nt, setBodyModel(body, c.Model), dep, h, stale)
+			if f == nil {
+				return
+			}
+			fail = f
+			if !failoverWorthy(f) {
+				break chain
+			}
+			if keyWideFail(f) {
+				deadKey[c.SecretID] = true
+			}
 		}
 	}
 	if fail == nil {

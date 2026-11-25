@@ -77,3 +77,45 @@ func TestAutoRun_BadRequestDoesNotFailOver(t *testing.T) {
 		t.Fatalf("%d (b calls %d)", code, p.b.n())
 	}
 }
+
+// A rate limited provider with many models does not use up the failover
+// chain: after its first 429 the chain moves to the next provider.
+func TestAutoRun_RateLimitedProviderSkippedForNextProvider(t *testing.T) {
+	p := autoEnv(t)
+	c := newMemberStub(t, "from-C")
+	p.b.list = []string{"gpt-5-b1", "gpt-5-b2", "gpt-5-b3", "gpt-5-b4", "gpt-5-b5", "gpt-5-b6"}
+	p.poolSecret(p.tok, "kc", c, "sk-cccccccccccc")
+	p.task("auto3", contracts.TaskRunning, "ka", "gpt-a")
+	tok := p.scopedToken(llmClaims{Task: "auto3", Secret: "ka", Auto: true})
+	p.a.set("quota")
+	p.b.set("429")
+	code, raw := p.call("POST", pChat, tok, nil, `{"model":"gpt-a","messages":[{"role":"user","content":"hi"}]}`)
+	if code != 200 || !strings.Contains(raw, "from-C") {
+		t.Fatalf("%d %s (a=%d b=%d c=%d)", code, raw, p.a.n(), p.b.n(), c.n())
+	}
+	if p.b.n() != 1 {
+		t.Fatalf("rate limited provider was called %d times, want 1", p.b.n())
+	}
+}
+
+// When the only other provider is briefly cooling (an earlier rate limit) and
+// the chosen key's quota is used up, the request still tries that provider
+// instead of failing on the used-up key again.
+func TestAutoRun_TriesCoolingProviderOverUsedUpKey(t *testing.T) {
+	p := autoEnv(t)
+	p.task("auto4", contracts.TaskRunning, "ka", "gpt-a")
+	tok := p.scopedToken(llmClaims{Task: "auto4", Secret: "ka", Auto: true})
+	p.a.set("quota")
+	p.b.set("429")
+	if code, _ := p.call("POST", pChat, tok, nil, `{"model":"gpt-a","messages":[{"role":"user","content":"hi"}]}`); code != 429 {
+		t.Fatalf("first call = %d, want 429 (both providers refuse)", code)
+	}
+	p.b.set("ok")
+	code, raw := p.call("POST", pChat, tok, nil, `{"model":"gpt-a","messages":[{"role":"user","content":"hi"}]}`)
+	if code != 200 || !strings.Contains(raw, "from-B") {
+		t.Fatalf("%d %s (a=%d b=%d)", code, raw, p.a.n(), p.b.n())
+	}
+	if p.a.n() != 1 {
+		t.Fatalf("used-up key called %d times, want 1", p.a.n())
+	}
+}
