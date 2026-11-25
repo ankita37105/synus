@@ -415,7 +415,7 @@ func TestRoutine_PostSystemLineAndEnsureDM(t *testing.T) {
 		t.Fatalf("%+v %v", m, err)
 	}
 	for i := 0; i < 3; i++ {
-		th, err := e.o.EnsureBotDM(e.ctx, e.user, b.ID)
+		th, err := e.o.EnsureBotDMByID(e.ctx, e.user, b.ID)
 		if err != nil || th.Kind != contracts.ThreadKindDM || th.ID != m.ThreadID {
 			t.Fatalf("dm %+v %v", th, err)
 		}

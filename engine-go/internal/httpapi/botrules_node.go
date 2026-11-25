@@ -130,7 +130,8 @@ func (s *server) handleNodeReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !haveTask {
-		task, haveTask = s.nodeTask(ctx, node.UserID, node.ID)
+		ref := s.mcpTask(ctx, node.UserID, node.ID)
+		task, haveTask = ref.task, ref.have
 	}
 	writeJSON(w, http.StatusOK, s.nodeReview(ctx, node, task, haveTask, in))
 }

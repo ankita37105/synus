@@ -264,7 +264,8 @@ func (s *server) mcpOne(ctx context.Context, id connectortools.NodeIdentity, raw
 		if err != nil {
 			return rpcFail(req.ID, -32603, "could not load connector tools")
 		}
-		task, have := s.nodeTask(ctx, id.UserID, id.NodeID)
+		ref := s.mcpTask(ctx, id.UserID, id.NodeID)
+		task, have := ref.task, ref.have
 		pol := s.botPolicyFor(ctx, id.UserID, id.NodeID, task, have)
 		list := make([]map[string]any, 0, len(ts))
 		for _, t := range ts {

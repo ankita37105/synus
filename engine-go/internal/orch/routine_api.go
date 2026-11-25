@@ -54,8 +54,8 @@ func (o *Orch) PostSystemLine(ctx context.Context, userID, botID, content string
 	return o.postSystemLine(ctx, userID, botID, content, meta)
 }
 
-// EnsureBotDM returns the bot's DM thread, creating it (and recording
+// EnsureBotDMByID returns the bot's DM thread, creating it (and recording
 // Bot.DMThreadID) when missing.
-func (o *Orch) EnsureBotDM(ctx context.Context, userID, botID string) (contracts.Thread, error) {
+func (o *Orch) EnsureBotDMByID(ctx context.Context, userID, botID string) (contracts.Thread, error) {
 	return o.ensureBotDM(ctx, userID, botID)
 }

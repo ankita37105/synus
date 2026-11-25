@@ -591,7 +591,7 @@ func splitQuiet(reply string) (body string, quiet bool) {
 
 // postRoutineResult posts the run's system line and then the result as the bot.
 func (o *Orch) postRoutineResult(ctx context.Context, r contracts.Routine, run contracts.RoutineRun, result string) error {
-	dm, err := o.EnsureBotDM(ctx, r.UserID, r.BotID)
+	dm, err := o.EnsureBotDMByID(ctx, r.UserID, r.BotID)
 	if err != nil {
 		return err
 	}

@@ -68,8 +68,8 @@ var (
 	botRulesSchemaMu   sync.Mutex
 )
 
-// rdb returns control.db with the bot rule tables guaranteed to exist.
-func (s *Store) rdb(ctx context.Context) (*sql.DB, error) {
+// botRulesDB returns control.db with the bot rule tables guaranteed to exist.
+func (s *Store) botRulesDB(ctx context.Context) (*sql.DB, error) {
 	if _, ok := botRulesSchemaDone.Load(s); ok {
 		return s.control, nil
 	}
@@ -96,7 +96,7 @@ func (s *Store) ownBot(ctx context.Context, userID, botID string) (*sql.DB, erro
 	if _, err := s.GetBot(ctx, userID, botID); err != nil {
 		return nil, err
 	}
-	return s.rdb(ctx)
+	return s.botRulesDB(ctx)
 }
 
 func invalidRules(format string, a ...any) error {
@@ -317,7 +317,7 @@ func (s *Store) ListReviews(ctx context.Context, userID, botID string, before ti
 
 // PruneReviews deletes entries older than cutoff.
 func (s *Store) PruneReviews(ctx context.Context, cutoff time.Time) (int, error) {
-	db, err := s.rdb(ctx)
+	db, err := s.botRulesDB(ctx)
 	if err != nil {
 		return 0, err
 	}

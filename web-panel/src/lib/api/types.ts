@@ -291,15 +291,11 @@ export interface Thread {
 	node_id?: string | null;
 	/** null/absent = quick chat */
 	project_id?: string | null;
-	/** Phase 3: "channel" for a group chat of bots (docs/specs/PHASE3-BOT-MESSAGING.md section 6) */
-	kind?: string;
-	/** the bot this chat belongs to (a channel: its lead) */
-	bot_id?: string | null;
 	created_at: string | number;
 	updated_at: string | number;
-	/** the bot this chat belongs to (bot hubs; the default bot for pre-bot chats) */
+	/** the bot this chat belongs to (bot hubs; the default bot for pre-bot chats; a channel: its lead) */
 	bot_id?: string | null;
-	/** "" / absent is a topic */
+	/** "" / absent is a topic; "channel" is a group chat of bots (Phase 3) */
 	kind?: ThreadKind | '';
 	/** one line of the latest message */
 	last_preview?: string;
