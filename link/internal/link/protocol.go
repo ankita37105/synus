@@ -142,6 +142,15 @@ type RunData struct {
 	// routineKey is set by the link (routine.go): the --task value a routine run passes to
 	// synus-routine (the hub's report key when it is a safe file name, else task id + nonce).
 	routineKey string
+	// Phase 3 bot messaging (CapChannels; docs/specs/PHASE3-BOT-MESSAGING.md section 5).
+	// ThreadKind is "channel" for a channel thread (several bots in one thread), "" otherwise: a
+	// channel run keeps its own agent session per bot (cyclesession.go runSessionKey).
+	ThreadKind string `json:"thread_kind,omitempty"`
+	// Roster lists the bots of this channel, or on a DM run the user's other bots (<= 12).
+	Roster []RunRosterBot `json:"roster,omitempty"`
+	// BotMessage is set when this run answers a message another of the user's bots sent
+	// (message_bot); its text is untrusted and fenced (runcontext.go).
+	BotMessage *RunBotMessage `json:"bot_message,omitempty"`
 
 	// reportKey is set by the link (never sent by the hub): the --task value a mission cycle
 	// passes to synus-mission, the task id plus a per-run nonce (mission.go).
@@ -184,6 +193,29 @@ type RunBot struct {
 	Instructions string `json:"instructions,omitempty"`
 	// Summary is the rolling summary of earlier chat when FreshSession is set.
 	Summary string `json:"summary,omitempty"`
+}
+
+// ThreadKindChannel is run.thread_kind of a channel thread.
+const ThreadKindChannel = "channel"
+
+// RunRosterBot is one entry of run.roster (Phase 3).
+type RunRosterBot struct {
+	ID     string `json:"id"`
+	Handle string `json:"handle"`
+	Name   string `json:"name"`
+	Label  string `json:"label,omitempty"`
+	Lead   bool   `json:"lead,omitempty"`
+}
+
+// RunBotMessage is run.bot_message (Phase 3): the message from another bot this run answers.
+type RunBotMessage struct {
+	FromID      string `json:"from_id"`
+	FromHandle  string `json:"from_handle"`
+	FromName    string `json:"from_name"`
+	Kind        string `json:"kind"` // "message" | "reply"
+	LinkID      string `json:"link_id"`
+	ExpectReply bool   `json:"expect_reply"`
+	Text        string `json:"text"`
 }
 
 // RunFollowUp is run.followup.
@@ -351,6 +383,7 @@ const (
 	CapReattach        = "reattach"
 	CapBots            = "bots"     // run.bot + run.fresh_session understood (Phase 1)
 	CapRoutines        = "routines" // run.routine understood, routine_report sent (Phase 2)
+	CapChannels        = "channels" // run.thread_kind, run.roster, run.bot_message understood (Phase 3)
 )
 
 // Ack codes (ack.code).

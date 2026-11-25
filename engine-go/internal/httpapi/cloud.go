@@ -61,6 +61,8 @@ func (s *server) initCloud() {
 		Store: s.deps.Store, Emit: s.deps.Link, Memory: s.orch, Tools: tb, Files: s.deps.Files,
 	}
 	cfg.Transcribe = transcribeResolver(s.deps.Store, s.deps.HubKeys, nil)
+	cfg.BotMsg = s.orch                     // message_bot / list_bots (Phase 3)
+	cfg.OnFinish = s.orch.CloudTaskFinished // a bot's answer goes back to its sender
 	if f := s.orch.Fleet(); f != nil {
 		cfg.Fleet = f
 	}
@@ -74,6 +76,8 @@ func (s *server) initCloud() {
 	cfg.ConnectorTools = withSkillTools(base, s.skills)
 	s.cloud = cloudagent.New(cfg)
 	s.orch.SetCloudRunner(s) // routine runs of cloud bots (cloud_routine.go)
+	s.orch.SetCloudBotStarter(s.startCloudBotTask)
+	s.orch.SetCloudInjector(s.cloud.Inject)
 	go func() {
 		<-s.deps.Link.Done()
 		s.cloud.Close()

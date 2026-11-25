@@ -32,6 +32,7 @@ import { registerSecretListRoute, registerSecretRoutes } from './secrets';
 import { registerProjectRoutes } from './projects';
 import { registerThreadRoutes } from './threads';
 import { registerBotRoutes } from './bots';
+import { registerChannelRoutes } from './channels';
 import { registerFileRoutes } from './files';
 import { registerTaskRoutes } from './tasks';
 import { registerConnectorRoutes } from './connectors';
@@ -52,7 +53,8 @@ registerMemoryAndPools(); // shared memory, model pools
 registerSecretRoutes(); // secrets CRUD + key test + GET /api/models
 registerProjectRoutes();
 registerBotRoutes(); // bots, folders, DMs
-registerThreadRoutes(); // chats + messages (starts runs)
+registerChannelRoutes(); // channels + bot-link exchanges (Phase 3)
+registerThreadRoutes(); // chats + messages (starts runs; channel sends and bot handoffs go to channels.ts)
 registerFileRoutes();
 registerTaskRoutes();
 registerConnectorRoutes();

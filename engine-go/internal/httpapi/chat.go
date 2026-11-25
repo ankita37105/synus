@@ -101,6 +101,11 @@ func (s *server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if thread.Kind == contracts.ThreadKindChannel {
+		// A channel: one task per addressed bot (channels.go).
+		s.postChannelMessage(w, r, thread, cloudMsg{thread: thread, content: content, mode: mode, secretID: in.ModelSecretID, model: in.Model}, in.NodeID)
+		return
+	}
 	var project *contracts.Project
 	if thread.ProjectID != "" {
 		p, err := s.deps.Store.GetProject(r.Context(), userID, thread.ProjectID)

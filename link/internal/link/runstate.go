@@ -20,7 +20,7 @@ import (
 
 // runCaps lists the run-related capabilities built here.
 func runCaps() []string {
-	return []string{CapReattach, CapSessions, CapClarify, CapApprovalChoices, CapBots, CapRoutines}
+	return []string{CapReattach, CapSessions, CapClarify, CapApprovalChoices, CapBots, CapRoutines, CapChannels}
 }
 
 const (
@@ -30,16 +30,19 @@ const (
 )
 
 type savedTask struct {
-	TaskID    string `json:"task_id"`
-	ThreadID  string `json:"thread_id"`
-	RunID     string `json:"run_id"`
-	LastSeq   int    `json:"last_seq"`
-	Mode      string `json:"mode,omitempty"`
-	Model     string `json:"model,omitempty"`
-	MessageID string `json:"message_id,omitempty"`
-	StartedAt int64  `json:"started_at"`
-	WorkDir   string `json:"work_dir,omitempty"`   // project directory (helper uploads)
-	ReportKey string `json:"report_key,omitempty"` // mission cycle report key (mission.go)
+	TaskID   string `json:"task_id"`
+	ThreadID string `json:"thread_id"`
+	// SessionKey is the run's agent session key when it is not the thread id (channel runs:
+	// thread~bot, cyclesession.go). "" = the thread id.
+	SessionKey string `json:"session_key,omitempty"`
+	RunID      string `json:"run_id"`
+	LastSeq    int    `json:"last_seq"`
+	Mode       string `json:"mode,omitempty"`
+	Model      string `json:"model,omitempty"`
+	MessageID  string `json:"message_id,omitempty"`
+	StartedAt  int64  `json:"started_at"`
+	WorkDir    string `json:"work_dir,omitempty"`   // project directory (helper uploads)
+	ReportKey  string `json:"report_key,omitempty"` // mission cycle report key (mission.go)
 	// RoutineKey is a routine run's synus-routine report key (routine.go).
 	RoutineKey string `json:"routine_key,omitempty"`
 	// Resume is set while the task is parked for an update (drain.go): it is continued on the same
@@ -47,10 +50,13 @@ type savedTask struct {
 	Resume *resumeIntent `json:"resume,omitempty"`
 }
 
+// key is the agent session key of the task's run: SessionKey, else the thread id.
+func (t *savedTask) key() string { return firstNonEmpty(t.SessionKey, t.ThreadID) }
+
 type runStateFile struct {
 	Tasks   map[string]*savedTask `json:"tasks"`
-	Threads map[string]int64      `json:"threads"` // thread id -> unix seconds of the last run here
-	// Sessions: thread id -> agent session id of its latest mission cycle (cyclesession.go).
+	Threads map[string]int64      `json:"threads"` // session key (thread id) -> unix seconds of the last run here
+	// Sessions: session key (thread id) -> agent session id of its latest mission cycle (cyclesession.go).
 	Sessions map[string]string `json:"sessions,omitempty"`
 }
 
@@ -168,7 +174,8 @@ func (s *runStore) armTimer() {
 	})
 }
 
-// hasThread reports whether the agent already has a session for the thread on this node.
+// hasThread reports whether the agent already has a session for the session key (the thread id,
+// or thread~bot in a channel) on this node.
 func (s *runStore) hasThread(id string) bool {
 	if id == "" {
 		return false
@@ -185,8 +192,8 @@ func (s *runStore) putTask(t *savedTask) {
 	defer s.mu.Unlock()
 	s.load()
 	s.data.Tasks[t.TaskID] = t
-	if t.ThreadID != "" {
-		s.data.Threads[t.ThreadID] = time.Now().Unix()
+	if k := t.key(); k != "" {
+		s.data.Threads[k] = time.Now().Unix()
 	}
 	s.save()
 }
@@ -226,8 +233,8 @@ func (s *runStore) removeTask(taskID string) {
 	defer s.mu.Unlock()
 	s.load()
 	if t, ok := s.data.Tasks[taskID]; ok {
-		if t.ThreadID != "" {
-			s.data.Threads[t.ThreadID] = time.Now().Unix()
+		if k := t.key(); k != "" {
+			s.data.Threads[k] = time.Now().Unix()
 		}
 		delete(s.data.Tasks, taskID)
 		s.save()
@@ -263,7 +270,7 @@ func (h *Handler) ResumeRuns() {
 			continue
 		}
 		t := &taskState{
-			taskID: st.TaskID, threadID: st.ThreadID, mode: st.Mode, model: st.Model, runID: st.RunID,
+			taskID: st.TaskID, threadID: st.ThreadID, sessionKey: st.SessionKey, mode: st.Mode, model: st.Model, runID: st.RunID,
 			messageID: firstNonEmpty(st.MessageID, "m_"+st.TaskID), lastSeq: st.LastSeq,
 			approvals: map[string]pendingControl{}, stepTitle: map[string]string{},
 			workDir: st.WorkDir, reportKey: st.ReportKey, routineKey: st.RoutineKey,

@@ -291,6 +291,10 @@ export interface Thread {
 	node_id?: string | null;
 	/** null/absent = quick chat */
 	project_id?: string | null;
+	/** Phase 3: "channel" for a group chat of bots (docs/specs/PHASE3-BOT-MESSAGING.md section 6) */
+	kind?: string;
+	/** the bot this chat belongs to (a channel: its lead) */
+	bot_id?: string | null;
 	created_at: string | number;
 	updated_at: string | number;
 	/** the bot this chat belongs to (bot hubs; the default bot for pre-bot chats) */
@@ -312,8 +316,9 @@ export interface Message {
 	read_at?: string | number;
 	author_kind?: AuthorKind;
 	author_bot_id?: string | null;
-	/** structured part of a system line, e.g. {type:"routine_created", routine_id, ...} */
-	meta?: Record<string, unknown>;
+	/** structured part of a system line: {type:"routine_created", routine_id, ...} (Phase 2) or
+	 * {line:"messaged", ...} (Phase 3). The hub sends an object; parse with routineMeta() / messageMeta(). */
+	meta?: string | Record<string, unknown> | null;
 	/** UI-only: still receiving deltas. */
 	streaming?: boolean;
 }

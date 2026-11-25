@@ -20,7 +20,12 @@ Routines (bot-first plan, Phase 2): the provider also exposes ``routine_create``
 They are provider tools (not plugin-registered ones) so they reach the tool surface of every agent this
 provider is built for, including the first one in a process.
 
-Hub origin + auth: the run's own model route (see ``tools/synus_memory.py``).
+Bot messaging (docs/specs/PHASE3-BOT-MESSAGING.md section 4): tools ``message_bot`` and ``list_bots``
+(toolset ``synus_bots``) reach another of the user's bots through the hub
+(``POST {hub}/api/node/bots/message``, ``GET {hub}/api/node/bots/list``). The hub turns a message into a
+task for the target bot, returns its answer to the sender later and enforces the loop limits.
+
+Hub origin + auth: the run's own model route (see ``tools/synus_memory.py``), for both.
 """
 
 from __future__ import annotations
@@ -29,6 +34,8 @@ import json
 import logging
 import re
 import threading
+import urllib.error
+import urllib.request
 from typing import Any, Optional
 
 from agent.memory_provider import MemoryProvider, RecallStatus, is_trivial_prompt, spawn_context_thread
@@ -338,5 +345,195 @@ class SynusMemoryProvider(MemoryProvider):
             thread.join(timeout=4.0)
 
 
+# --------------------------------------------------------------------------- bot messaging tools
+
+BOTS_TOOLSET = "synus_bots"
+BOTS_TIMEOUT_SECONDS = 10.0
+MAX_BOT_MESSAGE = 8000
+MAX_LISTED_BOTS = 50
+BOTS_UNAVAILABLE = ("bot messaging unavailable (the Synus hub could not be reached from this run); "
+                    "carry on without the other bot")
+_BOT_REF = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_HUB_CODES = {
+    "bot_not_found": "No bot with that handle or id. Call list_bots to see the user's bots.",
+    "self_message": "That is you; a bot cannot message itself.",
+    "hop_limit": "Not sent: this chain of bots messaging each other is already too long. Finish the work "
+                 "yourself or tell the user.",
+    "pair_rate": "Not sent: you and that bot already exchanged many messages in the last minutes. Do not retry; "
+                 "finish with what you have or tell the user.",
+    "hourly_budget": "Not sent: the user's bots sent too many messages this hour. Do not retry; finish with "
+                     "what you have or tell the user.",
+    "invalid_request": "The hub refused the request as invalid.",
+}
+
+
+def _bots_request(auth: Any, method: str, path: str, body: Optional[dict] = None) -> tuple[int, Optional[dict]]:
+    """(HTTP status, JSON body) from the hub; (0, None) when it could not be reached. Error replies (4xx)
+    keep their JSON body so the hub's ``code`` reaches the model."""
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(auth.origin + path, data=data, method=method, headers={
+        "Authorization": "Bearer " + auth.token, "Accept": "application/json",
+        **({"Content-Type": "application/json"} if data is not None else {}),
+    })
+    try:
+        opener = urllib.request.build_opener(_client()._NoRedirect)  # never re-send the bearer elsewhere
+        with opener.open(req, timeout=BOTS_TIMEOUT_SECONDS) as resp:
+            status, raw = resp.status, resp.read(1_000_000)
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            raw = exc.read(100_000)
+        except Exception:
+            raw = b""
+    except Exception as exc:  # fail soft, always
+        logger.debug("synus bots %s %s failed: %s", method, path, exc)
+        return 0, None
+    try:
+        parsed = json.loads(raw.decode("utf-8") or "{}")
+    except ValueError:
+        parsed = None
+    return status, parsed if isinstance(parsed, dict) else None
+
+
+def _bots_fail(message: str, code: str = "") -> str:
+    out: dict[str, Any] = {"error": message}
+    if code:
+        out["code"] = code
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _bot_ref(value: Any) -> str:
+    ref = str(value or "").strip().lstrip("@").strip()
+    return ref if _BOT_REF.match(ref) else ""
+
+
+def _hub_error(status: int, reply: Optional[dict]) -> str:
+    code = _clean((reply or {}).get("code"))[:64]
+    if code in _HUB_CODES:
+        return _bots_fail(_HUB_CODES[code], code)
+    if status in (401, 403):
+        return _bots_fail("the Synus hub refused this run's token for bot messaging", code or "forbidden")
+    detail = _clean((reply or {}).get("error"))[:300]
+    return _bots_fail("the Synus hub refused the request" + (": " + detail if detail else ""), code)
+
+
+def _flag(value: Any, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in ("false", "0", "no", "off")
+
+
+def _handle_message_bot(args: dict, **_kw) -> str:
+    args = args or {}
+    to = _bot_ref(args.get("to"))
+    if not to:
+        return _bots_fail("to is required: the bot's handle (for example @eng) or id")
+    text = str(args.get("text") or "").strip()
+    if not text:
+        return _bots_fail("text is required")
+    if len(text) > MAX_BOT_MESSAGE:
+        text = text[: MAX_BOT_MESSAGE - 1].rstrip() + "…"
+    expect_reply = _flag(args.get("expect_reply"), True)
+    body: dict[str, Any] = {"to": to, "text": text, "expect_reply": expect_reply}
+    request_id = str(args.get("request_id") or "").strip()
+    if request_id:
+        if not _BOT_REF.match(request_id):
+            return _bots_fail("request_id may only use letters, digits and _ . : - (up to 128)")
+        body["request_id"] = request_id
+    auth = _client().resolve_auth()
+    if auth is None:
+        return _bots_fail(BOTS_UNAVAILABLE)
+    status, reply = _bots_request(auth, "POST", "/api/node/bots/message", body)
+    if status == 0:
+        return _bots_fail(BOTS_UNAVAILABLE)
+    if status >= 400 or reply is None or reply.get("ok") is False:
+        return _hub_error(status, reply)
+    label = "@" + to
+    if reply.get("status") == "duplicate":
+        result = f"Already sent to {label} (same request_id); not sent twice."
+    elif expect_reply:
+        result = (f"Sent to {label}. Its answer arrives later as a \"Message from {label}\" turn; do not wait or "
+                  "poll for it, carry on with other work or finish your answer.")
+    else:
+        result = f"Sent to {label}. No reply was requested."
+    out: dict[str, Any] = {"result": result, "status": "duplicate" if reply.get("status") == "duplicate" else "sent"}
+    for key in ("link_id", "task_id"):
+        value = _bot_ref(reply.get(key))
+        if value:
+            out[key] = value
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _handle_list_bots(args: dict, **_kw) -> str:
+    auth = _client().resolve_auth()
+    if auth is None:
+        return _bots_fail(BOTS_UNAVAILABLE)
+    status, reply = _bots_request(auth, "GET", "/api/node/bots/list")
+    if status == 0:
+        return _bots_fail(BOTS_UNAVAILABLE)
+    if status >= 400 or reply is None:
+        return _hub_error(status, reply)
+    bots = []
+    for bot in reply.get("bots") or []:
+        if not isinstance(bot, dict):
+            continue
+        handle = _bot_ref(bot.get("handle"))
+        if not handle:
+            continue
+        bots.append({"handle": "@" + handle, "id": _bot_ref(bot.get("id")), "name": _clean(bot.get("name"))[:80],
+                     "label": _clean(bot.get("label"))[:80], "self": bool(bot.get("self")),
+                     "in_channel": bool(bot.get("in_channel")), "lead": bool(bot.get("lead"))})
+        if len(bots) >= MAX_LISTED_BOTS:
+            break
+    if not any(not b["self"] for b in bots):
+        return json.dumps({"result": "The user has no other bots to message.", "bots": bots}, ensure_ascii=False)
+    return json.dumps({"bots": bots, "note": "self is you; message the others with message_bot and their handle."},
+                      ensure_ascii=False)
+
+
+MESSAGE_BOT_SCHEMA = {
+    "name": "message_bot",
+    "description": (
+        "Ask another of the user's bots (on any of their servers) something, or hand it a piece of work. Synus "
+        "delivers the message as a new task for that bot; with expect_reply its answer comes back to you later as "
+        "a \"Message from @handle\" turn (do not wait or poll for it). Use it only when the other bot's role is "
+        "really needed; do not ping-pong, thank or acknowledge, and never re-send because no answer arrived yet. "
+        "When you answer a message from a bot, just answer: your final answer goes back to it automatically. "
+        "Synus limits how often bots may message each other and refuses loops."),
+    "parameters": {"type": "object", "properties": {
+        "to": {"type": "string", "description": "The bot's handle (for example \"@eng\") or id."},
+        "text": {"type": "string", "description": "The message: self-contained, with everything the bot needs."},
+        "expect_reply": {"type": "boolean",
+                         "description": "true (default): its answer is sent back to you. false: only inform it."},
+        "request_id": {"type": "string",
+                       "description": "Optional idempotency key: a message with the same id is never sent twice."},
+    }, "required": ["to", "text"]},
+}
+LIST_BOTS_SCHEMA = {
+    "name": "list_bots",
+    "description": "List the user's bots you can message with message_bot: handle, name, role label, which one is "
+                   "you (self), and which are in this channel (in_channel, lead).",
+    "parameters": {"type": "object", "properties": {}, "required": []},
+}
+
+
+def _bots_available() -> bool:
+    return _client().tools_available()
+
+
+def register_bot_tools(ctx) -> None:
+    """Register message_bot / list_bots (toolset ``synus_bots``); available whenever the shared memory is
+    (a hub route is resolved per call, like the synus_* tools)."""
+    from tools.registry import no_cache_check_fn
+
+    check = no_cache_check_fn(_bots_available)
+    for schema, handler in ((MESSAGE_BOT_SCHEMA, _handle_message_bot), (LIST_BOTS_SCHEMA, _handle_list_bots)):
+        ctx.register_tool(name=schema["name"], toolset=BOTS_TOOLSET, schema=schema, handler=handler,
+                          check_fn=check, description=schema["description"], emoji="\U0001f4ac")
+
+
 def register(ctx) -> None:
     ctx.register_memory_provider(SynusMemoryProvider())
+    register_bot_tools(ctx)

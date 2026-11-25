@@ -47,6 +47,8 @@
 	import { unread } from '$lib/state/unread.svelte';
 	import MissionBar from '$lib/components/MissionBar.svelte';
 	import DigestCard from '$lib/components/DigestCard.svelte';
+	import SystemTimelineLine from '$lib/components/cards/SystemTimelineLine.svelte';
+	import { systemLineOf } from '$lib/api/channels';
 	import SetupChecklist from '$lib/components/SetupChecklist.svelte';
 	import type { Bot } from '$lib/api/types';
 	import RightPanel from '$lib/components/shell/RightPanel.svelte';
@@ -642,6 +644,8 @@
 								</div>
 							{/if}
 						{/if}
+					{:else if systemLineOf(m)}
+						<SystemTimelineLine message={m} />
 					{:else if isCycleReply(m)}
 						{#if lastReplyOfTask.get(m.task_id!) === m.id}
 							<div data-task-anchor={m.task_id}><TaskBlock taskId={m.task_id!} /></div>

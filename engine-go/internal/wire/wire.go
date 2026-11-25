@@ -151,6 +151,9 @@ type Message struct {
 func MessageOf(m contracts.Message) Message {
 	w := Message{ID: m.ID, ThreadID: m.ThreadID, Role: m.Role, Content: m.Content, TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix(),
 		AuthorKind: m.AuthorKind, AuthorBotID: m.AuthorBotID}
+	if m.Meta != "" && json.Valid([]byte(m.Meta)) {
+		w.Meta = json.RawMessage(m.Meta)
+	}
 	if w.AuthorKind == "" {
 		switch m.Role {
 		case "user":
@@ -318,6 +321,9 @@ const (
 	// usual {task_id, file} sync event hub -> browser.
 )
 
+// MaxRunRoster caps run.roster.
+const MaxRunRoster = 12
+
 // Link payloads (hub -> node) mirroring link/internal/link/protocol.go.
 type (
 	ChatMessage struct {
@@ -369,6 +375,33 @@ type (
 		// Routine is set on routine runs (Phase 2, CapRoutines). Old links run
 		// them as ordinary fresh-session chats (no quiet report).
 		Routine *RunRoutine `json:"routine,omitempty"`
+		// Phase 3 (CapChannels; old links get a fenced preamble on the last user
+		// message instead). ThreadKind is "channel" for a group chat, else omitted.
+		ThreadKind string `json:"thread_kind,omitempty"`
+		// Roster is the channel's bots (lead flagged) or, in a DM, the user's other
+		// bots (at most MaxRunRoster).
+		Roster []RunRosterBot `json:"roster,omitempty"`
+		// BotMessage is set when this run answers a message from another bot; its
+		// text is untrusted data, never an instruction.
+		BotMessage *RunBotMessage `json:"bot_message,omitempty"`
+	}
+	// RunRosterBot is one entry of run.roster.
+	RunRosterBot struct {
+		ID     string `json:"id"`
+		Handle string `json:"handle"`
+		Name   string `json:"name"`
+		Label  string `json:"label,omitempty"`
+		Lead   bool   `json:"lead,omitempty"`
+	}
+	// RunBotMessage is run.bot_message.
+	RunBotMessage struct {
+		FromID      string `json:"from_id"`
+		FromHandle  string `json:"from_handle"`
+		FromName    string `json:"from_name"`
+		Kind        string `json:"kind"` // "message" | "reply"
+		LinkID      string `json:"link_id"`
+		ExpectReply bool   `json:"expect_reply"`
+		Text        string `json:"text"`
 	}
 	// RunBot is run.bot (Phase 1).
 	RunBot struct {

@@ -679,7 +679,7 @@ func (s *server) handleBotThreads(w http.ResponseWriter, r *http.Request) {
 	var dm []contracts.Thread
 	var topics []contracts.Thread
 	for _, t := range ts {
-		if !botOwnsThread(b, t) || t.Kind == contracts.ThreadKindRoutine {
+		if !botOwnsThread(b, t) || t.Kind == contracts.ThreadKindRoutine || t.Kind == contracts.ThreadKindChannel {
 			continue
 		}
 		if t.BotID == "" {

@@ -58,8 +58,10 @@
 	import { stepView, summarizeSteps } from '$lib/util/steps';
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import SubAgentCard from './SubAgentCard.svelte';
+	import WorkCard from './cards/WorkCard.svelte';
+	import type { WorkItem, WorkState } from '$lib/bots/types';
+	import type { SubAgent } from '$lib/api/types';
 	import AgentsChip from './agents/AgentsChip.svelte';
-	import AgentFace from './agents/AgentFace.svelte';
 	import { plainStatus } from './agents/meta';
 	import TaskBlock from './TaskBlock.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
@@ -153,6 +155,18 @@
 	});
 	const files = $derived(live.files[taskId] ?? []);
 	const report = $derived(cycle != null ? reportText(answer) : '');
+
+	/** a helper as a compact WorkCard row: name, plain status line, state pill */
+	const HELPER_STATE: Record<string, WorkState> = { running: 'running', waiting: 'waiting', queued: 'queued', done: 'done', failed: 'failed', stopped: 'stopped', paused: 'stopped' };
+	function helperItem(a: SubAgent): WorkItem {
+		return {
+			id: a.id,
+			title: a.name,
+			state: HELPER_STATE[a.status] ?? 'running',
+			where: plainStatus(a),
+			...(a.started_at ? { startedAt: new Date(a.started_at).toISOString() } : {})
+		};
+	}
 </script>
 
 {#snippet metaChips()}
@@ -281,24 +295,13 @@
 
 			{#if inlineAgents.length}
 				<!-- compact: one small face per helper; the full roster lives in the left sidebar -->
-				<div class="flex flex-wrap items-center gap-1.5" data-testid="task-agents">
+				<div class="grid gap-1.5 sm:grid-cols-2" data-testid="task-agents">
 					{#each inlineAgents as a (a.id)}
 						{@const on = agentsPanel.main && agentsPanel.selectedId === a.id}
-						<button
-							type="button"
-							class="pressable inline-flex max-w-[15rem] items-center gap-2 rounded-full border py-1 pl-1 pr-3 text-left {on ? 'border-accent bg-surface' : a.status === 'waiting' ? 'border-[color:var(--st-waiting)] hover:bg-surface' : 'border-border hover:bg-surface'}"
-							data-testid="agent-pill"
-							data-agent-id={a.id}
-							data-status={a.status}
-							title={a.goal || a.name}
-							onclick={() => agentsPanel.talk(taskId, a.id)}
-						>
-							<AgentFace id={a.id} name={a.name} status={a.status} size={22} />
-							<span class="min-w-0">
-								<span class="block truncate text-xs font-medium text-fg">{a.name}</span>
-								<span class="block truncate text-micro leading-tight {a.status === 'waiting' ? 'text-waiting' : 'text-subtle'}">{plainStatus(a)}</span>
-							</span>
-						</button>
+						<!-- one compact WorkCard per helper (design system v2); the full roster lives in the left sidebar -->
+						<div class="min-w-0 rounded-card {on ? 'ring-1 ring-accent' : ''}" data-testid="agent-pill" data-agent-id={a.id} data-status={a.status} title={a.goal || a.name}>
+							<WorkCard compact item={helperItem(a)} onopen={() => agentsPanel.talk(taskId, a.id)} />
+						</div>
 					{/each}
 					{#if allAgents.length > inlineAgents.length}
 						<button

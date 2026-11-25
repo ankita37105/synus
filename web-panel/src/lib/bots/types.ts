@@ -142,6 +142,8 @@ export interface ChoiceOption {
 	hint?: string;
 	/** visual weight: "danger" for deny/destructive */
 	tone?: 'default' | 'danger';
+	/** accessible name when the label alone is too short (e.g. "Allow once: <what>") */
+	ariaLabel?: string;
 }
 
 export type WorkState = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
@@ -168,7 +170,13 @@ export type SystemLineKind =
 	| 'routine_ran'
 	| 'joined'
 	| 'rollover'
-	| 'note';
+	| 'note'
+	/** Phase 3: a loop guard stopped bot-to-bot messages (`text` = the reason) */
+	| 'guard'
+	/** Phase 3: removed from the channel */
+	| 'left'
+	/** Phase 3: now leads the channel */
+	| 'lead';
 
 export interface BotTemplate {
 	id: string;

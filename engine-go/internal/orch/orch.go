@@ -149,6 +149,14 @@ type Orch struct {
 	// rollover is when a chat thread starts a fresh agent session (botrun.DefaultPolicy).
 	rollover botrun.Policy
 
+	// Phase 3 bot messaging (botmsg.go).
+	botMsgMu     sync.Mutex // serialises loop-guard check + link creation
+	dmMu         sync.Mutex // serialises creating a bot's DM thread
+	botLimits    GuardLimits
+	botReplyBusy map[string]struct{} // link ids whose answer is being delivered (guarded by mu)
+	cloudStart   CloudBotStarter
+	cloudInject  CloudInjector
+
 	mu         sync.Mutex
 	runOpts    map[string]RunOptions  // task id -> extras for its run frame (guarded by mu)
 	resultSent map[string]resultState // child task id -> delegate_result delivery state
@@ -169,7 +177,8 @@ func New(st contracts.Store, link Link, emb contracts.Embedder) *Orch {
 		ackRecheckDelay: defaultAckRecheck,
 		resultRetry:     []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute},
 		ctx:             ctx, cancel: cancel, resultSent: map[string]resultState{}, accepted: map[string]acceptedDelegation{},
-		runOpts: map[string]RunOptions{}, rollover: botrun.DefaultPolicy()}
+		runOpts: map[string]RunOptions{}, rollover: botrun.DefaultPolicy(),
+		botLimits: DefaultGuardLimits(), botReplyBusy: map[string]struct{}{}}
 }
 
 // RunOptions are run-frame extras a launch carries that the task row does not
@@ -443,6 +452,8 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 	bot, hasBot := botrun.Resolve(ctx, o.st, t.UserID, t.BotID, th.BotID)
 	node, nerr := o.st.GetNode(ctx, t.UserID, t.NodeID)
 	botsCap := nerr == nil && wire.HasCap(node.Caps, wire.CapBots)
+	// Phase 3: bot-to-bot messages and channels (botmsg.go).
+	brc := o.newBotRunCtx(ctx, t, th, bot, nerr == nil && wire.HasCap(node.Caps, wire.CapChannels))
 	var freshSummary string
 	rolledEpoch := -1
 
@@ -501,6 +512,7 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 			}
 		}
 		if own != nil {
+			brc.ownID = own.ID
 			ownContent = own.Content
 			query = own.Content
 			kept = append(kept, *own)
@@ -525,7 +537,8 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 				continue // empty replies would confuse the model (and some APIs reject them)
 			}
 			if m.Role == "user" || m.Role == "assistant" || m.Role == "system" {
-				run.Messages = append(run.Messages, wire.ChatMessage{Role: m.Role, Content: m.Content})
+				role, content := brc.render(m)
+				run.Messages = append(run.Messages, wire.ChatMessage{Role: role, Content: content})
 			}
 		}
 		if isMission && strings.TrimSpace(missionIn) != "" {
@@ -551,6 +564,7 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 	if th.Kind == contracts.ThreadKindRoutine && nerr == nil && wire.HasCap(node.Caps, wire.CapRoutines) {
 		run.Routine = o.routineRunFor(ctx, t)
 	}
+	brc.apply(&run)
 	rc := o.BuildContextFor(ctx, t.UserID, bot.ID, query, t.ProjectID, exclude)
 	run.Context = &rc
 	run.Attachments = o.attachmentsFor(ctx, t, ownContent)
@@ -664,6 +678,7 @@ func (o *Orch) afterTerminal(t contracts.Task, pump bool) {
 		if t.ParentTaskID != "" {
 			o.childFinished(t)
 		} else {
+			o.botTaskFinished(ctx, t) // the answer of a bot-to-bot message goes back
 			// Hub-side finishes (dispatch failures, Fail, stop of a queued task)
 			// never reach the link's TaskFinished hook: reschedule a mission
 			// cycle after the backoff instead of the 30-min safety net. The
@@ -774,28 +789,41 @@ func (o *Orch) Steer(ctx context.Context, userID, threadID, nodeReq, content str
 	if req := strings.TrimSpace(nodeReq); req != "" && req != autoNodeID && req != task.NodeID {
 		return contracts.Message{}, task, false, nil
 	}
+	msg := contracts.Message{ID: randomHex(16), ThreadID: threadID, Role: "user", Content: content, TaskID: task.ID, CreatedAt: time.Now().UTC(), AuthorKind: contracts.AuthorUser}
+	steered, err := o.steerTask(ctx, userID, task, msg, content)
+	if err != nil || !steered {
+		return contracts.Message{}, task, false, err
+	}
+	return msg, task, true, nil
+}
+
+// steerTask sends text to the running server task as a steer frame and, once the
+// node acked, saves msg (the history record) and shows it to the user's clients.
+// steered=false with a nil error means the task cannot be steered now (no steer
+// capability, offline, or it had just finished). A transport failure is returned
+// and nothing is saved.
+func (o *Orch) steerTask(ctx context.Context, userID string, task contracts.Task, msg contracts.Message, text string) (bool, error) {
 	node, err := o.st.GetNode(ctx, userID, task.NodeID)
 	if err != nil || !wire.HasCap(node.Caps, wire.CapSteer) || !o.link.IsOnline(node.ID) {
-		return contracts.Message{}, task, false, nil
+		return false, nil
 	}
-	msg := contracts.Message{ID: randomHex(16), ThreadID: threadID, Role: "user", Content: content, TaskID: task.ID, CreatedAt: time.Now().UTC(), AuthorKind: contracts.AuthorUser}
 	type result struct {
 		ack linkhub.Ack
 		err error
 	}
 	ch := make(chan result, 1)
-	if err := o.link.RequestAsync(task.NodeID, wire.FrameSteer, wire.SteerData{TaskID: task.ID, MessageID: msg.ID, Text: content},
+	if err := o.link.RequestAsync(task.NodeID, wire.FrameSteer, wire.SteerData{TaskID: task.ID, MessageID: msg.ID, Text: text},
 		steerAckWait, func(a linkhub.Ack, err error) { ch <- result{a, err} }); err != nil {
-		return contracts.Message{}, task, false, err
+		return false, err
 	}
 	var res result
 	select {
 	case res = <-ch:
 	case <-ctx.Done():
-		return contracts.Message{}, task, false, ctx.Err()
+		return false, ctx.Err()
 	}
 	if res.err != nil {
-		return contracts.Message{}, task, false, res.err
+		return false, res.err
 	}
 	if !res.ack.OK {
 		var body struct {
@@ -803,9 +831,9 @@ func (o *Orch) Steer(ctx context.Context, userID, threadID, nodeReq, content str
 		}
 		_ = json.Unmarshal(res.ack.Raw, &body)
 		if body.Code == wire.CodeNotRunning || body.Code == wire.CodeNotImplemented || strings.Contains(res.ack.Error, "not running") {
-			return contracts.Message{}, task, false, nil
+			return false, nil
 		}
-		return contracts.Message{}, task, false, errors.New("the server refused the message: " + clip(res.ack.Error, 200))
+		return false, errors.New("the server refused the message: " + clip(res.ack.Error, 200))
 	}
 	if err := o.st.SaveMessage(ctx, userID, msg); err != nil {
 		// The task already has it; only the history misses it. Still report
@@ -814,6 +842,6 @@ func (o *Orch) Steer(ctx context.Context, userID, threadID, nodeReq, content str
 	} else {
 		o.IndexMessageAsync(userID, msg)
 	}
-	o.link.Emit(ctx, userID, threadID, wire.KindMessage, wire.MessageOf(msg))
-	return msg, task, true, nil
+	o.link.Emit(ctx, userID, msg.ThreadID, wire.KindMessage, wire.MessageOf(msg))
+	return true, nil
 }

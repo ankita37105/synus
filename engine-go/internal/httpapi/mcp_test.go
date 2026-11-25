@@ -438,3 +438,85 @@ func TestMCP_Disabled(t *testing.T) {
 		t.Fatalf("got %d", resp.StatusCode)
 	}
 }
+
+// A second running task on the node makes an unmarked side-effect call ambiguous;
+// read-only tools still run, and a valid run token names the asking task.
+func TestMCP_AttributionWithSeveralRunningTasks(t *testing.T) {
+	m := newMCPEnv(t)
+	ctx := context.Background()
+	second, err := m.e.st.CreateTask(ctx, contracts.Task{UserID: m.uidA, ThreadID: "other-thread", NodeID: m.nodeA, Status: contracts.TaskRunning, Title: "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := rpcCall(1, "tools/call", map[string]any{"name": "github_create_issue", "arguments": map[string]any{"repo": "o/r", "title": "T"}})
+
+	// No token, two running tasks: the legacy attribution (newest running task)
+	// is kept for links that do not send a run token yet; see mcpTask.
+	if ref := (&server{deps: Deps{Store: m.e.st}}).mcpTask(ctx, m.uidA, m.nodeA); !ref.have || ref.ambiguous || !ref.guessed {
+		t.Fatalf("no-token attribution: %+v", ref)
+	}
+	// A read-only tool runs.
+	_, b := m.rpc(m.mcpTokA, rpcCall(2, "tools/call", map[string]any{"name": "github_search", "arguments": map[string]any{"query": "x"}}), nil)
+	if txt, isErr := toolText(t, decodeRPC(t, b)); isErr {
+		t.Fatalf("read-only tool refused: %q", txt)
+	}
+
+	// The run token wins: the approval is raised on the token's task.
+	mint := func(user, node, task string) string {
+		return (&server{signer: newTokenSigner(testSecret)}).mintScopedLLMToken(llmClaims{
+			User: user, Node: node, Task: task, Secret: "k1", Exp: time.Now().Add(time.Hour).Unix()})
+	}
+	before := len(m.e.events(m.tokA))
+	ch := make(chan string, 1)
+	go func() {
+		_, b := m.rpc(m.mcpTokA, issue, map[string]string{runTokenHeader: mint(m.uidA, m.nodeA, second.ID)})
+		txt, isErr := toolText(t, decodeRPC(t, b))
+		ch <- fmt.Sprintf("%v|%s", isErr, txt)
+	}()
+	var id, onTask string
+	eventually(t, "approval for the token's task", func() bool {
+		for _, ev := range m.e.events(m.tokA)[before:] {
+			if ev.Kind == "approval_request" {
+				id, _ = ev.Payload["approval_id"].(string)
+				onTask, _ = ev.Payload["task_id"].(string)
+				return true
+			}
+		}
+		return false
+	})
+	if onTask != second.ID {
+		t.Fatalf("approval raised on %q, want the token's task %q", onTask, second.ID)
+	}
+	if code, b := m.e.do("POST", "/api/tasks/"+second.ID+"/respond", m.tokA, map[string]any{"approval_id": id, "decision": "approve"}); code != 202 {
+		t.Fatalf("respond: %d %v", code, b)
+	}
+	if r := <-ch; !strings.HasPrefix(r, "false|Issue #7 created") {
+		t.Fatalf("token call: %s", r)
+	}
+
+	// Tokens that do not verify never fall back to a guess.
+	for name, tok := range map[string]string{
+		"garbage":      "snl_s.garbage.sig",
+		"another node": mint(m.uidA, "some-other-node", second.ID),
+		"another user": mint(m.uidB, m.nodeA, second.ID),
+		"unknown task": mint(m.uidA, m.nodeA, "no-such-task"),
+	} {
+		_, b := m.rpc(m.mcpTokA, issue, map[string]string{runTokenHeader: tok})
+		if txt, isErr := toolText(t, decodeRPC(t, b)); !isErr || !strings.Contains(txt, "can't tell which task asked") {
+			t.Fatalf("%s: err=%v %q", name, isErr, txt)
+		}
+	}
+	// A token of a task that is no longer running is refused too.
+	stopped := contracts.TaskStopped
+	now := time.Now().UTC()
+	if _, err := m.e.st.UpdateTask(ctx, m.uidA, second.ID, contracts.TaskPatch{Status: &stopped, FinishedAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	_, b = m.rpc(m.mcpTokA, issue, map[string]string{runTokenHeader: mint(m.uidA, m.nodeA, second.ID)})
+	if txt, isErr := toolText(t, decodeRPC(t, b)); !isErr || !strings.Contains(txt, "can't tell which task asked") {
+		t.Fatalf("stopped task token: err=%v %q", isErr, txt)
+	}
+	if m.ghIssues != 1 {
+		t.Fatalf("issues created = %d, want 1", m.ghIssues)
+	}
+}

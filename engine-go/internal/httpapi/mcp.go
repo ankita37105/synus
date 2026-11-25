@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -160,6 +161,9 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The run's scoped token (the one the link writes per run) says which task
+	// is asking; see mcpTask.
+	ctx := context.WithValue(r.Context(), runTokenKey{}, strings.TrimSpace(r.Header.Get(runTokenHeader)))
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPRequest))
 	if err != nil {
 		writeJSON(w, http.StatusRequestEntityTooLarge, rpcFail(nil, -32600, "request too large"))
@@ -178,7 +182,7 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		out := make([]*rpcResp, 0, len(batch))
 		for _, raw := range batch {
-			if resp := s.mcpOne(r.Context(), id, raw); resp != nil {
+			if resp := s.mcpOne(ctx, id, raw); resp != nil {
 				out = append(out, resp)
 			}
 		}
@@ -189,7 +193,7 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	resp := s.mcpOne(r.Context(), id, body)
+	resp := s.mcpOne(ctx, id, body)
 	if resp == nil {
 		w.WriteHeader(http.StatusAccepted)
 		return
@@ -316,8 +320,38 @@ func (s *server) mcpTools(ctx context.Context, userID string, fresh bool) ([]con
 	return ts, nil
 }
 
-// nodeTask finds the node's current task (running first, newest first).
-func (s *server) nodeTask(ctx context.Context, userID, nodeID string) (contracts.Task, bool) {
+// runTokenHeader carries the run's scoped token ("snl_s...", the per-run LLM
+// token) so the hub knows WHICH task of the node is calling a tool.
+const runTokenHeader = "X-Synus-Run-Token"
+
+type runTokenKey struct{}
+
+// mcpTaskRef is who a tool call is attributed to.
+type mcpTaskRef struct {
+	task contracts.Task
+	have bool
+	// ambiguous: the call cannot be tied to one task (several are running on the
+	// node and no valid run token came with it, or the token was invalid).
+	ambiguous bool
+	// guessed: no token and several tasks run; the newest running one was used.
+	guessed bool
+}
+
+// mcpTask attributes a tool call. A valid run token wins: its task (checked to
+// be this node's and still running or waiting) is the caller. Without a token
+// the node's newest running task is used (legacy; guessed when several run).
+func (s *server) mcpTask(ctx context.Context, userID, nodeID string) mcpTaskRef {
+	if tok, _ := ctx.Value(runTokenKey{}).(string); tok != "" {
+		if c, ok := s.parseScopedLLMToken(tok, time.Now()); ok && c.User == userID && c.Node == nodeID {
+			if t, err := s.deps.Store.GetTask(ctx, userID, c.Task); err == nil && t.NodeID == nodeID && t.UserID == userID &&
+				(t.Status == contracts.TaskRunning || t.Status == contracts.TaskWaiting) {
+				return mcpTaskRef{task: t, have: true}
+			}
+		}
+		// A token that does not verify never falls back to a guess.
+		return mcpTaskRef{ambiguous: true}
+	}
+	var live []contracts.Task
 	for _, status := range []string{contracts.TaskRunning, contracts.TaskWaiting} {
 		list, err := s.deps.Store.ListTasks(ctx, userID, status)
 		if err != nil {
@@ -325,11 +359,17 @@ func (s *server) nodeTask(ctx context.Context, userID, nodeID string) (contracts
 		}
 		for _, t := range list {
 			if t.NodeID == nodeID {
-				return t, true
+				live = append(live, t)
 			}
 		}
 	}
-	return contracts.Task{}, false
+	if len(live) == 0 {
+		return mcpTaskRef{}
+	}
+	// No token (links that do not send one yet): keep the legacy attribution,
+	// the node's newest running task, so busy servers keep working. Only a token
+	// that fails to verify is refused.
+	return mcpTaskRef{task: live[0], have: true, guessed: len(live) > 1}
 }
 
 // mcpCall runs a tool for a node's agent, asking the user first for
@@ -342,7 +382,11 @@ func (s *server) mcpCall(ctx context.Context, id connectortools.NodeIdentity, to
 		return toolResult(clipStr(err.Error(), 300), true)
 	}
 	args = canon
-	task, haveTask := s.nodeTask(ctx, id.UserID, id.NodeID)
+	ref := s.mcpTask(ctx, id.UserID, id.NodeID)
+	task, haveTask := ref.task, ref.have
+	if ref.ambiguous && tool.SideEffect {
+		return toolResult("can't tell which task asked: several tasks are running on this server and no valid run token came with the call; try again from a single task", true)
+	}
 	// Purpose binding: keyd mints credentials only for (user, connector, this
 	// server, this tool) and logs each use.
 	ctx = connectors.WithUse(ctx, connectors.Use{NodeID: id.NodeID, Tool: tool.Name, TaskID: task.ID, Purpose: connectors.UseMCPCall})

@@ -117,6 +117,8 @@ func (s *Store) DeleteThread(ctx context.Context, userID, threadID string) error
 	if err := s.deleteThreadMemory(ctx, userID, threadID); err != nil {
 		log.Printf("store: delete memory of thread %s: %v", threadID, err)
 	}
+	// A channel's roster (control.db), same rule.
+	s.dropChannelMembers(ctx, userID, threadID)
 	return nil
 }
 

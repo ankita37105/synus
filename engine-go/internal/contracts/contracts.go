@@ -73,7 +73,8 @@ type Message struct {
 	AuthorBotID string // the bot that wrote it (channels, bot-to-bot)
 	// Meta is optional JSON for structured system lines, e.g.
 	// {"type":"routine_created","routine_id":...} (see contracts/routines.go,
-	// SystemMeta*). "" for ordinary messages. Stored as given (<= 4 KB).
+	// SystemMeta*) or Phase 3 timeline lines ({"line":"messaged",...}, see
+	// SystemLine in botmsg.go). "" for ordinary messages. Stored as given (<= 4 KB).
 	Meta string
 }
 

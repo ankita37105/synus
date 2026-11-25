@@ -10,7 +10,10 @@
 		routine_ran: 'clock',
 		joined: 'plus',
 		rollover: 'layers',
-		note: 'activity'
+		note: 'activity',
+		guard: 'shield',
+		left: 'x',
+		lead: 'user'
 	};
 </script>
 
@@ -115,6 +118,15 @@
 			<span>Added</span>
 			{#each bots as b, i (b.name)}{#if i > 0}<span>,</span>{/if}{@render chip(b)}{/each}
 			<span>to the channel</span>
+		{:else if kind === 'left'}
+			<span>Removed</span>
+			{#each bots as b, i (b.name)}{#if i > 0}<span>,</span>{/if}{@render chip(b)}{/each}
+			<span>from the channel</span>
+		{:else if kind === 'lead'}
+			{#each bots as b (b.name)}{@render chip(b)}{/each}
+			<span>now leads the channel</span>
+		{:else if kind === 'guard'}
+			<span class="text-waiting">{text ?? 'Stopped: these bots messaged each other too often'}</span>
 		{:else if kind === 'rollover'}
 			<span>{text ?? 'Fresh context — earlier chat summarised'}</span>
 		{:else}

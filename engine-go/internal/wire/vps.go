@@ -28,6 +28,7 @@ const (
 	CapReattach        = "reattach"         // runs survive a link restart (hello.active_tasks is authoritative)
 	CapBots            = "bots"             // run.bot + run.fresh_session understood (Phase 1)
 	CapRoutines        = "routines"         // run.routine + routine_report events (synus-routine quiet, Phase 2)
+	CapChannels        = "channels"         // run.thread_kind + run.roster + run.bot_message understood (Phase 3)
 )
 
 // HasCap reports whether caps contains c.

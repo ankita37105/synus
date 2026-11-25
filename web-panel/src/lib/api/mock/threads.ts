@@ -9,6 +9,7 @@ import { projectBusy } from './projects';
 import { runTask } from './run';
 import { runCloudTask } from './cloudRun';
 import { defaultBot, messageOut, threadBotId, threadOut } from './bots';
+import { channelSend } from './channels';
 import type { Message, SynusNode, Task, Thread } from '../types';
 
 /** every body POSTed to /api/threads/{id}/messages, for tests to check the node_id the panel sends */
@@ -60,6 +61,9 @@ export function registerThreadRoutes() {
 		if (!t) return fail(404, 'not_found', 'Chat not found.');
 		const content = String(body.content ?? '').trim();
 		if (!content) return fail(400, 'empty_message', 'Write something first.');
+		// Phase 3: channel messages, bot handoffs ("ask @eng …") and the ping-pong guard demo
+		const special = channelSend(uid, t, content, body);
+		if (special) return special;
 		// like the hub: bypass on the message is saved on the chat before its run starts
 		if (typeof body.bypass === 'boolean') svc.missions.setBypass(uid, t.id, body.bypass);
 		const proj = t.project_id ? S.projects.find((p) => p.id === t.project_id) : undefined;
