@@ -163,6 +163,7 @@ type routineBody struct {
 	Instruction *string                      `json:"instruction"`
 	Schedules   *[]contracts.RoutineSchedule `json:"schedules"`
 	Enabled     *bool                        `json:"enabled"`
+	Quiet       *bool                        `json:"quiet"` // false = always post a result
 }
 
 // validateRoutineBody trims and checks the fields that are set. create demands
@@ -276,6 +277,7 @@ func (s *server) handleCreateRoutine(w http.ResponseWriter, r *http.Request) {
 	rt, ok := s.createRoutine(w, r.Context(), rs, contracts.Routine{
 		UserID: userID, BotID: b.ID, Name: *in.Name, Instruction: *in.Instruction,
 		Enabled: in.Enabled == nil || *in.Enabled, CreatedBy: contracts.RoutineByUser,
+		AlwaysReport: in.Quiet != nil && !*in.Quiet,
 	}, in.Schedules)
 	if !ok {
 		return
@@ -349,7 +351,7 @@ func (s *server) handlePatchRoutine(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	if in.Name == nil && in.Instruction == nil && in.Schedules == nil && in.Enabled == nil {
+	if in.Name == nil && in.Instruction == nil && in.Schedules == nil && in.Enabled == nil && in.Quiet == nil {
 		writeErrCode(w, http.StatusBadRequest, "nothing_to_change", "send at least one of name, instruction, schedules, enabled")
 		return
 	}
@@ -370,6 +372,10 @@ func (s *server) handlePatchRoutine(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) patchRoutine(w http.ResponseWriter, ctx context.Context, rs contracts.RoutineStore, cur contracts.Routine, in routineBody) (contracts.Routine, bool) {
 	p := contracts.RoutinePatch{Name: in.Name, Instruction: in.Instruction, Schedules: in.Schedules, Enabled: in.Enabled}
+	if in.Quiet != nil {
+		always := !*in.Quiet
+		p.AlwaysReport = &always
+	}
 	if in.Schedules != nil || in.Enabled != nil {
 		sch, en := cur.Schedules, cur.Enabled
 		if in.Schedules != nil {

@@ -68,7 +68,8 @@
 				</h4>
 				<ul class="flex flex-col gap-1.5">
 					{#each col as item (item.id)}
-						<BoardCard {item} bots={board.bots} compact draggable={false} onmove={(s) => flow.request(item, s)} />
+						<BoardCard {item} bots={board.bots} compact draggable={false} onmove={(s) => flow.request(item, s)}
+ onassign={(b) => flow.assign(item, b)} />
 						{#if flow.pending?.id === item.id}
 							<li class="list-none"><ReasonForm title={item.title} busy={flow.busy} error={flow.error} onsubmit={(r) => flow.confirm(r)} oncancel={() => flow.cancel()} /></li>
 						{/if}

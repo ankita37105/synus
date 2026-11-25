@@ -99,6 +99,16 @@
 
 	<div class="flex flex-wrap items-center gap-2">
 		<Button size="sm" variant="ghost" onclick={() => onview?.()}>View details</Button>
+		{#if shared && link}
+			<a
+				href="{link}{link.includes('?') ? '&' : '?'}format=json"
+				download
+				class="pressable inline-flex h-8 items-center gap-1.5 rounded-ctl px-3 text-sm text-fg-2 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				data-testid="share-template-download"
+			>
+				<Icon name="download" size={14} />Download file
+			</a>
+		{/if}
 		<span class="flex-1"></span>
 		{#if shared}
 			<Button size="sm" variant="danger" loading={busy} onclick={() => onstop?.()}>Stop sharing</Button>

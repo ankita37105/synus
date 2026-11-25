@@ -107,6 +107,7 @@
 								{item}
 								bots={board.bots}
 								onmove={(s) => flow.request(item, s)}
+ onassign={(b) => flow.assign(item, b)}
 								ondelete={() => flow.remove(item)}
 								ondragstart={(e) => dragStart(e, item)}
 								ondragend={() => ((dragging = ''), (over = ''))}

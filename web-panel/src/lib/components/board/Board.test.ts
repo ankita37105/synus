@@ -53,6 +53,24 @@ describe('Board', () => {
 		expect(col('done').textContent).toContain('Item 1');
 	});
 
+	it('the Assign menu sets and clears the assignee bot', async () => {
+		show();
+		board.bots = [{ id: 'bot1', name: 'Ada' }];
+		flushSync();
+		const sel = col('todo').querySelector<HTMLSelectElement>('[data-testid="board-assign"]')!;
+		sel.value = 'bot1';
+		sel.dispatchEvent(new Event('change', { bubbles: true }));
+		await tick();
+		flushSync();
+		expect(board.of('b1').items.find((i) => i.id === 'i1')!.assignee_bot_id).toBe('bot1');
+		expect(col('todo').querySelector('[data-testid="board-card-assignee"]')).not.toBeNull();
+		const sel2 = col('todo').querySelector<HTMLSelectElement>('[data-testid="board-assign"]')!;
+		sel2.value = '';
+		sel2.dispatchEvent(new Event('change', { bubbles: true }));
+		await tick();
+		expect(board.of('b1').items.find((i) => i.id === 'i1')!.assignee_bot_id).toBe('');
+	});
+
 	it('moving to Blocked asks for a reason and refuses an empty one', async () => {
 		show();
 		const sel = col('in_progress').querySelector<HTMLSelectElement>('[data-testid="board-move"]')!;

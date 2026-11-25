@@ -93,6 +93,15 @@ test('a webhook trigger shows its token once, then only a hint', async ({ page }
 	await expect(tab.getByTestId('trigger-row')).toHaveCount(1);
 	expect(await tab.innerText()).not.toContain(token);
 
+	// change the rate limit after creation
+	const rate = tab.getByTestId('trigger-per-hour');
+	await expect(rate).toHaveValue('30');
+	await rate.fill('120');
+	await rate.blur();
+	await tab.getByRole('button', { name: 'Back to routines' }).click();
+	await tab.getByTestId('routine-row').filter({ hasText: 'Site uptime watch' }).click();
+	await expect(tab.getByTestId('trigger-per-hour')).toHaveValue('120');
+
 	// disable, delete
 	const sw = tab.getByTestId('trigger-row').getByRole('switch');
 	await sw.click();
@@ -149,6 +158,8 @@ test('/scheduled is now "Server jobs (legacy)" and moves a job to a routine', as
 	await page.keyboard.press('Escape');
 	await expect(page.getByTestId('job-row').first()).toBeVisible();
 	await page.getByRole('button', { name: 'Move Nightly backup of ~/synus/projects to a routine' }).click();
+	await expect(page.getByTestId('move-routine-bot')).toBeVisible();
+	await page.getByRole('dialog').getByRole('button', { name: 'Move to routine' }).click();
 	await expect(page.getByText('Moved “Nightly backup of ~/synus/projects” to a routine.')).toBeVisible();
 	await expect(page.getByTestId('job-row').filter({ hasText: 'Nightly backup' })).toContainText('Paused');
 	await expect

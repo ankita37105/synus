@@ -12,11 +12,12 @@
 		compact?: boolean;
 		draggable?: boolean;
 		onmove?: (status: BoardStatus) => void;
+		onassign?: (botId: string) => void;
 		ondelete?: () => void;
 		ondragstart?: (e: DragEvent) => void;
 		ondragend?: (e: DragEvent) => void;
 	}
-	let { item, bots = [], compact = false, draggable = true, onmove, ondelete, ondragstart, ondragend }: Props = $props();
+	let { item, bots = [], compact = false, draggable = true, onmove, onassign, ondelete, ondragstart, ondragend }: Props = $props();
 
 	const bot = $derived(bots.find((b) => b.id === item.assignee_bot_id));
 	const blocked = $derived(item.status === 'blocked');
@@ -60,8 +61,9 @@
 			</button>
 		{/if}
 	</div>
-	{#if onmove}
-		<div class="mt-2 flex items-center gap-1.5">
+	{#if onmove || (onassign && bots.length)}
+		<div class="mt-2 flex flex-wrap items-center gap-1.5">
+			{#if onmove}
 			<label class="sr-only" for="mv-{item.id}">Move {item.title}</label>
 			<select
 				id="mv-{item.id}"
@@ -77,6 +79,25 @@
 			>
 				{#each BOARD_STATUSES as s (s)}<option value={s}>{STATUS_LABEL[s]}</option>{/each}
 			</select>
+			{/if}
+			{#if onassign && bots.length}
+				<label class="sr-only" for="as-{item.id}">Assign {item.title}</label>
+				<select
+					id="as-{item.id}"
+					class="pressable h-6 max-w-full rounded-full border border-border bg-transparent px-2 text-micro text-muted hover:bg-hover hover:text-fg"
+					data-testid="board-assign"
+					value={item.assignee_bot_id}
+					aria-label="Assign {item.title}"
+					onchange={(e) => {
+						const v = e.currentTarget.value;
+						e.currentTarget.value = item.assignee_bot_id; // the store decides
+						onassign?.(v);
+					}}
+				>
+					<option value="">Unassigned</option>
+					{#each bots as b (b.id)}<option value={b.id}>{b.name}</option>{/each}
+				</select>
+			{/if}
 		</div>
 	{/if}
 </li>

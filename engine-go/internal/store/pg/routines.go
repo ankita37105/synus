@@ -70,7 +70,7 @@ func clampPerHour(n int) int {
 }
 
 const routineCols = `id, user_id, bot_id, name, instruction, schedules, enabled, created_by, created_task_id,
-  thread_id, next_run_at, last_run_at, legacy_node_id, legacy_job_id, created_at, updated_at`
+  thread_id, next_run_at, last_run_at, legacy_node_id, legacy_job_id, created_at, updated_at, always_report`
 
 func scanRoutine(r pgx.Row) (contracts.Routine, error) {
 	var (
@@ -79,7 +79,7 @@ func scanRoutine(r pgx.Row) (contracts.Routine, error) {
 	)
 	if err := r.Scan(&x.ID, &x.UserID, &x.BotID, &x.Name, &x.Instruction, &sched, &x.Enabled, &x.CreatedBy,
 		&x.CreatedTaskID, &x.ThreadID, &x.NextRunAt, &x.LastRunAt, &x.LegacyNodeID, &x.LegacyJobID,
-		&x.CreatedAt, &x.UpdatedAt); err != nil {
+		&x.CreatedAt, &x.UpdatedAt, &x.AlwaysReport); err != nil {
 		return contracts.Routine{}, mapErr("scan routine", err)
 	}
 	x.Schedules = decodeSchedules(sched)
@@ -108,10 +108,10 @@ func (s *Store) CreateRoutine(ctx context.Context, r contracts.Routine) (contrac
 		r.Schedules = []contracts.RoutineSchedule{}
 	}
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO routines(`+routineCols+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+		`INSERT INTO routines(`+routineCols+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
 		r.ID, r.UserID, r.BotID, r.Name, r.Instruction, encodeSchedules(r.Schedules), r.Enabled,
 		r.CreatedBy, r.CreatedTaskID, r.ThreadID, r.NextRunAt, r.LastRunAt, r.LegacyNodeID, r.LegacyJobID,
-		r.CreatedAt, r.UpdatedAt)
+		r.CreatedAt, r.UpdatedAt, r.AlwaysReport)
 	if err != nil {
 		return contracts.Routine{}, mapErr("create routine", err)
 	}
@@ -187,6 +187,9 @@ func (s *Store) UpdateRoutine(ctx context.Context, userID, routineID string, p c
 	}
 	if p.Enabled != nil {
 		ps.add("enabled", *p.Enabled)
+	}
+	if p.AlwaysReport != nil {
+		ps.add("always_report", *p.AlwaysReport)
 	}
 	if p.ThreadID != nil {
 		ps.add("thread_id", *p.ThreadID)

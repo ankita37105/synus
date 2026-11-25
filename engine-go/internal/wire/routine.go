@@ -55,6 +55,7 @@ type Routine struct {
 	Instruction string                      `json:"instruction"`
 	Schedules   []contracts.RoutineSchedule `json:"schedules"`
 	Enabled     bool                        `json:"enabled"`
+	Quiet       bool                        `json:"quiet"` // the run may answer [quiet] when nothing is worth reporting
 	CreatedBy   string                      `json:"created_by"`
 	ThreadID    string                      `json:"thread_id,omitempty"`
 	NextRunAt   *string                     `json:"next_run_at"` // RFC3339 UTC, null = not scheduled
@@ -114,7 +115,7 @@ func RoutineOf(r contracts.Routine) Routine {
 		sch = []contracts.RoutineSchedule{}
 	}
 	return Routine{ID: r.ID, BotID: r.BotID, Name: r.Name, Instruction: r.Instruction, Schedules: sch,
-		Enabled: r.Enabled, CreatedBy: r.CreatedBy, ThreadID: r.ThreadID,
+		Enabled: r.Enabled, Quiet: !r.AlwaysReport, CreatedBy: r.CreatedBy, ThreadID: r.ThreadID,
 		NextRunAt: msTimePtr(r.NextRunAt), LastRunAt: msTimePtr(r.LastRunAt), LegacyJobID: r.LegacyJobID,
 		CreatedAt: msTime(r.CreatedAt), UpdatedAt: msTime(r.UpdatedAt)}
 }

@@ -62,6 +62,17 @@ export class MoveFlow {
 		}
 	}
 
+	/** set or clear the assignee bot (an empty id clears it) */
+	async assign(item: BoardItem, botId: string) {
+		this.notice = '';
+		if (botId === item.assignee_bot_id) return;
+		try {
+			await board.patch(item, { assignee_bot_id: botId });
+		} catch (e) {
+			this.notice = errMessage(e);
+		}
+	}
+
 	async remove(item: BoardItem) {
 		this.notice = '';
 		try {

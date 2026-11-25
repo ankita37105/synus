@@ -133,6 +133,11 @@ class BoardStore {
 	}
 
 	async patch(item: BoardItem, patch: Parameters<typeof patchBoardItem>[1]): Promise<BoardItem> {
+		if (this.demos.has(item.board_id)) {
+			const local = { ...item, ...patch, updated_at: Math.floor(Date.now() / 1000) } as BoardItem;
+			this.put(local);
+			return local;
+		}
 		const saved = await patchBoardItem(item.id, patch);
 		this.put(saved);
 		return saved;
