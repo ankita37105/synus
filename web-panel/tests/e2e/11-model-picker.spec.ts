@@ -23,7 +23,13 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await expect(page.getByText('Key saved on Synus.')).toBeVisible();
 	await page.getByTestId('settings-close').click(); // the overlay is modal: close it before navigating
 	// client-side navigation: the mock keeps the key's model list in memory only
-	await page.getByRole('link', { name: 'New chat' }).first().click();
+	// phones have no sidebar on a bot's chat (it is a full screen): use the new-thread shortcut there
+	const newChat = page.getByRole('link', { name: 'New chat' }).filter({ visible: true });
+	if (await newChat.count()) await newChat.first().click();
+	else {
+		await page.keyboard.press('ControlOrMeta+k');
+		await expect(page).toHaveURL(/\/b\/[^/]+\/new$/); // wait for the new page before typing
+	}
 	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await expect(picker(page)).toBeVisible();
 	return { ctx, page };

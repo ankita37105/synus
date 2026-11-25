@@ -135,7 +135,8 @@ test.describe('accessibility', () => {
 		// the text label is hidden below 640px: the name must still be there
 		for (const name of ['Fast', 'Deep']) await expect(page.getByRole('radio', { name })).toBeVisible();
 
-		// drawer
+		// drawer: on phones a bot's chat is a full screen with a back button; the menu lives on the other pages
+		await page.goto('/activity');
 		const menuButton = page.getByRole('button', { name: 'Open menu' });
 		await menuButton.click();
 		const drawer = page.getByRole('dialog', { name: 'Menu' });
@@ -154,6 +155,7 @@ test.describe('accessibility', () => {
 		await expect(page.locator('#main').locator('xpath=ancestor::div[@inert]')).toHaveCount(0);
 
 		// a task announces start and finish in a polite status region (not every token)
+		await page.goto('/chat/new');
 		await page.getByLabel('Message').fill('hello');
 		await page.getByRole('button', { name: 'Send' }).click();
 		await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);

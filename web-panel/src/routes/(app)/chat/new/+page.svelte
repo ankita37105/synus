@@ -1,14 +1,13 @@
 <script lang="ts">
 	// /chat/new: a fresh thread with the default bot.
-	import { goto } from '$app/navigation';
-	import { page } from '$app/state';
 	import { bots, botHref } from '$lib/state/bots.svelte';
-	import { withQuery } from '$lib/state/redirects';
+	import { settingsSafeRedirect } from '$lib/state/settings.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 
+	const go = settingsSafeRedirect();
 	$effect(() => {
 		if (!bots.loaded) return;
-		void goto(withQuery(`${botHref(bots.default?.id ?? 'default')}/new`, page.url), { replaceState: true });
+		void go(`${botHref(bots.default?.id ?? 'default')}/new`);
 	});
 </script>
 

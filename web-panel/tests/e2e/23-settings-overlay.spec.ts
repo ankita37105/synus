@@ -82,7 +82,7 @@ test.describe('Settings overlay', () => {
 
 	test('phones: full-screen sheet, section list first, back arrow returns to the list', async ({ page }) => {
 		await page.setViewportSize({ width: 390, height: 844 });
-		await page.goto('/chat/new');
+		await page.goto('/activity'); // a bot's screen has no phone header (its back button is "All bots")
 		await page.getByRole('button', { name: 'Open menu' }).click();
 		await page.getByRole('dialog', { name: 'Menu' }).getByTestId('settings-open').click();
 		const dlg = dialog(page);
