@@ -232,6 +232,10 @@ func (h *Handler) handleAgentConfig(f Frame) {
 				return
 			}
 		}
+		if _, err := prepareGatewayBots(d.Values); err != nil {
+			h.ack(f, err, map[string]any{"code": CodeNotAllowed})
+			return
+		}
 		if err := vault.ValidateAgentConfig(d.Values); err != nil {
 			h.ack(f, err, map[string]any{"code": CodeNotAllowed})
 			return
@@ -259,7 +263,8 @@ func (h *Handler) handleAgentConfig(f Frame) {
 	extra["applied"] = reply.Applied
 	h.Log.Info("agent config changed", "keys", reply.Applied)
 	// The agent reads config.yaml and .env at startup: restart it (after running tasks).
-	if len(reply.Applied) > 0 {
+	// synus.gateway_bots alone needs none: the gateway re-reads it when config.yaml changes.
+	if len(reply.Applied) > 0 && !noRestartKeys(reply.Applied) {
 		h.agentEnvChanged()
 		if h.restartIsPending() {
 			extra["restart_pending"] = true

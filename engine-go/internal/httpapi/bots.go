@@ -567,6 +567,10 @@ func (s *server) handlePatchBot(w http.ResponseWriter, r *http.Request) {
 		// The default bot's name is what nodes are configured with (agent profile).
 		s.deps.Link.PushConfig(r.Context(), userID)
 	}
+	if in.Name != nil || in.Label != nil || in.Instructions != nil {
+		// A bot that answers on Telegram, Discord or Slack carries its new name and job there.
+		s.pushGatewayBots(r.Context(), userID)
+	}
 	if in.NodeID != nil && b.NodeID != cur.NodeID {
 		// The bot's block list follows it to its new server (approvals.deny).
 		s.pushBotDenyList(r.Context(), userID)
@@ -607,6 +611,7 @@ func (s *server) handleArchiveBot(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("audit: bot archived user=%s bot=%s", userID, b.ID)
 	s.emitBot(r.Context(), userID, b)
+	s.pushGatewayBots(r.Context(), userID) // a chat app that used this bot answers as the default bot again
 	w.WriteHeader(http.StatusNoContent)
 }
 

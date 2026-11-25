@@ -237,7 +237,7 @@ func New(deps Deps) http.Handler {
 		if rs, ok := deps.Store.(updates.RolloutStore); ok {
 			s.updates.SetRolloutStore(rs) // staged rollout: canary first (rollout.go)
 		}
-		deps.Link.SetHelloHook(busy.hello(s.updates.Hello))
+		deps.Link.SetHelloHook(s.gatewayBotsHello(busy.hello(s.updates.Hello)))
 		go func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			go func() { <-deps.Link.Done(); cancel() }()
@@ -359,6 +359,7 @@ func New(deps Deps) http.Handler {
 	s.registerNodeInstall(mux)  // nodes_install.go: install report, retry, repair, uninstall.sh
 	s.registerNodeFiles(mux)    // node_files.go: attachments to and files from nodes
 	s.registerNodeAdmin(mux)    // node_admin.go: agent API proxy, config, logs, restart
+	s.registerGatewayBots(mux)  // gatewaybots.go: which bot answers on Telegram / Discord / Slack
 	s.registerNodeLLM(mux)      // node_llm.go: hub LLM proxy for nodes
 	s.registerSchedulesExt(mux) // schedules_ext.go: schedule CRUD, run now, runs
 

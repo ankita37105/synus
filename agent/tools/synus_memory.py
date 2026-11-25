@@ -241,6 +241,19 @@ def tools_available() -> bool:
 
 # --------------------------------------------------------------------------- HTTP
 
+def _gateway_bot_header() -> dict[str, str]:
+    """``X-Synus-Bot`` while a Telegram / Discord / Slack session speaks as a chosen Synus bot: the hub
+    then scopes memory to that bot (a hub run needs none: its task names the bot). Soft: {} on any doubt."""
+    try:
+        from tools.approval_context import _get_session_platform
+        from gateway.synus_gateway_bot import bot_id
+        platform = _get_session_platform()
+        found = bot_id(platform) if platform else ""
+    except Exception:
+        return {}
+    return {"X-Synus-Bot": found} if found else {}
+
+
 def _request(auth: HubAuth, method: str, path: str, body: Optional[dict] = None,
              timeout: Optional[float] = None) -> Optional[dict]:
     url = auth.origin + path
@@ -248,6 +261,7 @@ def _request(auth: HubAuth, method: str, path: str, body: Optional[dict] = None,
     req = urllib.request.Request(url, data=data, method=method, headers={
         "Authorization": "Bearer " + auth.token, "Accept": "application/json",
         **({"Content-Type": "application/json"} if data is not None else {}),
+        **_gateway_bot_header(),
     })
     try:
         # No redirects to elsewhere carrying the bearer: urllib re-sends headers on redirect, so refuse them.

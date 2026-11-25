@@ -185,6 +185,7 @@ def test_platforms_state(monkeypatch, home):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
     monkeypatch.setenv("DISCORD_BOT_TOKEN", "d")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "s")  # configured but not in the allowlist
+    monkeypatch.setenv("SLACK_APP_TOKEN", "a")  # Socket Mode needs both
     status, body = call("GET", "/synus/platforms", headers=AUTH)
     assert status == 200
     rows = {r["name"]: r for r in body}
@@ -195,6 +196,25 @@ def test_platforms_state(monkeypatch, home):
     assert rows["slack"]["configured"] is True and rows["slack"]["enabled"] is False
     assert rows["slack"]["state"] == "disabled"
     assert isinstance(rows["telegram"]["pending_pairings"], int)
+
+
+def test_platforms_slack_needs_both_tokens(monkeypatch, home):
+    from gateway import status as gstatus
+    monkeypatch.setattr(gstatus, "read_runtime_status", lambda *a, **k: None)
+    monkeypatch.setenv("SYNUS_GATEWAY_PLATFORMS", "slack")
+    monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
+    monkeypatch.setattr(synus_admin, "_env", lambda k: "xoxb-secret" if k == "SLACK_BOT_TOKEN" else "")
+    _, body = call("GET", "/synus/platforms", headers=AUTH)
+    row = {r["name"]: r for r in body}["slack"]
+    assert row["configured"] is False and row["state"] == "not_configured"
+    # only variable names and whether they are set, never a value
+    assert row["tokens_set"] == {"SLACK_APP_TOKEN": False, "SLACK_BOT_TOKEN": True}
+    assert "xoxb-secret" not in str(body)
+    monkeypatch.setattr(synus_admin, "_env", lambda k: "tok" if k.startswith("SLACK_") else "")
+    _, body = call("GET", "/synus/platforms", headers=AUTH)
+    row = {r["name"]: r for r in body}["slack"]
+    assert row["configured"] is True and row["enabled"] is True and row["state"] == "stopped"
+    assert "tokens_set" not in row
 
 
 def test_platforms_unconfigured_and_gateway_down(monkeypatch, home):

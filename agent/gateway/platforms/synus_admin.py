@@ -354,6 +354,9 @@ async def _skills_delete(request: web.Request) -> web.Response:
 
 _ALWAYS_ON = {"api_server", "local"}
 
+# Platforms that need more than the one token _token_env names (Slack Socket Mode: app-level token).
+_EXTRA_TOKEN_ENVS = {"slack": ("SLACK_APP_TOKEN",)}
+
 
 def _platform_names(runtime: dict) -> list[str]:
     names = ["telegram", "discord", "slack"]
@@ -405,6 +408,13 @@ def platforms_state() -> list[dict]:
     for name in _platform_names(runtime):
         env = _token_env(name)
         configured = bool(env and _env(env))
+        extra_tokens: dict[str, bool] = {}
+        for extra_env in _EXTRA_TOKEN_ENVS.get(name, ()):
+            # Slack Socket Mode needs the app token next to the bot token; both must be present.
+            extra_tokens[extra_env] = bool(_env(extra_env))
+        parts = [configured, *extra_tokens.values()]
+        partial = len(parts) > 1 and any(parts) and not all(parts)
+        configured = all(parts)
         enabled = configured and (allow is None or name in allow)
         info = (runtime.get("platforms") or {}).get(name)
         info = info if isinstance(info, dict) else {}
@@ -419,6 +429,9 @@ def platforms_state() -> list[dict]:
         row: dict[str, Any] = {
             "name": name, "configured": configured, "enabled": enabled, "state": state,
             "error": info.get("error_message") or info.get("error_code") or None}
+        if partial:
+            # Names of the token variables that are set (never values): the panel says which one is missing.
+            row["tokens_set"] = {k: v for k, v in sorted({env: bool(_env(env)), **extra_tokens}.items())}
         bot = info.get("bot_name") or info.get("bot_username") or (info.get("metrics") or {}).get("bot_name")
         if bot:
             row["bot_name"] = str(bot)

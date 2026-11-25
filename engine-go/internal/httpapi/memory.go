@@ -168,6 +168,9 @@ func (s *server) needMem(h http.HandlerFunc) http.Handler {
 type memCaller struct {
 	node contracts.Node
 	task *contracts.Task
+	// gwBot is the bot a chat app session (Telegram, Discord, Slack: no task) speaks as, named in
+	// X-Synus-Bot and checked against the user's gateway choices (gatewaybots.go). "" = none.
+	gwBot string
 }
 
 // memTaskLive: a running or waiting task; a task that finished "done" (not
@@ -257,6 +260,8 @@ func (s *server) memNodeAuth(h func(http.ResponseWriter, *http.Request, memCalle
 					return
 				}
 				c.task = &t
+			} else if id := strings.TrimSpace(r.Header.Get("X-Synus-Bot")); id != "" && len(id) <= 128 {
+				c.gwBot = s.gatewayBotScope(ctx, n, id)
 			}
 		}
 		if s.acct != nil {
@@ -526,6 +531,13 @@ func (s *server) handleNodeNotesAdd(w http.ResponseWriter, r *http.Request, c me
 // bots.
 func (s *server) memRunBot(ctx context.Context, c memCaller) (contracts.Bot, bool) {
 	if c.task == nil {
+		if c.gwBot != "" {
+			if bs, ok := s.botStore(); ok {
+				if b, err := bs.GetBot(ctx, c.node.UserID, c.gwBot); err == nil && b.ArchivedAt == nil {
+					return b, true
+				}
+			}
+		}
 		return contracts.Bot{}, false
 	}
 	return botrun.Resolve(ctx, s.deps.Store, c.node.UserID, c.task.BotID, "")

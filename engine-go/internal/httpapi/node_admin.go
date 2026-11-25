@@ -221,6 +221,10 @@ func (s *server) handlePutAgentConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for k := range in.Values {
+		if k == wire.GatewayBotsKey { // hub-managed: PUT /api/nodes/{id}/gateway-bots chooses the bot
+			writeErrCode(w, http.StatusForbidden, wire.CodeNotAllowed, "setting "+adminClip(k, 60)+" cannot be changed from the panel")
+			return
+		}
 		if !wire.AgentConfigKeyAllowed(k) {
 			writeErrCode(w, http.StatusForbidden, wire.CodeNotAllowed, "setting "+adminClip(k, 60)+" cannot be changed from the panel")
 			return
