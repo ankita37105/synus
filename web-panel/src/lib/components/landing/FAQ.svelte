@@ -6,7 +6,7 @@
 	const items: QA[] = [
 		{
 			q: 'Do I need a server?',
-			a: 'No. Add your own model key, set it to “Use on Synus”, and start chatting in the browser. Connect a Linux VPS (Ubuntu or Debian) when you want the agent to work on your own machine around the clock, run scheduled jobs and keep project files there.'
+			a: 'No. Add your own model key, set it to “Use on Synus”, and start chatting in the browser. Connect a Linux VPS (Ubuntu or Debian) when you want your bots to work on your own machine around the clock, run scheduled jobs and keep project files there.'
 		},
 		{
 			q: 'Which models can I use?',
@@ -18,7 +18,7 @@
 		},
 		{
 			q: 'Can Synus see my passwords?',
-			a: 'No. Saved logins are encrypted in your browser, and only your own servers can unlock them. The agent can sign in with a saved login, but it never sees the password. Model keys can also be locked to your server, so Synus only passes along a copy it cannot read.'
+			a: 'No. Saved logins are encrypted in your browser, and only your own servers can unlock them. Your bots can sign in with a saved login, but it never sees the password. Model keys can also be locked to your server, so Synus only passes along a copy it cannot read.'
 		},
 		{
 			q: 'What happens when I close the tab?',
@@ -37,12 +37,12 @@
 			a: 'Connected servers update themselves when a new version is out, and never in the middle of a task. You can switch this off in Settings > Servers and update by hand instead.'
 		},
 		{
-			q: 'What is the agent built on?',
-			a: 'The agent that runs on your server is a fork of Hermes Agent, an open-source agent (MIT licence), plus the Synus pieces that connect it to your chats, vault and approvals.'
+			q: 'What are the bots built on?',
+			a: 'Your bots run on a fork of Hermes Agent, an open-source agent (MIT licence), plus the Synus pieces that connect it to your chats, vault and approvals.'
 		},
 		{
 			q: 'How do I delete my data?',
-			a: 'You can delete chats, files, keys, saved logins and servers one by one, or delete your whole account in Settings → Advanced. Deleting your account removes your chats, files, servers and stored keys from Synus and uninstalls the agent from servers that are online. Files the agent created on your servers stay there.',
+			a: 'You can delete chats, files, keys, saved logins and servers one by one, or delete your whole account in Settings → Advanced. Deleting your account removes your chats, files, servers and stored keys from Synus and uninstalls the Synus agent from servers that are online. Files your bots created on your servers stay there.',
 			link: { href: '/data-retention', label: 'Read the data retention policy' }
 		}
 	];

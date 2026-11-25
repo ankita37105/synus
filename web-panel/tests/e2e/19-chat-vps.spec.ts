@@ -19,14 +19,15 @@ async function setup(browser: Browser, email: string, opts: { cloudKey?: boolean
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('vee-pass-12345');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await mock(page, (m) => m.fastOnboard());
-	await page.goto('/chat');
+	await page.goto('/chat/new');
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 	if (opts.cloudKey) {
 		// a key stored on Synus: lets "Run in Synus cloud this time" be offered
 		await page.goto('/chat?settings=models');
+		await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 		await page.getByLabel('Provider', { exact: true }).selectOption('openai');
 		await page.getByLabel('Label').fill('Cloud OpenAI');
 		await page.getByLabel('API key').fill('sk-live-E2E-1234');
@@ -38,7 +39,7 @@ async function setup(browser: Browser, email: string, opts: { cloudKey?: boolean
 		await page.getByTestId('settings-close').click(); // the overlay is modal: close it before navigating
 		// client-side navigation: the mock keeps the key's model list in memory only
 		await page.getByRole('link', { name: 'New chat' }).first().click();
-		await expect(page).toHaveURL(/chat$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	}
 	return { ctx, page };
 }
@@ -46,7 +47,7 @@ async function setup(browser: Browser, email: string, opts: { cloudKey?: boolean
 async function startChat(page: Page, text: string) {
 	await page.getByLabel('Message').fill(text);
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 }
 const send = async (page: Page, text: string) => {
 	await page.getByLabel('Message').fill(text);
@@ -227,7 +228,7 @@ test.describe('server not ready (409 no_server_ready)', () => {
 	test('the server picker marks servers that are not ready', async ({ browser }) => {
 		const { ctx, page } = await setup(browser, 'badges@example.com');
 		await mock(page, (m) => m.setNodeReadiness(m.nodes()[0]!.id, { agent_ok: false }));
-		await page.goto('/chat');
+		await page.goto('/chat/new');
 		await page.getByTestId('server-picker').click();
 		const row = page.getByTestId('server-option').filter({ hasText: 'Fast VPS' });
 		await expect(row).toHaveAttribute('data-ready', 'agent_down');
@@ -235,7 +236,7 @@ test.describe('server not ready (409 no_server_ready)', () => {
 		await page.keyboard.press('Escape');
 
 		await mock(page, (m) => m.setNodeReadiness(m.nodes()[0]!.id, { agent_ok: true, install_phase: 'installing_deps' }));
-		await page.goto('/chat');
+		await page.goto('/chat/new');
 		await page.getByTestId('server-picker').click();
 		await expect(page.getByTestId('server-option').filter({ hasText: 'Fast VPS' }).getByTestId('server-badge')).toHaveText('Installing');
 		await ctx.close();

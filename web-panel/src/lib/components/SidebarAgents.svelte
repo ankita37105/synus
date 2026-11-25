@@ -12,10 +12,12 @@
 	import type { SubAgent } from '$lib/api/types';
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import { app } from '$lib/state/app.svelte';
+	import { bots, botLook } from '$lib/state/bots.svelte';
+	import { chatUrl } from '$lib/state/redirects';
+	import BotAvatar from './bots/BotAvatar.svelte';
 	import { live } from '$lib/state/live.svelte';
 	import { missions } from '$lib/state/missions.svelte';
 	import { sidebarSections } from '$lib/state/sidebar-sections.svelte';
-	import AgentAvatar from './AgentAvatar.svelte';
 	import Icon from './Icon.svelte';
 	import VirtualList from './VirtualList.svelte';
 	import AgentFace from './agents/AgentFace.svelte';
@@ -26,7 +28,12 @@
 	}
 	let { onnavigate }: Props = $props();
 
-	const openThread = $derived(page.params.id ?? null);
+	// the chat on screen: /b/<bot>/t/<id>, or the bot's main chat on /b/<bot>
+	const openThread = $derived(
+		page.params.id ?? (page.params.bot ? (bots.byId(page.params.bot)?.dm_thread_id ?? null) : null)
+	);
+	const urlOf = (threadId: string) => chatUrl(threadId, app.threads.find((t) => t.id === threadId), (t) => bots.botOf(t), bots.default);
+	const botOfThread = (threadId: string) => bots.botOf(app.threads.find((t) => t.id === threadId));
 
 	type Node = { agent: SubAgent; depth: number };
 	type Group = { threadId: string; title: string; nodes: Node[]; working: number; needs: number; mainRunning: boolean; mainWaiting: boolean; total: number };
@@ -106,12 +113,12 @@
 	async function openMain(threadId: string) {
 		agentsPanel.leave();
 		onnavigate?.();
-		if (openThread !== threadId) await goto(`/chat/${threadId}`);
+		if (openThread !== threadId) await goto(urlOf(threadId));
 	}
 	async function openAgent(threadId: string, a: SubAgent) {
 		agentsPanel.markSeen(a);
 		onnavigate?.();
-		if (openThread !== threadId) await goto(`/chat/${threadId}`);
+		if (openThread !== threadId) await goto(urlOf(threadId));
 		agentsPanel.talk(a.task_id, a.id);
 	}
 	// once on screen, the agent's newest state counts as seen
@@ -171,7 +178,7 @@
 	<div class="sba-row group flex items-center rounded-md {onMain ? 'is-on' : ''}">
 		<button type="button" class="pressable flex min-w-0 flex-1 items-center gap-2 py-1 pl-1.5 pr-1 text-left" onclick={() => openMain(g.threadId)} data-testid="sidebar-agent-main">
 			<span class="relative grid shrink-0 place-items-center" style="width:24px;height:24px">
-				<AgentAvatar avatar={app.agent.avatar} size={22} />
+				<BotAvatar look={botLook(botOfThread(g.threadId))} size={22} />
 				{#if g.mainWaiting}
 					<span class="sba-wait absolute -inset-[2px] rounded-full border-[1.5px]" aria-hidden="true"></span>
 				{:else if g.mainRunning}
@@ -179,7 +186,7 @@
 				{/if}
 			</span>
 			<span class="min-w-0 flex-1 leading-tight">
-				<span class="block truncate text-[13px] text-fg">{app.agentName} <span class="text-subtle">· {g.title}</span></span>
+				<span class="block truncate text-[13px] text-fg">{botOfThread(g.threadId)?.name ?? app.agentName} <span class="text-subtle">· {g.title}</span></span>
 				<span class="block truncate text-micro {needsMain ? 'text-waiting' : 'text-subtle'}">{mainLine(g)}</span>
 			</span>
 		</button>

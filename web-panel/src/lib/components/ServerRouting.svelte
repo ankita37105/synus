@@ -132,7 +132,7 @@
 				<p class="flex flex-wrap items-center gap-1.5 text-sm" data-testid="server-tags">
 					{#if node.role}<span class="rounded-full border border-border-strong px-2 py-px text-xs">role: {node.role}</span>{/if}
 					{#each node.tags ?? [] as t (t)}<span class="rounded-full border border-border px-2 py-px text-xs text-muted">{t}</span>{/each}
-					{#if !node.role && !(node.tags ?? []).length}<span class="text-muted">No tags yet. Tags let the agent run something on “every web server”.</span>{/if}
+					{#if !node.role && !(node.tags ?? []).length}<span class="text-muted">No tags yet. Tags let your bot run something on “every web server”.</span>{/if}
 				</p>
 			</div>
 			<Button variant="ghost" size="sm" label="Edit tags for {node.name}" onclick={open}>Edit tags</Button>

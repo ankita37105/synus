@@ -187,7 +187,7 @@
 						<Button variant="ghost" size="sm" onclick={copyUser} label="Copy username">Copy</Button></p>
 				{/if}
 				{#if isAgent}
-					<p class="text-subtle" data-testid="created-by"><span class="rounded-full border border-border px-2 py-px text-xs">Added by the agent</span> Created by {serverName} on {createdOn}</p>
+					<p class="text-subtle" data-testid="created-by"><span class="rounded-full border border-border px-2 py-px text-xs">Added by a bot</span> Created by {serverName} on {createdOn}</p>
 					{#if P.notes}<p class="text-subtle" data-testid="agent-notes">{P.notes}</p>{/if}
 				{/if}
 				{#if previous.length}
@@ -208,13 +208,13 @@
 			{#if type === 'login'}
 				<div class="grid gap-4 sm:grid-cols-2">
 					<Input label="Website" bind:value={url} placeholder="https://github.com" />
-					<Input label="Name" bind:value={label} placeholder="GitHub (personal)" hint="How your agent refers to it." />
+					<Input label="Name" bind:value={label} placeholder="GitHub (personal)" hint="How your bots refer to it." />
 				</div>
 				<div class="grid gap-4 sm:grid-cols-2">
 					<Input label="Username" bind:value={username} autocomplete="off" />
 					<PasswordField label="Password" bind:value={secret} generate autocomplete="new-password" />
 				</div>
-				<PasswordField label="2FA secret (optional)" bind:value={totp} hint="The base32 key or otpauth:// link from the site. Synus computes the code for your agent." />
+				<PasswordField label="2FA secret (optional)" bind:value={totp} hint="The base32 key or otpauth:// link from the site. Synus computes the code for your bots." />
 				<div class="space-y-2.5">
 					<label class="flex cursor-pointer items-start gap-2.5 text-sm">
 						<input type="checkbox" class="mt-0.5 h-4 w-4 accent-[var(--accent)]" bind:checked={keepAlive} />
@@ -232,10 +232,10 @@
 						{/if}
 					{/if}
 				</div>
-				<Input label="Allowed hosts" bind:value={hosts} placeholder="github.com, *.github.com" hint="Your agent can only use this login on these hosts. Empty uses the website's host." />
+				<Input label="Allowed hosts" bind:value={hosts} placeholder="github.com, *.github.com" hint="Your bots can only use this login on these hosts. Empty uses the website's host." />
 			{:else if type === 'env'}
 				<div class="grid gap-4 sm:grid-cols-2">
-					<Input label="Name" bind:value={label} placeholder="OpenAI" hint="How your agent refers to it." />
+					<Input label="Name" bind:value={label} placeholder="OpenAI" hint="How your bots refer to it." />
 					<Input label="Variable" bind:value={name} placeholder="OPENAI_API_KEY" mono />
 				</div>
 				<PasswordField label="Value" bind:value={secret} multiline />
@@ -245,7 +245,7 @@
 				<Textarea label="Note" bind:value={body} rows={7} />
 			{/if}
 			{#if type !== 'note'}
-				<Input label="Note for your agent (optional)" bind:value={notes} placeholder="Use only for publishing releases" />
+				<Input label="Note for your bots (optional)" bind:value={notes} placeholder="Use only for publishing releases" />
 				<ScopePicker bind:scope />
 			{/if}
 			<p class="text-sm text-muted">Encrypted in this browser. Synus stores it locked and cannot read it.</p>

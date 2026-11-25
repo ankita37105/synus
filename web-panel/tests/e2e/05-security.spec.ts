@@ -25,6 +25,7 @@ async function rawCall(page: Page, method: string, path: string, headers: Record
 
 test('auth is cookie-only: no session token in any JS-readable storage', async ({ page }) => {
 	await page.goto('/chat?settings=security');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=security$/); // /chat lands on the default bot first
 	await expect(page.getByRole('heading', { name: 'Active sessions' })).toBeVisible();
 	await mockReady(page);
 
@@ -48,6 +49,7 @@ test('auth is cookie-only: no session token in any JS-readable storage', async (
 
 test('every mutation needs the X-Synus-CSRF header; reads do not', async ({ page }) => {
 	await page.goto('/chat?settings=security');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=security$/); // /chat lands on the default bot first
 	await expect(page.getByRole('heading', { name: 'Active sessions' })).toBeVisible();
 	await mockReady(page);
 
@@ -72,6 +74,7 @@ test('every mutation needs the X-Synus-CSRF header; reads do not', async ({ page
 
 test('sealed envelope: browser-generated id, full metadata, re-seal shows what the server will be told', async ({ page }) => {
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await expect(page.getByTestId('settings-title')).toHaveText('Models');
 	await mockReady(page);
 
@@ -131,6 +134,7 @@ test('sealed envelope: browser-generated id, full metadata, re-seal shows what t
 
 test('custom provider: plain http base URLs are refused with a clear message', async ({ page }) => {
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await page.getByLabel('Provider', { exact: true }).selectOption('custom');
 	await page.getByLabel('API key').fill('sk-custom-never-sent');
 	await page.getByRole('textbox', { name: 'Default model' }).fill('local-model');
@@ -170,9 +174,11 @@ test('pin mismatch: a changed node key blocks sealing and shows a red warning un
 
 	// nothing can be sealed to it: the key form is replaced by a notice
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await expect(page.getByText('A server’s key changed')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Encrypt and save key' })).toHaveCount(0);
 	await page.goto('/chat?settings=vault');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=vault$/); // /chat lands on the default bot first
 	await expect(page.getByTestId('settings-title')).toHaveText('Vault');
 	await expect(page.getByRole('button', { name: 'Encrypt and save login' })).toHaveCount(0);
 
@@ -187,5 +193,6 @@ test('pin mismatch: a changed node key blocks sealing and shows a red warning un
 	await region.getByRole('button', { name: 'Trust the new key' }).click();
 	await expect(page.getByTestId('verified')).toBeVisible();
 	await page.goto('/chat?settings=models');
+	await expect(page).toHaveURL(/\/b\/[^?]+\?settings=models$/); // /chat lands on the default bot first
 	await expect(page.getByRole('button', { name: 'Encrypt and save key' })).toBeVisible();
 });

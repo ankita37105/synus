@@ -91,7 +91,7 @@
 	title={mode === 'enable' ? `Make ${connector?.label ?? ''} private` : `Unlock ${connector?.label ?? ''}`}
 	description={mode === 'enable'
 		? 'Only you can unlock it. Not even a Synus admin can use this connector without your key.'
-		: 'Give Synus the key for 15 minutes so your agents can use it.'}
+		: 'Give Synus the key for 15 minutes so your bots can use it.'}
 	width="max-w-md"
 	{onclose}
 >

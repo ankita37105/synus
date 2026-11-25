@@ -62,7 +62,7 @@
 <div class="max-w-xl" data-testid="vault-setup">
 	{#if !inWizard}
 		<h3 class="text-lg font-medium">Set up your private vault</h3>
-		<p class="mb-5 mt-1.5 text-sm text-muted">Store website logins and API keys that your agent can use but you, and nobody else, can read. Pick a passphrase to lock it.</p>
+		<p class="mb-5 mt-1.5 text-sm text-muted">Store website logins and API keys that your bots can use but you, and nobody else, can read. Pick a passphrase to lock it.</p>
 		<HonestCopy />
 		<form class="mt-6 space-y-4" onsubmit={create} autocomplete="off">
 			<div class="space-y-2">

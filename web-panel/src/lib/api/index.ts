@@ -75,7 +75,11 @@ import type {
 	SynusNode,
 	Task,
 	Thread,
-	User
+	User,
+	Bot,
+	BotFolder,
+	BotPatch,
+	CreateBotBody
 } from './types';
 
 export * from './client';
@@ -156,7 +160,7 @@ export const api = {
 	logout: () => request<void>('/api/logout', { method: 'POST', anonymous: true }),
 	// the hub sends is_admin next to user (account.go), not inside it: fold it in
 	me: async () => {
-		const r = await request<{ user: User; onboarding: Onboarding; is_admin?: boolean }>('/api/me');
+		const r = await request<{ user: User; onboarding: Onboarding; is_admin?: boolean; bots_enabled?: boolean }>('/api/me');
 		return r?.user ? { ...r, user: { ...r.user, is_admin: !!(r.user.is_admin || r.is_admin) } } : r;
 	},
 	getAgent: async () => normAgent(await request('/api/agent')),
@@ -284,8 +288,32 @@ export const api = {
 	deleteProject: (id: string) =>
 		request<void>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-	threads: async () => (await request<{ threads: Thread[] }>('/api/threads')).threads ?? [],
-	createThread: async (b: { title?: string; node_id?: string; project_id?: string }) =>
+	// ---- bots (docs/SYNUS-API.md "Bots") ----
+	bots: async (archived = false) => {
+		const r = await request<{ bots?: Bot[]; folders?: BotFolder[] }>(`/api/bots${archived ? '?archived=1' : ''}`);
+		return { bots: r?.bots ?? [], folders: r?.folders ?? [] };
+	},
+	bot: async (id: string) => (await request<{ bot: Bot }>(`/api/bots/${encodeURIComponent(id)}`)).bot,
+	createBot: async (b: CreateBotBody) => (await request<{ bot: Bot }>('/api/bots', { method: 'POST', body: b })).bot,
+	patchBot: async (id: string, b: BotPatch) =>
+		(await request<{ bot: Bot }>(`/api/bots/${encodeURIComponent(id)}`, { method: 'PATCH', body: b })).bot,
+	/** archives the bot (its chats stay); 409 default_bot / last_bot */
+	archiveBot: (id: string) => request<void>(`/api/bots/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+	/** the bot's main chat, created on first call */
+	botDM: (id: string) =>
+		request<{ thread: Thread; created: boolean }>(`/api/bots/${encodeURIComponent(id)}/dm`, { method: 'POST', body: {} }),
+	botThreads: async (id: string) =>
+		(await request<{ threads: Thread[] }>(`/api/bots/${encodeURIComponent(id)}/threads`)).threads ?? [],
+	botFolders: async () => (await request<{ folders: BotFolder[] }>('/api/bot-folders')).folders ?? [],
+	createBotFolder: async (b: { name: string; sort?: number; collapsed?: boolean }) =>
+		(await request<{ folder: BotFolder }>('/api/bot-folders', { method: 'POST', body: b })).folder,
+	patchBotFolder: async (id: string, b: { name?: string; sort?: number; collapsed?: boolean }) =>
+		(await request<{ folder: BotFolder }>(`/api/bot-folders/${encodeURIComponent(id)}`, { method: 'PATCH', body: b })).folder,
+	deleteBotFolder: (id: string) => request<void>(`/api/bot-folders/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+	threads: async (botId?: string) =>
+		(await request<{ threads: Thread[] }>(`/api/threads${botId ? `?bot=${encodeURIComponent(botId)}` : ''}`)).threads ?? [],
+	createThread: async (b: { title?: string; node_id?: string; project_id?: string; bot_id?: string }) =>
 		(await request<{ thread: Thread }>('/api/threads', { method: 'POST', body: b })).thread,
 	messages: async (threadId: string) =>
 		(await request<{ messages: Message[] }>(`/api/threads/${threadId}/messages`)).messages ?? [],

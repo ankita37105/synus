@@ -114,14 +114,14 @@
 				<span class="min-w-0 flex-1 truncate text-sm leading-5 text-muted" data-testid="bot-row-preview">
 					{#if bot.status === 'waiting'}
 						<span class="font-medium text-waiting">Needs you</span>{#if bot.preview}<span
-								aria-hidden="true">{' · '}</span>{bot.preview}{/if}
+								aria-hidden="true">{' · '}</span><span class="blp" data-text={bot.preview}></span>{/if}
 					{:else if bot.status === 'running' && !bot.preview}
 						<span class="shimmer">Working…</span>
 					{:else if bot.status === 'error'}
 						<span class="font-medium text-danger">Failed</span>{#if bot.preview}<span
-								aria-hidden="true">{' · '}</span>{bot.preview}{/if}
+								aria-hidden="true">{' · '}</span><span class="blp" data-text={bot.preview}></span>{/if}
 					{:else if bot.preview}
-						{#if bot.status === 'running'}<span class="sr-only">Working: </span>{/if}{bot.preview}
+						{#if bot.status === 'running'}<span class="sr-only">Working: </span>{/if}<span class="blp" data-text={bot.preview}></span>
 					{:else}
 						<span class="text-subtle">{offline ? 'Offline' : 'No messages yet'}</span>
 					{/if}
@@ -140,3 +140,11 @@
 		{#if offline}<span class="sr-only">Offline</span>{/if}
 	</svelte:element>
 {/if}
+
+<style>
+	/* The preview is drawn from an attribute so the sidebar line is not a second DOM copy of
+	   the chat's latest message (text search finds the message once). Screen readers still read it. */
+	.blp::after {
+		content: attr(data-text);
+	}
+</style>

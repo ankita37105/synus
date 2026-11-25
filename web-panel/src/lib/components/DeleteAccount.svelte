@@ -38,8 +38,8 @@
 </script>
 
 <p class="max-w-xl text-sm text-muted">
-	Deletes your account, chats, servers and stored keys from Synus, and uninstalls the agent from servers that are online.
-	Files the agent created on your servers stay where they are. This can’t be undone.
+	Deletes your account, chats, servers and stored keys from Synus, and uninstalls the Synus agent from servers that are online.
+	Files your bots created on your servers stay where they are. This can’t be undone.
 </p>
 <Button variant="danger" class="mt-4" onclick={() => (open = true)}>Delete account…</Button>
 

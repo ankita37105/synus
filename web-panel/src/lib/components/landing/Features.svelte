@@ -15,7 +15,7 @@
 		{
 			icon: 'server',
 			title: 'Browser now, your server later',
-			body: 'Start in the browser with just a model key. Connect your own VPS and your agent keeps working around the clock, with project files kept on your machine.',
+			body: 'Start in the browser with just a model key. Connect your own VPS and your bots keep working around the clock, with project files kept on your machine.',
 			wide: true,
 			visual: 'server'
 		},
@@ -54,7 +54,7 @@
 		{
 			icon: 'chat',
 			title: 'Telegram and Discord',
-			body: 'Talk to the agent on your server from Telegram or Discord as well as from Synus. Off until you set it up.'
+			body: 'Talk to your bots on your server from Telegram or Discord as well as from Synus. Off until you set it up.'
 		},
 		{
 			icon: 'layers',

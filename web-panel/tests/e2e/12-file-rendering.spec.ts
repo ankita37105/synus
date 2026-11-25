@@ -10,7 +10,7 @@ async function setup(browser: Browser, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('filer-pass-123');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.goto('/settings/models');
 	await page.getByLabel('Provider', { exact: true }).selectOption('openai');
 	await page.getByLabel('Label').fill('Files OpenAI');
@@ -20,7 +20,7 @@ async function setup(browser: Browser, email: string) {
 	await page.getByLabel('Available models').selectOption('gpt-4.1-mini');
 	await page.getByRole('button', { name: 'Save key' }).click();
 	await expect(page.getByText('Key saved on Synus.')).toBeVisible();
-	await page.goto('/chat');
+	await page.goto('/chat/new');
 	return { ctx, page };
 }
 
@@ -30,7 +30,7 @@ test('image attachment: thumbnail in the message, lightbox with zoom, Escape, fo
 	await expect(page.getByTestId('attachment-chip')).toContainText('photo.png');
 	await page.getByLabel('Message').fill('What is in this?');
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 
 	const att = page.getByTestId('message-attachment');
 	const img = att.getByRole('img', { name: 'photo.png' });
@@ -67,7 +67,7 @@ test('file cards: Slides label, agent-created image thumbnail with Open, PDF wit
 	const { ctx, page } = await setup(browser, 'cards@example.com');
 	await page.getByLabel('Message').fill('Make me a slide deck about our launch');
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 	const pptx = page.getByTestId('file-card').filter({ hasText: 'deck.pptx' });
 	await expect(pptx).toBeVisible({ timeout: 30_000 });
 	await expect(pptx.getByTestId('file-kind')).toContainText('Slides');

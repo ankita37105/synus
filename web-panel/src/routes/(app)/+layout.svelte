@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { bots, botHref } from '$lib/state/bots.svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { dur, focusables, trapTab } from '$lib/util/a11y';
-	import Sidebar from '$lib/components/Sidebar.svelte';
+	import BotSidebar from '$lib/components/shell/BotSidebar.svelte';
 	import AnnouncementBanner from '$lib/components/AnnouncementBanner.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Logo from '$lib/components/Logo.svelte';
@@ -15,6 +17,14 @@
 	let drawerEl = $state<HTMLElement | null>(null);
 	let menuBtn = $state<HTMLButtonElement | null>(null);
 	let mainEl = $state<HTMLElement | null>(null);
+	// phones: /bots is the root list; a bot's chat is a pushed full screen with its own back button
+	const path = $derived(page.url.pathname);
+	const inBot = $derived(path.startsWith('/b/'));
+	const isList = $derived(path === '/bots');
+	$effect(() => {
+		// outside a bot page no bot is selected in the list
+		if (!inBot) bots.currentId = null;
+	});
 
 	// the mobile nav is a modal dialog: focus moves in, Tab stays inside, focus returns to the menu button
 	$effect(() => {
@@ -30,7 +40,7 @@
 		mainEl?.focus();
 	}
 
-	// Cmd/Ctrl+K: new chat from anywhere.
+	// Cmd/Ctrl+K: a new thread with the bot on screen (the default bot elsewhere).
 	async function onkey(e: KeyboardEvent) {
 		// Cmd/Ctrl+,: open Settings
 		if (settingsShortcut(e)) {
@@ -40,7 +50,8 @@
 		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
 			e.preventDefault();
 			drawer = false;
-			await goto('/chat');
+			const b = bots.current ?? bots.default;
+			await goto(b ? `${botHref(b)}/new` : '/chat/new');
 			window.dispatchEvent(new CustomEvent('synus:new-chat'));
 		}
 		if (e.key === 'Escape') drawer = false;
@@ -60,8 +71,8 @@
 <div class="flex h-dvh flex-col overflow-hidden">
 <div inert={drawer}><AnnouncementBanner /></div>
 <div class="flex min-h-0 flex-1 overflow-hidden">
-	<aside class="hidden w-sidebar shrink-0 border-r border-border md:block" inert={drawer}>
-		<Sidebar />
+	<aside class="hidden w-sidebar2 shrink-0 border-r border-border md:block" inert={drawer}>
+		<BotSidebar />
 	</aside>
 
 	{#if drawer}
@@ -78,13 +89,13 @@
 				class="absolute inset-y-0 left-0 w-[min(300px,85vw)] border-r border-border"
 				transition:fly={{ x: -300, duration: dur(200), opacity: 1 }}
 			>
-				<Sidebar onnavigate={() => (drawer = false)} />
+				<BotSidebar onnavigate={() => (drawer = false)} />
 			</aside>
 		</div>
 	{/if}
 
 	<div class="flex min-w-0 flex-1 flex-col" inert={drawer}>
-		<header class="flex h-12 shrink-0 items-center justify-between border-b border-border px-2 md:hidden">
+		<header class="flex h-12 shrink-0 items-center justify-between border-b border-border px-2 md:hidden {inBot || isList ? '!hidden' : ''}">
 			<button
 				type="button"
 				class="pressable flex h-10 w-10 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg"
@@ -95,10 +106,16 @@
 				onclick={() => (drawer = true)}><Icon name="menu" size={18} /></button
 			>
 			<a href="/chat" class="flex items-center" aria-label="Synus"><Logo size={18} /></a>
-			<a href="/chat" class="pressable flex h-10 w-10 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg" aria-label="New chat"><Icon name="compose" size={17} /></a>
+			<a href="/chat/new" class="pressable flex h-10 w-10 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg" aria-label="New chat"><Icon name="compose" size={17} /></a>
 		</header>
-		<main id="main" tabindex="-1" bind:this={mainEl} class="min-h-0 flex-1 overflow-y-auto outline-none">
-			{@render children()}
+		<main id="main" tabindex="-1" bind:this={mainEl} class="min-h-0 flex-1 outline-none {inBot ? 'overflow-hidden' : 'overflow-y-auto'}">
+			{#if isList}
+				<!-- phones: the bot list is the root screen (desktop shows the list in the sidebar) -->
+				<div class="h-full md:hidden" data-testid="bots-root"><BotSidebar /></div>
+				<div class="hidden h-full md:block">{@render children()}</div>
+			{:else}
+				{@render children()}
+			{/if}
 		</main>
 	</div>
 </div>

@@ -15,10 +15,10 @@ async function setup(browser: Browser, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('byron-pass-12345');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await mock(page, (m) => m.fastOnboard());
-	await page.goto('/chat');
+	await page.goto('/chat/new');
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 	return { ctx, page };
 }
@@ -61,7 +61,7 @@ test.describe('Bypass', () => {
 		// the new chat is created with Bypass already on: banner above the conversation
 		await page.getByLabel('Message').fill('Say hello and tell me what you can do');
 		await page.getByRole('button', { name: 'Send' }).click();
-		await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 		await expect(banner(page)).toBeVisible();
 		await expect(banner(page)).toContainText('Bypass is on: commands run without asking');
 		await expect(toggle(page)).toHaveAttribute('aria-pressed', 'true');
@@ -89,11 +89,11 @@ test.describe('Bypass', () => {
 		await page.getByTestId('bypass-confirm-yes').click();
 		await page.getByLabel('Message').fill('Say hello');
 		await page.getByRole('button', { name: 'Send' }).click();
-		await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 		await expect(banner(page)).toBeVisible();
 
 		await page.getByRole('link', { name: 'New chat' }).first().click();
-		await expect(page).toHaveURL(/\/chat$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 		await expect(toggle(page)).toHaveAttribute('aria-pressed', 'false');
 		await expect(banner(page)).toHaveCount(0);
 		await ctx.close();
@@ -108,7 +108,7 @@ test.describe('Bypass', () => {
 		await expect(toggle(page)).toHaveAttribute('aria-pressed', 'true');
 		await page.getByLabel('Message').fill('Create a mobile game inspired by Tetris');
 		await page.getByRole('button', { name: 'Send' }).click();
-		await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 		await expect(banner(page)).toBeVisible();
 
 		// it publishes and finishes without ever showing an approval

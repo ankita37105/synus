@@ -26,12 +26,12 @@ async function newUser(browser: Browser, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('plain-user-pass-1');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await hooks(page);
 	await call(page, 'fastOnboard');
 	await call(page, 'setAdmin', email, false); // first account in a fresh mock is an admin
-	await page.goto('/chat');
-	await expect(page).toHaveURL(/\/chat$/);
+	await page.goto('/chat/new');
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	return { ctx, page };
 }
 
@@ -149,7 +149,7 @@ test.describe('Announcements', () => {
 		expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
 
 		// shows on other pages too, and dismissal sticks across reloads
-		await page.goto('/chat');
+		await page.goto('/chat/new');
 		await expect(page.getByTestId('announcement').filter({ hasText: 'Maintenance tonight' })).toBeVisible();
 		await page.getByRole('button', { name: 'Dismiss announcement: Maintenance tonight' }).click();
 		await expect(page.getByTestId('announcement')).toHaveCount(0);
@@ -185,13 +185,14 @@ test.describe('Announcements', () => {
 
 test.describe('Admin area', () => {
 	test('admin: stats, user search, suspend / unsuspend; no secrets anywhere', async ({ page }) => {
-		await page.goto('/chat');
+		await page.goto('/chat/new');
 		await expect(page.getByLabel('Message')).toBeVisible();
 		await hooks(page);
 		await call(page, 'addUser', 'victim@example.com', 'Victor Victim');
 		await call(page, 'addUser', 'other@example.com', 'Olivia Other');
 
-		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Admin' }).click();
+		await page.getByTestId('user-menu').click();
+		await page.getByRole('menuitem', { name: 'Admin' }).click();
 		await expect(page).toHaveURL(/\/admin$/);
 		await expect(page.getByRole('heading', { level: 1, name: 'Admin' })).toBeVisible();
 
@@ -234,10 +235,12 @@ test.describe('Admin area', () => {
 
 	test('non-admin: no sidebar entry and /admin redirects to /chat', async ({ browser }) => {
 		const { ctx, page } = await newUser(browser, 'plain@example.com');
-		await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Servers' })).toBeVisible();
-		await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Admin' })).toHaveCount(0);
+		await page.getByTestId('user-menu').click();
+		await expect(page.getByRole('menuitem', { name: 'Servers' })).toBeVisible();
+		await expect(page.getByRole('menuitem', { name: 'Admin' })).toHaveCount(0);
+		await page.keyboard.press('Escape');
 		await page.goto('/admin');
-		await expect(page).toHaveURL(/\/chat$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 		await expect(page.getByRole('heading', { name: 'Admin' })).toHaveCount(0);
 		// the hub also refuses: a direct admin API call as a non-admin is 403
 		const res = await page.evaluate(async (url) => {

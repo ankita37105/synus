@@ -28,7 +28,7 @@
 			label: 'Developers',
 			icon: 'code',
 			title: 'Build it, ship it, on your server',
-			body: 'The agent writes code, runs tests and commands, and sets up nginx and HTTPS on your VPS, asking you before each system change.',
+			body: 'Your bot writes code, runs tests and commands, and sets up nginx and HTTPS on your VPS, asking you before each system change.',
 			prompt: 'Build a small landing page for my app and deploy it to my server with HTTPS.',
 			steps: ['Wrote the page and ran the build', 'Asked to install nginx (approved)', 'Site live with an HTTPS certificate']
 		},
@@ -77,7 +77,7 @@
 				One agent, many jobs.
 			</h2>
 			<p class="mt-5 max-w-lg text-[16px] leading-relaxed text-muted">
-				Describe the outcome in plain words. Your agent plans the steps, does the work, and shows you
+				Describe the outcome in plain words. Your bot plans the steps, does the work, and shows you
 				each one as it happens.
 			</p>
 		</div>

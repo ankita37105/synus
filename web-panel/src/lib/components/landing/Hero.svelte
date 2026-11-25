@@ -31,8 +31,8 @@
 			class="hero-in mx-auto mt-6 max-w-xl text-[17px] leading-relaxed text-muted"
 			style="animation-delay:120ms"
 		>
-			Chat with an agent that runs commands, deploys apps, researches, writes code and files, and
-			signs in with your saved logins. Start in the browser, or put it on your own server to work
+			Chat with your own bots that run commands, deploy apps, research, write code and files, and
+			sign in with your saved logins. Start in the browser, or put them on your own server to work
 			around the clock.
 		</p>
 

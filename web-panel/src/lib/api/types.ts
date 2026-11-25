@@ -24,6 +24,64 @@ export interface Agent {
 	avatar: Avatar;
 }
 
+// ---- Bots (Phase 1, docs/SYNUS-API.md "Bots") ----
+export type BotAvatarShape = 'orb' | 'square' | 'blob' | 'spark' | 'diamond' | 'hex' | 'petal' | 'ring';
+export interface BotAvatarWire {
+	shape: BotAvatarShape;
+	/** palette index 1..10 (--av-1..--av-10) */
+	color: number;
+	/** hex of a migrated profile; cleared when a palette colour is set */
+	legacy_color?: string;
+}
+export type MemoryPolicy = 'shared+private' | 'private';
+export interface Bot {
+	id: string;
+	handle: string;
+	name: string;
+	label: string;
+	instructions: string;
+	avatar: BotAvatarWire;
+	folder_id: string | null;
+	pinned: boolean;
+	hidden: boolean;
+	sort: number;
+	/** "" = Auto / account default */
+	model: string;
+	/** "" = Auto server, "cloud" = Synus cloud, else a server id */
+	node_id: string;
+	notify: boolean;
+	is_default: boolean;
+	dm_thread_id: string | null;
+	memory_policy: MemoryPolicy;
+	created_at: number;
+	updated_at: number;
+	archived_at: number | null;
+}
+export interface BotFolder {
+	id: string;
+	name: string;
+	sort: number;
+	collapsed: boolean;
+}
+export interface CreateBotBody {
+	name: string;
+	label?: string;
+	instructions?: string;
+	avatar?: { shape: BotAvatarShape; color: number };
+	model?: string;
+	node_id?: string;
+	notify?: boolean;
+	memory_policy?: MemoryPolicy;
+	folder_id?: string | null;
+	pinned?: boolean;
+}
+export type BotPatch = Partial<
+	Pick<Bot, 'name' | 'label' | 'instructions' | 'folder_id' | 'pinned' | 'hidden' | 'sort' | 'model' | 'node_id' | 'notify' | 'memory_policy'>
+> & { avatar?: { shape: BotAvatarShape; color: number }; archived?: boolean };
+export type ThreadKind = 'dm' | 'topic' | 'routine' | 'channel';
+export type AuthorKind = 'user' | 'bot' | 'system';
+export type TaskOrigin = 'user' | 'routine' | 'bot' | 'trigger' | 'delegate';
+
 export type NodeStatus =
 	| 'pending_host_confirm'
 	| 'installing'
@@ -235,6 +293,12 @@ export interface Thread {
 	project_id?: string | null;
 	created_at: string | number;
 	updated_at: string | number;
+	/** the bot this chat belongs to (bot hubs; the default bot for pre-bot chats) */
+	bot_id?: string | null;
+	/** "" / absent is a topic */
+	kind?: ThreadKind | '';
+	/** one line of the latest message */
+	last_preview?: string;
 }
 
 export interface Message {
@@ -246,6 +310,8 @@ export interface Message {
 	created_at: string | number;
 	/** set when a running agent read this (steer) message mid-run, RFC3339 */
 	read_at?: string | number;
+	author_kind?: AuthorKind;
+	author_bot_id?: string | null;
 	/** UI-only: still receiving deltas. */
 	streaming?: boolean;
 }
@@ -268,6 +334,8 @@ export interface Task {
 	finished_at?: string | number | null;
 	steps_done: number;
 	error?: string;
+	bot_id?: string | null;
+	origin?: TaskOrigin;
 }
 
 export interface Schedule {
@@ -448,7 +516,10 @@ export type SyncKind =
 	| 'agent_step'
 	| 'agent_message'
 	| 'agent_finished'
-	| 'mission_updated';
+	| 'mission_updated'
+	| 'bot_update'
+	| 'bot_folder_update'
+	| 'thread_rollover';
 
 export interface SyncEvent {
 	seq_id: number;

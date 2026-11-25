@@ -64,7 +64,7 @@ describe('missions state', () => {
 		const push = vi.spyOn(toast, 'push');
 		const put = vi.spyOn(api, 'setMission').mockResolvedValue(mission({ state: 'paused', next_wake_at: 0, updated_at: 50 }));
 		expect(await missions.resume('t3')).toBeNull();
-		expect(push).toHaveBeenCalledWith('warn', 'Say what the agent should keep working on.');
+		expect(push).toHaveBeenCalledWith('warn', 'Say what your bot should keep working on.');
 		expect(put).not.toHaveBeenCalled();
 		expect(await missions.start('t1', '  Grow it  ')).toMatchObject({ state: 'paused' });
 		expect(put).toHaveBeenCalledWith('t1', { goal: 'Grow it', state: 'active' });

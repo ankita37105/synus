@@ -8,6 +8,7 @@ import { isHub } from './models';
 import { projectBusy } from './projects';
 import { runTask } from './run';
 import { runCloudTask } from './cloudRun';
+import { defaultBot, messageOut, threadBotId, threadOut } from './bots';
 import type { Message, SynusNode, Task, Thread } from '../types';
 
 /** every body POSTed to /api/threads/{id}/messages, for tests to check the node_id the panel sends */
@@ -15,21 +16,32 @@ export const sendLog: Record<string, unknown>[] = [];
 
 /** GET/POST /api/threads, DELETE /api/threads/{id}, GET/POST /api/threads/{id}/messages */
 export function registerThreadRoutes() {
-	route('GET', '/api/threads', true, ({ uid }) =>
-		json(200, { threads: mine(S.threads, uid).map(strip).sort((a, b) => Number(b.updated_at) - Number(a.updated_at)) })
-	);
+	route('GET', '/api/threads', true, ({ uid, q }) => {
+		const bot = q.get('bot');
+		if (bot && !S.bots.some((b) => b.user_id === uid && b.id === bot)) return fail(404, 'not_found', 'Bot not found.');
+		return json(200, {
+			threads: mine(S.threads, uid)
+				.filter((t) => t.kind !== 'routine' && (!bot || threadBotId(uid, t) === bot))
+				.map((t) => threadOut(uid, t))
+				.sort((a, b) => Number(b.updated_at) - Number(a.updated_at))
+		});
+	});
 	route('POST', '/api/threads', true, ({ uid, body }) => {
 		if (body.node_id && !node(uid, body.node_id)) return fail(400, 'unknown_node', 'Pick a server for this chat.');
 		if (body.project_id && !mine(S.projects, uid).some((p) => p.id === body.project_id))
 			return fail(400, 'unknown_project', 'That project no longer exists.');
+		const bot = body.bot_id ? S.bots.find((b) => b.user_id === uid && b.id === body.bot_id) : defaultBot(uid);
+		if (!bot) return fail(400, 'invalid_bot_id', 'That bot does not exist.');
+		if (bot.archived_at) return fail(409, 'bot_archived', 'This bot is archived. Restore it first.');
 		const now = Date.now();
+		const botNode = bot.node_id && bot.node_id !== 'cloud' ? bot.node_id : null;
 		const t: Owned<Thread> = {
-			id: rid('thr'), user_id: uid, title: body.title || 'New chat', node_id: body.node_id ?? null,
-			project_id: body.project_id ?? null, created_at: now, updated_at: now
+			id: rid('thr'), user_id: uid, title: body.title || 'New chat', node_id: body.node_id ?? botNode,
+			project_id: body.project_id ?? null, created_at: now, updated_at: now, bot_id: bot.id, kind: 'topic'
 		};
 		S.threads.push(t);
 		save();
-		return json(201, { thread: strip(t) });
+		return json(201, { thread: threadOut(uid, t) });
 	});
 	route('DELETE', '/api/threads/([^/]+)', true, ({ uid, m }) => {
 		S.threads = S.threads.filter((x) => !(x.id === m[1] && x.user_id === uid));
@@ -40,7 +52,7 @@ export function registerThreadRoutes() {
 	route('GET', '/api/threads/([^/]+)/messages', true, ({ uid, m }) => {
 		const t = S.threads.find((x) => x.id === m[1] && x.user_id === uid);
 		if (!t) return fail(404, 'not_found', 'Chat not found.');
-		return json(200, { messages: S.messages.filter((x) => x.thread_id === t.id).map(strip) });
+		return json(200, { messages: S.messages.filter((x) => x.thread_id === t.id).map(messageOut) });
 	});
 	route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 		sendLog.push({ thread_id: m[1], ...body });
@@ -100,7 +112,7 @@ export function registerThreadRoutes() {
 		}
 		if (busy) {
 			t.updated_at = Date.now();
-			const msg: Owned<Message> = { id: rid('msg'), user_id: uid, thread_id: t.id, role: 'user', content, task_id: busy.id, created_at: Date.now() };
+			const msg: Owned<Message> = { id: rid('msg'), user_id: uid, thread_id: t.id, role: 'user', content, task_id: busy.id, created_at: Date.now(), author_kind: 'user' };
 			S.messages.push(msg);
 			inboxes.set(busy.id, [...(inboxes.get(busy.id) ?? []), content]);
 			save();
@@ -111,11 +123,11 @@ export function registerThreadRoutes() {
 		if (!cloud) t.node_id = n?.id ?? null;
 		if (t.title === 'New chat') t.title = content.slice(0, 48);
 		t.updated_at = Date.now();
-		const msg: Owned<Message> = { id: rid('msg'), user_id: uid, thread_id: t.id, role: 'user', content, created_at: Date.now() };
+		const msg: Owned<Message> = { id: rid('msg'), user_id: uid, thread_id: t.id, role: 'user', content, created_at: Date.now(), author_kind: 'user' };
 		const task: Owned<Task> = {
 			id: rid('tsk'), user_id: uid, thread_id: t.id, node_id: cloud ? 'cloud' : (n?.id ?? ''), title: content.slice(0, 80),
 			status: 'queued', mode: body.mode ?? 'fast', model: body.model || 'mock-model',
-			started_at: Date.now(), finished_at: null, steps_done: 0
+			started_at: Date.now(), finished_at: null, steps_done: 0, bot_id: threadBotId(uid, t), origin: 'user'
 		};
 		if (body.model === 'auto') {
 			// "Auto model": the hub picks one of the keys stored on Synus; the task shows which

@@ -45,33 +45,33 @@ export const SECTIONS: SectionDef[] = [
 	{
 		id: 'models',
 		label: 'Models',
-		blurb: 'The model keys your agent can use.',
+		blurb: 'The model keys your bots can use.',
 		icon: 'cpu',
-		group: 'Agent',
+		group: 'Bots',
 		load: () => import('./sections/ModelsSection.svelte')
 	},
 	{
 		id: 'servers',
 		label: 'Servers',
-		blurb: 'The machines your agent works on.',
+		blurb: 'The machines your bots work on.',
 		icon: 'server',
-		group: 'Agent',
+		group: 'Bots',
 		load: () => import('./sections/ServersSection.svelte')
 	},
 	{
 		id: 'connectors',
 		label: 'Connectors',
-		blurb: 'Accounts and tools your agent can use.',
+		blurb: 'Accounts and tools your bots can use.',
 		icon: 'plug',
-		group: 'Agent',
+		group: 'Bots',
 		load: () => import('./sections/ConnectorsSection.svelte')
 	},
 	{
 		id: 'permissions',
 		label: 'Permissions',
-		blurb: 'Decide what your agent may do on its own.',
+		blurb: 'Decide what your bots may do on their own.',
 		icon: 'sliders',
-		group: 'Agent',
+		group: 'Bots',
 		load: () => import('./sections/PermissionsSection.svelte')
 	},
 	{

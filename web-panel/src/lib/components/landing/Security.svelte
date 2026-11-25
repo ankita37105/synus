@@ -5,7 +5,7 @@
 		{
 			icon: 'lock',
 			title: 'A sealed vault',
-			body: 'Saved logins are encrypted in your browser, and only your own servers can unlock them. Synus can’t read them. The agent can sign in with a login, but never sees the password.'
+			body: 'Saved logins are encrypted in your browser, and only your own servers can unlock them. Synus can’t read them. Your bots can sign in with a login, but never sees the password.'
 		},
 		{
 			icon: 'key',
@@ -20,7 +20,7 @@
 		{
 			icon: 'server',
 			title: 'A machine you control',
-			body: 'On a VPS, your agent runs on your own server. It never gets full control: system changes go through a short, fixed list of allowed actions.'
+			body: 'On a VPS, your bots run on your own server. It never gets full control: system changes go through a short, fixed list of allowed actions.'
 		}
 	] as const;
 </script>

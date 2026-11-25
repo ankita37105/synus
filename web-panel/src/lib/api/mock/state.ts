@@ -10,6 +10,8 @@ import type { registerPoolsMock } from './pools';
 import type {
 	Agent,
 	Announcement,
+	Bot,
+	BotFolder,
 	Connector,
 	FileInfo,
 	Message,
@@ -54,6 +56,9 @@ export interface MockState {
 	schedules: Owned<Schedule>[];
 	rules: Record<string, Rule[]>;
 	agents: Record<string, Agent>;
+	/** bots and their folders (mock/bots.ts) */
+	bots: Owned<Bot>[];
+	botFolders: Owned<BotFolder>[];
 	/** connector metadata only: tokens and keys are never stored */
 	connectors: Owned<Connector>[];
 	/** per-server agent admin state (skills, jobs, memory, gateway ...), see mock/agent.ts */
@@ -98,6 +103,8 @@ function load(): MockState {
 			s.threadSettings ??= {};
 			s.seen ??= {};
 			s.finishSeq ??= {};
+			s.bots ??= [];
+			s.botFolders ??= [];
 			return s;
 		}
 	} catch {
@@ -120,6 +127,8 @@ function load(): MockState {
 		schedules: [],
 		rules: {},
 		agents: {},
+		bots: [],
+		botFolders: [],
 		connectors: [],
 		nodeAgents: {},
 		missions: {},

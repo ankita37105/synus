@@ -17,7 +17,7 @@ async function setup(browser: Browser, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password').fill('fleeter-pass-123');
 	await page.getByRole('button', { name: 'Sign up' }).click();
-	await expect(page).toHaveURL(/\/chat$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await hub(page, 'fastOnboard');
 	return { ctx, page };
@@ -26,10 +26,10 @@ async function setup(browser: Browser, email: string) {
 test.describe('fleet', () => {
 	test('lanes: one per server, status, attempt badge after a move, Stop', async ({ browser }) => {
 		const { ctx, page } = await setup(browser, 'lanes@example.com');
-		await page.goto('/chat');
+		await page.goto('/chat/new');
 		await page.getByLabel('Message').fill('check orders on all my servers');
 		await page.getByRole('button', { name: 'Send' }).click();
-		await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+		await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 		const threadId = page.url().split('/').pop()!;
 		await page.waitForFunction(() => !!(window as unknown as { __synusMockFleet?: unknown }).__synusMockFleet);
 
@@ -71,6 +71,7 @@ test.describe('fleet', () => {
 		const { ctx, page } = await setup(browser, 'servers@example.com');
 		await hub(page, 'addNode', 'Web VPS');
 		await page.goto('/chat?settings=servers');
+		await expect(page).toHaveURL(/\/b\/[^?]+\?settings=servers$/); // /chat lands on the default bot first
 		const dialog = page.getByRole('dialog');
 		await expect(dialog.getByTestId('fleet-intro')).toBeVisible();
 

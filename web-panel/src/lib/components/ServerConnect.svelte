@@ -349,14 +349,14 @@
 	<details class="rounded-lg border border-border px-3.5 py-2.5" data-testid="install-options">
 		<summary class="cursor-pointer text-label font-normal">Install options</summary>
 		<div class="mt-2.5 space-y-2 pb-1">
-			<p class="text-sm text-subtle" data-testid="system-changes-note">System changes, such as installing packages, nginx or the firewall, are done by the agent later, and each one asks for your approval in chat.</p>
+			<p class="text-sm text-subtle" data-testid="system-changes-note">System changes, such as installing packages, nginx or the firewall, are done by your bot later, and each one asks for your approval in chat.</p>
 			<label class="flex cursor-pointer items-start gap-2.5 text-sm">
 				<input type="checkbox" class="mt-[3px] h-4 w-4 accent-[var(--accent)]" bind:checked={opts.with_docker} />
 				<span>Install Docker</span>
 			</label>
 			<label class="flex cursor-pointer items-start gap-2.5 text-sm">
 				<input type="checkbox" class="mt-[3px] h-4 w-4 accent-[var(--accent)]" bind:checked={opts.with_browser} />
-				<span>Install browser libraries <span class="text-subtle">(so the agent can use a web browser)</span></span>
+				<span>Install browser libraries <span class="text-subtle">(so your bots can use a web browser)</span></span>
 			</label>
 			<label class="flex cursor-pointer items-start gap-2.5 text-sm">
 				<input type="checkbox" class="mt-[3px] h-4 w-4 accent-[var(--accent)]" bind:checked={opts.no_swap} />
@@ -507,7 +507,7 @@
 					Keys you stored on Synus already work on this server. Synus passes the requests through, and the keys never leave Synus.
 				</p>
 			{:else}
-				<p class="mt-1.5 text-sm text-muted">The agent needs a model key to work. Add one stored on Synus, or one locked to this server.</p>
+				<p class="mt-1.5 text-sm text-muted">Your bots need a model key to work. Add one stored on Synus, or one locked to this server.</p>
 			{/if}
 			{#if missingKeys.length}
 				<ul class="mt-3 space-y-1.5">

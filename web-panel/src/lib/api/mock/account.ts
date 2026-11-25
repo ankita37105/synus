@@ -61,6 +61,8 @@ export function registerAccountRoutes() {
 		S.schedules = S.schedules.filter((x) => x.user_id !== uid);
 		delete S.rules[uid];
 		delete S.agents[uid];
+		S.bots = S.bots.filter((x) => x.user_id !== uid);
+		S.botFolders = S.botFolders.filter((x) => x.user_id !== uid);
 		clearCookie();
 		save();
 		return json(204);

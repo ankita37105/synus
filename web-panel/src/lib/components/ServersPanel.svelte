@@ -45,13 +45,13 @@
 		<div class="min-w-0">
 			<h2 class="text-label">Servers</h2>
 			<p class="mt-1 max-w-xl text-sm text-muted">
-				The computers your agent works on. Add as many as you like; “Auto” picks the best available one for each task.
+				The computers your bots work on. Add as many as you like; “Auto” picks the best available one for each task.
 			</p>
 		</div>
 		<Button variant="primary" onclick={() => (adding = true)}><Icon name="plus" size={16} /> Add server</Button>
 	</div>
 {:else}
-	<PageHeader title="Servers" subtitle="The computers your agent works on. Each one runs its own copy of the agent.">
+	<PageHeader title="Servers" subtitle="The computers your bots work on. Each one runs its own copy of the Synus agent.">
 		{#snippet actions()}
 			<Button variant="primary" onclick={() => (adding = true)}><Icon name="plus" size={16} /> Add server</Button>
 		{/snippet}
@@ -62,7 +62,7 @@
 		<div class="flex justify-center py-20 text-subtle"><Spinner size={18} /></div>
 	{:else if app.nodes.length === 0}
 		<div class="rounded-xl border border-dashed border-border-strong">
-			<EmptyState icon="server" title="No servers yet" body="Connect a Linux VPS and Synus installs the agent for you. You keep root; we never see your keys.">
+			<EmptyState icon="server" title="No servers yet" body="Connect a Linux VPS and Synus installs the Synus agent for you. You keep root; we never see your keys.">
 				<Button variant="primary" onclick={() => (adding = true)}>Add your first server</Button>
 			</EmptyState>
 		</div>
@@ -80,7 +80,7 @@
 <ConfirmModal
 	open={!!removing}
 	title="Remove {removing?.name ?? 'server'}?"
-	body="Your agent stops working there and Synus uninstalls itself from the server if it's online. Keys stored for this server are deleted from it. Files the agent created are left untouched."
+	body="Your bots stop working there and Synus uninstalls itself from the server if it's online. Keys stored for this server are deleted from it. Files your bots created are left untouched."
 	confirmLabel="Remove server"
 	danger
 	onconfirm={remove}

@@ -12,7 +12,7 @@ type Hooks = {
 };
 
 async function nodeId(page: Page): Promise<string> {
-	await page.goto('/chat');
+	await page.goto('/chat/new');
 	await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 	const id = await page.evaluate(() => (window as unknown as Hooks).__synusMock.nodes().find((n) => n.status === 'online')?.id);
 	expect(id).toBeTruthy();

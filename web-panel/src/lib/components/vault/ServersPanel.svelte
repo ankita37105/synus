@@ -64,7 +64,7 @@
 <section aria-labelledby="vault-servers-h">
 	<h3 id="vault-servers-h" class="text-label">Servers</h3>
 	<p class="mb-4 mt-1 max-w-xl text-sm text-muted">
-		Your servers hold the logins and keys you share with them, so your agent can use them without ever showing them to you or to a chat. Verify each server once so Synus can never swap in a fake one.
+		Your servers hold the logins and keys you share with them, so your bots can use them without ever showing them to you or to a chat. Verify each server once so Synus can never swap in a fake one.
 	</p>
 	{#if signFp}
 		<p class="mb-4 max-w-xl text-sm text-muted" data-testid="vault-sign-fp">

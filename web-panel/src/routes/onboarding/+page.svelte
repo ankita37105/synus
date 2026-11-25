@@ -37,8 +37,8 @@
 			body: 'Bring a key from any provider. Use it on Synus, or lock it to your server.'
 		},
 		{
-			title: 'Name your agent',
-			short: 'Your agent',
+			title: 'Name your bot',
+			short: 'Your bot',
 			body: 'Pick a name and a look. This is who you’ll be chatting with.'
 		}
 	];

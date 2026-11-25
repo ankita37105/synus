@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { showAllSteps } from './helpers';
 
 test('subagent task shows steps, 2 subagents, an approval; approve -> done', async ({ page }) => {
-	await page.goto('/chat');
+	await page.goto('/chat/new');
 	await expect(page.getByRole('heading', { level: 1 })).toContainText('Nova');
 
 	// Team is no longer a composer choice: subagents start on their own. Deep asks before publishing.
@@ -11,7 +11,7 @@ test('subagent task shows steps, 2 subagents, an approval; approve -> done', asy
 	await page.getByLabel('Message').fill('Create a mobile game inspired by Tetris');
 	await page.getByRole('button', { name: 'Send' }).click();
 
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 	await expect(page.getByText('Create a mobile game inspired by Tetris').first()).toBeVisible();
 
 	// steps stream in (the chat shows key findings by default; "All steps" lists every step)
@@ -33,7 +33,7 @@ test('subagent task shows steps, 2 subagents, an approval; approve -> done', asy
 	await expect(page.getByText('Waiting for you').first()).toBeVisible();
 
 	// the sidebar Activity badge reflects the waiting task
-	await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /Activity/ })).toContainText('1');
+	await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /Inbox/ })).toContainText('1');
 	await page.getByRole('button', { name: 'Allow once' }).click();
 	await expect(page.getByText('Approved', { exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Allow once' })).toHaveCount(0);

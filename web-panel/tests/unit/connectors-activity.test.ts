@@ -12,7 +12,7 @@ describe('connector activity sentences', () => {
 	});
 	it('says the cloud agent when no server was involved', () => {
 		const s = describeUse({ at, connector_id: 'c1', connector_type: 'google', node_id: '', tool: 'gmail_search', purpose: 'mcp_call', ok: true }, now);
-		expect(s).toBe('Google used by your cloud agent for gmail_search at 14:02');
+		expect(s).toBe('Google used by Synus cloud for gmail_search at 14:02');
 	});
 	it('marks blocked, locked and failed uses', () => {
 		const base = { at, connector_id: 'c1', connector: 'Gmail', node_id: 'n1', tool: 'x', purpose: 'mcp_call', ok: false };

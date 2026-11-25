@@ -107,7 +107,7 @@
 		try {
 			await done(loginAnswerText(item.id, item.label));
 		} catch (e) {
-			error = `Your login is saved, but the answer did not reach your agent: ${errMessage(e)}`;
+			error = `Your login is saved, but the answer did not reach your bot: ${errMessage(e)}`;
 		} finally {
 			busy = null;
 		}
@@ -179,7 +179,7 @@
 				{:else}
 					<button type="button" class="text-sm text-muted underline underline-offset-2 hover:text-fg" aria-expanded="false" onclick={() => (showTotp = true)}>Add a 2FA secret (optional)</button>
 				{/if}
-				<p class="text-sm text-muted">Encrypted in this browser. Your agent only learns the name of the login, never the password.</p>
+				<p class="text-sm text-muted">Encrypted in this browser. Your bot only learns the name of the login, never the password.</p>
 				{#if error}<p class="text-sm text-danger" role="alert" data-testid="login-request-error">{error}</p>{/if}
 				<div class="flex flex-wrap gap-2">
 					<Button variant="primary" size="sm" type="submit" loading={busy === 'save'} disabled={busy !== null || !password}>Save to vault</Button>

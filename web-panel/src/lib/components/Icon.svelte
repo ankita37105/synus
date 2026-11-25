@@ -20,6 +20,8 @@
 		x: '<path d="M18 6 6 18M6 6l12 12"/>',
 		'chevron-down': '<path d="m6 9 6 6 6-6"/>',
 		'chevron-right': '<path d="m9 6 6 6-6 6"/>',
+		'chevron-left': '<path d="m15 6-6 6 6 6"/>',
+		'sidebar-right': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
 		check: '<path d="M20 6 9 17l-5-5"/>',
 		copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
 		retry: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
