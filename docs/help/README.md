@@ -5,6 +5,12 @@ Short guides for using Synus. Start at the top if you are new.
 | Guide | What it covers |
 |---|---|
 | [Getting started](getting-started.md) | Sign up, add a model key, send your first message. No server needed. |
+| [Bots](bots.md) | Create a bot, its main chat and threads, the right panel tabs, folders, pin, hide and archive, long chats |
+| [Routines](routines.md) | Schedule a bot, test runs, quiet runs, run history, webhook triggers, moving server jobs to routines |
+| [Bots working together](bots-working-together.md) | Messages between bots, channels, the loop limits and the "Stopped" line |
+| [Rules, reviewer, connectors and memory](bot-rules-and-memory.md) | A bot's rules, allow and block lists, the reviewer, connector access, shared or private memory, voice messages |
+| [Bot templates](bot-templates.md) | Add a bot from the gallery, a link or a file, share your bot, New bot by chat |
+| [Board, work log and Inbox](board-worklog-inbox.md) | A bot's board, its work log, the daily brief and the Inbox |
 | [Chats](chats.md) | The Auto model, previewing files in the chat, sending a message while Synus works, automatic retries, skills |
 | [Helpers, Keep working and Bypass](agents-and-missions.md) | Missions that keep going, the Bypass switch, seeing helper files, talking to a helper after it finished |
 | [Model keys](model-keys.md) | Providers, Use on Synus or Locked to my server, API styles, custom URLs, testing a key |
