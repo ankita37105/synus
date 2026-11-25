@@ -8,6 +8,7 @@
 	import Spinner from '$lib/components/Spinner.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Logo from '$lib/components/Logo.svelte';
+	import StarterBots from '$lib/components/templates/StarterBots.svelte';
 
 	// Every step is optional. A step is "settled" when it is done or the user skipped it; the
 	// current step is the first unsettled one. When all three are settled we land in the app.
@@ -125,4 +126,8 @@
 			{/key}
 		{/if}
 	</main>
+
+	{#if app.dataLoaded && step >= 0}
+		<div class="mx-auto w-full max-w-3xl px-6 pb-20"><StarterBots class="border-t border-border pt-8" /></div>
+	{/if}
 </div>

@@ -36,6 +36,7 @@ import { registerChannelRoutes } from './channels';
 import { registerFileRoutes } from './files';
 import { registerTaskRoutes } from './tasks';
 import { registerConnectorRoutes } from './connectors';
+import { registerTemplateRoutes } from './templates';
 import { registerScheduleRoutes } from './schedules';
 import { registerRoutinesMock } from './routines';
 import { registerAccountRoutes } from './account';
@@ -59,6 +60,7 @@ registerThreadRoutes(); // chats + messages (starts runs; channel sends and bot 
 registerFileRoutes();
 registerTaskRoutes();
 registerConnectorRoutes();
+registerTemplateRoutes(); // bot templates: gallery, export, share links, install, propose, public /api/t/{link}
 registerScheduleRoutes(); // schedules + rules
 registerRoutinesMock(); // routines, triggers, bot usage, move-to-routine
 registerAccountRoutes(); // sessions, password, account delete, announcements

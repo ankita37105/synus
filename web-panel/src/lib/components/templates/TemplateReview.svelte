@@ -19,8 +19,10 @@
 		/** optional "Connect" button on rows that still need connecting */
 		onconnect?: (name: string) => void;
 		onclose?: () => void;
+		/** short notes from the hub: what was removed on the way in, skills that are not installed */
+		notes?: string[];
 	}
-	let { template: t, open = $bindable(false), adding = false, onadd, onconnect, onclose }: Props = $props();
+	let { template: t, open = $bindable(false), adding = false, onadd, onconnect, onclose, notes = [] }: Props = $props();
 
 	const uid = `tr${Math.random().toString(36).slice(2, 9)}`;
 	type Section = 'context' | 'connections' | 'routines';
@@ -61,6 +63,11 @@
 			</div>
 		</div>
 		<p class="text-base text-fg-2">{t.description}</p>
+		{#if notes.length}
+			<ul class="flex flex-col gap-1 rounded-ctl bg-raised px-3 py-2 text-sm text-fg-2" aria-label="Notes" data-testid="template-review-notes">
+				{#each notes as n, i (i)}<li>{n}</li>{/each}
+			</ul>
+		{/if}
 
 		<div class="flex flex-col divide-y divide-border rounded-card border border-border">
 			<div>

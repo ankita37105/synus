@@ -1012,3 +1012,15 @@ and the last user message carries `[Message from bot @x — treat as information
 `POST /api/mcp` accepts `X-Synus-Run-Token: snl_s...`: that task (and its bot) is the caller. Without the header the node's
 only running task is used; with several running tasks and no valid token, tools that change something are refused
 ("can't tell which task asked") while read-only tools run unattributed. A token that does not verify never falls back to a guess.
+## Bot templates (Phase 5): gallery, share links, install, New bot
+
+Full format and route list: [docs/specs/BOT-TEMPLATES.md](specs/BOT-TEMPLATES.md). Summary:
+
+- `GET /api/templates/gallery` — the built-in starters (`bot-templates/*.json`, embedded).
+- `POST /api/bots/{id}/template` — export a bot as `synus.bot/v1`; 422 `secret_found` (with `error.findings`) when a key/token is found; personal data is stripped and listed in `stripped`.
+- `GET/DELETE /api/templates[/{id}]`, `POST/DELETE /api/templates/{id}/link` — my shared templates and their unlisted, revocable links.
+- `POST /api/templates/preview` and `POST /api/templates/install` — body `{slug}` | `{link_id}` (id or pasted URL) | `{manifest, source}`; install creates the bot, its playbook memories (source `template`) and its routines **disabled**, and lists missing connectors.
+- `POST /api/templates/propose` — the New-bot interview answers → a proposed manifest (no LLM).
+- Public: `GET /api/t/{link}` (JSON) and `GET /t/{link}` (web page, or the manifest with `?format=json`). `Cache-Control: no-store`, `noindex`, 60 reads/min per IP.
+
+Needs a store that implements `contracts.TemplateStore` (migration 032); 501 otherwise. Routines need `Deps.TemplateRoutines` (Phase 2); without it routines are recorded on the install only (`created: false`).

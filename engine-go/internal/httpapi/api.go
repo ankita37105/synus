@@ -24,6 +24,7 @@ import (
 	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/provision"
 	"github.com/synus/hub/internal/skills"
+	"github.com/synus/hub/internal/templates"
 	"github.com/synus/hub/internal/updates"
 	"github.com/synus/hub/internal/wire"
 )
@@ -94,6 +95,11 @@ type Deps struct {
 	// Connectors backs the connector tools and the hub MCP endpoint (POST
 	// /api/mcp). Nil: /api/mcp answers 503.
 	Connectors connectors.Service
+	// TemplateRoutines lets template export/install read and create a bot's
+	// routines (Phase 2). Nil: templates carry no routines on export and the
+	// suggested routines are only recorded on install.
+	TemplateRoutines templates.Routines
+
 	// ConnectorManager runs the /api/connectors routes (accounts, OAuth, catalog).
 	// Nil: they answer 503. When unset and Connectors is a *connectors.Manager, that is used.
 	ConnectorManager *connectors.Manager
@@ -161,6 +167,9 @@ type server struct {
 
 	// mcp is the hub MCP endpoint state (see mcp.go).
 	mcp *mcpState
+
+	// tplLimiter rate-limits the public template reads (templates.go).
+	tplLimiter Limiter
 }
 
 // Version is the hub build version reported by GET /api/health. Override at
@@ -369,6 +378,7 @@ func New(deps Deps) http.Handler {
 	s.registerChannels(mux)        // channels.go: channels, bot links, node bot messaging (Phase 3)
 	s.registerBotRules(mux)        // botrules.go: per-bot rules, connector access, review log, /api/node/review
 	s.registerTranscribe(mux)      // transcribe.go: composer voice input (Phase 4)
+	s.registerTemplates(mux)       // templates.go: bot templates, gallery, share links (Phase 5)
 	s.ensureAutoSource()           // Auto on server runs (chat, missions, follow-ups) lists hub models
 
 	// Sync replay over HTTP and the sync websocket (auth, then hand off to

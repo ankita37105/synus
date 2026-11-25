@@ -1,0 +1,461 @@
+// Mock (VITE_MOCK=1) of the bot template routes in docs/specs/BOT-TEMPLATES.md (synus.bot/v1):
+//   GET  /api/templates/gallery                 built-in starters (bot-templates/*.json at the repo root)
+//   POST /api/bots/{id}/template                export (422 secret_found, strips emails / phones)
+//   GET  /api/templates, GET|DELETE /api/templates/{id}, POST|DELETE /api/templates/{id}/link
+//   POST /api/templates/preview | install | propose
+//   GET  /api/t/{link}                          PUBLIC (no session)
+// Bots: the default bot is the agent profile (id "agent", see GET /api/agent); installed bots live here.
+// State persists under its own localStorage key (synus.mock.templates), like the other self-contained mocks.
+import type { CatalogEntry } from '../types';
+import { S, json, fail, rid } from './state';
+import { route } from './router';
+
+type Look = { shape: string; color: number };
+interface Mem {
+	kind: string;
+	text: string;
+}
+interface Rout {
+	name: string;
+	prompt: string;
+	cron: string;
+	when: string;
+	quiet: boolean;
+}
+export interface MockManifest {
+	format: 'synus.bot/v1';
+	slug?: string;
+	name: string;
+	label?: string;
+	description?: string;
+	category?: string;
+	author?: string;
+	look: Look;
+	instructions: string;
+	memories?: Mem[];
+	skills?: string[];
+	connectors?: string[];
+	routines?: Rout[];
+}
+interface Finding {
+	field: string;
+	reason: string;
+}
+interface MockBot {
+	id: string;
+	user_id: string;
+	name: string;
+	label?: string;
+	look: Look;
+	instructions: string;
+	memories: Mem[];
+	routines: Rout[];
+	skills: string[];
+	connectors: string[];
+	created_at: string;
+}
+interface Saved {
+	id: string;
+	user_id: string;
+	bot_id: string;
+	name: string;
+	link_id: string | null;
+	manifest: MockManifest;
+	created_at: string;
+	updated_at: string;
+}
+interface TplState {
+	bots: MockBot[];
+	saved: Saved[];
+	/** edited instructions of the default bot (test hook), per user */
+	agentInstructions: Record<string, string>;
+}
+
+const KEY = 'synus.mock.templates';
+function load(): TplState {
+	try {
+		const raw = localStorage.getItem(KEY);
+		if (raw) return { bots: [], saved: [], agentInstructions: {}, ...(JSON.parse(raw) as Partial<TplState>) };
+	} catch {
+		/* fall through */
+	}
+	return { bots: [], saved: [], agentInstructions: {} };
+}
+const T: TplState = load();
+const save = () => {
+	try {
+		localStorage.setItem(KEY, JSON.stringify(T));
+	} catch {
+		/* private mode: keep in memory */
+	}
+};
+
+// ---- gallery (the real files) and catalog. Globs, so a checkout without them still builds (0 templates). ----
+const galleryFiles = import.meta.glob('../../../../../bot-templates/*.json', { eager: true, import: 'default' }) as Record<string, MockManifest>;
+const GALLERY: MockManifest[] = Object.entries(galleryFiles)
+	.sort(([a], [b]) => a.localeCompare(b))
+	.map(([path, m]) => ({ ...m, slug: m.slug ?? path.replace(/^.*\//, '').replace(/\.json$/, '') }));
+const catalogFiles = import.meta.glob('../../../../../connectors-catalog/catalog.json', { eager: true, import: 'default' }) as Record<
+	string,
+	{ connectors?: CatalogEntry[] }
+>;
+const CATALOG: CatalogEntry[] = Object.values(catalogFiles)[0]?.connectors ?? [];
+// The mock cannot see the agent's skill folders: every skill counts as installed except names starting with "unknown-".
+const skillKnown = (name: string) => !name.startsWith('unknown-');
+
+// ---- scanning ----
+const HARD: [RegExp, string][] = [
+	[/\bsk-[A-Za-z0-9_-]{8,}/, 'looks like an API key (sk-...)'],
+	[/\bghp_[A-Za-z0-9]{8,}/, 'looks like a GitHub token (ghp_...)'],
+	[/\bAKIA[0-9A-Z]{8,}/, 'looks like an AWS access key (AKIA...)'],
+	[/-----BEGIN/, 'contains a private key block'],
+	[/\{\{\s*vault:/i, 'contains a vault reference ({{vault:...}})'],
+	[/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/, 'looks like a JWT']
+];
+const PERSONAL: [RegExp, string][] = [
+	[/[\w.+-]+@[\w-]+\.[\w.-]+/, 'contains an email address'],
+	[/(?<!\d)\+?\d[\d\s().-]{8,}\d(?!\d)/, 'contains a phone number']
+];
+const hardReason = (text: string) => HARD.find(([re]) => re.test(text))?.[1];
+const personalReason = (text: string) => PERSONAL.find(([re]) => re.test(text))?.[1];
+
+// ---- normalise (import side) ----
+const SHAPES = ['orb', 'square', 'blob', 'spark', 'diamond', 'hex', 'petal', 'ring'];
+const CATEGORIES = ['General', 'Sales', 'Marketing', 'Support', 'Engineering', 'Ops', 'Personal'];
+const KINDS = ['fact', 'decision', 'preference', 'note'];
+const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+function normalise(raw: unknown): { manifest: MockManifest; stripped: Finding[] } | { error: Response } {
+	const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+	if (o.format !== 'synus.bot/v1') return { error: fail(400, 'invalid_template', 'This is not a Synus bot template (format must be synus.bot/v1).') };
+	if (JSON.stringify(o).length > 256 * 1024) return { error: fail(413, 'template_too_large', 'Templates can be at most 256 KB.') };
+	const name = str(o.name, 40);
+	if (!name) return { error: fail(400, 'invalid_template', 'A template needs a name (1 to 40 characters).') };
+	const stripped: Finding[] = [];
+	let instructions = str(o.instructions, 8000);
+	if (!instructions) return { error: fail(400, 'invalid_template', 'A template needs instructions.') };
+	const clean = (text: string, field: string) => {
+		const r = hardReason(text);
+		if (!r) return text;
+		stripped.push({ field, reason: `${r}; removed` });
+		return '[removed]';
+	};
+	instructions = clean(instructions, 'instructions');
+	const memories: Mem[] = [];
+	(Array.isArray(o.memories) ? o.memories : []).slice(0, 30).forEach((m: any, i: number) => {
+		const text = str(m?.text, 500);
+		if (!text) return;
+		const r = hardReason(text) ?? personalReason(text);
+		if (r) return void stripped.push({ field: `memories[${i}]`, reason: `${r}; removed` });
+		memories.push({ kind: KINDS.includes(m?.kind) ? m.kind : 'note', text });
+	});
+	const routines: Rout[] = (Array.isArray(o.routines) ? o.routines : []).slice(0, 8).map((r: any, i: number) => ({
+		name: str(r?.name, 60) || `Routine ${i + 1}`,
+		prompt: clean(str(r?.prompt, 2000), `routines[${i}].prompt`),
+		cron: str(r?.cron, 60) || '0 9 * * *',
+		when: str(r?.when, 60) || 'On a schedule',
+		quiet: !!r?.quiet
+	}));
+	const look: Look = {
+		shape: SHAPES.includes(o.look?.shape) ? o.look.shape : 'orb',
+		color: Number.isInteger(o.look?.color) && o.look.color >= 1 && o.look.color <= 10 ? o.look.color : 1
+	};
+	const strList = (v: unknown, n: number): string[] => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x).slice(0, n) : []);
+	const m: MockManifest = { format: 'synus.bot/v1', name, look, instructions };
+	if (typeof o.slug === 'string' && /^[a-z0-9-]{1,48}$/.test(o.slug)) m.slug = o.slug;
+	if (str(o.label, 24)) m.label = str(o.label, 24);
+	if (str(o.description, 280)) m.description = str(o.description, 280);
+	if (CATEGORIES.includes(o.category)) m.category = o.category;
+	if (str(o.author, 60) && !/@/.test(o.author)) m.author = str(o.author, 60);
+	m.memories = memories;
+	m.skills = strList(o.skills, 20);
+	m.connectors = strList(o.connectors, 12);
+	m.routines = routines;
+	return { manifest: m, stripped };
+}
+
+// ---- helpers ----
+const catalogEntry = (id: string) => CATALOG.find((c) => c.id === id);
+const connected = (uid: string, id: string) => S.connectors.some((c) => c.user_id === uid && c.catalog_id === id);
+const originOf = () => (typeof location !== 'undefined' ? location.origin : '');
+const linkId = () => Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
+const hash = (s: string) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+const now = () => new Date().toISOString();
+
+const review = (uid: string, manifest: MockManifest, source: string, stripped: Finding[]) => ({
+	manifest,
+	source,
+	connectors: (manifest.connectors ?? []).map((id) => {
+		const e = catalogEntry(id);
+		return { id, name: e?.name ?? id, connected: connected(uid, id), known: !!e };
+	}),
+	unknown_skills: (manifest.skills ?? []).filter((s) => !skillKnown(s)),
+	stripped,
+	warnings: [] as string[]
+});
+
+const savedView = (s: Saved) => ({
+	id: s.id,
+	bot_id: s.bot_id,
+	name: s.name,
+	link_id: s.link_id,
+	url: s.link_id ? `${originOf()}/t/${s.link_id}` : null,
+	manifest: s.manifest,
+	created_at: s.created_at,
+	updated_at: s.updated_at
+});
+const botView = (b: MockBot) => ({
+	id: b.id,
+	name: b.name,
+	...(b.label ? { label: b.label } : {}),
+	look: b.look,
+	instructions: b.instructions,
+	created_at: b.created_at
+});
+
+/** The default bot is the agent profile; "default" is accepted as an alias. */
+function getBot(uid: string, id: string): MockBot | undefined {
+	if (id === 'agent' || id === 'default') {
+		const a = S.agents[uid];
+		const name = a?.name || 'Synus';
+		const shape = SHAPES.includes(a?.avatar?.shape ?? '') ? (a!.avatar.shape as string) : 'orb';
+		return {
+			id: 'agent',
+			user_id: uid,
+			name,
+			label: 'Assistant',
+			look: { shape, color: (hash(a?.avatar?.color ?? name) % 10) + 1 },
+			instructions:
+				T.agentInstructions[uid] ??
+				`You are ${name}, a calm general assistant. Answer plainly, ask one short question when something is unclear, and never act on someone else's behalf without asking first.`,
+			memories: [
+				{ kind: 'preference', text: 'Keep answers short and in plain words.' },
+				{ kind: 'fact', text: 'Reach the owner at maya@example.com or +1 415 555 0134.' }
+			],
+			routines: [],
+			skills: [],
+			connectors: [],
+			created_at: '2026-11-01T09:00:00.000Z'
+		};
+	}
+	return T.bots.find((b) => b.id === id && b.user_id === uid);
+}
+
+function resolve(body: Record<string, any>): { manifest: MockManifest; source: string; stripped: Finding[] } | { error: Response } {
+	if (typeof body.slug === 'string') {
+		const g = GALLERY.find((t) => t.slug === body.slug);
+		if (!g) return { error: fail(404, 'template_not_found', 'That template is not in the gallery.') };
+		const n = normalise(g);
+		return 'error' in n ? n : { ...n, source: 'gallery' };
+	}
+	if (typeof body.link_id === 'string') {
+		const s = T.saved.find((x) => x.link_id === body.link_id);
+		if (!s) return { error: fail(404, 'template_not_found', 'This template link is no longer available.') };
+		const n = normalise(s.manifest);
+		return 'error' in n ? n : { ...n, source: 'link' };
+	}
+	if (body.manifest) {
+		const n = normalise(body.manifest);
+		return 'error' in n ? n : { ...n, source: body.source === 'chat' ? 'chat' : 'file' };
+	}
+	return { error: fail(400, 'invalid_request', 'Send a slug, a link_id or a manifest.') };
+}
+
+// ---- propose (deterministic, no LLM) ----
+const STOP = new Set(['the', 'and', 'for', 'that', 'with', 'from', 'into', 'this', 'what', 'when', 'your', 'my', 'about', 'each', 'every', 'bot', 'can', 'will', 'new', 'make', 'help', 'need', 'want']);
+const words = (s: string) => (s.toLowerCase().match(/[a-z][a-z0-9]{2,}/g) ?? []).filter((w) => !STOP.has(w));
+
+function routinesFor(when: string, name: string, job: string): Rout[] {
+	const w = when.toLowerCase();
+	const prompt = `Do your job: ${job}`.slice(0, 2000);
+	if (/morning|daily|every day/.test(w)) return [{ name: `${name} (morning)`.slice(0, 60), prompt, cron: '0 8 * * *', when: 'Every day at 8:00', quiet: false }];
+	if (/weekday/.test(w)) return [{ name: `${name} (weekdays)`.slice(0, 60), prompt, cron: '0 9 * * 1-5', when: 'Weekdays at 9:00', quiet: false }];
+	if (/week/.test(w)) return [{ name: `${name} (weekly)`.slice(0, 60), prompt, cron: '0 9 * * 1', when: 'Mondays at 9:00', quiet: false }];
+	return [];
+}
+
+function propose(body: Record<string, any>) {
+	const job = str(body.job, 600);
+	if (!job) return fail(400, 'invalid_request', 'Tell me what the bot should do.');
+	const jw = new Set(words(job));
+	let best: MockManifest | undefined;
+	let top = 0;
+	for (const t of GALLERY) {
+		const tw = new Set(words(`${t.name} ${t.description ?? ''} ${t.category ?? ''} ${t.slug ?? ''}`));
+		let score = 0;
+		for (const w of jw) if (tw.has(w)) score++;
+		if (score > top) {
+			top = score;
+			best = t;
+		}
+	}
+	const when = str(body.when, 60);
+	const title = job
+		.split(/\s+/)
+		.filter((w) => !STOP.has(w.toLowerCase().replace(/\W/g, '')))
+		.slice(0, 3)
+		.map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+		.join(' ');
+	const name = str(body.name, 40) || title.slice(0, 40) || 'New bot';
+	const apps: string[] = Array.isArray(body.apps) ? body.apps.filter((a: unknown) => typeof a === 'string' && a.trim()).map((a: string) => a.trim()) : [];
+	const connectors: string[] = [];
+	for (const a of apps) {
+		const q = a.toLowerCase();
+		const e =
+			CATALOG.find((c) => c.id === q) ??
+			CATALOG.find((c) => c.name.toLowerCase() === q) ??
+			CATALOG.find((c) => c.name.toLowerCase().includes(q) || (c.aliases ?? []).some((x) => x.toLowerCase() === q));
+		if (e && !connectors.includes(e.id)) connectors.push(e.id);
+	}
+	const lines = [`You are ${name}. Your job: ${job}`];
+	if (when) lines.push(`You work: ${when.toLowerCase()}.`);
+	if (apps.length) lines.push(`Apps you may use: ${apps.join(', ')}. Ask before changing anything in them.`);
+	if (best) lines.push(`\nHow to work (from the "${best.name}" template):\n${best.instructions}`);
+	const manifest: MockManifest = {
+		format: 'synus.bot/v1',
+		name,
+		description: job.slice(0, 280),
+		category: best?.category ?? 'General',
+		look: best?.look ?? { shape: SHAPES[hash(name) % SHAPES.length]!, color: (hash(name) % 10) + 1 },
+		instructions: lines.join('\n').slice(0, 8000),
+		memories: [],
+		skills: best?.skills ?? [],
+		connectors,
+		routines: routinesFor(when, name, job)
+	};
+	if (best?.label) manifest.label = best.label;
+	return json(200, { manifest, ...(best?.slug ? { based_on: best.slug } : {}) });
+}
+
+// ---- test hooks (window.__synusMock.templates) ----
+export const templateHooks = {
+	/** replace the default bot's instructions for every user (e.g. with a fake key to test the export refusal) */
+	setAgentInstructions(text: string) {
+		for (const u of S.users) T.agentInstructions[u.id] = text;
+		save();
+	},
+	galleryCount: () => GALLERY.length
+};
+
+export function registerTemplateRoutes() {
+	route('GET', '/api/templates/gallery', true, () => json(200, { templates: GALLERY }));
+	route('POST', '/api/templates/preview', true, ({ uid, body }) => {
+		const r = resolve(body);
+		return 'error' in r ? r.error : json(200, review(uid, r.manifest, r.source, r.stripped));
+	});
+	route('POST', '/api/templates/install', true, ({ uid, body }) => {
+		const r = resolve(body);
+		if ('error' in r) return r.error;
+		const m = r.manifest;
+		const name = str(body.name, 40) || m.name;
+		const bot: MockBot = {
+			id: rid('bot'),
+			user_id: uid,
+			name,
+			...(m.label ? { label: m.label } : {}),
+			look: m.look,
+			instructions: m.instructions,
+			memories: m.memories ?? [],
+			routines: m.routines ?? [],
+			skills: m.skills ?? [],
+			connectors: m.connectors ?? [],
+			created_at: now()
+		};
+		T.bots.push(bot);
+		save();
+		const rv = review(uid, m, r.source, r.stripped);
+		return json(201, {
+			...rv,
+			bot: botView(bot),
+			install_id: rid('ins'),
+			memories_added: bot.memories.length,
+			routines: bot.routines.map((x) => ({ name: x.name, cron: x.cron, when: x.when, enabled: false, created: true })),
+			missing_connectors: rv.connectors.filter((c) => !c.connected).map((c) => ({ id: c.id, name: c.name }))
+		});
+	});
+	route('POST', '/api/templates/propose', true, ({ body }) => propose(body));
+
+	route('POST', '/api/bots/([^/]+)/template', true, ({ uid, m, body }) => {
+		const bot = getBot(uid, decodeURIComponent(m[1]!));
+		if (!bot) return fail(404, 'not_found', 'No such bot.');
+		const findings: Finding[] = [];
+		const stripped: Finding[] = [];
+		const scanHard = (text: string, field: string) => {
+			const r = hardReason(text);
+			if (r) findings.push({ field, reason: r });
+		};
+		scanHard(bot.instructions, 'instructions');
+		const memories: Mem[] = [];
+		bot.memories.forEach((mem, i) => {
+			const hard = hardReason(mem.text);
+			if (hard) return void findings.push({ field: `memories[${i}]`, reason: hard });
+			const p = personalReason(mem.text);
+			if (p) return void stripped.push({ field: `memories[${i}]`, reason: `${p}; left out` });
+			memories.push(mem);
+		});
+		const routines = body.routines === false ? [] : bot.routines;
+		routines.forEach((r, i) => scanHard(r.prompt, `routines[${i}].prompt`));
+		if (findings.length)
+			return fail(422, 'secret_found', 'This bot contains something that looks like a secret. Remove it and try again.', { findings });
+		const owner = S.users.find((u) => u.id === uid)?.name ?? '';
+		const manifest: MockManifest = {
+			format: 'synus.bot/v1',
+			name: bot.name,
+			look: bot.look,
+			instructions: bot.instructions,
+			memories,
+			skills: Array.isArray(body.skills) ? body.skills.slice(0, 20) : bot.skills,
+			connectors: Array.isArray(body.connectors) ? body.connectors.slice(0, 12) : bot.connectors,
+			routines
+		};
+		if (bot.label) manifest.label = bot.label;
+		if (str(body.description, 280)) manifest.description = str(body.description, 280);
+		if (CATEGORIES.includes(body.category)) manifest.category = body.category;
+		if (owner && !/@/.test(owner)) manifest.author = owner.slice(0, 60);
+		let s = T.saved.find((x) => x.user_id === uid && x.bot_id === bot.id);
+		if (s) {
+			s.manifest = manifest;
+			s.name = bot.name;
+			s.updated_at = now();
+		} else {
+			s = { id: rid('tpl'), user_id: uid, bot_id: bot.id, name: bot.name, link_id: null, manifest, created_at: now(), updated_at: now() };
+			T.saved.push(s);
+		}
+		save();
+		return json(201, { template: savedView(s), stripped });
+	});
+
+	route('GET', '/api/templates', true, ({ uid }) => json(200, { templates: T.saved.filter((s) => s.user_id === uid).map(savedView) }));
+	const own = (uid: string, id: string) => T.saved.find((s) => s.id === decodeURIComponent(id) && s.user_id === uid);
+	route('GET', '/api/templates/([^/]+)', true, ({ uid, m }) => {
+		const s = own(uid, m[1]!);
+		return s ? json(200, savedView(s)) : fail(404, 'not_found', 'No such template.');
+	});
+	route('DELETE', '/api/templates/([^/]+)', true, ({ uid, m }) => {
+		const s = own(uid, m[1]!);
+		if (!s) return fail(404, 'not_found', 'No such template.');
+		T.saved = T.saved.filter((x) => x !== s);
+		save();
+		return json(204);
+	});
+	route('POST', '/api/templates/([^/]+)/link', true, ({ uid, m }) => {
+		const s = own(uid, m[1]!);
+		if (!s) return fail(404, 'not_found', 'No such template.');
+		s.link_id ??= linkId();
+		save();
+		return json(200, { link_id: s.link_id, url: `${originOf()}/t/${s.link_id}` });
+	});
+	route('DELETE', '/api/templates/([^/]+)/link', true, ({ uid, m }) => {
+		const s = own(uid, m[1]!);
+		if (!s) return fail(404, 'not_found', 'No such template.');
+		s.link_id = null;
+		save();
+		return json(204);
+	});
+
+	// public: anyone with the link, no session
+	route('GET', '/api/t/([^/]+)', false, ({ m }) => {
+		const s = T.saved.find((x) => x.link_id === decodeURIComponent(m[1]!));
+		return s ? json(200, { manifest: s.manifest, updated_at: s.updated_at }) : fail(404, 'not_found', 'This template link is no longer available.');
+	});
+}
