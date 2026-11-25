@@ -131,6 +131,19 @@ func (b *bmEnv) tasksOf(botID string) []contracts.Task {
 	return out
 }
 
+// otherTask is the bot's one task other than except (ListTasks order is not
+// stable for tasks created in the same second).
+func (b *bmEnv) otherTask(botID, except string) contracts.Task {
+	b.t.Helper()
+	for _, t := range b.tasksOf(botID) {
+		if t.ID != except {
+			return t
+		}
+	}
+	b.t.Fatalf("bot %s has no task besides %s", botID, except)
+	return contracts.Task{}
+}
+
 // ackSteer answers the n-th (1-based) steer frame to node with ok.
 func (b *bmEnv) ackSteer(node contracts.Node, n int) wire.SteerData {
 	b.t.Helper()
@@ -353,7 +366,7 @@ func TestMessageBot_ReplyToAFinishedSenderStartsANewTask(t *testing.T) {
 	if n := len(b.link.of(b.nodeA.ID, wire.FrameSteer)); n != 0 {
 		t.Fatalf("a finished sender was steered %d times", n)
 	}
-	nt := b.tasksOf(b.alice.ID)[1]
+	nt := b.otherTask(b.alice.ID, from.ID)
 	if nt.Origin != contracts.OriginBot || nt.Hop != 2 || nt.BotID != b.alice.ID || nt.NodeID != b.nodeA.ID {
 		t.Fatalf("new task = %+v", nt)
 	}
@@ -366,8 +379,9 @@ func TestMessageBot_ReplyToAFinishedSenderStartsANewTask(t *testing.T) {
 		t.Fatalf("dm messages = %+v", ms)
 	}
 	// Its run frame carries the answer fenced, and a CapChannels node also gets run.bot_message.
-	eventually(t, "run to a", func() bool { return len(b.runsTo(b.nodeA)) == 2 })
-	run := b.runsTo(b.nodeA)[1]
+	// running() never sends a run frame, so the new task is the only run to a.
+	eventually(t, "run to a", func() bool { return len(b.runsTo(b.nodeA)) == 1 })
+	run := b.runsTo(b.nodeA)[0]
 	if run.TaskID != nt.ID || run.BotMessage == nil || run.BotMessage.Kind != contracts.BotLinkReply || run.BotMessage.Text != "pong" ||
 		run.BotMessage.FromHandle != "bob" || run.BotMessage.ExpectReply {
 		t.Fatalf("run.bot_message = %+v", run.BotMessage)
@@ -400,7 +414,7 @@ func TestMessageBot_ReplyToAReplyNeverWakes(t *testing.T) {
 	b.finish(from.ID, contracts.TaskDone)
 	b.finishWith(out.TaskID, "pong")
 	eventually(t, "a new task for alice", func() bool { return len(b.tasksOf(b.alice.ID)) == 2 })
-	second := b.tasksOf(b.alice.ID)[1]
+	second := b.otherTask(b.alice.ID, from.ID)
 
 	// Alice's task, started by bob's reply, finishes: nothing goes back to bob.
 	b.finishWith(second.ID, "thanks bob")
