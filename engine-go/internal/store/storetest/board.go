@@ -36,6 +36,7 @@ func RunBoard(t *testing.T, st BoardTestStore) {
 	t.Run("BoardOrderAndFilters", func(t *testing.T) { boardOrder(t, st, user(t)) })
 	t.Run("BoardPatch", func(t *testing.T) { boardPatch(t, st, user(t)) })
 	t.Run("BoardDelete", func(t *testing.T) { boardDelete(t, st, user(t), user(t)) })
+	t.Run("InboxDismissed", func(t *testing.T) { inboxDismissed(t, st, user(t), user(t)) })
 	t.Run("BriefSettings", func(t *testing.T) { briefSettings(t, st, user(t), user(t)) })
 	t.Run("BriefUsers", func(t *testing.T) { briefUsers(t, st, user(t), user(t), user(t)) })
 }
@@ -307,5 +308,31 @@ func briefUsers(t *testing.T, st BoardTestStore, withBot, noBot, disabled string
 	}
 	if has(noBot) {
 		t.Error("user without bots listed")
+	}
+}
+
+func inboxDismissed(t *testing.T, st BoardTestStore, a, b string) {
+	ctx := context.Background()
+	got, err := st.ListInboxDismissed(ctx, a)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("fresh = %v err %v", got, err)
+	}
+	if err := st.DismissInbox(ctx, a, []string{"failed:t1", "result:t2", ""}); err != nil {
+		t.Fatalf("DismissInbox: %v", err)
+	}
+	// idempotent
+	if err := st.DismissInbox(ctx, a, []string{"failed:t1"}); err != nil {
+		t.Fatalf("DismissInbox again: %v", err)
+	}
+	if err := st.DismissInbox(ctx, a, nil); err != nil {
+		t.Fatalf("DismissInbox empty: %v", err)
+	}
+	got, err = st.ListInboxDismissed(ctx, a)
+	if err != nil || len(got) != 2 || !got["failed:t1"] || !got["result:t2"] || got["failed:t3"] {
+		t.Fatalf("a = %v err %v", got, err)
+	}
+	// per user
+	if got, _ = st.ListInboxDismissed(ctx, b); len(got) != 0 {
+		t.Fatalf("b sees a's dismissals: %v", got)
 	}
 }

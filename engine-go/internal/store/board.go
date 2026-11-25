@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS board_items(
 CREATE INDEX IF NOT EXISTS idx_board_items_board    ON board_items(user_id, board_id, status, sort);
 CREATE INDEX IF NOT EXISTS idx_board_items_status   ON board_items(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_board_items_assignee ON board_items(user_id, assignee_bot_id);
+CREATE TABLE IF NOT EXISTS inbox_dismissed(
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_id      TEXT NOT NULL,
+  dismissed_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, item_id)
+);
 `
 
 const boardItemCols = `id, user_id, board_id, title, status, assignee_bot_id, blocked_reason, ref, sort, created_at, updated_at`
@@ -322,6 +328,65 @@ func (s *Store) DeleteBoard(ctx context.Context, userID, boardID string) error {
 	}
 	_, err = db.ExecContext(ctx, `DELETE FROM board_items WHERE user_id=? AND board_id=?`, userID, boardID)
 	return err
+}
+
+// ---- inbox dismissals ----
+
+// DismissInbox implements contracts.BoardStore.
+func (s *Store) DismissInbox(ctx context.Context, userID string, ids []string) error {
+	if err := validateUserID(userID); err != nil {
+		return err
+	}
+	db, err := s.boardDB(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO inbox_dismissed(user_id, item_id, dismissed_at) VALUES(?,?,?) ON CONFLICT(user_id, item_id) DO NOTHING`,
+			userID, id, now.Unix()); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_dismissed WHERE user_id=? AND dismissed_at<?`,
+		userID, now.Add(-contracts.InboxDismissKeep).Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListInboxDismissed implements contracts.BoardStore.
+func (s *Store) ListInboxDismissed(ctx context.Context, userID string) (map[string]bool, error) {
+	if err := validateUserID(userID); err != nil {
+		return nil, err
+	}
+	db, err := s.boardDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT item_id FROM inbox_dismissed WHERE user_id=?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // ---- brief settings ----

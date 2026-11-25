@@ -1,6 +1,6 @@
 // Inbox mapping and the board helpers (no DOM).
 import { describe, expect, it } from 'vitest';
-import { inboxSections, inboxHref } from '$lib/util/inbox';
+import { inboxSections, inboxHref, dismissIds } from '$lib/util/inbox';
 import { groupByDay, reasonError, dayLabel } from '$lib/components/board/boardUtil';
 import { itemsOf, upsertItem } from '$lib/state/board.svelte';
 import type { BoardItem, InboxItem, WorkLogEntry } from '$lib/api/board';
@@ -25,6 +25,18 @@ describe('inboxSections', () => {
 	it('links to the chat when there is one', () => {
 		expect(inboxHref(inb('x', 'failed_run', 1, { thread_id: 't1' }))).toBe('/chat/t1');
 		expect(inboxHref(inb('y', 'blocked', 1))).toBe('');
+	});
+});
+
+describe('dismissIds', () => {
+	it('covers every run behind a collapsed row and never approvals or blocked items', () => {
+		const ids = dismissIds([
+			inb('failed:b', 'failed_run', 2, { ids: ['failed:b', 'failed:a'], count: 2, dismissable: true }),
+			inb('result:r', 'routine_result', 1, { dismissable: true }),
+			inb('approval:x', 'approval', 3, { dismissable: false }),
+			inb('blocked:y', 'blocked', 3)
+		]);
+		expect(ids).toEqual(['failed:b', 'failed:a', 'result:r']);
 	});
 });
 

@@ -86,6 +86,23 @@ test.describe('board, Inbox, work log and brief', () => {
 		// the old Activity parts are still there
 		await expect(page.getByTestId('activity-results')).toBeVisible();
 
+		// failed runs: repeats of one chat are one row with a count; blocked items cannot be dismissed
+		const failed = page.getByTestId('inbox-failed');
+		await expect(failed.getByTestId('inbox-item')).toHaveCount(2);
+		await expect(failed.getByTestId('inbox-repeat')).toHaveText('failed 2 times');
+		await expect(inbox.getByTestId('inbox-dismiss')).toHaveCount(0);
+		// dismissing one row removes it (and the runs collapsed in it)
+		await failed.getByRole('button', { name: 'Dismiss Nightly sync' }).click();
+		await expect(failed.getByTestId('inbox-item')).toHaveCount(1);
+		await expect(failed).toContainText('Weekly report');
+		// a routine result can be dismissed too
+		await page.getByTestId('inbox-results').getByRole('button', { name: 'Dismiss Overnight PRs' }).click();
+		await expect(page.getByTestId('inbox-results')).toHaveCount(0);
+		// "Dismiss all failed" empties the section
+		await failed.getByTestId('inbox-dismiss-all').click();
+		await expect(page.getByTestId('inbox-failed')).toHaveCount(0);
+		await expect(inbox.getByTestId('inbox-item')).toHaveCount(2);
+
 		// unblocking from the Inbox clears the row
 		await inbox.getByRole('button', { name: 'Unblock Write the docs' }).click();
 		await expect(inbox.getByTestId('inbox-item')).toHaveCount(1);

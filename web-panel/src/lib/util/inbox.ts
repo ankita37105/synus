@@ -27,3 +27,10 @@ export function inboxHref(i: InboxItem): string {
 	if (i.thread_id) return `/chat/${i.thread_id}`;
 	return '';
 }
+
+/** the ids a Dismiss click on these rows hides (failed runs and routine results only) */
+export function dismissIds(items: InboxItem[]): string[] {
+	return items
+		.filter((i) => i.dismissable !== false && (i.kind === 'failed_run' || i.kind === 'routine_result'))
+		.flatMap((i) => (i.ids?.length ? i.ids : [i.id]));
+}

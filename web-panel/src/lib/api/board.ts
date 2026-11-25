@@ -101,6 +101,12 @@ export interface InboxItem {
 	task_id: string;
 	item_id: string;
 	at: number;
+	/** how many runs the row stands for (repeated failures of one chat collapse into one row) */
+	count?: number;
+	/** every dismissable id behind the row (failed runs and routine results) */
+	ids?: string[];
+	/** false for approvals and blocked items: they stay until resolved */
+	dismissable?: boolean;
 }
 export interface InboxCounts {
 	approvals: number;
@@ -185,6 +191,11 @@ export async function getInbox(): Promise<Inbox> {
 			results: r?.counts?.results ?? n('routine_result')
 		}
 	};
+}
+
+/** hide failed runs / routine results for good (new failures still show) */
+export async function dismissInbox(sel: { ids: string[] } | { kind: 'failed_run' | 'routine_result' }): Promise<void> {
+	await request('/api/inbox/dismiss', { method: 'POST', body: sel });
 }
 
 /** bots for names and avatars; empty when the hub has no bots API (the board then shows ids) */

@@ -156,18 +156,45 @@ function brief(uid: string): Brief {
 	};
 }
 
+/** Inbox ids the user dismissed (per user) */
+const dismissedInbox = new Map<string, Set<string>>();
+const dismissedOf = (uid: string) => dismissedInbox.get(uid) ?? dismissedInbox.set(uid, new Set()).get(uid)!;
+
+/** seeded recent failures: two of one chat collapse into one row, one stands alone */
+const SEED_FAILS = [
+	{ id: 'seed-sync-2', thread: 'seed-sync', title: 'Nightly sync', error: 'The server did not answer.', ago: 3600 },
+	{ id: 'seed-sync-1', thread: 'seed-sync', title: 'Nightly sync', error: 'The server did not answer.', ago: 7200 },
+	{ id: 'seed-report', thread: 'seed-report', title: 'Weekly report', error: 'The model provider rejected the key.', ago: 5400 }
+];
+
 function inbox(uid: string) {
 	const t = now();
+	const dis = dismissedOf(uid);
 	const out: InboxItem[] = [];
+	const failed = new Map<string, InboxItem>();
+	const addFailed = (id: string, thread: string, title: string, error: string, at: number) => {
+		if (dis.has(`failed:${id}`)) return;
+		const row = failed.get(thread || title);
+		if (row) {
+			row.count = (row.count ?? 1) + 1;
+			row.ids!.push(`failed:${id}`);
+			return;
+		}
+		const it: InboxItem = { id: `failed:${id}`, kind: 'failed_run', title, text: error, bot_id: '', thread_id: thread, task_id: id, item_id: '', at, count: 1, ids: [`failed:${id}`], dismissable: true };
+		failed.set(thread || title, it);
+		out.push(it);
+	};
 	for (const x of S.tasks) {
 		const th = S.threads.find((y) => y.id === x.thread_id && y.user_id === uid);
 		if (!th) continue;
-		if (x.status === 'waiting') out.push({ id: `approval:${x.id}`, kind: 'approval', title: x.title, text: 'Waiting for your answer', bot_id: '', thread_id: x.thread_id, task_id: x.id, item_id: '', at: t });
-		else if (x.status === 'failed') out.push({ id: `failed:${x.id}`, kind: 'failed_run', title: x.title, text: x.error ?? 'The run did not finish.', bot_id: '', thread_id: x.thread_id, task_id: x.id, item_id: '', at: t - 60 });
+		if (x.status === 'waiting') out.push({ id: `approval:${x.id}`, kind: 'approval', title: x.title, text: 'Waiting for your answer', bot_id: '', thread_id: x.thread_id, task_id: x.id, item_id: '', at: t, count: 1, dismissable: false });
+		else if (x.status === 'failed') addFailed(x.id, x.thread_id, x.title, x.error ?? 'The run did not finish.', t - 60);
 	}
+	for (const f of SEED_FAILS) addFailed(f.id, f.thread, f.title, f.error, t - f.ago);
 	for (const i of blockedBy(uid))
-		out.push({ id: `blocked:${i.id}`, kind: 'blocked', title: i.title, text: i.blocked_reason, bot_id: i.assignee_bot_id, thread_id: '', task_id: '', item_id: i.id, at: i.updated_at });
-	out.push({ id: 'result:routine-overnight', kind: 'routine_result', title: 'Overnight PRs', text: 'Two PRs reviewed, both ready to merge.', bot_id: 'bot_scout', thread_id: '', task_id: '', item_id: '', at: t - 4 * 3600 });
+		out.push({ id: `blocked:${i.id}`, kind: 'blocked', title: i.title, text: i.blocked_reason, bot_id: i.assignee_bot_id, thread_id: '', task_id: '', item_id: i.id, at: i.updated_at, count: 1, dismissable: false });
+	if (!dis.has('result:routine-overnight'))
+		out.push({ id: 'result:routine-overnight', kind: 'routine_result', title: 'Overnight PRs', text: 'Two PRs reviewed, both ready to merge.', bot_id: 'bot_scout', thread_id: '', task_id: '', item_id: '', at: t - 4 * 3600, count: 1, ids: ['result:routine-overnight'], dismissable: true });
 	out.sort((a, b) => b.at - a.at);
 	return {
 		items: out,
@@ -315,6 +342,16 @@ export function registerBoardRoutes() {
 	});
 
 	route('GET', '/api/inbox', true, ({ uid }) => json(200, inbox(uid)));
+	route('POST', '/api/inbox/dismiss', true, ({ uid, body }) => {
+		const bad = () => fail(400, 'invalid', 'Only failed runs and routine results can be dismissed.');
+		let ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+		if (body.kind === 'failed_run' || body.kind === 'routine_result')
+			ids = inbox(uid).items.filter((i) => i.kind === body.kind).flatMap((i) => i.ids ?? []);
+		else if (body.kind) return bad();
+		if (ids.some((id) => !/^(failed|result):/.test(id))) return bad();
+		for (const id of ids) dismissedOf(uid).add(id);
+		return json(200, { dismissed: ids.length });
+	});
 
 	// the Phase 1 mock may register its own bots list: only fill in when nobody has
 	if (!routes.some((r) => r.method === 'GET' && r.re.source === '^/api/bots$'))
