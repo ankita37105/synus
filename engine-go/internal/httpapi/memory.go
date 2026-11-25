@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/memory"
 	"github.com/synus/hub/internal/orch"
+	"github.com/synus/hub/internal/orch/botrun"
 )
 
 // Shared memory routes (docs/autonomy-contract.md 7.3).
@@ -23,7 +25,7 @@ import (
 // node token):
 //
 //	POST /api/node/memory/search  {query, k?<=20, project_id?, kinds?}
-//	POST /api/node/memory/add     {text, kind, tags?, importance?, agent?}
+//	POST /api/node/memory/add     {text, kind, tags?, importance?, agent?, scope? "shared"|"bot"}
 //	GET  /api/node/notes/{board}  POST {text, author?}
 //
 // Auth = the same tokens the hub LLM proxy accepts (node_llm.go, llm_scope.go):
@@ -137,6 +139,7 @@ func (s *server) registerMemory(mux *http.ServeMux) {
 	mux.Handle("POST /api/node/notes/{board}", s.memNodeAuth(s.handleNodeNotesAdd))
 
 	mux.Handle("GET /api/memory", s.auth(s.needMem(s.handleMemoryList)))
+	mux.Handle("POST /api/memory", s.auth(s.needMem(s.handleMemoryAdd)))
 	mux.Handle("DELETE /api/memory/{id}", s.auth(s.needMem(s.handleMemoryDelete)))
 	mux.Handle("GET /api/memory/entities", s.auth(s.needMem(s.handleMemoryEntities)))
 	mux.Handle("GET /api/memory/graph", s.auth(s.needMem(s.handleMemoryGraph)))
@@ -313,6 +316,8 @@ type memHitJSON struct {
 	TaskID    string  `json:"task_id"`
 	Agent     string  `json:"agent,omitempty"`
 	CreatedAt int64   `json:"created_at"` // unix ms
+	Scope     string  `json:"scope"`
+	BotID     string  `json:"bot_id,omitempty"`
 }
 
 type memEntityHit struct {
@@ -351,6 +356,7 @@ func (s *server) handleNodeMemorySearch(w http.ResponseWriter, r *http.Request, 
 		q = string([]rune(q)[:memMaxQueryRunes])
 	}
 	opts := memory.Query{K: in.K, ProjectID: strings.TrimSpace(in.ProjectID), Kinds: cleanKinds(in.Kinds)}
+	s.scopeNodeQuery(r.Context(), c, &opts)
 	res, err := s.memSvc().Search(r.Context(), c.node.UserID, q, opts, memory.SearchBudget)
 	if err != nil {
 		log.Printf("memory: node search user=%s node=%s: %v", c.node.UserID, c.node.ID, err)
@@ -361,7 +367,7 @@ func (s *server) handleNodeMemorySearch(w http.ResponseWriter, r *http.Request, 
 	mems := make([]memHitJSON, 0, len(res.Memories))
 	for _, m := range res.Memories {
 		mems = append(mems, memHitJSON{ID: m.ID, Text: m.Text, Kind: m.Kind, Score: m.Score, Node: names(r.Context(), m.NodeID),
-			TaskID: m.TaskID, Agent: m.AgentID, CreatedAt: m.CreatedAt})
+			TaskID: m.TaskID, Agent: m.AgentID, CreatedAt: m.CreatedAt, Scope: scopeOf(m), BotID: m.BotID})
 	}
 	ents := make([]memEntityHit, 0, len(res.Entities))
 	for _, e := range res.Entities {
@@ -375,16 +381,34 @@ func (s *server) handleNodeMemoryAdd(w http.ResponseWriter, r *http.Request, c m
 		Text       string   `json:"text"`
 		Kind       string   `json:"kind"`
 		Tags       []string `json:"tags"`
-		Importance int      `json:"importance"`
+		Importance float64  `json:"importance"` // 1-5, or a 0-1 fraction (the agent tool sends 0-1)
 		Agent      string   `json:"agent"`
+		Scope      string   `json:"scope"` // "shared" (default) | "bot": private to the run's bot
 	}
 	if !decodeMemBody(w, r, &in) {
 		return
 	}
+	scope := strings.ToLower(strings.TrimSpace(in.Scope))
+	if scope != "" && scope != contracts.MemScopeShared && scope != contracts.MemScopeBot {
+		writeErrCode(w, http.StatusBadRequest, "invalid_memory", "scope must be shared or bot")
+		return
+	}
 	m := contracts.Memory{UserID: c.node.UserID, NodeID: c.node.ID, Text: in.Text, Kind: in.Kind, Tags: in.Tags,
-		Importance: in.Importance, AgentID: in.Agent, Source: memory.SourceAgent}
+		Importance: nodeImportance(in.Importance), AgentID: in.Agent, Source: memory.SourceAgent, Scope: contracts.MemScopeShared}
 	if c.task != nil {
 		m.TaskID, m.ThreadID, m.ProjectID = c.task.ID, c.task.ThreadID, c.task.ProjectID
+	}
+	// The run's bot is the writer (provenance); scope "bot" makes it private to it.
+	bot, haveBot := s.memRunBot(r.Context(), c)
+	if haveBot {
+		m.BotID = bot.ID
+	}
+	if scope == contracts.MemScopeBot {
+		if !haveBot {
+			writeErrCode(w, http.StatusBadRequest, "no_bot", "no bot for this run")
+			return
+		}
+		m.Scope = contracts.MemScopeBot
 	}
 	id, dup, err := s.memSvc().Add(r.Context(), m)
 	if err != nil {
@@ -497,6 +521,38 @@ func (s *server) handleNodeNotesAdd(w http.ResponseWriter, r *http.Request, c me
 	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
 }
 
+// memRunBot is the bot of the caller's run: the task's bot, else the user's
+// default bot. ok is false without a run (no task) or when the store has no
+// bots.
+func (s *server) memRunBot(ctx context.Context, c memCaller) (contracts.Bot, bool) {
+	if c.task == nil {
+		return contracts.Bot{}, false
+	}
+	return botrun.Resolve(ctx, s.deps.Store, c.node.UserID, c.task.BotID, "")
+}
+
+// scopeNodeQuery limits a node search to what the run's bot may see: shared
+// memories plus its own (its own only under MemoryPolicy "private"). A call
+// without a resolvable bot sees the shared memories only, never a bot's
+// private ones.
+func (s *server) scopeNodeQuery(ctx context.Context, c memCaller, q *memory.Query) {
+	bot, ok := s.memRunBot(ctx, c)
+	if !ok {
+		q.Scope = contracts.MemScopeShared
+		return
+	}
+	q.BotID = bot.ID
+	q.OwnOnly = bot.MemoryPolicy == contracts.MemoryPrivate
+}
+
+// scopeOf is the scope of m as the API reports it ("" = shared).
+func scopeOf(m contracts.Memory) string {
+	if m.Scope == "" {
+		return contracts.MemScopeShared
+	}
+	return m.Scope
+}
+
 // nodeNoteAuthor is the byline of a node's note: "<node name> · <agent>",
 // the agent from the body (sanitised, clipped) or "agent" / "helper" (a
 // delegated task). The node name comes from the node row, never the body.
@@ -541,6 +597,12 @@ func (s *server) handleMemoryList(w http.ResponseWriter, r *http.Request) {
 	}
 	mq := memory.Query{K: limit, ProjectID: strings.TrimSpace(q.Get("project")), NodeID: node,
 		Kinds: cleanKinds(strings.Split(q.Get("kind"), ",")), AllValid: queryBool(q.Get("include_superseded"))}
+	mq.BotID = strings.TrimSpace(q.Get("bot"))
+	mq.Scope = strings.ToLower(strings.TrimSpace(q.Get("scope")))
+	if mq.Scope != "" && mq.Scope != contracts.MemScopeShared && mq.Scope != contracts.MemScopeBot {
+		writeErrCode(w, http.StatusBadRequest, "invalid_scope", "scope must be shared or bot")
+		return
+	}
 	if b := strings.TrimSpace(q.Get("before")); b != "" {
 		ms, err := strconv.ParseInt(b, 10, 64)
 		if err != nil || ms < 0 {
@@ -567,6 +629,72 @@ func (s *server) handleMemoryList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"memories": s.memoriesJSON(r.Context(), user, ms), "partial": partial})
+}
+
+// handleMemoryAdd saves a memory the user typed in the panel (source web, the
+// most trusted). Body: {text, kind?, tags?, importance?, project_id?,
+// scope? "shared"|"bot", bot_id? (required with scope bot; must be the user's bot)}.
+func (s *server) handleMemoryAdd(w http.ResponseWriter, r *http.Request) {
+	user := userIDFrom(r.Context())
+	var in struct {
+		Text       string   `json:"text"`
+		Kind       string   `json:"kind"`
+		Tags       []string `json:"tags"`
+		Importance int      `json:"importance"`
+		ProjectID  string   `json:"project_id"`
+		Scope      string   `json:"scope"`
+		BotID      string   `json:"bot_id"`
+	}
+	if !decodeMemBody(w, r, &in) {
+		return
+	}
+	scope := strings.ToLower(strings.TrimSpace(in.Scope))
+	if scope == "" {
+		scope = contracts.MemScopeShared
+	}
+	if scope != contracts.MemScopeShared && scope != contracts.MemScopeBot {
+		writeErrCode(w, http.StatusBadRequest, "invalid_scope", "scope must be shared or bot")
+		return
+	}
+	botID := strings.TrimSpace(in.BotID)
+	if scope == contracts.MemScopeBot && botID == "" {
+		writeErrCode(w, http.StatusBadRequest, "bot_required", "bot_id is required for a bot memory")
+		return
+	}
+	if botID != "" {
+		bs, ok := any(s.deps.Store).(contracts.BotStore)
+		if !ok {
+			writeErrCode(w, http.StatusBadRequest, "unknown_bot", "bot not found")
+			return
+		}
+		if _, err := bs.GetBot(r.Context(), user, botID); err != nil {
+			writeErrCode(w, http.StatusBadRequest, "unknown_bot", "bot not found")
+			return
+		}
+	}
+	projectID := strings.TrimSpace(in.ProjectID)
+	if projectID != "" {
+		if _, err := s.deps.Store.GetProject(r.Context(), user, projectID); err != nil {
+			writeErrCode(w, http.StatusBadRequest, "unknown_project", "project not found")
+			return
+		}
+	}
+	m := contracts.Memory{UserID: user, Text: in.Text, Kind: in.Kind, Tags: in.Tags, Importance: in.Importance,
+		ProjectID: projectID, Source: memory.SourceWeb, Scope: scope, BotID: botID}
+	id, dup, err := s.memSvc().Add(r.Context(), m)
+	if err != nil {
+		if memory.IsInvalid(err) {
+			writeErrCode(w, http.StatusBadRequest, "invalid_memory", err.Error())
+			return
+		}
+		if memory.IsQuota(err) {
+			writeMemQuota(w, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "could not save the memory")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "duplicate": dup})
 }
 
 // queryBool reads a boolean query flag ("1", "true", "yes").
@@ -791,23 +919,38 @@ func (s *server) memoryHook(_ context.Context, userID string, t contracts.Task, 
 // orchMemory adapts the service to orch.MemorySearcher (run.context.memory).
 type orchMemory struct{ s *server }
 
-func (o orchMemory) Search(ctx context.Context, userID, query string, k int) ([]orch.MemoryHit, error) {
+func (o orchMemory) Search(ctx context.Context, userID, query string, k int, scope orch.MemoryScope) ([]orch.MemoryHit, error) {
 	svc := o.s.memSvc()
 	if svc == nil {
 		return nil, nil
 	}
-	res, err := svc.Search(ctx, userID, query, memory.Query{K: k}, memory.SearchBudget)
+	res, err := svc.Search(ctx, userID, query, memory.Query{K: k, BotID: scope.BotID, OwnOnly: scope.OwnOnly}, memory.SearchBudget)
 	if err != nil {
 		return nil, err
 	}
 	names := o.s.nodeNamer(userID)
 	out := make([]orch.MemoryHit, 0, len(res.Memories))
 	for _, m := range res.Memories {
-		h := orch.MemoryHit{Kind: m.Kind, Text: m.Text, Node: names(ctx, m.NodeID)}
+		h := orch.MemoryHit{ID: m.ID, Kind: m.Kind, Text: m.Text, Node: names(ctx, m.NodeID)}
 		if m.CreatedAt > 0 {
 			h.CreatedAt = time.UnixMilli(m.CreatedAt)
 		}
 		out = append(out, h)
 	}
 	return out, nil
+}
+
+// nodeImportance maps an agent's importance to 1-5: values in (0, 1] are a
+// fraction (synus_memory_save sends 0-1) scaled to 1-5; larger values are
+// rounded and clamped; 0 / negative means "the hub decides" (0 = default 3).
+func nodeImportance(v float64) int {
+	switch {
+	case v <= 0 || math.IsNaN(v):
+		return 0
+	case v <= 1:
+		return 1 + int(math.Round(v*4))
+	case v >= 5:
+		return 5
+	}
+	return int(math.Round(v))
 }

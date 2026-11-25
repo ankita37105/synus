@@ -32,9 +32,11 @@
 		/** server id -> name (falls back to the memory's own node_name) */
 		serverName?: (id: string) => string | undefined;
 		projectName?: (id: string) => string | undefined;
+		/** bot id -> name, for the "Only <bot>" chip of a bot's own memory */
+		botName?: (id: string) => string | undefined;
 		ondelete: (m: Memory) => void | Promise<void>;
 	}
-	let { memories, serverName, projectName, ondelete }: Props = $props();
+	let { memories, serverName, projectName, botName, ondelete }: Props = $props();
 
 	let pending = $state<Memory | null>(null);
 
@@ -42,6 +44,11 @@
 		const server = (m.node_id && serverName?.(m.node_id)) || m.node_name || '';
 		const project = (m.project_id && projectName?.(m.project_id)) || m.project_name || '';
 		return [server, project, ago(m.created_at)].filter(Boolean).join(' · ');
+	}
+	function scopeText(m: Memory): string {
+		if (m.scope !== 'bot') return 'Shared';
+		const n = (m.bot_id && botName?.(m.bot_id)) || '';
+		return n ? `Only ${n}` : 'One bot only';
 	}
 	async function confirm() {
 		const m = pending;
@@ -61,6 +68,9 @@
 				<p class="text-base text-fg">{m.text}</p>
 				<div class="mt-1 flex flex-wrap items-center gap-2">
 					<Badge tone={KIND_TONE[m.kind] ?? 'neutral'}>{KIND_LABEL[m.kind] ?? m.kind}</Badge>
+					{#if m.scope}
+						<span data-testid="memory-scope" data-scope={m.scope}><Badge tone={m.scope === 'bot' ? 'accent' : 'neutral'}>{scopeText(m)}</Badge></span>
+					{/if}
 					<span class="meta" data-testid="memory-meta">{meta(m)}</span>
 				</div>
 			</div>

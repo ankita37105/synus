@@ -21,3 +21,5 @@ SQLite: each feature creates its own tables lazily in its own store file
 - 027 bots (`bots`, `bot_folders`; threads.bot_id/kind/summary/session_epoch/last_preview; tasks.bot_id/origin/hop; messages.author_kind/author_bot_id)
 - 028 routines (`routines`, `routine_runs`, `triggers`, `trigger_events`; `llm_usage_daily` + bot_id/tokens_in/tokens_out with PK (user_id, day, bot_id); `messages.meta`)
 - 029 bot messaging (`channel_members`, `bot_links`; `messages.meta`)
+- 030 bot rules (`bot_rules`, `bot_connectors`, `review_log`)
+- 031 bot-private memory (`memories.bot_id/scope/last_used_at/last_decay_at`, scoped dedup index built CONCURRENTLY, `llm_usage_daily.bot_id`); `-- +goose NO TRANSACTION`, idempotent statements only

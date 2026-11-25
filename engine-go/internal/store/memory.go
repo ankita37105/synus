@@ -48,9 +48,12 @@ CREATE TABLE IF NOT EXISTS memories(
   embedding     BLOB,
   emb_dims      INTEGER NOT NULL DEFAULT 0,
   embed_model   TEXT NOT NULL DEFAULT '',
-  emb_skip      INTEGER NOT NULL DEFAULT 0
+  emb_skip      INTEGER NOT NULL DEFAULT 0,
+  bot_id        TEXT NOT NULL DEFAULT '',
+  scope         TEXT NOT NULL DEFAULT 'shared',
+  last_used_at  INTEGER NOT NULL DEFAULT 0,
+  last_decay_at INTEGER NOT NULL DEFAULT 0
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_memories_current_hash ON memories(user_id, text_hash) WHERE valid_to IS NULL;
 CREATE INDEX IF NOT EXISTS idx_memories_user_updated ON memories(user_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_memories_needs_emb ON memories(created_at) WHERE valid_to IS NULL;
 
@@ -125,7 +128,24 @@ CREATE INDEX IF NOT EXISTS idx_memories_thread ON memories(user_id, thread_id) W
 var memoryColumnAdds = []string{
 	`ALTER TABLE mem_entities ADD COLUMN summary_memory_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE notes ADD COLUMN author_kind TEXT NOT NULL DEFAULT 'agent'`,
+	`ALTER TABLE memories ADD COLUMN bot_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE memories ADD COLUMN scope TEXT NOT NULL DEFAULT 'shared'`,
+	`ALTER TABLE memories ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE memories ADD COLUMN last_decay_at INTEGER NOT NULL DEFAULT 0`,
 }
+
+// memScopeKeySQL is the dedup scope of a row: the bot id for bot-private
+// memories, the empty string for shared ones (memcore.ScopeKey in SQL).
+const memScopeKeySQL = `(CASE WHEN scope = 'bot' THEN bot_id ELSE '' END)`
+
+// memoryScopeIndexes runs after schemaMemory (the columns exist by then): the
+// per-(user, scope-bot, text) dedup index replaces the Phase 3 per-user one.
+const memoryScopeIndexes = `
+CREATE UNIQUE INDEX IF NOT EXISTS ux_memories_current_scope_hash
+  ON memories(user_id, (CASE WHEN scope = 'bot' THEN bot_id ELSE '' END), text_hash) WHERE valid_to IS NULL;
+DROP INDEX IF EXISTS ux_memories_current_hash;
+CREATE INDEX IF NOT EXISTS idx_memories_user_bot ON memories(user_id, bot_id) WHERE bot_id <> '';
+`
 
 var (
 	memorySchemaDone sync.Map // *Store -> struct{}
@@ -151,13 +171,16 @@ func (s *Store) memdb(ctx context.Context) (*sql.DB, error) {
 	if _, err := s.control.ExecContext(ctx, schemaMemory); err != nil {
 		return nil, fmt.Errorf("store: apply memory schema: %w", err)
 	}
+	if _, err := s.control.ExecContext(ctx, memoryScopeIndexes); err != nil {
+		return nil, fmt.Errorf("store: apply memory scope indexes: %w", err)
+	}
 	memorySchemaDone.Store(s, struct{}{})
 	return s.control, nil
 }
 
 const memCols = `id, user_id, project_id, thread_id, node_id, agent_id, task_id, session_id,
   kind, text, tags, importance, source, valid_from, valid_to, superseded_by,
-  created_at, updated_at, embed_model, (embedding IS NOT NULL)`
+  created_at, updated_at, embed_model, (embedding IS NOT NULL), scope, bot_id, last_used_at`
 
 func scanMemory(r rowScanner, extra ...any) (contracts.Memory, error) {
 	var m contracts.Memory
@@ -167,7 +190,7 @@ func scanMemory(r rowScanner, extra ...any) (contracts.Memory, error) {
 	dest := []any{&m.ID, &m.UserID, &m.ProjectID, &m.ThreadID, &m.NodeID, &m.AgentID,
 		&m.TaskID, &m.SessionID, &m.Kind, &m.Text, &tags, &m.Importance, &m.Source,
 		&m.ValidFrom, &validTo, &m.SupersededBy, &m.CreatedAt, &m.UpdatedAt,
-		&m.EmbedModel, &hasEmb}
+		&m.EmbedModel, &hasEmb, &m.Scope, &m.BotID, &m.LastUsedAt}
 	if err := r.Scan(append(dest, extra...)...); err != nil {
 		return m, err
 	}
@@ -190,6 +213,12 @@ func checkMemoryInput(m contracts.Memory) error {
 	if len(m.Embedding) > 0 && !memcore.ValidVector(m.Embedding) {
 		return fmt.Errorf("store: memory embedding must be %d finite floats", memcore.Dim)
 	}
+	if !contracts.ValidMemoryScope(m.Scope) {
+		return fmt.Errorf("store: invalid memory scope %q", m.Scope)
+	}
+	if m.Scope == contracts.MemScopeBot && m.BotID == "" {
+		return errors.New("store: a bot-private memory needs a bot id")
+	}
 	return nil
 }
 
@@ -205,6 +234,8 @@ func (s *Store) AddMemory(ctx context.Context, m contracts.Memory) (string, bool
 	now := time.Now().UnixMilli()
 	imp := memcore.Importance(m.Importance)
 	hash := memcore.Hash(m.Text)
+	scope := memcore.Scope(m.Scope)
+	sk := memcore.ScopeKey(scope, m.BotID)
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -223,8 +254,8 @@ func (s *Store) AddMemory(ctx context.Context, m contracts.Memory) (string, bool
 
 	var dupID string
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM memories WHERE user_id = ? AND text_hash = ? AND valid_to IS NULL`,
-		m.UserID, hash).Scan(&dupID)
+		`SELECT id FROM memories WHERE user_id = ? AND text_hash = ? AND valid_to IS NULL AND `+memScopeKeySQL+` = ?`,
+		m.UserID, hash, sk).Scan(&dupID)
 	switch {
 	case err == nil:
 		return bump(dupID)
@@ -236,8 +267,9 @@ func (s *Store) AddMemory(ctx context.Context, m contracts.Memory) (string, bool
 		rows, err := tx.QueryContext(ctx,
 			`SELECT id, embedding FROM memories
 			 WHERE user_id = ? AND valid_to IS NULL AND embedding IS NOT NULL AND emb_dims = ? AND embed_model = ?
+			   AND `+memScopeKeySQL+` = ?
 			 ORDER BY updated_at DESC LIMIT 500`,
-			m.UserID, len(m.Embedding), m.EmbedModel)
+			m.UserID, len(m.Embedding), m.EmbedModel, sk)
 		if err != nil {
 			return "", false, fmt.Errorf("store: dedup cosine: %w", err)
 		}
@@ -274,11 +306,11 @@ func (s *Store) AddMemory(ctx context.Context, m contracts.Memory) (string, bool
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO memories(id, user_id, project_id, thread_id,
 	   node_id, agent_id, task_id, session_id, kind, text, text_hash, tags, importance, source,
-	   valid_from, created_at, updated_at, embedding, emb_dims, embed_model)
-	   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	   valid_from, created_at, updated_at, embedding, emb_dims, embed_model, scope, bot_id)
+	   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		id, m.UserID, m.ProjectID, m.ThreadID, m.NodeID, m.AgentID, m.TaskID, m.SessionID,
 		m.Kind, strings.TrimSpace(m.Text), hash, memcore.EncodeStrings(m.Tags), imp, m.Source,
-		validFrom, now, now, emb, len(m.Embedding), model); err != nil {
+		validFrom, now, now, emb, len(m.Embedding), model, scope, m.BotID); err != nil {
 		if isForeignKeyErr(err) {
 			return "", false, contracts.ErrNotFound
 		}
@@ -338,6 +370,18 @@ func memFilter(userID string, projectID string, includeGlobal bool, kinds []stri
 	return strings.Join(w, " AND "), args
 }
 
+// memScopeFilter narrows a query to what one bot's run may see (see
+// contracts.MemorySearch.BotID/OwnOnly). Columns are aliased m.
+func memScopeFilter(botID string, ownOnly bool) (string, []any) {
+	switch {
+	case botID == "":
+		return "", nil
+	case ownOnly:
+		return " AND m.scope = 'bot' AND m.bot_id = ?", []any{botID}
+	}
+	return " AND (m.scope <> 'bot' OR m.bot_id = ?)", []any{botID}
+}
+
 func placeholders(n int) string {
 	if n <= 0 {
 		return ""
@@ -378,6 +422,8 @@ func (s *Store) SearchMemories(ctx context.Context, userID, query string, emb []
 	}
 	k := memcore.SearchK(o.K)
 	where, wargs := memFilter(userID, o.ProjectID, o.IncludeGlobal, o.Kinds, o.Since, o.AsOf, false)
+	sw, sargs := memScopeFilter(o.BotID, o.OwnOnly)
+	where, wargs = where+sw, append(wargs, sargs...)
 	toks := memcore.Tokens(query)
 	match := buildFTSMatch(query) // same FTS5 query builder as the chunk store
 	capN := memcore.CandidateCap
@@ -516,6 +562,14 @@ func (s *Store) ListMemories(ctx context.Context, userID string, q contracts.Mem
 		limit = 500
 	}
 	where, args := memFilter(userID, q.ProjectID, false, q.Kinds, 0, 0, q.AllValid)
+	if q.Scope != "" {
+		where += " AND m.scope = ?"
+		args = append(args, q.Scope)
+	}
+	if q.BotID != "" {
+		where += " AND m.bot_id = ?"
+		args = append(args, q.BotID)
+	}
 	if q.Before > 0 {
 		where += " AND m.updated_at < ?"
 		args = append(args, q.Before)
@@ -648,7 +702,8 @@ func purgeMemories(ctx context.Context, tx *sql.Tx, userID string, ids []string)
 		for _, p := range priors {
 			res, err := tx.ExecContext(ctx, `UPDATE memories SET valid_to = NULL, superseded_by = '', updated_at = ?
 				WHERE user_id = ? AND id = ? AND NOT EXISTS (
-				  SELECT 1 FROM memories c WHERE c.user_id = memories.user_id AND c.text_hash = memories.text_hash AND c.valid_to IS NULL)`,
+				  SELECT 1 FROM memories c WHERE c.user_id = memories.user_id AND c.text_hash = memories.text_hash AND c.valid_to IS NULL
+				    AND (CASE WHEN c.scope = 'bot' THEN c.bot_id ELSE '' END) = (CASE WHEN memories.scope = 'bot' THEN memories.bot_id ELSE '' END))`,
 				now, userID, p.id)
 			if err != nil {
 				return 0, fmt.Errorf("store: reopen memory: %w", err)

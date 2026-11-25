@@ -48,34 +48,8 @@ var toolPhrases = map[string][]string{
 // can restrict (hand_off / ask) every tool of that connector but never
 // auto-approves one: an auto rule must name the specific tool or an action.
 func Decide(rules []contracts.Rule, toolName string) Verdict {
-	label, remote := "", ""
-	if i := strings.Index(toolName, "__"); i > 0 {
-		label, remote = toolName[:i], toolName[i+2:]
-	}
-	auto, ask := false, false
-	for _, r := range rules {
-		strong, weak := ruleMatches(r.Action, toolName, label, remote)
-		if !strong && !weak {
-			continue
-		}
-		switch r.Mode {
-		case "hand_off":
-			return HandOff
-		case "auto":
-			if strong {
-				auto = true
-			}
-		default: // ask, when_told, unknown: an explicit "ask" overrides auto
-			ask = true
-		}
-	}
-	if ask {
-		return Ask
-	}
-	if auto {
-		return Auto
-	}
-	return Ask
+	d := decideRules(rules, toolName, false)
+	return d.Verdict
 }
 
 // ruleMatches reports whether the rule names the tool specifically (strong)

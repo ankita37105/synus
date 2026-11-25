@@ -276,6 +276,9 @@ def search(auth: HubAuth, query: str, k: int = 6) -> Optional[dict]:
     return _request(auth, "POST", "/api/node/memory/search", {"query": query, "k": max(1, min(int(k), 20))})
 
 
+MEMORY_SCOPES = ("shared", "bot")
+
+
 def add(auth: HubAuth, text: str, kind: str = "note", **extra: Any) -> Optional[dict]:
     text = str(text or "").strip()[:MAX_TEXT]
     if not text:
@@ -296,6 +299,9 @@ def add(auth: HubAuth, text: str, kind: str = "note", **extra: Any) -> Optional[
     agent = str(extra.get("agent") or "").strip()
     if agent:
         body["agent"] = agent[:128]
+    scope = str(extra.get("scope") or "").strip().lower()
+    if scope in MEMORY_SCOPES and scope != "shared":
+        body["scope"] = scope  # "shared" is the hub default; older hubs ignore the field
     return _request(auth, "POST", "/api/node/memory/add", body)
 
 
@@ -375,14 +381,19 @@ def _handle_save(args: dict, **_kw) -> str:
     kind = str((args or {}).get("kind") or "fact").strip().lower()
     if kind not in MEMORY_KINDS:
         return _fail("kind must be one of: " + ", ".join(MEMORY_KINDS))
+    scope = str((args or {}).get("scope") or "shared").strip().lower()
+    if scope not in MEMORY_SCOPES:
+        return _fail("scope must be one of: " + ", ".join(MEMORY_SCOPES))
     auth = resolve_auth()
-    reply = add(auth, text, kind, tags=(args or {}).get("tags"), importance=(args or {}).get("importance"))         if auth else None
+    reply = add(auth, text, kind, tags=(args or {}).get("tags"), importance=(args or {}).get("importance"),
+                scope=scope) if auth else None
     if reply is None:
         return _fail()
     if reply.get("duplicate"):
-        return _ok({"result": "Already in shared memory (not saved twice).", "id": reply.get("id"),
+        return _ok({"result": "Already in memory (not saved twice).", "id": reply.get("id"),
                     "duplicate": True})
-    return _ok({"result": "Saved to shared memory.", "id": reply.get("id")})
+    where = "your private (bot) memory" if scope == "bot" else "shared memory"
+    return _ok({"result": f"Saved to {where}.", "id": reply.get("id")})
 
 
 def _board_or_error() -> tuple[Optional[HubAuth], str]:
@@ -441,7 +452,9 @@ SAVE_SCHEMA = _schema(
     {"text": {"type": "string", "description": "What to remember (self-contained)."},
      "kind": {"type": "string", "enum": list(MEMORY_KINDS), "description": "Kind of memory (default fact)."},
      "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional short tags."},
-     "importance": {"type": "number", "description": "Optional 0-1 (default: the hub decides)."}},
+     "importance": {"type": "number", "description": "Optional 0-1 (default: the hub decides)."},
+     "scope": {"type": "string", "enum": list(MEMORY_SCOPES),
+               "description": "bot = private to you, how you do your job; shared = facts about the user every bot may use (default shared)."}},
     ["text"])
 NOTES_READ_SCHEMA = _schema(
     "synus_notes_read",

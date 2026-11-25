@@ -367,6 +367,8 @@ func New(deps Deps) http.Handler {
 	s.registerBots(mux)            // bots.go: bots, bot folders, DM threads (Phase 1)
 	s.registerRoutines(mux)        // routines.go, hooks.go: routines, webhook triggers, usage (Phase 2)
 	s.registerChannels(mux)        // channels.go: channels, bot links, node bot messaging (Phase 3)
+	s.registerBotRules(mux)        // botrules.go: per-bot rules, connector access, review log, /api/node/review
+	s.registerTranscribe(mux)      // transcribe.go: composer voice input (Phase 4)
 	s.ensureAutoSource()           // Auto on server runs (chat, missions, follow-ups) lists hub models
 
 	// Sync replay over HTTP and the sync websocket (auth, then hand off to

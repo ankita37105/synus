@@ -10,6 +10,7 @@ import { respondLog } from './tasks';
 import { sendLog } from './threads';
 import { setConnectorEnabled as setEnabled } from './connectors';
 import { botMakesRoutine, routinesSnapshot } from './routines';
+import { controlHooks } from './botControls';
 import type { SynusNode } from '../types';
 
 export function installTestHooks() {
@@ -145,6 +146,12 @@ export function installTestHooks() {
 				return { routine_id: r.routine.id, thread_id: r.threadId };
 			},
 			routines: () => routinesSnapshot(),
+			/** Phase 4: make POST /api/transcribe answer 400 with this message (null = work again) */
+			setTranscribeFail: (message: string | null) => void (controlHooks.transcribeFail = message),
+			/** Phase 4: make PUT /api/bots/{id}/connectors/{cid} fail with a 500 */
+			setBotConnectorFail: (on: boolean) => void (controlHooks.connectorFail = on),
+			/** Phase 4: size and type of the last audio blob sent to /api/transcribe */
+			lastAudio: () => controlHooks.lastAudio,
 			/** what the mock "database" holds for passwords/sessions (must be hashes) */
 			dbDump: () => JSON.stringify({ users: S.users, sessions: S.sessions })
 		};

@@ -96,7 +96,10 @@ import type {
 	CreateBotBody
 } from './types';
 
+import { botControlsApi } from './botControls';
+
 export * from './client';
+export * from './botControls';
 export * from './types';
 
 function normAgent(raw: unknown): Agent {
@@ -390,6 +393,9 @@ export const api = {
 	unread: async (): Promise<Record<string, number>> =>
 		(await request<{ threads?: Record<string, number> }>('/api/unread'))?.threads ?? {},
 
+	// ---- bot rules, connector access, reviewer log, transcribe (Phase 4; api/botControls.ts) ----
+	...botControlsApi,
+
 	// ---- shared memory and team notes (docs/autonomy-contract.md 7.3 user API) ----
 	memory: async (q = '', f: MemoryFilters = {}): Promise<Memory[]> => {
 		const p = new URLSearchParams();
@@ -399,6 +405,8 @@ export const api = {
 		if (f.server) p.set('server', f.server);
 		if (f.limit && f.limit > 0) p.set('limit', String(Math.min(100, Math.floor(f.limit))));
 		if (f.before && f.before > 0) p.set('before', String(Math.floor(f.before)));
+		if (f.bot) p.set('bot', f.bot);
+		if (f.scope) p.set('scope', f.scope);
 		const qs = p.toString();
 		return (await request<{ memories?: Memory[] }>(`/api/memory${qs ? `?${qs}` : ''}`))?.memories ?? [];
 	},

@@ -532,8 +532,29 @@ def register_bot_tools(ctx) -> None:
     for schema, handler in ((MESSAGE_BOT_SCHEMA, _handle_message_bot), (LIST_BOTS_SCHEMA, _handle_list_bots)):
         ctx.register_tool(name=schema["name"], toolset=BOTS_TOOLSET, schema=schema, handler=handler,
                           check_fn=check, description=schema["description"], emoji="\U0001f4ac")
+def _review_hook_module():
+    """review_hook.py next to this file, whether this plugin was loaded as a package or a bare module."""
+    try:
+        from . import review_hook  # type: ignore[no-redef]
+        return review_hook
+    except ImportError:
+        import importlib.util
+        import os
+        import sys
+        name = "synus_plugin_review_hook"
+        if name in sys.modules:
+            return sys.modules[name]
+        spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(__file__), "review_hook.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
 
 
 def register(ctx) -> None:
     ctx.register_memory_provider(SynusMemoryProvider())
     register_bot_tools(ctx)
+    try:  # Phase 4 bot rules: best-effort pre_tool_call review (review_hook.py); never costs the provider
+        _review_hook_module().register_hooks(ctx)
+    except Exception:
+        logger.debug("synus review hook unavailable", exc_info=True)

@@ -18,6 +18,10 @@
 	let kind = $state<MemoryKind | ''>('');
 	let project = $state('');
 	let server = $state('');
+	// whose memory: everything, only the shared one, or one bot's own (Phase 4)
+	let owner = $state<'' | 'shared' | `bot:${string}`>('');
+	let bots = $state<{ id: string; name: string }[]>([]);
+	const botName = (id: string) => bots.find((b) => b.id === id)?.name;
 
 	let memories = $state<Memory[]>([]);
 	let entities = $state<MemEntity[]>([]);
@@ -51,7 +55,7 @@
 		const mine = ++seq;
 		loading = true;
 		try {
-			const [ms, es] = await Promise.all([api.memory(q, { kind, project, server }), api.memoryEntities(q)]);
+			const [ms, es] = await Promise.all([api.memory(q, { kind, project, server, ...(owner === 'shared' ? { scope: 'shared' as const } : owner ? { bot: owner.slice(4), scope: 'bot' as const } : {}) }), api.memoryEntities(q)]);
 			if (mine !== seq) return;
 			memories = ms;
 			entities = es;
@@ -69,9 +73,17 @@
 		if (debounce) clearTimeout(debounce);
 		debounce = setTimeout(load, 250);
 	}
-	onMount(load);
+	onMount(() => {
+		void load();
+		// the bot list only feeds the "Whose" filter and the names on the chips; the page works without it
+		api.botNames().then((b) => (bots = b)).catch(() => {});
+	});
 	onDestroy(() => debounce && clearTimeout(debounce));
 
+	function setOwner(o: typeof owner) {
+		owner = owner === o ? '' : o;
+		void load();
+	}
 	function setKind(k: MemoryKind | '') {
 		kind = kind === k ? '' : k;
 		void load();
@@ -112,7 +124,7 @@
 		}
 	}
 
-	const filtered = $derived(!!(q.trim() || kind || project || server));
+	const filtered = $derived(!!(q.trim() || kind || project || server || owner));
 </script>
 
 <svelte:head><title>Memory · Synus</title></svelte:head>
@@ -143,6 +155,14 @@
 				<button type="button" class="chip pressable" aria-pressed={kind === k} onclick={() => setKind(k)} data-testid="kind-{k}">
 					{KIND_LABEL[k]}
 				</button>
+			{/each}
+		</div>
+		<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Whose memory" data-testid="memory-owner">
+			<span class="meta mr-1">Whose</span>
+			<button type="button" class="chip pressable" aria-pressed={owner === ''} onclick={() => setOwner('')} data-testid="memory-owner-all">All</button>
+			<button type="button" class="chip pressable" aria-pressed={owner === 'shared'} onclick={() => setOwner('shared')} data-testid="memory-owner-shared">Shared</button>
+			{#each bots as b (b.id)}
+				<button type="button" class="chip pressable" aria-pressed={owner === `bot:${b.id}`} onclick={() => setOwner(`bot:${b.id}`)} data-testid="memory-owner-bot-{b.id}">{b.name}</button>
 			{/each}
 		</div>
 		{#if projectOpts.length > 1 || project}
@@ -196,7 +216,7 @@
 			<NeighbourGraph entity={e} entities={graph.entities} edges={graph.edges} onselect={openEntity} />
 			<h3 class="meta mt-4">{graph.memories.length} {graph.memories.length === 1 ? 'memory' : 'memories'} about {e.name}</h3>
 			{#if graph.memories.length}
-				<MemoryList memories={graph.memories} {serverName} {projectName} ondelete={remove} />
+				<MemoryList memories={graph.memories} {serverName} {projectName} {botName} ondelete={remove} />
 			{/if}
 		</section>
 	{/if}
@@ -219,7 +239,7 @@
 				/>
 			{/if}
 		{:else}
-			<MemoryList {memories} {serverName} {projectName} ondelete={remove} />
+			<MemoryList {memories} {serverName} {projectName} {botName} ondelete={remove} />
 		{/if}
 	</section>
 </div>

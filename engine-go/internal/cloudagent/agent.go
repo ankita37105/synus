@@ -84,6 +84,12 @@ type Config struct {
 	// ConnectorTools lists the user's connector tools (connectortools.ForUser).
 	// Optional: nil means built-in tools only.
 	ConnectorTools func(ctx context.Context, userID string) ([]connectortools.Tool, error)
+	// ConnectorGate (optional) is the hub's per-bot decision for one connector
+	// call (bot connector access, block/allow lists, reviewer, always-ask;
+	// httpapi connectorGate). args are canonical. err = refused; ask = the
+	// user decides on a card (summary, when set, replaces the default one);
+	// neither = run now. Nil = the user's permission rules only (old path).
+	ConnectorGate func(ctx context.Context, task contracts.Task, tool connectortools.Tool, args []byte) (ask bool, summary string, err error)
 	// Fleet, when set, gives the agent the server tools (list_servers, run_on_server(s), collect, stop).
 	Fleet contracts.FleetAPI
 	// BotMsg, when set, gives the agent message_bot and list_bots (Phase 3: bots

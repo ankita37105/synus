@@ -63,6 +63,7 @@ func (s *server) initCloud() {
 	cfg.Transcribe = transcribeResolver(s.deps.Store, s.deps.HubKeys, nil)
 	cfg.BotMsg = s.orch                     // message_bot / list_bots (Phase 3)
 	cfg.OnFinish = s.orch.CloudTaskFinished // a bot's answer goes back to its sender
+	cfg.ConnectorGate = s.cloudConnectorGate
 	if f := s.orch.Fleet(); f != nil {
 		cfg.Fleet = f
 	}

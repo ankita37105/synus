@@ -412,6 +412,10 @@ type (
 		Instructions string `json:"instructions,omitempty"` // untrusted-delimited by the node
 		// Summary is the rolling summary of earlier chat when FreshSession is set.
 		Summary string `json:"summary,omitempty"`
+		// Rules are the user's standing rules for this bot (Phase 4,
+		// contracts.BotRules.Rules); the node fences them as user policy.
+		// Older links ignore the field.
+		Rules string `json:"rules,omitempty"`
 	}
 	// RunFallback is one entry of run.fallbacks.
 	RunFallback struct {

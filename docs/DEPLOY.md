@@ -197,6 +197,24 @@ Restore (SQLite): stop the app in Coolify; extract the archive; copy `<stamp>/co
 
 **Either way:** back up `SYNUS_TOKEN_SECRET` and `SYNUS_MASTER_KEY` separately, in your password manager. A backup without the master key cannot decrypt hub-stored keys or connector logins.
 
+### Turn on semantic memory: switch Postgres to `pgvector/pgvector:pg18`
+
+If your Postgres runs the plain `postgres` image, memory and chat search are keyword-only. Switching the image turns on vector search. Do not migrate or convert the data: you keep the same data volume, and the hub sets up the vector columns itself.
+
+1. **Check the major version.** In the Postgres terminal in Coolify, run `psql -U postgres -c 'SHOW server_version;'`. The new image must have the same major version (`pg18` for 18.x, `pg17` for 17.x). A different major version cannot read the old data folder.
+2. **Dump first.** Run a Coolify backup now (Backups → Backup now) and confirm it reached S3. Also take a local dump from the Postgres terminal: `pg_dumpall -U postgres > /tmp/synus-before-pgvector.sql`. Copy it off the server.
+3. **Stop the hub app** in Coolify so nothing writes during the switch.
+4. **Change the image.** Open the Postgres resource → **General** → **Image**, set `pgvector/pgvector:pg18` (or `pg17` to match step 1). Leave the volume, user, password and database name as they are. Save and **Restart** the database. Check its logs show `database system is ready to accept connections`.
+5. **Start the hub.** On start it creates the `vector` extension (the database user owns the database, so this needs no superuser in Coolify's default setup; if the hub log says `CREATE EXTENSION vector failed`, run `CREATE EXTENSION vector;` once as `postgres`, then restart the hub). It then:
+   - adds the `halfvec(384)` column and HNSW index to chat search (`memory_chunks`);
+   - converts the shared-memory column (`memories.embedding`) from the keyword-only format to `halfvec(384)` and clears the old vectors. The hub log shows one line with how many memories will be re-embedded.
+6. **Re-embed.** Memories are re-embedded automatically by the memory backfill (64 rows every 2 minutes per hub, with the hub's own embedder; no key needed). Search by meaning needs the MiniLM model: set `SYNUS_MODEL_PATH` (Step 4); without it the simple built-in embedder is used and results stay close to keyword search. Check progress with
+   `SELECT count(*) FILTER (WHERE embedding IS NULL) AS waiting, count(*) AS total FROM memories WHERE valid_to IS NULL;`
+   Old chat messages keep keyword search; new messages get vectors as they arrive.
+7. **Check.** In the hub log there is no `pgvector not available` warning after the restart. In the panel, Memory search finds a memory by meaning (for example, search "where I live" for a memory "User is based in Berlin").
+
+To roll back: stop the hub, set the image back to the plain `postgres` image of the same major version, restart Postgres and the hub. The vector columns stay but are unused. If anything is wrong with the data, restore the dump from step 2.
+
 ## Step 8: Test VPS
 
 The installer supports Debian 12+ and Ubuntu 22.04+ only, with systemd, on amd64 or arm64. The test VPS needs:

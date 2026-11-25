@@ -138,6 +138,7 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 		return nil, nil, fmt.Errorf("wire: jobs: %w", err)
 	}
 	closers = append(closers, runtime.Close)
+	startMemoryNightly(ctx, st, &closers)
 	logBackends(opened.Backend, vk != nil, runtime.Mode)
 	// Per-node connector tokens: issued by the link hub on every node
 	// (re)connect, verified by /api/mcp. Only when connectors and a public URL exist.

@@ -567,6 +567,10 @@ func (s *server) handlePatchBot(w http.ResponseWriter, r *http.Request) {
 		// The default bot's name is what nodes are configured with (agent profile).
 		s.deps.Link.PushConfig(r.Context(), userID)
 	}
+	if in.NodeID != nil && b.NodeID != cur.NodeID {
+		// The bot's block list follows it to its new server (approvals.deny).
+		s.pushBotDenyList(r.Context(), userID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"bot": toBotView(b)})
 }
 
