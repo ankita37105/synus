@@ -4,7 +4,10 @@ import { channelsApi, rosterBot, type Channel, type RosterBot } from '$lib/api/c
 import type { BotLook } from '$lib/bots/types';
 
 class BotDirectory {
+	/** live bots (pickers) */
 	list = $state<RosterBot[]>([]);
+	/** every bot incl. archived, for names in old messages and lines */
+	everyone = $state<RosterBot[]>([]);
 	loaded = $state(false);
 	private pending: Promise<void> | null = null;
 
@@ -14,6 +17,7 @@ class BotDirectory {
 		this.pending = channelsApi
 			.bots()
 			.then((bots) => {
+				this.everyone = bots.map(rosterBot);
 				this.list = bots.filter((b) => !b.archived_at).map(rosterBot);
 				this.loaded = true;
 			})
@@ -27,7 +31,7 @@ class BotDirectory {
 	}
 
 	byId(id: string): RosterBot | undefined {
-		return this.list.find((b) => b.id === id);
+		return this.list.find((b) => b.id === id) ?? this.everyone.find((b) => b.id === id);
 	}
 
 	/** name + look for a system line chip; unknown ids still render */

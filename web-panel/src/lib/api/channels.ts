@@ -74,7 +74,8 @@ export const channelsApi = {
 			.channel,
 	exchange: async (linkId: string) =>
 		(await request<{ links: BotLinkRow[] }>(`/api/bot-links/${encodeURIComponent(linkId)}/exchange`)).links ?? [],
-	bots: async () => (await request<{ bots: HubBot[] }>('/api/bots')).bots ?? []
+	/** every bot, archived ones too (old timeline lines still name them) */
+	bots: async () => (await request<{ bots: HubBot[] }>('/api/bots?archived=1')).bots ?? []
 };
 
 // ---- system line meta ----

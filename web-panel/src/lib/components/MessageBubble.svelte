@@ -13,6 +13,7 @@
 	import { isImage } from '$lib/util/files';
 	import { bots, botLook } from '$lib/state/bots.svelte';
 	import BotAvatar from './bots/BotAvatar.svelte';
+	import { botDirectory } from '$lib/state/channels.svelte';
 
 	interface Props {
 		message: Message;
@@ -24,6 +25,11 @@
 	// a message another bot sent this one (bot-to-bot): stored as role user, written by a bot
 	const fromBot = $derived(message.role === 'user' && message.author_kind === 'bot' ? bots.byId(message.author_bot_id) : undefined);
 	const fromBotUnknown = $derived(message.role === 'user' && message.author_kind === 'bot' && !fromBot);
+	// an archived bot is not in the live list: its name comes from the directory (archived included)
+	const fromChip = $derived(fromBotUnknown && message.author_bot_id ? botDirectory.byId(message.author_bot_id) : undefined);
+	$effect(() => {
+		if (fromBotUnknown) void botDirectory.load();
+	});
 	let traceOpen = $state(false);
 
 	// reasoning trace (transient, only while this session received it) and the empty-reply states
@@ -61,9 +67,9 @@
 
 {#if fromBot || fromBotUnknown}
 	<div class="rise flex justify-start gap-2.5" data-testid="bot-message-in" data-author-bot-id={message.author_bot_id ?? ''}>
-		{#if fromBot}<BotAvatar look={botLook(fromBot)} size="sm" />{/if}
+		{#if fromBot}<BotAvatar look={botLook(fromBot)} size="sm" />{:else if fromChip}<BotAvatar look={fromChip.look} size="sm" />{/if}
 		<div class="min-w-0 max-w-[80%]">
-			<p class="mb-1 text-micro text-subtle">From {fromBot ? fromBot.name : 'another bot'}</p>
+			<p class="mb-1 text-micro text-subtle">From {fromBot ? fromBot.name : (fromChip?.name ?? 'another bot')}</p>
 			<div class="break-words rounded-island rounded-tl-md border border-border bg-bubble-bot px-4 py-2.5 text-base leading-relaxed text-fg">
 				<p class="whitespace-pre-wrap">{message.content}</p>
 			</div>
