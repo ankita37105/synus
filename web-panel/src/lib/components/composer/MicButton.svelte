@@ -160,7 +160,7 @@
 	{/if}
 	<button
 		type="button"
-		class="mic pressable relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring
+		class="mic pressable relative flex h-9 w-9 coarse:h-11 coarse:w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring
 			{recording
 			? 'mic-recording bg-danger-soft text-danger'
 			: snap.state === 'requesting'

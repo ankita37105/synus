@@ -84,7 +84,7 @@
 				<label class="sr-only" for="as-{item.id}">Assign {item.title}</label>
 				<select
 					id="as-{item.id}"
-					class="pressable h-6 max-w-full rounded-full border border-border bg-transparent px-2 text-micro text-muted hover:bg-hover hover:text-fg"
+					class="pressable h-6 coarse:h-11 max-w-full rounded-full border border-border bg-transparent px-2 text-micro text-muted hover:bg-hover hover:text-fg"
 					data-testid="board-assign"
 					value={item.assignee_bot_id}
 					aria-label="Assign {item.title}"
