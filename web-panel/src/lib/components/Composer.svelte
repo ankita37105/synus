@@ -25,6 +25,10 @@
 	import NoServerNotice from './NoServerNotice.svelte';
 	import NotReadyNotice from './NotReadyNotice.svelte';
 	import MentionMenu from './composer/MentionMenu.svelte';
+	import MicButton from './composer/MicButton.svelte';
+	import { voiceFile, type RecorderEnv } from './composer/recorder';
+	import { api } from '$lib/api';
+	import { errMessage } from '$lib/api/client';
 	import { activeMention, insertMention } from './composer/mentions';
 	import type { BotSummary } from '$lib/bots/types';
 
@@ -46,8 +50,12 @@
 		initial?: string;
 		/** channels: the bots "@" can mention (inserts "@handle "); no menu when empty */
 		mentionBots?: (BotSummary & { handle: string })[];
+		/** speech to text; default api.transcribe. 404/501 from the hub: the recording is attached as a file */
+		transcribe?: (audio: Blob) => Promise<string>;
+		/** browser APIs for the mic (tests); default: the real browser */
+		micEnv?: RecorderEnv;
 	}
-	let { onsend, onstop, running = false, projectLocked = false, projectId = null, threadNodeId = null, threadId = null, placeholder, large = false, initial = '', mentionBots = [] }: Props = $props();
+	let { onsend, onstop, running = false, projectLocked = false, projectId = null, threadNodeId = null, threadId = null, placeholder, large = false, initial = '', mentionBots = [], transcribe = (b: Blob) => api.transcribe(b), micEnv }: Props = $props();
 
 	// ---- Keep working (a mission) and Bypass (per chat) ----
 	const BYPASS_OK_KEY = 'synus.bypassConfirmed';
@@ -159,6 +167,44 @@
 		prefs.secretId = '';
 		prefs.model = AUTO_MODEL;
 		prefs.save();
+	}
+
+	// ---- voice: the mic turns speech into editable text in the field (never sent by itself) ----
+	let transcribing = $state(false);
+	let micNote = $state<string | null>(null);
+	let micErr = $state<string | null>(null);
+	async function onRecorded(blob: Blob) {
+		transcribing = true;
+		micNote = null;
+		try {
+			const said = (await transcribe(blob)).trim();
+			if (!said) {
+				micNote = 'Could not hear anything in that recording. Try again.';
+			} else {
+				const at = Math.min(caret, text.length);
+				const before = text.slice(0, at);
+				const after = text.slice(at);
+				const lead = before && !/\s$/.test(before) ? ' ' : '';
+				const tail = after && !/^\s/.test(after) ? ' ' : '';
+				text = `${before}${lead}${said}${tail}${after}`;
+				caret = (before + lead + said).length;
+			}
+		} catch (e) {
+			const status = (e as { status?: number })?.status;
+			if (status === 404 || status === 501) {
+				// an older hub cannot transcribe: keep the recording as an audio file
+				attachments = [...attachments, voiceFile(blob)];
+			} else {
+				micNote = errMessage(e);
+				toast.err(e);
+			}
+		} finally {
+			transcribing = false;
+		}
+		await tick();
+		resize();
+		el?.focus();
+		el?.setSelectionRange(caret, caret);
 	}
 
 	// ---- @mentions (channels only: the members) ----
@@ -633,11 +679,17 @@
 						<Icon name="stop" size={15} />
 					</button>
 				{/if}
+				<MicButton env={micEnv} inlineMessage={false} idleLabel="Dictate with your voice" unavailableLabel="Voice input unavailable" disabled={transcribing} onrecorded={onRecorded} onerror={(m) => (micErr = m)} />
 				<button type="button" class="pressable flex h-9 w-9 items-center justify-center rounded-full bg-inverse text-on-inverse hover:opacity-85 disabled:opacity-25" aria-label="Send" title={running ? 'Send (Enter): the running task picks it up' : 'Send (Enter)'} disabled={!canSend} onclick={submit}>
 					<Icon name="arrow-up" size={17} />
 				</button>
 			</div>
 		</div>
+		{#if transcribing}
+			<p class="px-3.5 pb-1 text-micro text-muted" role="status" data-testid="composer-transcribing">Transcribing…</p>
+		{:else if micNote || micErr}
+			<p class="px-3.5 pb-1 text-micro text-muted" role="status" data-testid="composer-mic-note">{micNote ?? micErr}</p>
+		{/if}
 	</div>
 </div>
 

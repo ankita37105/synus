@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 
 // Phase 1: many named bots, the bot sidebar, each bot's main chat (DM), extra threads,
 // settings in the right panel, archive rules and old /chat/<id> links.
@@ -97,4 +97,72 @@ test('mobile: the bot list is the root, a chat is pushed with a back button', as
 	await page.getByTestId('back-to-bots').click();
 	await expect(page).toHaveURL(/\/bots$/);
 	await expect(page.getByTestId('bots-root')).toBeVisible();
+});
+
+test('an archived bot can be restored from the sidebar', async ({ page }) => {
+	await page.goto('/chat');
+	const name = `Ivy ${Date.now() % 10000}`;
+	await newBot(page, name);
+	await page.getByTestId('chat-bot').click();
+	await page.getByTestId('bot-settings-panel').getByTestId('archive-bot').click();
+	await page.getByRole('dialog').getByRole('button', { name: /Archive/ }).click();
+	await expect(row(page, name)).toHaveCount(0);
+
+	const archived = sidebar(page).getByTestId('archived-bots');
+	await archived.getByTestId('folder-toggle').click();
+	const item = archived.getByTestId('archived-bot-row').filter({ hasText: name });
+	await expect(item).toBeVisible();
+	await item.getByTestId('restore-bot').click();
+	await expect(row(page, name)).toBeVisible();
+	await expect(archived.getByTestId('archived-bot-row').filter({ hasText: name })).toHaveCount(0);
+});
+
+test('move a bot into a folder, rename the folder, delete it', async ({ page }) => {
+	await page.goto('/chat');
+	const name = `Moss ${Date.now() % 10000}`;
+	await newBot(page, name);
+
+	await sidebar(page).getByTestId('sidebar-new').click();
+	await page.getByRole('menuitem', { name: 'New folder' }).click();
+	const newDlg = page.getByRole('dialog', { name: 'New folder' });
+	await newDlg.getByLabel('Name').fill('Work');
+	await newDlg.getByRole('button', { name: 'Create folder' }).click();
+	const header = sidebar(page).getByTestId('folder-header').filter({ hasText: 'Work' });
+	await expect(header).toBeVisible();
+
+	// move through the bot row's menu
+	// (the trigger only shows on hover, so click it forced; retry if a re-render swallowed the click)
+	const openMenu = async (trigger: Locator, item: Locator) =>
+		expect(async () => {
+			if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click({ force: true });
+			await expect(item).toBeVisible({ timeout: 1500 });
+		}).toPass();
+	const botRow = sidebar(page).locator('[data-bot-id]').filter({ hasText: name });
+	const moveTo = page.getByTestId('bot-move-to').filter({ hasText: 'Work' });
+	await openMenu(botRow.getByTestId('bot-row-menu'), moveTo);
+	await moveTo.click();
+	await expect(header).toContainText('1');
+	await expect(row(page, name)).toBeVisible();
+
+	// rename, then delete: the bot goes back to Unassigned
+	await openMenu(header.getByTestId('folder-menu'), page.getByTestId('folder-rename'));
+	await page.getByTestId('folder-rename').click();
+	const dlg = page.getByRole('dialog', { name: 'Rename folder' });
+	await dlg.getByLabel('Name').fill('Projects');
+	await dlg.getByRole('button', { name: 'Save' }).click();
+	const renamedHeader = sidebar(page).getByTestId('folder-header').filter({ hasText: 'Projects' });
+	await expect(renamedHeader).toBeVisible();
+
+	await openMenu(renamedHeader.getByTestId('folder-menu'), page.getByTestId('folder-delete'));
+	await page.getByTestId('folder-delete').click();
+	await page.getByRole('dialog', { name: 'Delete folder' }).getByRole('button', { name: 'Delete folder' }).click();
+	await expect(renamedHeader).toHaveCount(0);
+	await expect(row(page, name)).toBeVisible();
+});
+
+test('the + menu opens the New channel dialog', async ({ page }) => {
+	await page.goto('/chat');
+	await sidebar(page).getByTestId('sidebar-new').click();
+	await page.getByRole('menuitem', { name: 'New channel' }).click();
+	await expect(page.getByRole('dialog', { name: 'New channel' })).toBeVisible();
 });

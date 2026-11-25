@@ -172,6 +172,8 @@ export function installTestHooks() {
 			routines: () => routinesSnapshot(),
 			/** Phase 4: make POST /api/transcribe answer 400 with this message (null = work again) */
 			setTranscribeFail: (message: string | null) => void (controlHooks.transcribeFail = message),
+			/** Phase 4: make POST /api/transcribe answer 501, like a hub without it */
+			setTranscribeMissing: (on: boolean) => void (controlHooks.transcribeMissing = on),
 			/** Phase 4: make PUT /api/bots/{id}/connectors/{cid} fail with a 500 */
 			setBotConnectorFail: (on: boolean) => void (controlHooks.connectorFail = on),
 			/** Phase 4: size and type of the last audio blob sent to /api/transcribe */

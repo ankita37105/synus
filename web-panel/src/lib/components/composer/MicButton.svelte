@@ -28,6 +28,9 @@
 		onstatechange?: (s: RecorderSnapshot) => void;
 		/** the message to show (null when it clears) */
 		onerror?: (message: string | null) => void;
+		/** button names when idle / when the browser cannot record (default: "Record a voice message") */
+		idleLabel?: string;
+		unavailableLabel?: string;
 		class?: string;
 	}
 	let {
@@ -39,6 +42,8 @@
 		onrecorded,
 		onstatechange,
 		onerror,
+		idleLabel = 'Record a voice message',
+		unavailableLabel = 'Voice messages unavailable',
 		class: cls = ''
 	}: Props = $props();
 
@@ -89,12 +94,12 @@
 	const time = $derived(formatElapsed(snap.elapsedMs));
 	const label = $derived(
 		unavailable
-			? 'Voice messages unavailable'
+			? unavailableLabel
 			: snap.state === 'requesting'
 				? 'Waiting for microphone access'
 				: recording
 					? `Stop recording, ${time} of ${formatElapsed(maxMs)}`
-					: 'Record a voice message'
+					: idleLabel
 	);
 
 	$effect(() => {
@@ -168,7 +173,7 @@
 		aria-pressed={active}
 		aria-disabled={unavailable || disabled || undefined}
 		aria-describedby={message && inlineMessage ? `${uid}-msg` : undefined}
-		title={message ?? (recording ? 'Stop (Escape discards)' : 'Record a voice message')}
+		title={message ?? (recording ? 'Stop (Escape discards)' : idleLabel)}
 		data-testid="mic-button"
 		onclick={click}
 	>

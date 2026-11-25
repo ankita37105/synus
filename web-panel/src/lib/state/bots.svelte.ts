@@ -96,7 +96,8 @@ class BotsState {
 	async load(): Promise<void> {
 		try {
 			const r = await api.bots();
-			this.list = r.bots;
+			// archived bots loaded earlier (loadArchived) stay until restored
+			this.list = [...r.bots, ...this.list.filter((b) => b.archived_at && !r.bots.some((x) => x.id === b.id))];
 			this.folders = r.folders;
 			this.unsupported = false;
 		} catch (e) {
@@ -105,6 +106,16 @@ class BotsState {
 			else throw e;
 		} finally {
 			this.loaded = true;
+		}
+	}
+	/** archived bots too (GET /api/bots?archived=1), merged into the list; quiet on an older hub */
+	async loadArchived(): Promise<void> {
+		if (this.unsupported) return;
+		try {
+			const r = await api.bots(true);
+			for (const b of r.bots) if (b.archived_at) this.upsert(b);
+		} catch {
+			/* the archived list is optional */
 		}
 	}
 	/** an older hub: a stand-in default bot from the agent profile so the shell still works */
@@ -161,6 +172,19 @@ class BotsState {
 		await api.archiveBot(id);
 		const b = this.byId(id);
 		if (b) this.upsert({ ...b, archived_at: Math.floor(Date.now() / 1000) });
+	}
+	/** bring an archived bot back (PATCH archived:false) */
+	async restore(id: string): Promise<Bot> {
+		return this.patch(id, { archived: false });
+	}
+	/** move a bot into a folder (null: out of any folder) */
+	async moveToFolder(id: string, folderId: string | null): Promise<Bot> {
+		return this.patch(id, { folder_id: folderId });
+	}
+	async renameFolder(id: string, name: string): Promise<BotFolder> {
+		const f = await api.patchBotFolder(id, { name });
+		this.upsertFolder(f);
+		return f;
 	}
 	/** the bot's main chat (created on first call); returns the thread */
 	async dm(id: string): Promise<Thread> {
