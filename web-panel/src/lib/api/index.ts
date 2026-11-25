@@ -101,6 +101,7 @@ import { botControlsApi } from './botControls';
 export * from './client';
 export * from './botControls';
 export * from './types';
+export * from './board';
 
 function normAgent(raw: unknown): Agent {
 	const r = (raw ?? {}) as Record<string, unknown>;

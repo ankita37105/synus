@@ -529,7 +529,10 @@ export type SyncKind =
 	| 'thread_rollover'
 	| 'routine_updated'
 	| 'routine_deleted'
-	| 'routine_run';
+	| 'routine_run'
+	| 'board_item'
+	| 'board_item_deleted'
+	| 'board_blocked';
 
 export interface SyncEvent {
 	seq_id: number;

@@ -22,6 +22,7 @@ import type { ConnectionStatus, StoredEvent } from '$lib/sync/types';
 import { agents } from './agents.svelte';
 import { missions, threadSettings } from './missions.svelte';
 import { routinesLive } from './routines.svelte';
+import { board } from './board.svelte';
 import { unread } from './unread.svelte';
 
 export interface StepRow {
@@ -113,6 +114,7 @@ class Live {
 		this.status = 'idle';
 		agents.reset();
 		missions.reset();
+		board.reset();
 		threadSettings.reset();
 		unread.reset();
 	}
@@ -247,6 +249,11 @@ class Live {
 			case 'routine_deleted':
 			case 'routine_run': {
 				routinesLive.apply(ev);
+				break;
+			}
+			case 'board_item':
+			case 'board_item_deleted': {
+				board.apply(ev.kind, ev.payload);
 				break;
 			}
 			case 'message': {

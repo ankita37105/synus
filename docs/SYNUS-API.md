@@ -1024,3 +1024,21 @@ Full format and route list: [docs/specs/BOT-TEMPLATES.md](specs/BOT-TEMPLATES.md
 - Public: `GET /api/t/{link}` (JSON) and `GET /t/{link}` (web page, or the manifest with `?format=json`). `Cache-Control: no-store`, `noindex`, 60 reads/min per IP.
 
 Needs a store that implements `contracts.TemplateStore` (migration 032); 501 otherwise. Routines need `Deps.TemplateRoutines` (Phase 2); without it routines are recorded on the install only (`created: false`).
+## Board, work log, daily brief, Inbox (Phase 6)
+
+Full contract: [docs/design/BOARD-API.md](design/BOARD-API.md). Summary:
+
+| Method | Path | Notes |
+|---|---|---|
+| GET/POST | /api/boards/{board_id}/items | `board_id` = a project or bot of the caller (404 otherwise); POST 201 `{item}` |
+| PATCH/DELETE | /api/board-items/{id} | PATCH any of title/status/assignee_bot_id/blocked_reason/ref/sort; DELETE 204 |
+| POST | /api/board-items/{id}/move | `{status, sort?, blocked_reason?}`; Blocked needs a reason |
+| GET/POST | /api/node/board, POST /api/node/board/{id}/move | run-token auth (like `/api/node/memory/*`); the task's bot board by default |
+| GET | /api/bots/{id}/worklog?before=&limit= | merged feed: tasks, board items, plus routine runs / bot links once stores provide them |
+| GET | /api/brief?since= | what is new for the user: `happened`, `needs_you`, `blocked`, `quiet` |
+| GET/PUT | /api/me/brief-settings | `{enabled, time: "HH:MM", tz}`; errors `invalid_time`, `invalid_tz` |
+| GET | /api/inbox | approvals, blocked items, failed runs (7 days), routine results (7 days) + counts |
+
+Moving an item to Blocked saves a system message in the owner bot's chat and emits `board_blocked` `{item, thread_id}`;
+other sync events: `board_item`, `board_item_deleted`. The hub sends the daily brief as a message from the default bot at the
+user's local brief time, and only when something is new.
