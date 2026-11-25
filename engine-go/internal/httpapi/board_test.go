@@ -513,3 +513,92 @@ func TestBrief_APIAndScheduler(t *testing.T) {
 		t.Fatal("brief not sent at the user's local time")
 	}
 }
+
+func TestInbox_RecencyDedupeAndDismiss(t *testing.T) {
+	b := newBotHarness(t)
+	tok := b.register("inboxdismiss@example.com")
+	other := b.register("inboxother@example.com")
+	uid := userOfTok(t, b, tok)
+	bot := b.defaultBot(tok)
+	now := time.Now()
+
+	// an old failure, two failures of one thread, one failure elsewhere, a routine result
+	b.finishedTask(uid, bot, "Ancient", contracts.TaskFailed, "", "", now.Add(-inboxWindow-time.Hour))
+	ctx := context.Background()
+	th, err := b.st.CreateThread(ctx, uid, contracts.Thread{Title: "Flaky", BotID: bot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(thread, title, status, origin string, at time.Time) contracts.Task {
+		tk, err := b.st.CreateTask(ctx, contracts.Task{ID: randomHex(8), UserID: uid, ThreadID: thread, NodeID: "cloud", Title: title,
+			Status: contracts.TaskQueued, BotID: bot, Origin: origin})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := contracts.TaskRunning
+		if _, err := b.st.UpdateTask(ctx, uid, tk.ID, contracts.TaskPatch{Status: &run}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.st.UpdateTask(ctx, uid, tk.ID, contracts.TaskPatch{Status: &status, FinishedAt: &at}); err != nil {
+			t.Fatal(err)
+		}
+		return tk
+	}
+	f1 := mk(th.ID, "Flaky", contracts.TaskFailed, "", now.Add(-3*time.Hour))
+	f2 := mk(th.ID, "Flaky", contracts.TaskFailed, "", now.Add(-time.Hour))
+	b.finishedTask(uid, bot, "Other", contracts.TaskFailed, "", "", now.Add(-2*time.Hour))
+	res := b.finishedTask(uid, bot, "Morning digest", contracts.TaskDone, contracts.OriginRoutine, "All quiet", now.Add(-time.Hour))
+	b.finishedTask(uid, bot, "Old digest", contracts.TaskDone, contracts.OriginRoutine, "stale", now.Add(-inboxWindow-time.Hour))
+
+	m := b.must(200, b.call("GET", "/api/inbox", tok, nil), "inbox")
+	counts := m["counts"].(map[string]any)
+	if counts["failed"].(float64) != 2 || counts["results"].(float64) != 1 {
+		t.Fatalf("counts = %v", counts)
+	}
+	var flaky map[string]any
+	for _, it := range itemsOf(m) {
+		if it["kind"] == "failed_run" && it["title"] == "Flaky" {
+			flaky = it
+		}
+	}
+	if flaky == nil || flaky["count"].(float64) != 2 || flaky["task_id"] != f2.ID || len(flaky["ids"].([]any)) != 2 || flaky["dismissable"] != true {
+		t.Fatalf("flaky row = %v", flaky)
+	}
+
+	// dismiss one row: both collapsed runs go
+	b.must(200, b.call("POST", "/api/inbox/dismiss", tok, map[string]any{"ids": flaky["ids"]}), "dismiss row")
+	m = b.must(200, b.call("GET", "/api/inbox", tok, nil), "inbox 2")
+	if m["counts"].(map[string]any)["failed"].(float64) != 1 {
+		t.Fatalf("after dismiss = %v", m["counts"])
+	}
+	// a new failure of the same thread comes back, alone
+	f3 := mk(th.ID, "Flaky", contracts.TaskFailed, "", now)
+	m = b.must(200, b.call("GET", "/api/inbox", tok, nil), "inbox 3")
+	if m["counts"].(map[string]any)["failed"].(float64) != 2 {
+		t.Fatalf("new failure hidden: %v", m["counts"])
+	}
+	for _, it := range itemsOf(m) {
+		if it["title"] == "Flaky" && (it["task_id"] != f3.ID || it["count"].(float64) != 1) {
+			t.Fatalf("new failure row = %v (old %s %s)", it, f1.ID, f2.ID)
+		}
+	}
+
+	// another user cannot see or be affected by it; bad ids are refused
+	if o := b.must(200, b.call("GET", "/api/inbox", other, nil), "other"); len(o["items"].([]any)) != 0 {
+		t.Fatalf("other sees %v", o)
+	}
+	b.must(400, b.call("POST", "/api/inbox/dismiss", tok, map[string]any{"ids": []string{"approval:x"}}), "approval id")
+	b.must(400, b.call("POST", "/api/inbox/dismiss", tok, map[string]any{"kind": "approval"}), "approval kind")
+
+	// dismiss all failed, then the result
+	b.must(200, b.call("POST", "/api/inbox/dismiss", tok, map[string]any{"kind": "failed_run"}), "dismiss all failed")
+	m = b.must(200, b.call("GET", "/api/inbox", tok, nil), "inbox 4")
+	if c := m["counts"].(map[string]any); c["failed"].(float64) != 0 || c["results"].(float64) != 1 {
+		t.Fatalf("after all failed = %v", c)
+	}
+	b.must(200, b.call("POST", "/api/inbox/dismiss", tok, map[string]any{"ids": []string{"result:" + res.ID}}), "dismiss result")
+	m = b.must(200, b.call("GET", "/api/inbox", tok, nil), "inbox 5")
+	if len(m["items"].([]any)) != 0 {
+		t.Fatalf("inbox should be empty: %v", m)
+	}
+}

@@ -1037,7 +1037,15 @@ Full contract: [docs/design/BOARD-API.md](design/BOARD-API.md). Summary:
 | GET | /api/bots/{id}/worklog?before=&limit= | merged feed: tasks, board items, plus routine runs / bot links once stores provide them |
 | GET | /api/brief?since= | what is new for the user: `happened`, `needs_you`, `blocked`, `quiet` |
 | GET/PUT | /api/me/brief-settings | `{enabled, time: "HH:MM", tz}`; errors `invalid_time`, `invalid_tz` |
-| GET | /api/inbox | approvals, blocked items, failed runs (7 days), routine results (7 days) + counts |
+| GET | /api/inbox | what needs attention now: approvals, blocked items, failed runs and routine results of the last 7 days that were not dismissed, + counts |
+| POST | /api/inbox/dismiss | `{ids:["failed:<task>","result:<task>"]}` or `{kind:"failed_run"\|"routine_result"}` (all of that kind); `{dismissed}`. Approvals and blocked items cannot be dismissed (400) |
+
+Inbox rows carry `count`, `ids` and `dismissable`. Repeated failed runs of one bot and chat (or title when there is no chat)
+collapse into one row: the newest run is the row (`id`, `task_id`, `text`, `at`), `count` is the number of runs and `ids` lists
+every `failed:<task>` behind it, so one Dismiss hides them all. `counts.failed` counts rows. Dismissals are stored per user per
+item id (table `inbox_dismissed`, Postgres migration 037) and kept 60 days, longer than the 7 day window; a new failure has a new
+id, so it shows up again. Approvals and blocked items stay until resolved. The sidebar Inbox badge counts only waiting approvals
+(`app.waitingCount`, live tasks), so dismissals never change it.
 
 Moving an item to Blocked saves a system message in the owner bot's chat and emits `board_blocked` `{item, thread_id}`;
 other sync events: `board_item`, `board_item_deleted`. The hub sends the daily brief as a message from the default bot at the

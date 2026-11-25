@@ -94,6 +94,13 @@ type BoardStore interface {
 	DeleteBoardItem(ctx context.Context, userID, itemID string) error // ErrNotFound
 	// DeleteBoard removes every item of one board (project or bot deleted).
 	DeleteBoard(ctx context.Context, userID, boardID string) error
+
+	// DismissInbox records that the user dismissed these Inbox items (ids like
+	// "failed:<task>"). Idempotent; ids are per user, so a dismissed item never
+	// comes back while a new failure (new id) does. Old dismissals are pruned.
+	DismissInbox(ctx context.Context, userID string, ids []string) error
+	// ListInboxDismissed returns the user's dismissed Inbox item ids.
+	ListInboxDismissed(ctx context.Context, userID string) (map[string]bool, error)
 }
 
 // ---- Daily brief settings (stored with the user settings, migration 033) ----
@@ -126,3 +133,7 @@ type BriefStore interface {
 	// one bot and have not disabled the brief.
 	BriefUsers(ctx context.Context) ([]string, error)
 }
+
+// InboxDismissKeep is how long a dismissal is remembered. It is longer than
+// the Inbox recency window (7 days), so a dismissed run never reappears.
+const InboxDismissKeep = 60 * 24 * time.Hour

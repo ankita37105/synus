@@ -25,3 +25,4 @@ SQLite: each feature creates its own tables lazily in its own store file
 - 031 bot-private memory (`memories.bot_id/scope/last_used_at/last_decay_at`, scoped dedup index built CONCURRENTLY, `llm_usage_daily.bot_id`); `-- +goose NO TRANSACTION`, idempotent statements only
 - 032 bot templates (`templates`, `template_installs`)
 - 033 task board + daily brief (board_items; user_settings.brief_enabled/brief_time/brief_tz/brief_last_at; SQLite adds the brief columns with ensureColumn)
+- 037 inbox dismissals (`inbox_dismissed`; SQLite creates it lazily next to board_items)

@@ -246,6 +246,52 @@ func (s *Store) DeleteBoard(ctx context.Context, userID, boardID string) error {
 	return mapErr("delete board", err)
 }
 
+// ---- inbox dismissals ----
+
+// DismissInbox implements contracts.BoardStore.
+func (s *Store) DismissInbox(ctx context.Context, userID string, ids []string) error {
+	if err := validateUserID(userID); err != nil {
+		return err
+	}
+	var keep []string
+	for _, id := range ids {
+		if id != "" {
+			keep = append(keep, id)
+		}
+	}
+	if len(keep) > 0 {
+		if _, err := s.pool.Exec(ctx,
+			`INSERT INTO inbox_dismissed(user_id, item_id) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING`,
+			userID, keep); err != nil {
+			return mapErr("dismiss inbox", err)
+		}
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM inbox_dismissed WHERE user_id=$1 AND dismissed_at < now() - make_interval(secs => $2)`,
+		userID, contracts.InboxDismissKeep.Seconds())
+	return mapErr("prune inbox dismissals", err)
+}
+
+// ListInboxDismissed implements contracts.BoardStore.
+func (s *Store) ListInboxDismissed(ctx context.Context, userID string) (map[string]bool, error) {
+	if err := validateUserID(userID); err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT item_id FROM inbox_dismissed WHERE user_id=$1`, userID)
+	if err != nil {
+		return nil, mapErr("list inbox dismissals", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, mapErr("scan inbox dismissal", err)
+		}
+		out[id] = true
+	}
+	return out, mapErr("list inbox dismissals", rows.Err())
+}
+
 // ---- brief settings (columns on user_settings) ----
 
 // GetBriefSettings implements contracts.BriefStore.

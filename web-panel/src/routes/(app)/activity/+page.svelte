@@ -4,9 +4,9 @@
 	// missions that keep working, and tasks as findings rows (what each one found, not its tool log).
 	import { untrack } from 'svelte';
 	import { api, errMessage, fileUrl } from '$lib/api';
-	import { getInbox, moveBoardItem, type Inbox } from '$lib/api/board';
+	import { dismissInbox, getInbox, moveBoardItem, type Inbox, type InboxItem } from '$lib/api/board';
 	import { board } from '$lib/state/board.svelte';
-	import { inboxSections, inboxHref } from '$lib/util/inbox';
+	import { inboxSections, inboxHref, dismissIds } from '$lib/util/inbox';
 	import BriefCard from '$lib/components/board/BriefCard.svelte';
 	import type { Mission, SubAgent, Task } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
@@ -155,6 +155,22 @@
 			toast.err(e);
 		}
 	}
+	async function dismiss(i: InboxItem) {
+		try {
+			await dismissInbox({ ids: dismissIds([i]) });
+			await loadInbox();
+		} catch (e) {
+			toast.err(e);
+		}
+	}
+	async function dismissAll(kind: 'failed_run' | 'routine_result') {
+		try {
+			await dismissInbox({ kind });
+			await loadInbox();
+		} catch (e) {
+			toast.err(e);
+		}
+	}
 	const sectionTitle = 'mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-subtle';
 	const pill =
 		'pressable inline-flex h-7 shrink-0 items-center rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-50';
@@ -175,18 +191,27 @@
 			<h2 class={sectionTitle}>
 				<Dot state={sec.kind === 'failed_run' ? 'error' : sec.kind === 'routine_result' ? 'done' : 'waiting'} size={6} />
 				{sec.title} <span class="tabular-nums" data-testid="inbox-count">{sec.items.length}</span>
+				{#if sec.kind === 'failed_run' || sec.kind === 'routine_result'}
+					{@const kind = sec.kind}
+					<button type="button" class="{pill} ml-auto normal-case tracking-normal" onclick={() => dismissAll(kind)} data-testid="inbox-dismiss-all">
+						{kind === 'failed_run' ? 'Dismiss all failed' : 'Dismiss all results'}
+					</button>
+				{/if}
 			</h2>
 			<ul class="divide-y divide-border rounded-card border border-border">
 				{#each sec.items as i (i.id)}
 					{@const href = inboxHref(i)}
 					<li class="flex items-center gap-3 px-4 py-3" data-testid="inbox-item" data-kind={i.kind}>
 						<div class="min-w-0 flex-1">
-							<p class="truncate text-base">{i.title}</p>
+							<p class="truncate text-base">{i.title}{#if (i.count ?? 1) > 1} <span class="text-sm text-subtle tabular-nums" data-testid="inbox-repeat">failed {i.count} times</span>{/if}</p>
 							{#if i.text}<p class="truncate text-sm {i.kind === 'blocked' ? 'text-waiting' : i.kind === 'failed_run' ? 'text-danger' : 'text-muted'}" data-testid="inbox-text">{i.text}</p>{/if}
 							<p class="text-xs text-subtle">{ago(i.at)}</p>
 						</div>
 						{#if i.kind === 'blocked' && i.item_id}
 							<button type="button" class={pill} onclick={() => unblock(i.item_id)} aria-label="Unblock {i.title}" data-testid="inbox-unblock">Unblock</button>
+						{/if}
+						{#if i.dismissable}
+							<button type="button" class={pill} onclick={() => dismiss(i)} aria-label="Dismiss {i.title}" data-testid="inbox-dismiss">Dismiss</button>
 						{/if}
 						{#if href}<Button variant="secondary" size="sm" {href} label="Open {i.title}">Open</Button>{/if}
 					</li>
