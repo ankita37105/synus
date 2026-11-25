@@ -233,6 +233,10 @@ export interface Thread {
 	node_id?: string | null;
 	/** null/absent = quick chat */
 	project_id?: string | null;
+	/** Phase 3: "channel" for a group chat of bots (docs/specs/PHASE3-BOT-MESSAGING.md section 6) */
+	kind?: string;
+	/** the bot this chat belongs to (a channel: its lead) */
+	bot_id?: string | null;
 	created_at: string | number;
 	updated_at: string | number;
 }
@@ -246,6 +250,12 @@ export interface Message {
 	created_at: string | number;
 	/** set when a running agent read this (steer) message mid-run, RFC3339 */
 	read_at?: string | number;
+	/** who wrote it (Phase 1): user | bot | system */
+	author_kind?: string;
+	/** the bot that wrote it (channels, bot-to-bot messages) */
+	author_bot_id?: string;
+	/** system line data: a JSON string from the hub (or an object); parse with messageMeta() in $lib/api/channels */
+	meta?: string | Record<string, unknown> | null;
 	/** UI-only: still receiving deltas. */
 	streaming?: boolean;
 }

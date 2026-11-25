@@ -27,6 +27,7 @@ const (
 	CapPrivileged      = "privileged"       // the root broker is installed (privileged approvals)
 	CapReattach        = "reattach"         // runs survive a link restart (hello.active_tasks is authoritative)
 	CapBots            = "bots"             // run.bot + run.fresh_session understood (Phase 1)
+	CapChannels        = "channels"         // run.thread_kind + run.roster + run.bot_message understood (Phase 3)
 )
 
 // HasCap reports whether caps contains c.

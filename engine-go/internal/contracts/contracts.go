@@ -71,6 +71,9 @@ type Message struct {
 	// Bots (Phase 1). AuthorKind "" is derived from Role.
 	AuthorKind  string // AuthorUser | AuthorBot | AuthorSystem
 	AuthorBotID string // the bot that wrote it (channels, bot-to-bot)
+	// Meta (Phase 3) is a JSON object for timeline lines and bot-to-bot
+	// messages (see SystemLine); "" = none.
+	Meta string
 }
 
 // SyncEvent is the append-only unit replayed to clients by seq_id.

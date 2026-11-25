@@ -209,7 +209,7 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 		return nil, mapErr("list messages", err)
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, thread_id, role, content, task_id, created_at, read_at, author_kind, author_bot_id FROM messages
+		`SELECT id, thread_id, role, content, task_id, created_at, read_at, author_kind, author_bot_id, meta FROM messages
 		 WHERE user_id = $1 AND thread_id = $2 ORDER BY created_at ASC, ord ASC`, userID, threadID)
 	if err != nil {
 		return nil, mapErr("list messages", err)
@@ -222,7 +222,7 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 			cr time.Time
 			ra *time.Time
 		)
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra, &m.AuthorKind, &m.AuthorBotID); err != nil {
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra, &m.AuthorKind, &m.AuthorBotID, &m.Meta); err != nil {
 			return nil, mapErr("scan message", err)
 		}
 		m.CreatedAt = cr.UTC()
@@ -252,12 +252,12 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 	// An existing id may only be rewritten in place: a different thread, role or
 	// task means the caller is trying to hijack another message.
 	tag, err := s.pool.Exec(ctx,
-		`INSERT INTO messages(user_id, id, thread_id, role, content, task_id, created_at, author_kind, author_bot_id)
-		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		`INSERT INTO messages(user_id, id, thread_id, role, content, task_id, created_at, author_kind, author_bot_id, meta)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		 ON CONFLICT (user_id, id) DO UPDATE SET content = EXCLUDED.content
 		 WHERE messages.thread_id = EXCLUDED.thread_id AND messages.role = EXCLUDED.role
 		   AND messages.task_id = EXCLUDED.task_id`,
-		userID, m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created, m.AuthorKind, m.AuthorBotID)
+		userID, m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created, m.AuthorKind, m.AuthorBotID, m.Meta)
 	if err != nil {
 		return mapErr("save message", err)
 	}

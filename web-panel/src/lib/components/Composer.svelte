@@ -24,6 +24,9 @@
 	import UploadChip from './UploadChip.svelte';
 	import NoServerNotice from './NoServerNotice.svelte';
 	import NotReadyNotice from './NotReadyNotice.svelte';
+	import MentionMenu from './composer/MentionMenu.svelte';
+	import { activeMention, insertMention } from './composer/mentions';
+	import type { BotSummary } from '$lib/bots/types';
 
 	interface Props {
 		/** return false to keep the text (send failed) */
@@ -41,8 +44,10 @@
 		placeholder?: string;
 		large?: boolean;
 		initial?: string;
+		/** channels: the bots "@" can mention (inserts "@handle "); no menu when empty */
+		mentionBots?: (BotSummary & { handle: string })[];
 	}
-	let { onsend, onstop, running = false, projectLocked = false, projectId = null, threadNodeId = null, threadId = null, placeholder, large = false, initial = '' }: Props = $props();
+	let { onsend, onstop, running = false, projectLocked = false, projectId = null, threadNodeId = null, threadId = null, placeholder, large = false, initial = '', mentionBots = [] }: Props = $props();
 
 	// ---- Keep working (a mission) and Bypass (per chat) ----
 	const BYPASS_OK_KEY = 'synus.bypassConfirmed';
@@ -154,6 +159,34 @@
 		prefs.secretId = '';
 		prefs.model = AUTO_MODEL;
 		prefs.save();
+	}
+
+	// ---- @mentions (channels only: the members) ----
+	const mentionListId = `composer-mentions-${Math.random().toString(36).slice(2, 8)}`;
+	let caret = $state(0);
+	let focused = $state(false);
+	let mentionMenu = $state<ReturnType<typeof MentionMenu> | null>(null);
+	let mentionActive = $state<string | undefined>(undefined);
+	/** the "@" the user closed the menu on (Escape), so it stays closed for that token */
+	let mentionDismissed = $state<number | null>(null);
+	const mention = $derived(mentionBots.length ? activeMention(text, caret) : null);
+	const mentionOpen = $derived(!!mention && mention.start !== mentionDismissed && focused);
+	$effect(() => {
+		if (!mention) mentionDismissed = null;
+	});
+	function syncCaret() {
+		if (el) caret = el.selectionStart ?? text.length;
+	}
+	async function pickMention(bot: BotSummary) {
+		if (!mention) return;
+		const handle = mentionBots.find((b) => b.id === bot.id)?.handle ?? bot.name;
+		const r = insertMention(text, mention.start, caret, handle);
+		text = r.text;
+		caret = r.caret;
+		await tick();
+		el?.focus();
+		el?.setSelectionRange(r.caret, r.caret);
+		resize();
 	}
 
 	export function focus() {
@@ -284,6 +317,7 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
+		if (mentionOpen && mentionMenu?.handleKey(e)) return;
 		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 			e.preventDefault();
 			void submit();
@@ -347,14 +381,34 @@
 				{/each}
 			</div>
 		{/if}
+		{#if mentionOpen && mention}
+			<div class="absolute bottom-full left-2 z-popover mb-2 w-[min(320px,calc(100%-16px))]">
+				<MentionMenu bind:this={mentionMenu} bind:activeId={mentionActive} id={mentionListId} query={mention.query} bots={mentionBots} onselect={pickMention} onclose={() => (mentionDismissed = mention?.start ?? null)} />
+			</div>
+		{/if}
 		<textarea
 			bind:this={el}
 			bind:value={text}
 			rows={large ? 2 : 1}
 			placeholder={placeholder ?? 'Message Synus'}
 			aria-label="Message"
+			role={mentionBots.length ? 'combobox' : undefined}
+			aria-autocomplete={mentionBots.length ? 'list' : undefined}
+			aria-expanded={mentionBots.length ? mentionOpen : undefined}
+			aria-controls={mentionOpen ? mentionListId : undefined}
+			aria-activedescendant={mentionOpen ? mentionActive : undefined}
 			{onkeydown}
-			oninput={resize}
+			oninput={() => {
+				resize();
+				syncCaret();
+			}}
+			onkeyup={syncCaret}
+			onclick={syncCaret}
+			onfocus={() => {
+				focused = true;
+				syncCaret();
+			}}
+			onblur={() => setTimeout(() => (focused = false), 150)}
 			class="block w-full resize-none bg-transparent px-3.5 text-[16px] text-fg md:text-base placeholder:text-subtle focus:outline-none {large ? 'min-h-[68px] pt-3' : 'pt-2.5'}"
 		></textarea>
 

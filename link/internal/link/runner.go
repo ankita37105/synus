@@ -23,6 +23,9 @@ type taskState struct {
 	taskID, threadID, mode, model string
 	runID                         string
 	messageID                     string
+	// sessionKey is the agent session key when it is not the thread id (channel runs, thread~bot;
+	// cyclesession.go runSessionKey). "" = the thread id.
+	sessionKey string
 
 	mu        sync.Mutex
 	approvals map[string]pendingControl // approval_id / clarify_id -> what the agent is waiting for
@@ -154,7 +157,7 @@ func (h *Handler) handleRun(f Frame) {
 		return
 	}
 	t := &taskState{
-		taskID: d.TaskID, threadID: d.ThreadID, mode: d.Mode, model: d.Model.Model,
+		taskID: d.TaskID, threadID: d.ThreadID, sessionKey: ownSessionKey(rr.SessionKey, d.ThreadID), mode: d.Mode, model: d.Model.Model,
 		messageID: "m_" + d.TaskID,
 		approvals: map[string]pendingControl{}, stepTitle: map[string]string{}, lastSeq: -1,
 		workDir: projectWorkDir(d, h.Home), reportKey: d.reportKey, bypass: bypassOn(d),
@@ -214,7 +217,7 @@ func (h *Handler) handleRun(f Frame) {
 	stopEarly := t.stopping
 	t.mu.Unlock()
 	h.runs().noteRunSession(d, rr)
-	h.runs().putTask(&savedTask{TaskID: d.TaskID, ThreadID: d.ThreadID, RunID: runID, LastSeq: -1,
+	h.runs().putTask(&savedTask{TaskID: d.TaskID, ThreadID: d.ThreadID, SessionKey: t.sessionKey, RunID: runID, LastSeq: -1,
 		Mode: d.Mode, Model: d.Model.Model, MessageID: t.messageID, StartedAt: time.Now().Unix(),
 		WorkDir: t.workDir, ReportKey: t.reportKey})
 	h.startTaskAux(t)

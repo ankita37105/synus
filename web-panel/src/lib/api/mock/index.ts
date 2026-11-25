@@ -31,6 +31,8 @@ import { registerSubmocks, registerMemoryAndPools } from './submocks';
 import { registerSecretListRoute, registerSecretRoutes } from './secrets';
 import { registerProjectRoutes } from './projects';
 import { registerThreadRoutes } from './threads';
+import { registerBotRosterRoutes } from './botRoster';
+import { registerChannelRoutes } from './channels';
 import { registerFileRoutes } from './files';
 import { registerTaskRoutes } from './tasks';
 import { registerConnectorRoutes } from './connectors';
@@ -49,7 +51,9 @@ registerSecretListRoute(); // GET /api/secrets
 registerMemoryAndPools(); // shared memory, model pools
 registerSecretRoutes(); // secrets CRUD + key test + GET /api/models
 registerProjectRoutes();
-registerThreadRoutes(); // chats + messages (starts runs)
+registerBotRosterRoutes(); // GET /api/bots (minimal, Phase 3)
+registerChannelRoutes(); // channels + bot-link exchanges (Phase 3)
+registerThreadRoutes(); // chats + messages (starts runs; channel sends and bot handoffs go to channels.ts)
 registerFileRoutes();
 registerTaskRoutes();
 registerConnectorRoutes();

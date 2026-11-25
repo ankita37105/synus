@@ -294,6 +294,8 @@ func applyVaultSchema(db *sql.DB) (vecOK bool, err error) {
 		{"threads", "last_preview", "TEXT NOT NULL DEFAULT ''"},
 		{"messages", "author_kind", "TEXT NOT NULL DEFAULT ''"},
 		{"messages", "author_bot_id", "TEXT NOT NULL DEFAULT ''"},
+		// Phase 3 (bot messaging): timeline-line / bot message JSON.
+		{"messages", "meta", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := ensureColumn(db, m[0], m[1], m[2]); err != nil {
 			return false, err

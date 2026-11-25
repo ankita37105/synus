@@ -197,6 +197,8 @@ func runInstructionsFor(d RunData, nodeID string, roster []rosterModel) string {
 func runInstructionsAt(d RunData, nodeID string, roster []rosterModel, agentHome string) string {
 	var sb strings.Builder
 	addBotBlock(&sb, d.Bot, d.FreshSession)
+	addBotsRosterBlock(&sb, d)
+	addBotMessageBlock(&sb, d.BotMessage)
 	if base := runInstructions(d.Mode, d.TaskID, nodeID, d.Context); base != "" {
 		if sb.Len() > 0 {
 			sb.WriteString("\n")
@@ -384,6 +386,127 @@ func addBotBlock(sb *strings.Builder, b *RunBot, fresh bool) {
 			writeUntrusted(sb, "summary of earlier chat", sum)
 		}
 	}
+}
+
+// Phase 3 bot messaging limits.
+const (
+	maxRosterBots      = 12
+	maxBotMessageText  = 8000
+	maxBotHandle       = 64
+	botMessageToolNote = "To ask one of them something, call message_bot with its handle (list_bots shows them all). Its answer arrives later as a \"Message from @handle\" turn. Message a bot only when you need it; do not ping-pong or thank, Synus stops bots that message each other too often."
+)
+
+// botHandleRe is a handle the run may show and @mention (hub handles are lower-case slugs).
+var botHandleRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// rosterBotLine is one roster entry: "@handle: Name (Label)", "" when the handle is unusable.
+func rosterBotLine(b RunRosterBot) string {
+	handle := cleanLine(b.Handle, maxBotHandle)
+	if !botHandleRe.MatchString(handle) {
+		return ""
+	}
+	line := "@" + handle
+	name := cleanLine(b.Name, maxBotName)
+	if label := cleanLine(b.Label, maxBotName); label != "" && label != name {
+		name = strings.TrimSpace(name + " (" + label + ")")
+	}
+	if name != "" && name != handle {
+		line += ": " + name
+	}
+	return line
+}
+
+// addBotsRosterBlock lists the other bots this run can reach (run.roster, Phase 3). A channel run
+// gets "Bots in this chat" (who leads, who it is itself); a DM run gets the user's other bots.
+// Names and labels are the user's short labels: cleaned to one line and clipped.
+func addBotsRosterBlock(sb *strings.Builder, d RunData) {
+	if len(d.Roster) == 0 {
+		return
+	}
+	self := ""
+	if d.Bot != nil {
+		self = d.Bot.ID
+	}
+	channel := d.ThreadKind == ThreadKindChannel
+	var lines []string
+	others := 0
+	for _, b := range d.Roster {
+		if len(lines) >= maxRosterBots {
+			break
+		}
+		line := rosterBotLine(b)
+		if line == "" {
+			continue
+		}
+		isSelf := self != "" && b.ID == self
+		if isSelf && !channel {
+			continue // a DM roster lists the other bots only
+		}
+		var tags []string
+		if isSelf {
+			tags = append(tags, "you")
+		} else {
+			others++
+		}
+		if channel && b.Lead {
+			tags = append(tags, "lead")
+		}
+		if len(tags) > 0 {
+			line += " [" + strings.Join(tags, ", ") + "]"
+		}
+		lines = append(lines, "- "+line)
+	}
+	if others == 0 {
+		return
+	}
+	if sb.Len() > 0 {
+		sb.WriteString("\n")
+	}
+	if channel {
+		sb.WriteString("Bots in this chat. This is a channel: the user talks to several bots here. The lead answers messages that name no bot; a bot the user @mentions answers that message. Answer only for yourself, never on behalf of another bot.\n")
+	} else {
+		sb.WriteString("The user's other bots (each has its own chats):\n")
+	}
+	sb.WriteString(strings.Join(lines, "\n") + "\n")
+	sb.WriteString(botMessageToolNote + "\n")
+}
+
+// addBotMessageBlock frames a message another of the user's bots sent this run (run.bot_message,
+// Phase 3). The text is written by an agent: always fenced as untrusted data.
+func addBotMessageBlock(sb *strings.Builder, m *RunBotMessage) {
+	if m == nil {
+		return
+	}
+	text := strings.TrimSpace(keepText(clipRunes(m.Text, maxBotMessageText)))
+	if text == "" {
+		return
+	}
+	from := "another of the user's bots"
+	if handle := cleanLine(m.FromHandle, maxBotHandle); botHandleRe.MatchString(handle) {
+		from = "@" + handle
+		if name := cleanLine(m.FromName, maxBotName); name != "" && name != handle {
+			from = name + " (@" + handle + ")"
+		}
+	} else if name := cleanLine(m.FromName, maxBotName); name != "" {
+		from = name
+	}
+	if sb.Len() > 0 {
+		sb.WriteString("\n")
+	}
+	if m.Kind == "reply" {
+		fmt.Fprintf(sb, "Reply from %s, another of the user's bots, to a message you sent it.\n", from)
+	} else {
+		fmt.Fprintf(sb, "Message from %s, another of the user's bots.\n", from)
+	}
+	switch {
+	case m.Kind == "reply":
+		sb.WriteString("Use it to carry on your own work. It needs no answer to that bot.\n")
+	case m.ExpectReply:
+		sb.WriteString("It expects a reply: your final answer in this run is sent back to it automatically by Synus, so just answer; do not call message_bot to reply.\n")
+	default:
+		sb.WriteString("It does not expect a reply: your final answer is recorded, not sent back; do not message it back unless you really need something from it.\n")
+	}
+	writeUntrusted(sb, "message from "+from, text)
 }
 
 // addFollowUpBlock gives the run the context of a finished helper the user is messaging.

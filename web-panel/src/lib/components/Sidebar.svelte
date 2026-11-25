@@ -20,6 +20,7 @@
 	import { unread } from '$lib/state/unread.svelte';
 	import { missions } from '$lib/state/missions.svelte';
 	import SidebarAgents from './SidebarAgents.svelte';
+	import SidebarChannels from './channels/SidebarChannels.svelte';
 	import { sidebarSections } from '$lib/state/sidebar-sections.svelte';
 	import type { SectionId } from './settings/registry';
 
@@ -97,7 +98,7 @@
 	const projectGroups = $derived.by(() => {
 		const out: { id: string; name: string; items: Thread[] }[] = [];
 		for (const t of app.threads) {
-			if (!t.project_id) continue;
+			if (!t.project_id || t.kind === 'channel') continue;
 			let g = out.find((x) => x.id === t.project_id);
 			if (!g) {
 				const name = app.projects.find((p) => p.id === t.project_id)?.name ?? 'Project';
@@ -110,7 +111,7 @@
 	const groups = $derived.by(() => {
 		const out: { label: string; items: Thread[] }[] = [];
 		for (const t of app.threads) {
-			if (t.project_id) continue;
+			if (t.project_id || t.kind === 'channel') continue; // channels have their own group
 			const label = dayBucket(t.updated_at);
 			let g = out.find((x) => x.label === label);
 			if (!g) out.push((g = { label, items: [] }));
@@ -267,6 +268,7 @@
 	</nav>
 
 	<SidebarAgents {onnavigate} />
+	<SidebarChannels {onnavigate} />
 
 	<div class="mt-2 flex flex-col border-t border-border pt-2">
 		<h2 class="eyebrow flex items-center justify-between px-2 pb-1">

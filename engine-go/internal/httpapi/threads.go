@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/store"
+	"github.com/synus/hub/internal/wire"
 )
 
 const (
@@ -60,6 +62,8 @@ type messageView struct {
 	// Bots (Phase 1): who wrote it. author_kind is derived from role on old rows.
 	AuthorKind  string `json:"author_kind"`
 	AuthorBotID string `json:"author_bot_id,omitempty"`
+	// Meta (Phase 3): timeline-line JSON of system lines and bot-to-bot messages.
+	Meta json.RawMessage `json:"meta,omitempty"`
 }
 
 // messageAuthorKind is m.AuthorKind, derived from Role when unset.
@@ -115,7 +119,7 @@ func (s *server) handleListThreads(w http.ResponseWriter, r *http.Request) {
 		if t.Kind == contracts.ThreadKindRoutine {
 			continue
 		}
-		if bot != nil && !botOwnsThread(*bot, t) {
+		if bot != nil && (!botOwnsThread(*bot, t) || t.Kind == contracts.ThreadKindChannel) {
 			continue
 		}
 		if t.BotID == "" {
@@ -234,7 +238,7 @@ func (s *server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		out = append(out, messageView{
 			ID: m.ID, ThreadID: m.ThreadID, Role: m.Role, Content: m.Content,
 			TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix(),
-			AuthorKind: messageAuthorKind(m), AuthorBotID: m.AuthorBotID,
+			AuthorKind: messageAuthorKind(m), AuthorBotID: m.AuthorBotID, Meta: wire.MessageOf(m).Meta,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": out})

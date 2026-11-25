@@ -55,6 +55,9 @@ type resumeIntent struct {
 	Req    hermes.RunRequest `json:"req"`   // instructions, provider, model, model options of the first run
 	Tries  int               `json:"tries,omitempty"`
 	Bypass bool              `json:"bypass,omitempty"` // the run asked for Bypass permissions
+	// SessionKey is Req's agent session key (hermes.RunRequest does not serialize it) when it is
+	// not the thread id: a channel run continues in its own bot's session after a link restart.
+	SessionKey string `json:"session_key,omitempty"`
 }
 
 // busyLocked counts the tasks that are really running (parked ones wait for an update); h.mu held.
@@ -171,7 +174,8 @@ func (h *Handler) parkForResume(t *taskState, agentStatus, errMsg string) bool {
 
 	h.closeAgents(t) // the helpers died with the run
 	forgetAgents(t)  // the resumed run gets a fresh agent book
-	h.runs().markResume(t.taskID, &resumeIntent{Reason: reason, Since: time.Now().Unix(), Req: req, Bypass: bypass, Tries: t.attemptCount()})
+	h.runs().markResume(t.taskID, &resumeIntent{Reason: reason, Since: time.Now().Unix(), Req: req, Bypass: bypass, Tries: t.attemptCount(),
+		SessionKey: ownSessionKey(firstNonEmpty(req.SessionKey, t.taskSessionKey()), t.threadID)})
 	h.sendStream(event(t, KindStep, map[string]any{
 		"step_id": "update-" + t.taskID, "title": "Updating the server, will continue", "state": "running", "tool": "",
 		"detail": "The task is paused while this server updates and picks up where it left off afterwards.", "elapsed_ms": 0,
@@ -222,7 +226,8 @@ func (h *Handler) resumeParked(t *taskState) {
 	}
 	rr := req
 	rr.Input, rr.ConversationHistory = resumeInput, nil
-	rr.SessionKey = t.threadID
+	// The run's own session: the thread id, or thread~bot for a channel run (cyclesession.go).
+	rr.SessionKey = firstNonEmpty(req.SessionKey, t.taskSessionKey())
 	rr.IdempotencyKey = t.taskID + ":resume:" + strconv.Itoa(attempt)
 	if !hermes.ValidHeaderValue(rr.IdempotencyKey) {
 		rr.IdempotencyKey = ""
@@ -267,7 +272,7 @@ func (h *Handler) resumeParked(t *taskState) {
 	t.drain, t.drainStopped = false, false
 	t.mu.Unlock()
 	t.resuming.Store(false)
-	h.runs().putTask(&savedTask{TaskID: t.taskID, ThreadID: t.threadID, RunID: runID, LastSeq: -1, Mode: t.mode, Model: t.model,
+	h.runs().putTask(&savedTask{TaskID: t.taskID, ThreadID: t.threadID, SessionKey: t.sessionKey, RunID: runID, LastSeq: -1, Mode: t.mode, Model: t.model,
 		MessageID: t.messageID, StartedAt: time.Now().Unix(), WorkDir: t.workDir, ReportKey: t.reportKey})
 	h.Log.Info("task continued after the update", "task_id", t.taskID, "run_id", runID)
 	h.sendStream(event(t, KindStep, map[string]any{
@@ -303,11 +308,13 @@ func (h *Handler) waitAgentHealthy(max time.Duration, stop func() bool) bool {
 // (link start after a swap or crash during an update).
 func (h *Handler) resumeSaved(st *savedTask) {
 	t := &taskState{
-		taskID: st.TaskID, threadID: st.ThreadID, mode: st.Mode, model: st.Model, runID: st.RunID,
+		taskID: st.TaskID, threadID: st.ThreadID, sessionKey: firstNonEmpty(st.SessionKey, st.Resume.SessionKey),
+		mode: st.Mode, model: st.Model, runID: st.RunID,
 		messageID: firstNonEmpty(st.MessageID, "m_"+st.TaskID), lastSeq: st.LastSeq,
 		approvals: map[string]pendingControl{}, stepTitle: map[string]string{},
 		workDir: st.WorkDir, reportKey: st.ReportKey, baseReq: st.Resume.Req, attempt: st.Resume.Tries, bypass: st.Resume.Bypass,
 	}
+	t.baseReq.SessionKey = t.taskSessionKey() // not in the saved request (json:"-")
 	t.resuming.Store(true)
 	h.mu.Lock()
 	if h.tasks == nil {

@@ -16,7 +16,7 @@
 	// Visual successor of ApprovalCard. Layout: title, subtitle, optional consequence badge and
 	// a folded monospace detail, then one full-width row per option. Once picked it shrinks to one
 	// line with the chosen letter and a check. Letter keys pick while the card has focus.
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, tick, type Snippet } from 'svelte';
 	import type { ChoiceOption } from '$lib/bots/types';
 	import Badge from '../Badge.svelte';
 	import Icon from '../Icon.svelte';
@@ -49,6 +49,14 @@
 		onundo?: () => void;
 		/** tighter layout for phones and narrow panes */
 		compact?: boolean;
+		/** extra body under the title (open/error states), before the detail and options */
+		children?: Snippet;
+		/** extra content under the options (open/error states), e.g. a custom answer form */
+		footer?: Snippet;
+		/** extra classes on the root */
+		class?: string;
+		/** data-testid of the options list (callers that keep older test ids) */
+		listTestId?: string;
 	}
 
 	let {
@@ -70,7 +78,11 @@
 		error,
 		undoable = false,
 		onundo,
-		compact = false
+		compact = false,
+		children,
+		footer,
+		class: cls = '',
+		listTestId
 	}: Props = $props();
 
 	const uid = $props.id();
@@ -197,7 +209,7 @@
 	aria-keyshortcuts={!locked && options.length ? options.slice(0, 26).map((_, i) => letterOf(i)).join(' ') : undefined}
 	class="choice rise relative rounded-card border border-border bg-surface text-fg outline-none focus-visible:outline-2 {compact
 		? 'p-3'
-		: 'p-4'} {cardState === 'expired' ? 'opacity-60' : ''} {cardState === 'done' ? 'py-2.5' : ''}"
+		: 'p-4'} {cardState === 'expired' ? 'opacity-60' : ''} {cardState === 'done' ? 'py-2.5' : ''} {cls}"
 	data-testid="choice-card"
 	data-state={cardState}
 	data-picked={picked ?? ''}
@@ -259,6 +271,8 @@
 			</button>
 		{/if}
 
+		{@render children?.()}
+
 		{#if detail}
 			<div class="mt-3 rounded-ctl bg-bg">
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -285,7 +299,7 @@
 			</div>
 		{/if}
 
-		<ul class="mt-3 flex flex-col gap-1" aria-label="Choices">
+		<ul class="mt-3 flex flex-col gap-1" aria-label="Choices" data-testid={listTestId}>
 			{#each options as o, i (o.value)}
 				{@const chosen = picked === o.value && (busy || cardState === 'error')}
 				<li>
@@ -296,6 +310,7 @@
 							: 'min-h-11 py-2.5'} {chosen ? 'bg-active' : 'hover:bg-hover'} {o.tone === 'danger' ? 'text-danger' : 'text-fg'} disabled:cursor-default"
 						disabled={busy}
 						aria-keyshortcuts={letterOf(i) || undefined}
+						aria-label={o.ariaLabel}
 						aria-busy={chosen && busy ? 'true' : undefined}
 						data-testid="choice-option"
 						data-value={o.value}
@@ -347,6 +362,8 @@
 				</button>
 			</form>
 		{/if}
+
+		{@render footer?.()}
 
 		{#if cardState === 'error'}
 			<div class="mt-3 flex items-center gap-2 rounded-ctl bg-danger-soft px-3 py-2 text-sm text-danger" data-testid="choice-error">

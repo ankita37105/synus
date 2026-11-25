@@ -193,7 +193,7 @@ func TestSessionKey(t *testing.T) {
 	d := runData("t", "thr", userMsg("x"))
 	d.Bot = &RunBot{ID: "b1"}
 	if runSessionKey(d) != "thr" {
-		t.Fatal("bot runs must keep the thread key until channel threads exist")
+		t.Fatal("DM bot runs must keep the thread key (only channel runs use thread~bot)")
 	}
 }
 

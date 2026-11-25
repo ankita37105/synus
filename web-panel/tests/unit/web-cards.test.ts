@@ -44,8 +44,15 @@ describe('ApprovalCard', () => {
 		expect(q('approval-consequence')?.textContent?.trim()).toBe('Changes the system');
 		expect(q('approval-command')?.textContent).toBe('systemctl restart nginx');
 		expect(q('approval-command-toggle')).toBeNull();
-		const labels = [...document.querySelectorAll('[data-testid="approval-choices"] button')].map((b) => b.textContent?.trim());
-		expect(labels).toEqual(['Allow once', 'Always allow', 'Deny']);
+		// ChoiceCard rows (A / B / C): the accessible name says what the choice does
+		const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="approval-choices"] button')];
+		expect(buttons.map((b) => b.dataset.value)).toEqual(['once', 'always', 'deny']);
+		expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual([
+			'Allow once: Restart the web server',
+			'Always allow: Restart the web server',
+			'Deny: Restart the web server'
+		]);
+		expect(buttons[2]!.dataset.tone).toBe('danger');
 	});
 
 	it('folds a long command to two lines with a toggle', () => {

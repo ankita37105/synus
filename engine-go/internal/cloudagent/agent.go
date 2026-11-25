@@ -86,6 +86,12 @@ type Config struct {
 	ConnectorTools func(ctx context.Context, userID string) ([]connectortools.Tool, error)
 	// Fleet, when set, gives the agent the server tools (list_servers, run_on_server(s), collect, stop).
 	Fleet contracts.FleetAPI
+	// BotMsg, when set, gives the agent message_bot and list_bots (Phase 3: bots
+	// messaging each other through the hub).
+	BotMsg contracts.BotMessenger
+	// OnFinish, when set, is called with every task that reaches a final state
+	// (the hub uses it to return a bot-to-bot answer to its sender).
+	OnFinish func(contracts.Task)
 	// Transcribe resolves the user's transcription provider for the
 	// transcribe_audio tool (offered only when Files is set). Optional: nil
 	// means the tool tells the user to add an OpenAI or Groq key.
@@ -359,6 +365,9 @@ func (a *Agent) patch(r *run, p contracts.TaskPatch) (contracts.Task, bool) {
 		return contracts.Task{}, false
 	}
 	a.emit(r, wire.KindTaskUpdate, r.wireTask(t))
+	if a.cfg.OnFinish != nil && contracts.TaskTerminal(t.Status) {
+		a.cfg.OnFinish(t)
+	}
 	return t, true
 }
 
@@ -403,6 +412,9 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 	}
 	if a.fleetOffered(ctx, t.UserID) {
 		specs = append(specs, fleetSpecs()...)
+	}
+	if a.cfg.BotMsg != nil {
+		specs = append(specs, botMsgSpecs()...)
 	}
 	conn := a.connectorTools(ctx, t.UserID)
 	for _, ct := range conn {
@@ -796,6 +808,9 @@ func (a *Agent) callTool(ctx context.Context, r *run, env tools.Env, conn []conn
 		return "", nil, fmt.Errorf("tool call rejected: %s; call it again with a complete JSON object", tc.ArgsError)
 	}
 	if txt, ok, ferr := a.fleetCall(ctx, r, tc.Name, tc.Arguments); ok {
+		return txt, nil, ferr
+	}
+	if txt, ok, ferr := a.botMsgCall(ctx, r, tc.Name, tc.Arguments); ok {
 		return txt, nil, ferr
 	}
 	if tc.Name == transcribe.ToolName {
