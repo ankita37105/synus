@@ -14,6 +14,8 @@ Installed by scripts/synus/install_overlay.sh into ``$SYNUS_HOME/plugins/synus/`
   the other servers. Local memory stays as it is (a cache); nothing breaks when the hub is unreachable.
 - Only the primary agent writes automatically; helpers use the core ``synus_*`` tools
   (``tools/synus_memory.py``), which every agent and helper has.
+- ``board_list`` / ``board_add`` / ``board_move``: the bot's work board on the hub (``/api/node/board``,
+  docs/design/BOARD-API.md), registered from ``register()`` into the ``synus_memory`` toolset.
 
 Hub origin + auth: the run's own model route (see ``tools/synus_memory.py``).
 """
@@ -22,7 +24,11 @@ from __future__ import annotations
 
 import logging
 import re
+import json
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any, Optional
 
 from agent.memory_provider import MemoryProvider, RecallStatus, is_trivial_prompt, spawn_context_thread
@@ -289,5 +295,172 @@ class SynusMemoryProvider(MemoryProvider):
             thread.join(timeout=4.0)
 
 
+# --------------------------------------------------------------------------- board tools
+
+BOARD_STATUSES = ("todo", "in_progress", "blocked", "done")
+_BOARD_TIMEOUT = 15.0
+_BOARD_UNAVAILABLE = "The Synus board is not reachable from here (no hub route for this run, or the hub is down)."
+
+
+def _board_fail(message: str) -> str:
+    return json.dumps({"error": message}, ensure_ascii=False)
+
+
+def _board_call(method: str, path: str, body: Optional[dict] = None) -> tuple[Optional[dict], str]:
+    """(reply, error). Auth exactly like the memory/notes calls: the run's hub route; the task id header
+    lets a node token name the task. Hub errors come back as readable text, never raised."""
+    client = _client()
+    try:
+        chain = client.agent_chain()
+        auth = client.resolve_auth(chain)
+        if auth is None:
+            return None, _BOARD_UNAVAILABLE
+        task_id = client.run_ids(chain).task_id
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Authorization": "Bearer " + auth.token, "Accept": "application/json"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        if task_id:
+            headers["X-Synus-Task-Id"] = task_id
+        req = urllib.request.Request(auth.origin + path, data=data, method=method, headers=headers)
+        opener = urllib.request.build_opener(client._NoRedirect)  # never forward the bearer on a redirect
+        with opener.open(req, timeout=_BOARD_TIMEOUT) as resp:
+            parsed = json.loads(resp.read(1_000_000).decode("utf-8") or "{}")
+        return (parsed if isinstance(parsed, dict) else {}), ""
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            raw = json.loads(exc.read(20_000).decode("utf-8") or "{}")
+            detail = str(raw.get("message") or raw.get("error") or "") if isinstance(raw, dict) else ""
+        except Exception:
+            pass
+        return None, f"The board refused this ({exc.code}): " + (_clip(detail, 300) or "no reason given")
+    except Exception as exc:
+        logger.debug("synus board %s %s failed: %s", method, path, exc)
+        return None, _BOARD_UNAVAILABLE
+
+
+def _clip(text: Any, limit: int) -> str:
+    s = _clean(text)
+    return s if len(s) <= limit else s[: limit - 1].rstrip() + "…"
+
+
+def _item_line(item: dict) -> str:
+    parts = [f"- {_clip(item.get('id'), 64)} [{_clip(item.get('status'), 16)}] {_clip(item.get('title'), 200)}"]
+    assignee = item.get("assignee_bot_id") or item.get("assignee")
+    if assignee:
+        parts.append(f"(assignee: {_clip(assignee, 64)})")
+    if item.get("blocked_reason"):
+        parts.append(f"BLOCKED: {_clip(item.get('blocked_reason'), 300)}")
+    return " ".join(parts)
+
+
+def _check_status(value: Any, allow_empty: bool) -> str:
+    status = str(value or "").strip().lower()
+    if not status and allow_empty:
+        return ""
+    if status not in BOARD_STATUSES:
+        raise ValueError("status must be one of: " + ", ".join(BOARD_STATUSES))
+    return status
+
+
+def _handle_board_list(args: dict, **_kw) -> str:
+    args = args or {}
+    try:
+        status = _check_status(args.get("status"), True)
+    except ValueError as exc:
+        return _board_fail(str(exc))
+    query = {k: v for k, v in (("board", str(args.get("board") or "").strip()), ("status", status)) if v}
+    reply, err = _board_call("GET", "/api/node/board" + ("?" + urllib.parse.urlencode(query) if query else ""))
+    if reply is None:
+        return _board_fail(err)
+    items = [i for i in reply.get("items") or [] if isinstance(i, dict)]
+    if not items:
+        return f"No board items with status {status}." if status else "The board is empty."
+    head = f"Board {_clip(reply.get('board_id'), 64)} ({len(items)} items):\n"
+    return head + "\n".join(_item_line(i) for i in items[:100])
+
+
+def _handle_board_add(args: dict, **_kw) -> str:
+    args = args or {}
+    title = str(args.get("title") or "").strip()
+    if not title:
+        return _board_fail("title is required")
+    try:
+        status = _check_status(args.get("status"), True)
+    except ValueError as exc:
+        return _board_fail(str(exc))
+    body: dict[str, Any] = {"title": title[:300]}
+    for key, value in (("board", args.get("board")), ("status", status), ("ref", args.get("ref"))):
+        if str(value or "").strip():
+            body[key] = str(value).strip()
+    reply, err = _board_call("POST", "/api/node/board", body)
+    if reply is None:
+        return _board_fail(err)
+    item = reply.get("item") if isinstance(reply.get("item"), dict) else {}
+    return "Added to the board:\n" + _item_line(item) if item else "Added to the board."
+
+
+def _handle_board_move(args: dict, **_kw) -> str:
+    args = args or {}
+    item_id = str(args.get("id") or "").strip()
+    if not item_id:
+        return _board_fail("id is required")
+    try:
+        status = _check_status(args.get("status"), False)
+    except ValueError as exc:
+        return _board_fail(str(exc))
+    reason = str(args.get("reason") or "").strip()
+    if status == "blocked" and not reason:
+        return _board_fail("reason is required when status is blocked: say concretely what you need from the user.")
+    body: dict[str, Any] = {"status": status}
+    if reason:
+        body["reason"] = reason[:500]
+    reply, err = _board_call("POST", "/api/node/board/" + urllib.parse.quote(item_id, safe="") + "/move", body)
+    if reply is None:
+        return _board_fail(err)
+    item = reply.get("item") if isinstance(reply.get("item"), dict) else {}
+    return "Moved:\n" + _item_line(item) if item else f"Moved {item_id} to {status}."
+
+
+def _board_schema(name: str, description: str, props: dict, required: list[str]) -> dict:
+    return {"name": name, "description": description,
+            "parameters": {"type": "object", "properties": props, "required": required}}
+
+
+_STATUS_PROP = {"type": "string", "enum": list(BOARD_STATUSES)}
+_BOARD_TOOLS = (
+    ("board_list", _handle_board_list, _board_schema(
+        "board_list",
+        "List the items on your work board (id, status, title, assignee, blocked reason). Check it at the "
+        "start of a run to see work already planned or in progress.",
+        {"status": {**_STATUS_PROP, "description": "Only items with this status."},
+         "board": {"type": "string", "description": "Board id (default: this task's own board)."}}, [])),
+    ("board_add", _handle_board_add, _board_schema(
+        "board_add",
+        "Add an item to your work board, one per step of multi-step work, so the plan lives on the board "
+        "and not in your context.",
+        {"title": {"type": "string", "description": "Short, concrete step."},
+         "status": {**_STATUS_PROP, "description": "Default todo."},
+         "ref": {"type": "string", "description": "Optional reference (task id, URL, file)."},
+         "board": {"type": "string", "description": "Board id (default: this task's own board)."}}, ["title"])),
+    ("board_move", _handle_board_move, _board_schema(
+        "board_move",
+        "Move a board item to a new status: in_progress when you start it, done when finished, blocked when "
+        "you need the user (this notifies them; a concrete reason is required).",
+        {"id": {"type": "string", "description": "Item id from board_list."},
+         "status": {**_STATUS_PROP, "description": "New status."},
+         "reason": {"type": "string", "description": "Required for blocked: exactly what you need from the user."}},
+        ["id", "status"])),
+)
+
+
+def _board_available() -> bool:
+    return _client().tools_available()
+
+
 def register(ctx) -> None:
     ctx.register_memory_provider(SynusMemoryProvider())
+    for name, handler, schema in _BOARD_TOOLS:
+        ctx.register_tool(name=name, toolset="synus_memory", schema=schema, handler=handler,
+                          check_fn=_board_available, emoji="📋")

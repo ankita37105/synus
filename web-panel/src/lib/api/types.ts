@@ -448,7 +448,10 @@ export type SyncKind =
 	| 'agent_step'
 	| 'agent_message'
 	| 'agent_finished'
-	| 'mission_updated';
+	| 'mission_updated'
+	| 'board_item'
+	| 'board_item_deleted'
+	| 'board_blocked';
 
 export interface SyncEvent {
 	seq_id: number;

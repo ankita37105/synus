@@ -365,6 +365,10 @@ func New(deps Deps) http.Handler {
 	s.registerDigest(mux)          // digest.go: seen marks, chat digest, unread counts
 	s.registerMemory(mux)          // memory.go: shared memory + notes boards (contract 7)
 	s.registerBots(mux)            // bots.go: bots, bot folders, DM threads (Phase 1)
+	s.registerBoard(mux)           // board.go: task boards, blocked items, node board routes (Phase 6)
+	s.registerWorklog(mux)         // worklog.go: GET /api/bots/{id}/worklog
+	s.registerBrief(mux)           // brief.go: daily brief, brief settings, scheduler
+	s.registerInbox(mux)           // inbox.go: GET /api/inbox
 	s.ensureAutoSource()           // Auto on server runs (chat, missions, follow-ups) lists hub models
 
 	// Sync replay over HTTP and the sync websocket (auth, then hand off to

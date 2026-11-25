@@ -80,6 +80,7 @@ import type {
 
 export * from './client';
 export * from './types';
+export * from './board';
 
 function normAgent(raw: unknown): Agent {
 	const r = (raw ?? {}) as Record<string, unknown>;

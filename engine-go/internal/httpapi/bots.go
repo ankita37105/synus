@@ -608,55 +608,73 @@ func (s *server) handleArchiveBot(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/bots/{id}/dm returns the bot's main chat, creating it on first use.
 func (s *server) handleBotDM(w http.ResponseWriter, r *http.Request) {
-	bs, ok := s.needBots(w)
-	if !ok {
+	if _, ok := s.needBots(w); !ok {
 		return
 	}
 	userID := userIDFrom(r.Context())
-	botID := r.PathValue("id")
-	unlock := lockBot(userID, botID)
-	defer unlock()
-	b, err := bs.GetBot(r.Context(), userID, botID)
-	if err != nil {
+	t, created, err := s.ensureBotDM(r.Context(), userID, r.PathValue("id"))
+	switch {
+	case errors.Is(err, errBotArchived):
+		writeErrCode(w, http.StatusConflict, "bot_archived", "the bot is archived")
+		return
+	case errors.Is(err, contracts.ErrNotFound):
 		s.botErr(w, err)
 		return
+	case err != nil:
+		log.Printf("httpapi: bot dm %s: %v", r.PathValue("id"), err)
+		writeErr(w, http.StatusInternalServerError, "could not open the chat")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"thread": s.threadViewFor(r.Context(), userID, t), "created": created})
+}
+
+var errBotArchived = errors.New("bot is archived")
+
+// ensureBotDM returns the bot's main chat, creating the thread (and linking it
+// to the bot) when it is missing. created is true when a thread was made. It
+// returns contracts.ErrNotFound for an unknown bot and errBotArchived when a
+// new thread would be needed for an archived bot.
+func (s *server) ensureBotDM(ctx context.Context, userID, botID string) (contracts.Thread, bool, error) {
+	bs, ok := s.botStore()
+	if !ok {
+		return contracts.Thread{}, false, errors.New("bots are not available")
+	}
+	unlock := lockBot(userID, botID)
+	defer unlock()
+	b, err := bs.GetBot(ctx, userID, botID)
+	if err != nil {
+		return contracts.Thread{}, false, err
 	}
 	if b.DMThreadID != "" {
-		t, err := s.deps.Store.GetThread(r.Context(), userID, b.DMThreadID)
+		t, err := s.deps.Store.GetThread(ctx, userID, b.DMThreadID)
 		if err == nil {
-			writeJSON(w, http.StatusOK, map[string]any{"thread": s.threadViewFor(r.Context(), userID, t), "created": false})
-			return
+			return t, false, nil
 		}
 		if !errors.Is(err, contracts.ErrNotFound) {
-			writeErr(w, http.StatusInternalServerError, "could not load thread")
-			return
+			return contracts.Thread{}, false, err
 		}
 		// The DM thread was deleted: make a new one below.
 	}
 	if b.ArchivedAt != nil {
-		writeErrCode(w, http.StatusConflict, "bot_archived", "the bot is archived")
-		return
+		return contracts.Thread{}, false, errBotArchived
 	}
 	nodeID := b.NodeID
 	if nodeID == "auto" {
 		nodeID = ""
 	}
-	t, err := s.deps.Store.CreateThread(r.Context(), userID, contracts.Thread{
+	t, err := s.deps.Store.CreateThread(ctx, userID, contracts.Thread{
 		Title: b.Name, NodeID: nodeID, BotID: b.ID, Kind: contracts.ThreadKindDM,
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not create thread")
-		return
+		return contracts.Thread{}, false, err
 	}
 	id := t.ID
-	nb, err := bs.UpdateBot(r.Context(), userID, b.ID, contracts.BotPatch{DMThreadID: &id})
+	nb, err := bs.UpdateBot(ctx, userID, b.ID, contracts.BotPatch{DMThreadID: &id})
 	if err != nil {
-		log.Printf("httpapi: link dm thread of bot %s: %v", b.ID, err)
-		writeErr(w, http.StatusInternalServerError, "could not update bot")
-		return
+		return contracts.Thread{}, false, err
 	}
-	s.emitBot(r.Context(), userID, nb)
-	writeJSON(w, http.StatusOK, map[string]any{"thread": s.threadViewFor(r.Context(), userID, t), "created": true})
+	s.emitBot(ctx, userID, nb)
+	return t, true, nil
 }
 
 // GET /api/bots/{id}/threads: the DM first, then topics newest first.

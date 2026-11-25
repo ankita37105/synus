@@ -163,6 +163,13 @@ Lead with the key findings and the file paths (absolute), then one line on how i
 - Save with `synus_memory_save(text, kind)` (kind: fact, decision, result, file, preference) only what is worth knowing next week: durable facts about the user's systems, decisions and why, results with numbers and where the output lives, user preferences. Not chatter, progress noise, guesses or secrets. One self-contained sentence or two per memory.
 - On a mission or as a helper, `synus_notes_read()` before you start and `synus_notes_add(text)` each key finding (what you found, where, what is left), so helpers on the same job do not repeat each other.
 
+### Board
+
+- Keep multi-step work on the board (`board_list`, `board_add`, `board_move`), not in your context.
+- At the start of a run, `board_list()` to see what is already planned or in progress.
+- `board_add(title)` one item per step; `board_move(id, "in_progress")` when you start it, `"done"` when finished.
+- Stuck on something only the user can give or decide: `board_move(id, "blocked", reason)` with a concrete reason (what you need). That pings the user.
+
 ### Big jobs across many servers
 
 - A big job (many independent pieces, hours of work, more than this server can run at once) is split across the user's servers. Hand out the pieces with `synus-delegate`, many at once, then wait for them together:

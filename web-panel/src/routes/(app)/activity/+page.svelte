@@ -1,7 +1,13 @@
 <script lang="ts">
-	// Activity: what needs you first, then the missions that keep working, then tasks as findings
-	// rows (what each one found, not its tool log).
-	import { api, fileUrl } from '$lib/api';
+	// Inbox (the old Activity page): the daily brief and what needs you from the hub's inbox
+	// (approvals, blocked board items, failed runs, routine results), then what needs you live, the
+	// missions that keep working, and tasks as findings rows (what each one found, not its tool log).
+	import { untrack } from 'svelte';
+	import { api, errMessage, fileUrl } from '$lib/api';
+	import { getInbox, moveBoardItem, type Inbox } from '$lib/api/board';
+	import { board } from '$lib/state/board.svelte';
+	import { inboxSections, inboxHref } from '$lib/util/inbox';
+	import BriefCard from '$lib/components/board/BriefCard.svelte';
 	import type { Mission, SubAgent, Task } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
 	import { live } from '$lib/state/live.svelte';
@@ -119,15 +125,75 @@
 			toast.err(e);
 		}
 	}
+	// ---- the hub's inbox: approvals, blocked board items, failed runs, routine results ----
+	let inbox = $state<Inbox | null>(null);
+	let inboxError = $state('');
+	const sections = $derived(inbox ? inboxSections(inbox.items) : []);
+	async function loadInbox() {
+		try {
+			inbox = await getInbox();
+			inboxError = '';
+		} catch (e) {
+			inboxError = errMessage(e);
+		}
+	}
+	// reload when a task changes state or a board item moves (live tasks + board events)
+	const inboxKey = $derived(
+		Object.values(live.tasks).map((t) => t.id + t.status).join(',') +
+			'|' +
+			Object.values(board.boards).flatMap((b) => b.items.map((i) => i.id + i.status)).join(',')
+	);
+	$effect(() => {
+		void inboxKey;
+		untrack(() => void loadInbox());
+	});
+	async function unblock(itemId: string) {
+		try {
+			await moveBoardItem(itemId, { status: 'in_progress' });
+			await loadInbox();
+		} catch (e) {
+			toast.err(e);
+		}
+	}
 	const sectionTitle = 'mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-subtle';
 	const pill =
 		'pressable inline-flex h-7 shrink-0 items-center rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-50';
 </script>
 
-<svelte:head><title>Activity · Synus</title></svelte:head>
+<svelte:head><title>Inbox · Synus</title></svelte:head>
 
 <div class="mx-auto w-full max-w-3xl px-5 py-10 sm:px-8">
-	<PageHeader title="Activity" subtitle="What needs you, what keeps working, and what your agent found." />
+	<PageHeader title="Inbox" subtitle="What needs you, what keeps working, and what your agent found." />
+
+	<div class="mb-8" data-testid="inbox-brief"><BriefCard /></div>
+
+	{#if inboxError}
+		<p class="mb-6 text-sm text-danger" role="alert" data-testid="inbox-error">{inboxError}</p>
+	{/if}
+	{#each sections as sec (sec.kind)}
+		<section class="mb-8" aria-label={sec.title} data-testid={sec.testid}>
+			<h2 class={sectionTitle}>
+				<Dot state={sec.kind === 'failed_run' ? 'error' : sec.kind === 'routine_result' ? 'done' : 'waiting'} size={6} />
+				{sec.title} <span class="tabular-nums" data-testid="inbox-count">{sec.items.length}</span>
+			</h2>
+			<ul class="divide-y divide-border rounded-card border border-border">
+				{#each sec.items as i (i.id)}
+					{@const href = inboxHref(i)}
+					<li class="flex items-center gap-3 px-4 py-3" data-testid="inbox-item" data-kind={i.kind}>
+						<div class="min-w-0 flex-1">
+							<p class="truncate text-base">{i.title}</p>
+							{#if i.text}<p class="truncate text-sm {i.kind === 'blocked' ? 'text-waiting' : i.kind === 'failed_run' ? 'text-danger' : 'text-muted'}" data-testid="inbox-text">{i.text}</p>{/if}
+							<p class="text-xs text-subtle">{ago(i.at)}</p>
+						</div>
+						{#if i.kind === 'blocked' && i.item_id}
+							<button type="button" class={pill} onclick={() => unblock(i.item_id)} aria-label="Unblock {i.title}" data-testid="inbox-unblock">Unblock</button>
+						{/if}
+						{#if href}<Button variant="secondary" size="sm" {href} label="Open {i.title}">Open</Button>{/if}
+					</li>
+				{/each}
+			</ul>
+		</section>
+	{/each}
 
 	{#if needsCount}
 		<section class="mb-8" aria-label="Needs you" data-testid="activity-needs">

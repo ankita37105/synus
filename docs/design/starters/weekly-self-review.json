@@ -1,0 +1,50 @@
+{
+  "$comment": "Starter routine definition for Phase 2 (routines) and Phase 5 (templates) to pick up. Written in Phase 6. Field names follow the Phase 0 Routine type (web-panel/src/lib/bots/types.ts) where they exist; anything else is a proposal. See weekly-self-review.md.",
+  "id": "starter.weekly-self-review",
+  "version": 1,
+  "kind": "routine",
+  "name": "Weekly self-review",
+  "description": "Once a week, look at which routines were ignored or always quiet and what you asked for by hand again and again, then propose a few fixes for a yes/no.",
+  "default_bot": "default",
+  "enabled_by_default": false,
+  "quiet": true,
+  "schedule": { "preset": "weekly", "weekday": "fri", "time": "16:00", "tz": "user" },
+  "inputs": {
+    "window_days": 7,
+    "min_runs_for_ratio": 3,
+    "ignored_ratio_threshold": 0.6,
+    "quiet_ratio_threshold": 0.9,
+    "repeat_ask_threshold": 3,
+    "max_proposals": 5
+  },
+  "data_sources": [
+    { "name": "routine_runs", "needs": "Phase 2", "fields": ["routine_id", "routine_name", "bot_id", "status", "quiet", "result_opened_at", "result_replied", "started_at"], "fallback": "tasks with origin=routine from GET /api/bots/{id}/worklog" },
+    { "name": "manual_asks", "needs": "tasks API", "fields": ["bot_id", "title", "origin", "created_at"], "filter": "origin=user", "fallback": "GET /api/bots/{id}/worklog?kind=task" },
+    { "name": "board", "needs": "Phase 6", "fields": ["status", "blocked_reason", "updated_at"], "source": "board_list tool" },
+    { "name": "inbox", "needs": "Phase 6", "source": "GET /api/inbox (counts)" }
+  ],
+  "prompt_file": "weekly-self-review.md#prompt",
+  "output": {
+    "when_nothing_to_propose": "stay quiet (no message, the run is logged as quiet)",
+    "message": "one short summary line, then one ChoiceCard",
+    "choice_card": {
+      "title": "Here's what I'd change this week",
+      "subtitle": "Nothing changes until you pick.",
+      "allowText": true,
+      "multi": "one ChoiceCard per proposal when the UI cannot multi-select; otherwise one card with an 'Apply all' option",
+      "options_per_proposal": [
+        { "value": "apply", "label": "<the change, in plain words>", "hint": "<why: the numbers>" },
+        { "value": "skip", "label": "Leave it as it is" },
+        { "value": "never", "label": "Don't suggest this again", "tone": "danger" }
+      ]
+    },
+    "proposal_kinds": [
+      { "kind": "pause_routine", "when": "ignored ratio >= ignored_ratio_threshold", "action": "disable the routine (PATCH routine enabled=false)" },
+      { "kind": "make_quiet", "when": "quiet ratio >= quiet_ratio_threshold but results sometimes matter", "action": "set the routine to quiet / only ping on exceptions" },
+      { "kind": "change_schedule", "when": "results are opened much later than they arrive", "action": "move the schedule to when the user actually reads them" },
+      { "kind": "new_routine", "when": "the same manual ask appears >= repeat_ask_threshold times", "action": "create a routine (off until enabled) with that ask as its prompt" },
+      { "kind": "new_rule", "when": "the user corrected the bot the same way twice", "action": "save a rule / memory (Phase 4 rules)" }
+    ],
+    "apply_requires_yes": true
+  }
+}

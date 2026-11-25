@@ -199,6 +199,7 @@
 		<div class="mt-4 flex flex-wrap items-center gap-1 border-t border-border pt-3">
 			{#if p.status === 'active'}
 				<Button variant="secondary" size="sm" href="/chat?project={p.id}" label="New chat in {p.name}">New chat</Button>
+				<Button variant="ghost" size="sm" href="/projects/{p.id}/board" label="Board for {p.name}">Board</Button>
 				<span title={isBusy ? 'A task is running. You can move this project when it finishes.' : ''}>
 					<Button variant="ghost" size="sm" label="Move {p.name} to another server" disabled={isBusy || app.nodes.length < 1} onclick={() => openMove(p)}>Move to another server</Button>
 				</span>
