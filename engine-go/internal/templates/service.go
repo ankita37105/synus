@@ -403,6 +403,11 @@ type InstallResult struct {
 // "template"), its routines DISABLED (when the hub has routines) and an
 // install record. name, when set, overrides the template's name.
 func (s *Service) Install(ctx context.Context, userID string, m Manifest, source, ref, name string) (InstallResult, error) {
+	return s.install(ctx, userID, m, source, ref, name, "")
+}
+
+// install is Install with an optional folder for the new bot.
+func (s *Service) install(ctx context.Context, userID string, m Manifest, source, ref, name, folderID string) (InstallResult, error) {
 	rv, err := s.Review(ctx, userID, m, source)
 	if err != nil {
 		return InstallResult{}, err
@@ -416,6 +421,7 @@ func (s *Service) Install(ctx context.Context, userID string, m Manifest, source
 	}
 	bot, err := s.Bots.CreateBot(ctx, contracts.Bot{
 		UserID:       userID,
+		FolderID:     folderID,
 		Name:         m.Name,
 		Label:        m.Label,
 		Instructions: withSkillsFooter(m.Instructions, m.Skills),

@@ -136,6 +136,52 @@ function ownBot(uid: string, id: string) {
 	return S.bots.find((b) => b.user_id === uid && b.id === id);
 }
 
+/** The folder of this name (case-insensitive) or a new one; used by pack installs. `created` says which. */
+export function ensureFolder(uid: string, name: string): { folder: Owned<BotFolder>; created: boolean } {
+	const have = S.botFolders.find((f) => f.user_id === uid && f.name.toLowerCase() === name.toLowerCase());
+	if (have) return { folder: have, created: false };
+	const f: Owned<BotFolder> = { id: rid('fld'), user_id: uid, name, sort: mine(S.botFolders, uid).length, collapsed: false };
+	S.botFolders.push(f);
+	save();
+	emit(uid, 'bot_folder_update', strip(f));
+	return { folder: f, created: true };
+}
+
+/** A bot made by a template or pack install (the same fields POST /api/bots fills). */
+export function addInstalledBot(
+	uid: string,
+	p: { name: string; label?: string; instructions: string; avatar: { shape: BotAvatarShape; color: number }; folder_id?: string }
+): Owned<Bot> {
+	defaultBot(uid);
+	const t = now();
+	const b: Owned<Bot> = {
+		id: rid('bot'),
+		user_id: uid,
+		handle: uniqueHandle(uid, p.name),
+		name: p.name,
+		label: p.label ?? '',
+		instructions: p.instructions,
+		avatar: p.avatar,
+		folder_id: p.folder_id || null,
+		pinned: false,
+		hidden: false,
+		sort: Math.max(0, ...mine(S.bots, uid).map((x) => x.sort)) + 1,
+		model: '',
+		node_id: '',
+		notify: true,
+		is_default: false,
+		dm_thread_id: null,
+		memory_policy: 'shared+private',
+		created_at: t,
+		updated_at: t,
+		archived_at: null
+	};
+	S.bots.push(b);
+	save();
+	emit(uid, 'bot_update', strip(b));
+	return b;
+}
+
 /** /api/bots, /api/bots/{id}, /api/bots/{id}/dm, /api/bots/{id}/threads, /api/bot-folders */
 export function registerBotRoutes() {
 	route('GET', '/api/bots', true, ({ uid, q }) => {

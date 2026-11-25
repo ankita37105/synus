@@ -35,3 +35,9 @@ The format and every field limit are described in
   paraphrase another product's templates or marketing text.
 - Every template says plainly what it does and that it asks before it sends,
   posts, pays or changes anything on the user's behalf.
+
+## Setup packs
+
+Several starters can be installed together as a setup pack (folders plus bots, every routine
+off): see `bot-packs/` and the "Setup packs" section of the spec. A pack refers to a starter by
+its slug, so a starter that is removed from this folder must also be removed from every pack.

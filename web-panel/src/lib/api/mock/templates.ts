@@ -3,12 +3,15 @@
 //   POST /api/bots/{id}/template                export (422 secret_found, strips emails / phones)
 //   GET  /api/templates, GET|DELETE /api/templates/{id}, POST|DELETE /api/templates/{id}/link
 //   POST /api/templates/preview | install | propose
+//   GET  /api/templates/packs, POST /api/templates/packs/preview | install   setup packs (bot-packs/*.json, synus.pack/v1)
+//   POST /api/bot-folders/{id}/pack             export a folder as a pack
 //   GET  /api/t/{link}                          PUBLIC (no session)
 // Bots: the default bot is the agent profile (id "agent", see GET /api/agent); installed bots live here.
 // State persists under its own localStorage key (synus.mock.templates), like the other self-contained mocks.
 import type { CatalogEntry } from '../types';
 import { S, json, fail, rid } from './state';
 import { route } from './router';
+import { addInstalledBot, ensureFolder } from './bots';
 
 type Look = { shape: string; color: number };
 interface Mem {
@@ -327,8 +330,152 @@ function propose(body: Record<string, any>) {
 	return json(200, { manifest, ...(best?.slug ? { based_on: best.slug } : {}) });
 }
 
+// ---- setup packs (synus.pack/v1): bot-packs/*.json, review, install (folders + bots, routines OFF), folder export ----
+interface MockPackBot {
+	folder?: string;
+	template?: string;
+	bot?: MockManifest;
+}
+interface MockPack {
+	format: 'synus.pack/v1';
+	slug?: string;
+	name: string;
+	description?: string;
+	author?: string;
+	folders: { name: string }[];
+	bots: MockPackBot[];
+}
+const packFiles = import.meta.glob('../../../../../bot-packs/*.json', { eager: true, import: 'default' }) as Record<string, MockPack>;
+const PACKS: MockPack[] = Object.entries(packFiles)
+	.sort(([a], [b]) => a.localeCompare(b))
+	.map(([path, p]) => ({ ...p, slug: p.slug ?? path.replace(/^.*\//, '').replace(/\.json$/, '') }));
+const packResolved = (p: MockPack): MockPack => ({
+	...p,
+	bots: p.bots.map((b) => (b.template ? { ...b, bot: GALLERY.find((g) => g.slug === b.template) } : b))
+});
+const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'pack';
+/** test hook: the next pack install stops after this many bots (null = never) */
+let failPackAfter: number | null = null;
+
+function normalisePack(raw: unknown): { pack: MockPack } | { error: Response } {
+	const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+	if (o.format !== 'synus.pack/v1') return { error: fail(400, 'invalid_template', 'This is not a Synus setup pack (format must be synus.pack/v1).') };
+	if (JSON.stringify(o).length > 1024 * 1024) return { error: fail(413, 'too_large', 'A setup pack can be at most 1 MB.') };
+	const name = str(o.name, 40);
+	if (!name) return { error: fail(400, 'invalid_template', 'A pack needs a name (1 to 40 characters).') };
+	const folders = (Array.isArray(o.folders) ? o.folders : []).slice(0, 8).map((f: any) => ({ name: str(f?.name, 40) })).filter((f) => f.name);
+	const list = Array.isArray(o.bots) ? o.bots : [];
+	if (!list.length || list.length > 12) return { error: fail(400, 'invalid_template', 'A pack needs 1 to 12 bots.') };
+	const bots: MockPackBot[] = [];
+	for (const [i, b] of list.entries()) {
+		const folder = str(b?.folder, 40);
+		const f = folder ? folders.find((x) => x.name.toLowerCase() === folder.toLowerCase()) : undefined;
+		if (folder && !f) return { error: fail(400, 'invalid_template', `bots[${i}]: folder "${folder}" is not in the pack's folders.`) };
+		const base = { ...(f ? { folder: f.name } : {}) };
+		if (typeof b?.template === 'string' && b.template) {
+			if (!GALLERY.some((g) => g.slug === b.template)) return { error: fail(400, 'invalid_template', `bots[${i}]: "${b.template}" is not a starter template on this hub.`) };
+			bots.push({ ...base, template: b.template });
+		} else {
+			const n = normalise(b?.bot);
+			if ('error' in n) return n;
+			bots.push({ ...base, bot: n.manifest });
+		}
+	}
+	const pack: MockPack = { format: 'synus.pack/v1', name, folders, bots };
+	if (typeof o.slug === 'string' && /^[a-z0-9-]{1,48}$/.test(o.slug)) pack.slug = o.slug;
+	if (str(o.description, 280)) pack.description = str(o.description, 280);
+	if (str(o.author, 60) && !/@/.test(o.author)) pack.author = str(o.author, 60);
+	return { pack };
+}
+
+function resolvePack(body: Record<string, any>): { pack: MockPack; source: string } | { error: Response } {
+	const hasManifest = !!body.manifest && typeof body.manifest === 'object';
+	if (!!body.slug === hasManifest) return { error: fail(400, 'invalid_request', 'Send exactly one of slug or manifest.') };
+	if (body.slug) {
+		const p = PACKS.find((x) => x.slug === body.slug);
+		return p ? { pack: p, source: 'gallery' } : { error: fail(404, 'not_found', 'No such setup pack.') };
+	}
+	const n = normalisePack(body.manifest);
+	return 'error' in n ? n : { pack: n.pack, source: 'file' };
+}
+
+function packReview(uid: string, p: MockPack, source: string) {
+	const bots = packResolved(p).bots.map((b) => {
+		const n = normalise(b.bot!);
+		const m = 'error' in n ? (b.bot as MockManifest) : n.manifest;
+		const stripped = 'error' in n ? [] : n.stripped;
+		return { folder: b.folder ?? '', ...(b.template ? { template: b.template } : {}), ...review(uid, m, source, stripped) };
+	});
+	const seen = new Set<string>();
+	const connectors = bots.flatMap((b) => b.connectors).filter((c) => !seen.has(c.id) && !!seen.add(c.id));
+	return {
+		pack: { ...p, bots: bots.map((b, i) => ({ ...p.bots[i], bot: b.manifest })) },
+		source,
+		folders: p.folders.map((f) => ({ name: f.name, exists: S.botFolders.some((x) => x.user_id === uid && x.name.toLowerCase() === f.name.toLowerCase()) })),
+		bots,
+		connectors,
+		routines: bots.reduce((n, b) => n + (b.manifest.routines ?? []).length, 0),
+		stripped: bots.flatMap((b) => b.stripped),
+		warnings: bots.some((b) => (b.manifest.routines ?? []).length) ? ['Routines are added switched off. Turn them on when you are ready.'] : []
+	};
+}
+
+function installPack(uid: string, p: MockPack, source: string) {
+	const rv = packReview(uid, p, source);
+	const folders = p.folders.map((f) => {
+		const r = ensureFolder(uid, f.name);
+		return { id: r.folder.id, name: f.name, created: r.created };
+	});
+	const out: Record<string, any>[] = [];
+	const missing = new Map<string, { id: string; name: string }>();
+	const result = () => ({
+		pack: rv.pack,
+		folders,
+		bots: out,
+		missing_connectors: [...missing.values()],
+		warnings: rv.warnings
+	});
+	for (const [i, b] of rv.bots.entries()) {
+		if (failPackAfter !== null && i >= failPackAfter) {
+			failPackAfter = null;
+			return fail(500, 'pack_install_failed', `The pack was only partly added. ${b.manifest.name} and the bots after it were not created. Nothing was switched on.`, {
+				failed_bot: b.manifest.name,
+				failed_index: i,
+				created: result()
+			});
+		}
+		const folderId = folders.find((f) => f.name === b.folder)?.id;
+		const m = b.manifest;
+		const bot = addInstalledBot(uid, {
+			name: m.name,
+			label: m.label,
+			instructions: m.instructions,
+			avatar: { shape: m.look.shape as any, color: m.look.color },
+			folder_id: folderId
+		});
+		const missingHere = b.connectors.filter((c) => !c.connected).map((c) => ({ id: c.id, name: c.name }));
+		for (const c of missingHere) missing.set(c.id, c);
+		out.push({
+			folder: b.folder,
+			folder_id: folderId ?? '',
+			bot: botView({ id: bot.id, user_id: uid, name: bot.name, label: bot.label, look: m.look, instructions: bot.instructions, memories: [], routines: [], skills: [], connectors: [], created_at: now() }),
+			install_id: rid('ins'),
+			memories_added: (m.memories ?? []).length,
+			routines: (m.routines ?? []).map((x) => ({ name: x.name, cron: x.cron, when: x.when, enabled: false, created: true })),
+			missing_connectors: missingHere
+		});
+	}
+	failPackAfter = null;
+	return json(201, result());
+}
+
 // ---- test hooks (window.__synusMock.templates) ----
 export const templateHooks = {
+	/** the next pack install creates this many bots, then fails (tests the partial-install message) */
+	failPackAfter(n: number | null) {
+		failPackAfter = n;
+	},
+	packCount: () => PACKS.length,
 	/** replace the default bot's instructions for every user (e.g. with a fake key to test the export refusal) */
 	setAgentInstructions(text: string) {
 		for (const u of S.users) T.agentInstructions[u.id] = text;
@@ -339,6 +486,49 @@ export const templateHooks = {
 
 export function registerTemplateRoutes() {
 	route('GET', '/api/templates/gallery', true, () => json(200, { templates: GALLERY }));
+	// setup packs (before the /api/templates/{id} routes below)
+	route('GET', '/api/templates/packs', true, () => json(200, { packs: PACKS.map(packResolved) }));
+	route('POST', '/api/templates/packs/preview', true, ({ uid, body }) => {
+		const r = resolvePack(body);
+		return 'error' in r ? r.error : json(200, packReview(uid, r.pack, r.source));
+	});
+	route('POST', '/api/templates/packs/install', true, ({ uid, body }) => {
+		const r = resolvePack(body);
+		return 'error' in r ? r.error : installPack(uid, r.pack, r.source);
+	});
+	route('POST', '/api/bot-folders/([^/]+)/pack', true, ({ uid, m }) => {
+		const f = S.botFolders.find((x) => x.user_id === uid && x.id === decodeURIComponent(m[1]!));
+		if (!f) return fail(404, 'not_found', 'Folder not found.');
+		const inFolder = S.bots.filter((b) => b.user_id === uid && b.folder_id === f.id && !b.archived_at);
+		if (!inFolder.length) return fail(400, 'invalid_template', 'The folder has no bots to export.');
+		const findings: Finding[] = [];
+		for (const b of inFolder) {
+			const r = hardReason(b.instructions);
+			if (r) findings.push({ field: `${b.name}: instructions`, reason: r });
+		}
+		if (findings.length) return fail(422, 'secret_found', 'This bot has something that looks like a secret. Remove it from the bot, then share again.', { findings });
+		const pack: MockPack = {
+			format: 'synus.pack/v1',
+			slug: slugOf(f.name),
+			name: f.name,
+			folders: [{ name: f.name }],
+			bots: inFolder.slice(0, 12).map((b) => ({
+				folder: f.name,
+				bot: {
+					format: 'synus.bot/v1',
+					name: b.name,
+					...(b.label ? { label: b.label } : {}),
+					look: { shape: b.avatar.shape, color: b.avatar.color },
+					instructions: b.instructions || `You are ${b.name}.`,
+					memories: [],
+					skills: [],
+					connectors: [],
+					routines: []
+				}
+			}))
+		};
+		return json(200, { pack, stripped: [] });
+	});
 	route('POST', '/api/templates/preview', true, ({ uid, body }) => {
 		const r = resolve(body);
 		return 'error' in r ? r.error : json(200, review(uid, r.manifest, r.source, r.stripped));

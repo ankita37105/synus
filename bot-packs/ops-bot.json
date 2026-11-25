@@ -1,0 +1,15 @@
+{
+  "format": "synus.pack/v1",
+  "slug": "ops-bot",
+  "name": "Ops bot",
+  "description": "Keep your servers and releases in check: an Ops Bot that checks health, disks, backups and certificates and speaks up only when something needs you, a release watcher, and a docs auditor. Every routine starts switched off.",
+  "author": "Synus",
+  "folders": [
+    { "name": "Ops" }
+  ],
+  "bots": [
+    { "folder": "Ops", "template": "ops-bot" },
+    { "folder": "Ops", "template": "release-watcher" },
+    { "folder": "Ops", "template": "docs-auditor" }
+  ]
+}

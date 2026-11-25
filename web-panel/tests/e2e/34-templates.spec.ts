@@ -2,7 +2,7 @@ import { test, expect, type Browser, type Page } from '@playwright/test';
 
 // Bot templates (synus.bot/v1) against the mock hub (src/lib/api/mock/templates.ts): gallery, review, install,
 // share link (public /t/{link}), export refusal, file import, the "New bot" interview and the onboarding starters.
-// The gallery is bot-templates/*.json at the repo root (16 files).
+// The gallery is bot-templates/*.json at the repo root (17 files).
 
 type Hooks = { fastOnboard(): Promise<void>; templates: { setAgentInstructions(t: string): void; galleryCount(): number } };
 const mock = <T,>(page: Page, fn: (m: Hooks) => T | Promise<T>) =>
@@ -25,17 +25,17 @@ async function setup(browser: Browser, email: string, opts: { onboard?: boolean 
 const cards = (page: Page) => page.getByTestId('template-card');
 
 test.describe('bot templates', () => {
-	test('gallery lists 16 templates, filters, reviews and installs one', async ({ browser }) => {
+	test('gallery lists 17 templates, filters, reviews and installs one', async ({ browser }) => {
 		const { ctx, page } = await setup(browser, 'tpl-gallery@example.com');
 		await page.goto('/templates');
 		await expect(page.getByRole('heading', { level: 1, name: 'Templates' })).toBeVisible();
-		await expect(cards(page)).toHaveCount(16);
+		await expect(cards(page)).toHaveCount(17);
 
 		// category and search filters
 		await page.getByTestId('template-gallery').getByRole('button', { name: 'Engineering', exact: true }).click();
 		await expect(cards(page)).toHaveCount(3);
 		await page.getByTestId('template-gallery').getByRole('button', { name: 'All', exact: true }).click();
-		await expect(cards(page)).toHaveCount(16);
+		await expect(cards(page)).toHaveCount(17);
 		await page.getByTestId('template-search').fill('daily brief');
 		await expect(cards(page)).toHaveCount(1);
 		await expect(cards(page).first()).toContainText('Daily Brief');

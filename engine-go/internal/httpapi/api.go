@@ -379,6 +379,7 @@ func New(deps Deps) http.Handler {
 	s.registerBotRules(mux)        // botrules.go: per-bot rules, connector access, review log, /api/node/review
 	s.registerTranscribe(mux)      // transcribe.go: composer voice input (Phase 4)
 	s.registerTemplates(mux)       // templates.go: bot templates, gallery, share links (Phase 5)
+	s.registerTemplatePacks(mux)   // template_packs.go: setup packs (Phase 7)
 	s.registerBoard(mux)           // board.go: task boards, blocked items, node board routes (Phase 6)
 	s.registerWorklog(mux)         // worklog.go: GET /api/bots/{id}/worklog
 	s.registerBrief(mux)           // brief.go: daily brief, brief settings, scheduler

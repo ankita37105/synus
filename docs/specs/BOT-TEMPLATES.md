@@ -125,3 +125,93 @@ InstallResult = Review & {
 
 `routines[].created` is false when the hub has no routines support yet (Phase 2); the
 suggested routines are then kept on the install record.
+
+## Setup packs — `synus.pack/v1` (Phase 7)
+
+A setup pack installs a small team at once: a few bot folders and a list of bot templates,
+each placed in a folder. It is an open JSON file like a template.
+
+```json
+{
+  "format": "synus.pack/v1",
+  "slug": "founder-ops",
+  "name": "Founder ops",
+  "description": "A chief of staff, an inbox triager, a morning brief ...",
+  "author": "Synus",
+  "folders": [{ "name": "Founder desk" }, { "name": "Shipping" }],
+  "bots": [
+    { "folder": "Founder desk", "template": "chief-of-staff" },
+    { "folder": "Shipping", "bot": { "format": "synus.bot/v1", "name": "My bot", "instructions": "..." } }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `format` | must be `synus.pack/v1` |
+| `slug` | optional; lowercase letters, digits, dashes, up to 48. Gallery files: must equal the file name. |
+| `name` | 1 to 40 characters |
+| `description`, `author` | up to 280 / 60 characters |
+| `folders` | up to 8, each `{name}` of 1 to 40 characters; names are unique ignoring case |
+| `bots` | 1 to 12 entries. Each has exactly one of `template` (the slug of a built-in starter) or `bot` (an inline `synus.bot/v1` object, all the manifest rules above apply), and an optional `folder` that must be one of `folders` (ignoring case; empty or missing = no folder). |
+
+The file is at most 1 MB. Unknown fields are ignored. A `template` reference only ever
+names a starter that ships with the hub, so a pack cannot make a hub fetch anything.
+
+**Safety (same as single templates).**
+- Every bot goes through the secret scanner on the way in: keys, tokens, webhook URLs and
+  the like are redacted and listed in `stripped`; personal data is removed. Nothing a pack
+  says is run: instructions, memories and routine prompts are stored as data.
+- The review (`preview`) lists every folder, every bot, every routine with its schedule and every
+  connector before anything is created. It is read-only.
+- Every routine is created **disabled**. Installing a pack never switches anything on.
+- On export, the scanner refuses the whole pack when any bot holds a hard secret (422
+  `secret_found`); server ids and names are scrubbed.
+
+**Install.** `InstallPack` first reviews and scans the whole pack: an invalid bot stops the
+install before anything exists. It then creates each folder (a folder with the same name,
+ignoring case, is reused, so installing twice does not duplicate folders) and each bot in
+its folder, in order, with its playbook memories and disabled routines, plus one install
+record per bot (source `gallery` with the starter slug for `template` entries, `file` for
+inline bots). After the first bot starts, the install is not one transaction: if a bot
+fails, the hub stops and reports which bots were created (they are kept; none is half
+made) and which was not. Running the pack again continues safely because folders are
+reused.
+
+**Gallery.** Built-in packs are `bot-packs/*.json` at the repo root, embedded in the hub
+(`engine-go/internal/templates/packgallery/`, refreshed with `go generate`). Starters:
+`founder-ops` (chief of staff, inbox triage, daily brief, weekly recap, release watcher) and
+`ops-bot` (Ops Bot, release watcher, docs auditor). `ops-bot` is also a new starter template:
+health, disk, backup and certificate checks that post only when something needs attention
+(its routines are quiet and start disabled).
+
+**Routes.**
+
+| Route | What |
+|---|---|
+| `GET /api/templates/packs` | `{packs: Pack[]}` — the built-in packs, every `template` reference resolved into `bot` (the reference is kept in `template`) |
+| `POST /api/templates/packs/preview` | body `{slug}` \| `{manifest}` (a pack) → `PackReview`; nothing is created |
+| `POST /api/templates/packs/install` | same body → 201 `PackInstallResult`. 409 `too_many_bots` / `too_many_folders` before anything is created. 500 `pack_install_failed` when it stopped part way: `error.failed_bot`, `error.failed_index` and `error.created` (a `PackInstallResult` of what exists). |
+| `POST /api/bot-folders/{id}/pack` | export a folder (up to 12 bots, not archived) as an inline pack: `{pack, stripped}`. 422 `secret_found`; 400 `invalid_template` when the folder is empty; nothing is saved. |
+
+```ts
+PackReview = {
+  pack: Pack,                          // normalised, templates resolved into bot
+  source: "gallery" | "file",
+  folders: { name, exists: boolean }[],        // exists: a folder of that name is reused
+  bots: (Review & { folder: string, template?: string })[],
+  connectors: { id, name, connected, known }[], // every connector, once each
+  routines: number,                    // how many routines would be added (all off)
+  stripped: Finding[], warnings: string[]
+}
+PackInstallResult = {
+  pack: Pack,
+  folders: { id, name, created: boolean }[],
+  bots: { folder, folder_id, bot: BotView, install_id, memories_added,
+          routines: { name, cron, when, enabled: false, created }[], missing_connectors }[],
+  missing_connectors: { id, name }[],
+  warnings: string[]
+}
+```
+
+The hub sends the usual `bot_update` and `bot_folder_update` events for everything created.
