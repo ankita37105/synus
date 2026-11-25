@@ -347,7 +347,7 @@ func (b *brEnv) nodeReview(t *testing.T, tok string, body map[string]any) (int, 
 }
 
 func (b *brEnv) scopedTok() string {
-	return b.s.mintScopedLLMToken(llmClaims{User: b.uidA, Task: b.taskA, Node: b.nodeA, Exp: time.Now().Add(time.Hour).Unix()})
+	return b.s.mintScopedLLMToken(llmClaims{User: b.uidA, Task: b.taskA, Node: b.nodeA, Secret: "sec-test", Exp: time.Now().Add(time.Hour).Unix()})
 }
 
 func TestNodeReview(t *testing.T) {

@@ -34,12 +34,16 @@ func (k metaKeys) Reveal(_ context.Context, _, id string) (hubkeys.Meta, string,
 }
 
 func transcribeReq(t *testing.T, uid, field string, data []byte, ctype string) *http.Request {
+	return transcribeReqNamed(t, uid, field, "clip.webm", data, ctype)
+}
+
+func transcribeReqNamed(t *testing.T, uid, field, filename string, data []byte, ctype string) *http.Request {
 	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if field != "" {
 		h := make(map[string][]string)
-		h["Content-Disposition"] = []string{`form-data; name="` + field + `"; filename="clip.webm"`}
+		h["Content-Disposition"] = []string{`form-data; name="` + field + `"; filename="` + filename + `"`}
 		h["Content-Type"] = []string{ctype}
 		pw, err := mw.CreatePart(h)
 		if err != nil {
@@ -116,7 +120,7 @@ func TestTranscribeEndpoint(t *testing.T) {
 	}
 	// Unsupported format.
 	rec = httptest.NewRecorder()
-	req := transcribeReq(t, "u1", "audio", []byte("x"), "text/plain")
+	req := transcribeReqNamed(t, "u1", "audio", "notes.txt", []byte("x"), "text/plain")
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("format: %d %s", rec.Code, rec.Body)
