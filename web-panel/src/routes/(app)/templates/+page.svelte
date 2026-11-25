@@ -4,7 +4,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { connectorsApi } from '$lib/api';
-	import { templatesApi, type Manifest, type TemplateSource } from '$lib/api/templates';
+	import { templatesApi, type Manifest, type Pack, type PackSource, type TemplateSource } from '$lib/api/templates';
 	import { toast } from '$lib/state/toast.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import Button from '$lib/components/Button.svelte';
@@ -13,7 +13,15 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import TemplateGallery from '$lib/components/templates/TemplateGallery.svelte';
 	import TemplateInstallFlow from '$lib/components/templates/TemplateInstallFlow.svelte';
-	import { manifestToTemplate, parseLinkInput, parseTemplateFile } from '$lib/components/templates/templates';
+	import PackCard from '$lib/components/templates/PackCard.svelte';
+	import PackInstallFlow from '$lib/components/templates/PackInstallFlow.svelte';
+	import {
+		filterPacks,
+		manifestToTemplate,
+		packToCard,
+		parseLinkInput,
+		parseTemplateOrPackFile
+	} from '$lib/components/templates/templates';
 	import type { BotTemplate } from '$lib/bots/types';
 
 	let manifests = $state<Manifest[]>([]);
@@ -28,10 +36,21 @@
 	let linkError = $state('');
 	let fileInput = $state<HTMLInputElement | null>(null);
 
+	let packs = $state<Pack[]>([]);
+	let packSource = $state<PackSource | null>(null);
+	let addedPacks = $state<string[]>([]);
+
 	const templates = $derived(manifests.map((m) => manifestToTemplate(m, names)));
+	// Packs follow the search box and show under "All" (a pack spans categories).
+	const packCards = $derived(category === 'All' ? filterPacks(packs.map(packToCard), query) : []);
 
 	onMount(() => {
 		void (async () => {
+			try {
+				packs = await templatesApi.packs();
+			} catch {
+				/* an older hub has no packs: the section stays hidden */
+			}
 			try {
 				manifests = await templatesApi.gallery();
 			} catch (e) {
@@ -70,10 +89,14 @@
 		const file = input.files?.[0];
 		input.value = '';
 		if (!file) return;
-		if (file.size > 256 * 1024) return void toast.push('err', 'That file is larger than 256 KB, too big for a template.');
-		const parsed = parseTemplateFile(await file.text());
+		if (file.size > 1024 * 1024) return void toast.push('err', 'That file is larger than 1 MB, too big for a template or pack.');
+		const parsed = parseTemplateOrPackFile(await file.text());
 		if ('error' in parsed) return void toast.push('err', parsed.error);
-		source = { manifest: parsed.manifest, source: 'file' };
+		if (parsed.kind === 'pack') packSource = { manifest: parsed.pack };
+		else source = { manifest: parsed.manifest, source: 'file' };
+	}
+	function openPack(id: string) {
+		packSource = { slug: id };
 	}
 	function installed(slug: string | undefined) {
 		if (slug) added = [...added, slug];
@@ -127,10 +150,26 @@
 	{:else if failed}
 		<div class="rounded-card border border-dashed border-border"><EmptyState icon="alert" title="Could not load templates" body={failed} /></div>
 	{:else}
+		{#if packCards.length}
+			<section class="mb-8" aria-labelledby="packs-title" data-testid="pack-section">
+				<h2 id="packs-title" class="text-label">Setup packs</h2>
+				<p class="mb-3 text-sm text-muted">A few bots in their folders, added together. You review every bot and routine first.</p>
+				<ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Setup packs">
+					{#each packCards as p (p.id)}
+						<li class="min-w-0"><PackCard pack={p} added={addedPacks.includes(p.id)} onopen={(x) => openPack(x.id)} /></li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
 		<TemplateGallery {templates} addedIds={added} bind:category bind:query onadd={open} onopen={open} />
 	{/if}
 </div>
 
+<PackInstallFlow
+	source={packSource}
+	oninstalled={(r) => r.pack.slug && (addedPacks = [...addedPacks, r.pack.slug])}
+	onclose={() => (packSource = null)}
+/>
 <TemplateInstallFlow
 	{source}
 	oninstalled={(r) => installed(r.manifest.slug)}

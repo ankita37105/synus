@@ -1023,6 +1023,15 @@ Full format and route list: [docs/specs/BOT-TEMPLATES.md](specs/BOT-TEMPLATES.md
 - `POST /api/templates/propose` — the New-bot interview answers → a proposed manifest (no LLM).
 - Public: `GET /api/t/{link}` (JSON) and `GET /t/{link}` (web page, or the manifest with `?format=json`). `Cache-Control: no-store`, `noindex`, 60 reads/min per IP.
 
+### Setup packs (`synus.pack/v1`, Phase 7)
+
+A pack = folders + bot templates installed together; every routine is created disabled. Format, limits and safety rules: [BOT-TEMPLATES.md "Setup packs"](specs/BOT-TEMPLATES.md). No new table or migration (each bot gets its normal install record).
+
+- `GET /api/templates/packs` — built-in packs (`bot-packs/*.json`, embedded), starters resolved.
+- `POST /api/templates/packs/preview` — body `{slug}` | `{manifest}` → `PackReview` (every folder, bot, routine, connector; nothing created).
+- `POST /api/templates/packs/install` — same body → 201 `PackInstallResult`. Scans the whole pack first; then creates folders (same name = reused) and bots in order. If it stops: 500 `pack_install_failed` with `error.failed_bot`, `error.failed_index`, `error.created` (what exists).
+- `POST /api/bot-folders/{id}/pack` — export a folder as an inline pack (`{pack, stripped}`); 422 `secret_found` on any hard secret.
+
 Needs a store that implements `contracts.TemplateStore` (migration 032); 501 otherwise. Routines need `Deps.TemplateRoutines` (Phase 2); without it routines are recorded on the install only (`created: false`).
 ## Board, work log, daily brief, Inbox (Phase 6)
 

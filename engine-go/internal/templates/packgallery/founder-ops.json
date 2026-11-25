@@ -1,0 +1,18 @@
+{
+  "format": "synus.pack/v1",
+  "slug": "founder-ops",
+  "name": "Founder ops",
+  "description": "A small team for running a company: a chief of staff, an inbox triager, a morning brief and a weekly recap, plus a release watcher for what you ship. Every routine starts switched off.",
+  "author": "Synus",
+  "folders": [
+    { "name": "Founder desk" },
+    { "name": "Shipping" }
+  ],
+  "bots": [
+    { "folder": "Founder desk", "template": "chief-of-staff" },
+    { "folder": "Founder desk", "template": "inbox-triage" },
+    { "folder": "Founder desk", "template": "daily-brief" },
+    { "folder": "Founder desk", "template": "weekly-recap" },
+    { "folder": "Shipping", "template": "release-watcher" }
+  ]
+}

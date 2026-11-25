@@ -123,6 +123,64 @@ export interface Proposal {
 	based_on?: string;
 }
 
+// ---- setup packs (`synus.pack/v1`): folders + bots installed together. Contract: docs/specs/BOT-TEMPLATES.md ----
+
+export const PACK_FORMAT = 'synus.pack/v1';
+
+/** One bot of a pack: a gallery starter id (`template`) or an inline manifest (`bot`). A resolved pack has `bot` for both. */
+export interface PackBot {
+	/** a folder name from `folders`; "" or missing = no folder */
+	folder?: string;
+	template?: string;
+	bot?: Manifest;
+}
+export interface Pack {
+	format: typeof PACK_FORMAT;
+	slug?: string;
+	name: string;
+	description?: string;
+	author?: string;
+	folders: { name: string }[];
+	bots: PackBot[];
+}
+
+export interface PackBotReview extends Review {
+	folder: string;
+	/** gallery id when the bot came from the gallery */
+	template?: string;
+}
+export interface PackReview {
+	pack: Pack;
+	source: TemplateSourceKind;
+	folders: { name: string; /** a folder with this name exists and is reused */ exists: boolean }[];
+	bots: PackBotReview[];
+	/** every connector the bots ask for, once each */
+	connectors: ReviewConnector[];
+	/** how many routines would be added (all of them off) */
+	routines: number;
+	stripped: Finding[];
+	warnings: string[];
+}
+export interface PackInstalledBot {
+	folder: string;
+	folder_id: string;
+	bot: BotView;
+	install_id: string;
+	memories_added: number;
+	routines: InstalledRoutine[];
+	missing_connectors: { id: string; name: string }[];
+}
+export interface PackInstallResult {
+	pack: Pack;
+	folders: { id: string; name: string; created: boolean }[];
+	bots: PackInstalledBot[];
+	missing_connectors: { id: string; name: string }[];
+	warnings: string[];
+}
+
+/** What to preview / install: a gallery pack slug or a pack file. */
+export type PackSource = { slug: string } | { manifest: Pack };
+
 const enc = encodeURIComponent;
 
 export const templatesApi = {
@@ -139,6 +197,12 @@ export const templatesApi = {
 	install: (src: TemplateSource, name?: string) =>
 		request<InstallResult>('/api/templates/install', { method: 'POST', body: name ? { ...src, name } : src }),
 	propose: (answers: ProposeAnswers) => request<Proposal>('/api/templates/propose', { method: 'POST', body: answers }),
+	packs: async (): Promise<Pack[]> => (await request<{ packs: Pack[] }>('/api/templates/packs')).packs ?? [],
+	previewPack: (src: PackSource) => request<PackReview>('/api/templates/packs/preview', { method: 'POST', body: src }),
+	/** 500 `pack_install_failed` carries `data.failed_bot` and `data.created` (what was made before it stopped) */
+	installPack: (src: PackSource) => request<PackInstallResult>('/api/templates/packs/install', { method: 'POST', body: src }),
+	exportFolder: (folderId: string) =>
+		request<{ pack: Pack; stripped: Finding[] }>(`/api/bot-folders/${enc(folderId)}/pack`, { method: 'POST' }),
 	/** public, no session needed; 404 when the link was revoked */
 	publicTemplate: (link: string) =>
 		request<{ manifest: Manifest; updated_at: string }>(`/api/t/${enc(link)}`, { anonymous: true })
