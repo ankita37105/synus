@@ -55,7 +55,7 @@
 	});
 
 	const item =
-		'pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover focus-visible:bg-hover focus-visible:outline-none';
+		'pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 coarse:min-h-11 text-left text-sm hover:bg-hover focus-visible:bg-hover focus-visible:outline-none';
 </script>
 
 <section class="flex flex-col gap-2 {cls}" data-testid="channel-members" aria-labelledby="{uid}-h">
@@ -86,7 +86,7 @@
 						{#snippet trigger({ toggle, open, controls })}
 							<button
 								type="button"
-								class="pressable inline-grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-active hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								class="pressable inline-grid h-8 w-8 coarse:h-11 coarse:w-11 place-items-center rounded-full text-muted hover:bg-active hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 								aria-haspopup="menu"
 								aria-expanded={open}
 								aria-controls={open ? controls : undefined}
@@ -141,7 +141,7 @@
 			{#snippet trigger({ toggle, open, controls })}
 				<button
 					type="button"
-					class="pressable inline-flex h-9 items-center gap-2 rounded-full px-3 text-sm text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+					class="pressable inline-flex h-9 coarse:h-11 items-center gap-2 rounded-full px-3 text-sm text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
 					aria-haspopup="menu"
 					aria-expanded={open}
 					aria-controls={open ? controls : undefined}
@@ -164,7 +164,7 @@
 						bind:value={query}
 						placeholder="Search your bots"
 						autocomplete="off"
-						class="h-8 w-full bg-transparent text-sm text-fg placeholder:text-subtle focus:outline-none"
+						class="h-8 coarse:h-11 w-full bg-transparent text-[16px] text-fg placeholder:text-subtle focus:outline-none md:text-sm"
 						data-testid="channel-add-search"
 					/>
 				</div>

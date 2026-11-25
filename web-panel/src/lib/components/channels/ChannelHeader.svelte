@@ -51,7 +51,7 @@
 	{#if ontitleclick}
 		<button
 			type="button"
-			class="pressable -ml-1 flex min-w-0 items-center gap-2.5 rounded-card px-1.5 py-1 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			class="pressable -ml-1 flex min-w-0 items-center gap-2.5 rounded-card px-1.5 py-1 coarse:min-h-11 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 			onclick={ontitleclick}
 			aria-label="{channel.name}, {countText}. Show members"
 		>

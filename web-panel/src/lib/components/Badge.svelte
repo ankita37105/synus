@@ -8,7 +8,7 @@
 	const tones = {
 		// pill chips: soft fill, no loud outline
 		neutral: 'text-muted bg-raised',
-		accent: 'text-accent bg-accent-soft',
+		accent: 'text-accent-hover bg-accent-soft',
 		ok: 'text-done bg-done-soft',
 		warn: 'text-waiting bg-waiting-soft',
 		err: 'text-danger bg-danger-soft'

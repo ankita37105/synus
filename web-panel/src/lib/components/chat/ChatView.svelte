@@ -507,7 +507,7 @@
 	}
 
 	const headBtn =
-		'pressable inline-flex h-7 items-center gap-1.5 rounded-full border border-border px-2.5 text-xs text-muted hover:border-border-strong hover:bg-hover hover:text-fg';
+		'pressable inline-flex h-7 coarse:h-11 coarse:min-w-11 items-center justify-center gap-1.5 rounded-full border border-border px-2.5 text-xs text-muted hover:border-border-strong hover:bg-hover hover:text-fg';
 
 	const STARTERS = [
 		'Research my top 5 competitors and write a short report',
@@ -531,7 +531,7 @@
 	{#if files.length > 3}
 		<button
 			type="button"
-			class="label w-full rounded-card border border-border px-3.5 py-2 text-left text-muted transition-colors hover:bg-surface hover:text-fg"
+			class="label w-full rounded-card border border-border px-3.5 py-2 coarse:min-h-11 text-left text-muted transition-colors hover:bg-surface hover:text-fg"
 			data-testid="more-files"
 			onclick={() => (filesOpen = true)}
 		>
@@ -552,9 +552,9 @@
 	{:else}
 	<header class="flex h-12 shrink-0 items-center justify-between gap-3 px-3 md:px-6" data-testid="chat-header">
 		<div class="flex min-w-0 items-center gap-2">
-			<a href="/bots" class="pressable -ml-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg md:hidden" aria-label="All bots" data-testid="back-to-bots"><Icon name="chevron-left" size={18} /></a>
+			<a href="/bots" class="pressable -ml-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg md:hidden" aria-label="All bots" data-testid="back-to-bots"><Icon name="chevron-left" size={18} /></a>
 			{#if bot}
-				<button type="button" class="pressable flex min-w-0 items-center gap-2 rounded-full py-1 pr-2 hover:bg-hover" onclick={() => shellPanel.toggle('settings')} aria-label="{bot.name} settings" data-testid="chat-bot">
+				<button type="button" class="pressable flex min-w-0 items-center gap-2 rounded-full py-1 pr-2 coarse:min-h-11 hover:bg-hover" onclick={() => shellPanel.toggle('settings')} aria-label="{bot.name} settings" data-testid="chat-bot">
 					<BotAvatar look={botLook(bot)} size="sm" />
 					<span class="truncate text-sm font-medium text-fg">{bot.name}</span>
 				</button>
@@ -582,12 +582,12 @@
 			>
 				<Icon name="layers" size={12} /> <span class="hidden sm:inline">{prefs.detail === 'all' ? 'All steps' : 'Key findings'}</span>
 			</button>
-			<button type="button" class={headBtn} data-testid="files-button" aria-label={fileCount ? `Files, ${fileCount}` : 'Files'} onclick={() => (filesOpen = true)}>
-				<Icon name="file" size={12} /> <span class="hidden sm:inline">Files</span>{#if fileCount}<span class="text-subtle tabular-nums" data-testid="files-count">{fileCount}</span>{/if}
+			<button type="button" class={headBtn} data-testid="files-button" onclick={() => (filesOpen = true)}>
+				<Icon name="file" size={12} /> <span class="sr-only sm:not-sr-only">Files</span>{#if fileCount}<span class="text-subtle tabular-nums" data-testid="files-count">{fileCount}</span>{/if}
 			</button>
 			{#if agentTotal}
-				<button type="button" class="{headBtn} {panelShown ? 'border-border-strong bg-raised !text-fg' : ''}" aria-pressed={panelShown} data-testid="agents-button" aria-label="Agents, {agentTotal}" onclick={toggleAgents}>
-					{#if waitingAgents.length}<Dot state="waiting" size={6} />{:else}<Icon name="users" size={12} />{/if} <span class="hidden sm:inline">Agents</span><span class="text-subtle tabular-nums">{agentTotal}</span>
+				<button type="button" class="{headBtn} {panelShown ? 'border-border-strong bg-raised !text-fg' : ''}" aria-pressed={panelShown} data-testid="agents-button" onclick={toggleAgents}>
+					{#if waitingAgents.length}<Dot state="waiting" size={6} />{:else}<Icon name="users" size={12} />{/if} <span class="sr-only sm:not-sr-only">Agents</span><span class="text-subtle tabular-nums">{agentTotal}</span>
 				</button>
 			{/if}
 			<button type="button" class="{headBtn} {rightShown ? 'border-border-strong bg-raised !text-fg' : ''}" aria-pressed={rightShown} aria-label="Side panel" data-testid="panel-toggle" onclick={() => (rightShown ? closePanel() : shellPanel.show(shellPanel.tab))}>
@@ -598,7 +598,7 @@
 	{#if bypass}
 		<div class="flex shrink-0 items-center justify-between gap-3 border-b border-waiting bg-waiting-soft px-5 py-1 text-xs md:px-6" role="status" data-testid="bypass-banner">
 			<span class="inline-flex min-w-0 items-start gap-2 text-fg"><Icon name="shield" size={12} class="mt-[2px] shrink-0" /><span class="min-w-0 break-words">Bypass is on: commands run without asking</span></span>
-			<button type="button" class="pressable shrink-0 rounded-full px-2 py-0.5 text-fg underline-offset-2 hover:underline disabled:opacity-50" disabled={!!threadSettings.busy[id]} onclick={() => threadSettings.setBypass(id, false)} data-testid="bypass-off">Turn off</button>
+			<button type="button" class="pressable shrink-0 rounded-full px-2 py-0.5 coarse:min-h-11 coarse:min-w-11 text-fg underline-offset-2 hover:underline disabled:opacity-50" disabled={!!threadSettings.busy[id]} onclick={() => threadSettings.setBypass(id, false)} data-testid="bypass-off">Turn off</button>
 		</div>
 	{/if}
 	{#if mission}<MissionBar threadId={id} {running} onreply={() => composer?.focus()} />{/if}
@@ -619,7 +619,7 @@
 					<div class="mt-6 w-full text-left empty:hidden"><SetupChecklist /></div>
 					<ul class="mt-6 flex flex-wrap justify-center gap-2" aria-label="Suggested tasks">
 						{#each STARTERS as st (st)}
-							<li><button type="button" class="pressable rounded-full border border-border px-3.5 py-1.5 text-sm text-muted hover:border-border-strong hover:bg-surface hover:text-fg" onclick={() => composer?.setText(st)}>{st}</button></li>
+							<li><button type="button" class="pressable rounded-full border border-border px-3.5 py-1.5 coarse:min-h-11 text-sm text-muted hover:border-border-strong hover:bg-surface hover:text-fg" onclick={() => composer?.setText(st)}>{st}</button></li>
 						{/each}
 					</ul>
 				</div>
@@ -696,7 +696,7 @@
 						<div class="flex items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm">
 							<Dot state="waiting" size={7} />
 							<span class="min-w-0 flex-1 truncate"><span class="text-fg">{a.name}</span> <span class="text-muted">needs you: {question(a)}</span></span>
-							<button type="button" class="pressable shrink-0 rounded-md px-2 py-0.5 text-sm text-accent hover:bg-hover" onclick={() => agentsPanel.show(a.task_id, a.id)}>Open</button>
+							<button type="button" class="pressable shrink-0 rounded-md px-2 py-0.5 coarse:min-h-11 coarse:min-w-11 text-sm text-accent hover:bg-hover" onclick={() => agentsPanel.show(a.task_id, a.id)}>Open</button>
 						</div>
 					{/each}
 					{#if waitingAgents.length > 3}<p class="px-1 text-xs text-subtle">and {waitingAgents.length - 3} more</p>{/if}
@@ -734,7 +734,7 @@
 					{#if bot}<ThreadsTab {bot} threadId={id} onnavigate={() => (desktop ? null : shellPanel.close())} />{/if}
 				{:else if tab === 'helpers'}
 					{#if panelTaskId}
-						<div class="flex h-full min-h-0 flex-col" aria-label="Agents" data-testid="agents-side">
+						<div class="flex h-full min-h-0 flex-col" role="region" aria-label="Agents" data-testid="agents-side">
 							<AgentsPanel taskId={panelTaskId} layout="side" onclose={closePanel} />
 						</div>
 					{:else}

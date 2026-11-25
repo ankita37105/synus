@@ -32,7 +32,7 @@
 	<input
 		id="reason-{uid}"
 		use:focus
-		class="h-8 w-full rounded-ctl border border-input-border bg-bg px-2.5 text-sm text-fg placeholder:text-subtle"
+		class="h-8 coarse:h-11 w-full rounded-ctl border border-input-border bg-bg px-2.5 text-sm coarse:text-[16px] text-fg placeholder:text-subtle"
 		placeholder="e.g. Waiting for the API key"
 		maxlength="300"
 		bind:value={reason}
@@ -42,7 +42,7 @@
 	/>
 	{#if shown}<p class="mt-1 text-meta text-danger" role="alert" data-testid="board-reason-error">{shown}</p>{/if}
 	<div class="mt-2 flex justify-end gap-1.5">
-		<button type="button" class="pressable h-7 rounded-full px-3 text-sm text-muted hover:bg-hover hover:text-fg" onclick={oncancel} data-testid="board-reason-cancel">Cancel</button>
-		<button type="submit" class="pressable h-7 rounded-full bg-inverse px-3 text-sm font-medium text-on-inverse disabled:opacity-50" disabled={busy} data-testid="board-reason-save">Block</button>
+		<button type="button" class="pressable h-7 coarse:h-11 rounded-full px-3 text-sm text-muted hover:bg-hover hover:text-fg" onclick={oncancel} data-testid="board-reason-cancel">Cancel</button>
+		<button type="submit" class="pressable h-7 coarse:h-11 rounded-full bg-inverse px-3 text-sm font-medium text-on-inverse disabled:opacity-50" disabled={busy} data-testid="board-reason-save">Block</button>
 	</div>
 </form>

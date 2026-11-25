@@ -44,7 +44,7 @@
 		<label class="sr-only" for="bt-add-{boardId}">Add an item</label>
 		<input
 			id="bt-add-{boardId}"
-			class="h-8 w-full rounded-ctl border border-border bg-transparent px-2.5 text-sm text-fg placeholder:text-subtle focus:border-input-border"
+			class="h-8 coarse:h-11 w-full rounded-ctl border border-border bg-transparent px-2.5 text-sm coarse:text-[16px] text-fg placeholder:text-subtle focus:border-input-border"
 			placeholder="+ Add item to To do"
 			maxlength="200"
 			bind:value={draft}
@@ -78,5 +78,5 @@
 			</section>
 		{/each}
 	{/if}
-	{#if fullHref}<a href={fullHref} class="text-sm text-accent hover:underline" data-testid="board-tab-full">Open the full board</a>{/if}
+	{#if fullHref}<a href={fullHref} class="inline-flex coarse:min-h-11 items-center text-sm text-accent hover:underline" data-testid="board-tab-full">Open the full board</a>{/if}
 </div>

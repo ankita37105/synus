@@ -136,7 +136,7 @@
 				placeholder="Paste a template link or id"
 				autocomplete="off"
 				spellcheck="false"
-				class="pressable h-9 min-w-0 flex-1 rounded-full border border-[var(--input-border)] bg-transparent px-4 text-[16px] text-fg placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft md:text-sm"
+				class="pressable h-9 coarse:h-11 min-w-0 flex-1 rounded-full border border-[var(--input-border)] bg-transparent px-4 text-[16px] text-fg placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft md:text-sm"
 				aria-invalid={linkError ? 'true' : undefined}
 				data-testid="template-link-input"
 			/>

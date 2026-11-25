@@ -87,7 +87,7 @@
 								</p>
 							</div>
 							{#if e.thread_id}
-								<a href="/chat/{e.thread_id}" class="pressable shrink-0 rounded-md px-2 py-0.5 text-sm text-accent hover:bg-hover" aria-label="Open {e.title}">Open</a>
+								<a href="/chat/{e.thread_id}" class="pressable inline-flex shrink-0 items-center rounded-md px-2 py-0.5 coarse:min-h-11 text-sm text-accent hover:bg-hover" aria-label="Open {e.title}">Open</a>
 							{/if}
 						</li>
 					{/each}

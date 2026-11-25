@@ -76,7 +76,7 @@
 							<input type="checkbox" class="h-4 w-4 accent-[var(--accent)]" checked={on} disabled={!on && atCap} onchange={() => toggle(b.id)} />
 							<BotAvatar look={b.look} size="sm" />
 							<span class="min-w-0 flex-1 truncate font-medium text-fg">{b.name}</span>
-							<span class="shrink-0 font-mono text-micro text-subtle">@{b.handle}</span>
+							<span class="shrink-0 font-mono text-micro text-muted">@{b.handle}</span>
 							{#if picked[0] === b.id}<span class="shrink-0 text-micro text-accent">Lead</span>{/if}
 						</label>
 					</li>

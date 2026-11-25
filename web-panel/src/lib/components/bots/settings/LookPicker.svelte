@@ -73,7 +73,7 @@
 					tabindex={i === colorIdx ? 0 : -1}
 					data-testid="look-color"
 					data-value={c.index}
-					class="pressable flex h-10 w-10 items-center justify-center justify-self-center rounded-full border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {on
+					class="pressable flex h-10 w-10 coarse:h-11 coarse:w-11 items-center justify-center justify-self-center rounded-full border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {on
 						? 'border-fg bg-surface'
 						: 'border-transparent hover:bg-hover'}"
 					onclick={() => set({ color: c.index })}

@@ -39,7 +39,7 @@
 			<span class="flex items-center gap-2">
 				{#if brief.generated_at}<span class="text-meta text-subtle">{ago(brief.generated_at)}</span>{/if}
 				{#if ondismiss}
-					<button type="button" class="pressable inline-flex h-6 w-6 items-center justify-center rounded-full text-subtle hover:bg-hover hover:text-fg" aria-label="Dismiss" onclick={ondismiss}>
+					<button type="button" class="pressable inline-flex h-6 w-6 coarse:h-11 coarse:w-11 items-center justify-center rounded-full text-subtle hover:bg-hover hover:text-fg" aria-label="Dismiss" onclick={ondismiss}>
 						<Icon name="x" size={13} />
 					</button>
 				{/if}

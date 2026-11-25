@@ -65,7 +65,7 @@
 				<span class="flex items-center gap-2">
 					<span class="min-w-0 flex-1 truncate text-sm text-fg">{title}</span>
 					{#if busy(id)}<Dot state="running" size={6} label="Working:" />{/if}
-					<span class="shrink-0 text-micro text-subtle">{rowTime(at)}</span>
+					<span class="shrink-0 text-micro {threadId === id ? 'text-muted' : 'text-subtle'}">{rowTime(at)}</span>
 				</span>
 				{#if preview}<span class="block truncate text-meta text-muted">{preview}</span>{/if}
 			</span>
@@ -74,7 +74,7 @@
 		{#if !main && id}
 			<button
 				type="button"
-				class="pressable absolute right-1 top-1 grid h-8 w-8 place-items-center rounded-full text-subtle opacity-0 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100"
+				class="pressable absolute right-1 top-1 grid h-8 w-8 coarse:h-11 coarse:w-11 place-items-center rounded-full text-subtle opacity-0 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100"
 				aria-label="Delete chat: {title}"
 				onclick={() => (deleting = { id, title })}><Icon name="trash" size={13} /></button
 			>

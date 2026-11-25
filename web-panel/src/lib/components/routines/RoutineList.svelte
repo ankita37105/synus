@@ -28,7 +28,7 @@
 		{#if onadd}
 			<button
 				type="button"
-				class="pressable grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				class="pressable grid h-8 w-8 coarse:h-11 coarse:w-11 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 				aria-label="Add routine"
 				data-testid="routine-add"
 				onclick={onadd}
@@ -64,8 +64,8 @@
 						{#if onmove}
 							<button
 								type="button"
-								class="pressable h-7 shrink-0 rounded-full border border-border-strong px-2.5 text-micro text-fg hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-								aria-label="Move {j.name} to a routine"
+								class="pressable h-7 coarse:h-11 shrink-0 rounded-full border border-border-strong px-2.5 text-micro text-fg hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								aria-label="Move to routine: {j.name}"
 								data-testid="routine-legacy-move"
 								onclick={() => onmove?.(j)}
 							>

@@ -98,15 +98,15 @@
 		<header class="flex h-12 shrink-0 items-center justify-between border-b border-border px-2 md:hidden {inBot || isList ? '!hidden' : ''}">
 			<button
 				type="button"
-				class="pressable flex h-10 w-10 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg"
+				class="pressable flex h-11 w-11 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg"
 				aria-label="Open menu"
 				aria-haspopup="dialog"
 				aria-expanded={drawer}
 				bind:this={menuBtn}
 				onclick={() => (drawer = true)}><Icon name="menu" size={18} /></button
 			>
-			<a href="/chat" class="flex items-center" aria-label="Synus"><Logo size={18} /></a>
-			<a href="/chat/new" class="pressable flex h-10 w-10 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg" aria-label="New chat"><Icon name="compose" size={17} /></a>
+			<a href="/chat" class="flex min-h-11 items-center px-2" aria-label="Synus"><Logo size={18} /></a>
+			<a href="/chat/new" class="pressable flex h-11 w-11 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg" aria-label="New chat"><Icon name="compose" size={17} /></a>
 		</header>
 		<main id="main" tabindex="-1" bind:this={mainEl} class="min-h-0 flex-1 outline-none {inBot ? 'overflow-hidden' : 'overflow-y-auto'}">
 			{#if isList}

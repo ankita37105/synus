@@ -69,14 +69,14 @@
 		<span class="flex min-w-0 flex-1 flex-col">
 			<span class="flex min-w-0 items-center gap-1.5">
 				<span class="truncate text-sm {unread ? 'font-semibold' : 'font-medium'} text-fg" data-testid="channel-row-name"
-					><span class="text-subtle" aria-hidden="true">#</span><span class="sr-only">Channel </span>{channel.name}</span
+					><span class={selected ? 'text-muted' : 'text-subtle'} aria-hidden="true">#</span><span class="sr-only">Channel </span>{channel.name}</span
 				>
-				<span class="inline-flex shrink-0 items-center gap-0.5 text-micro text-subtle" title={memberText}
+				<span class="inline-flex shrink-0 items-center gap-0.5 text-micro {selected ? 'text-muted' : 'text-subtle'}" title={memberText}
 					><Icon name="users" size={12} /><span aria-hidden="true">{count}</span><span class="sr-only"
 						>{memberText}</span
 					></span
 				>
-				<span class="ml-auto shrink-0 pl-1 text-micro tabular-nums {unread ? 'text-fg-2' : 'text-subtle'}"
+				<span class="ml-auto shrink-0 pl-1 text-micro tabular-nums {unread || selected ? 'text-fg-2' : 'text-subtle'}"
 					>{time}</span
 				>
 			</span>
@@ -87,7 +87,7 @@
 					{:else if working}
 						<span class="shimmer">Working…</span>
 					{:else}
-						<span class="text-subtle">No messages yet</span>
+						<span class={selected ? 'text-muted' : 'text-subtle'}>No messages yet</span>
 					{/if}
 				</span>
 				{#if unread > 0}

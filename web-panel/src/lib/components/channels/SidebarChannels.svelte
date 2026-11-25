@@ -53,7 +53,7 @@
 		<h2 class="eyebrow flex items-center gap-1 px-2 pb-1">
 			<button
 				type="button"
-				class="pressable flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2.5 py-0.5 text-left hover:text-fg"
+				class="pressable flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2.5 py-0.5 coarse:min-h-11 text-left hover:text-fg"
 				style="font:inherit;letter-spacing:inherit;text-transform:inherit"
 				aria-expanded={open}
 				aria-controls="sb-channels-body"
@@ -64,7 +64,7 @@
 			</button>
 			<button
 				type="button"
-				class="pressable grid h-6 w-6 shrink-0 place-items-center rounded-md text-subtle hover:bg-hover hover:text-fg"
+				class="pressable grid h-6 w-6 coarse:h-11 coarse:w-11 shrink-0 place-items-center rounded-md text-subtle hover:bg-hover hover:text-fg"
 				aria-label="New channel"
 				data-testid="new-channel-open"
 				onclick={() => (creating = true)}

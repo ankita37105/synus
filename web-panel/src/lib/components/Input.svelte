@@ -57,7 +57,7 @@
 			{oninput}
 			aria-invalid={error ? 'true' : undefined}
 			aria-describedby={error || hint ? descId : undefined}
-			class="pressable h-10 w-full rounded-ctl border bg-transparent px-3 text-[16px] text-fg md:text-base placeholder:text-subtle hover:border-input-border-hover focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft disabled:opacity-50 {error
+			class="pressable h-10 coarse:h-11 w-full rounded-ctl border bg-transparent px-3 text-[16px] text-fg md:text-base placeholder:text-subtle hover:border-input-border-hover focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft disabled:opacity-50 {error
 				? 'border-danger'
 				: 'border-input-border'} {mono ? 'font-mono text-sm' : ''} {trailing ? 'pr-11' : ''}"
 		/>

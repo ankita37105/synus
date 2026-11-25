@@ -293,9 +293,9 @@
 	const usageLine = $derived(usageText(usage));
 
 	const optionCls =
-		'pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-40';
+		'pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 coarse:min-h-11 text-left text-sm hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-40';
 	const triggerCls =
-		'pressable flex h-10 w-full items-center gap-2 rounded-ctl border border-[var(--input-border)] bg-transparent px-3 text-left text-base text-fg hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft';
+		'pressable flex h-10 coarse:h-11 w-full items-center gap-2 rounded-ctl border border-[var(--input-border)] bg-transparent px-3 text-left text-base text-fg hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft';
 </script>
 
 <form class="bs flex w-full flex-col text-fg {cls}" data-testid="bot-settings" data-dirty={dirty} onsubmit={save} novalidate>
@@ -328,7 +328,7 @@
 					<p class="truncate text-base font-medium">{draft.name.trim() || 'Untitled bot'}</p>
 					<div class="mt-0.5 flex items-center gap-2">
 						{#if draft.label.trim()}<span class="truncate rounded-full bg-raised px-2 text-micro leading-5 text-muted">{draft.label.trim()}</span>{/if}
-						<button type="button" class="text-sm text-muted underline-offset-2 hover:text-fg hover:underline" onclick={() => (lookOpen = !lookOpen)} aria-expanded={lookOpen} aria-controls={ids.look}>
+						<button type="button" class="text-sm coarse:inline-flex coarse:min-h-11 coarse:items-center text-muted underline-offset-2 hover:text-fg hover:underline" onclick={() => (lookOpen = !lookOpen)} aria-expanded={lookOpen} aria-controls={ids.look}>
 							{lookOpen ? 'Done' : 'Change look'}
 						</button>
 					</div>
@@ -422,7 +422,7 @@
 									aria-label="Search models"
 									autocomplete="off"
 									spellcheck="false"
-									class="h-8 w-full rounded-md border border-border bg-surface pl-8 pr-2 text-[16px] text-fg placeholder:text-subtle focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent md:text-sm"
+									class="h-8 coarse:h-11 w-full rounded-md border border-border bg-surface pl-8 pr-2 text-[16px] text-fg placeholder:text-subtle focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent md:text-sm"
 									data-testid="bot-model-search"
 								/>
 							</div>
@@ -655,7 +655,7 @@
 						autocomplete="off"
 						aria-invalid={show.budget ? 'true' : undefined}
 						aria-describedby={ids.budgetDesc}
-						class="pressable h-10 w-full rounded-ctl border bg-transparent pl-7 pr-3 text-[16px] tabular-nums text-fg placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft md:text-base {show.budget
+						class="pressable h-10 coarse:h-11 w-full rounded-ctl border bg-transparent pl-7 pr-3 text-[16px] tabular-nums text-fg placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft md:text-base {show.budget
 							? 'border-danger'
 							: 'border-[var(--input-border)]'}"
 					/>
@@ -676,7 +676,7 @@
 		</span>
 		<button
 			type="button"
-			class="pressable ml-auto inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			class="pressable ml-auto inline-flex h-8 coarse:h-11 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 			data-testid="bot-archive"
 			onclick={() => onarchive?.()}
 		>

@@ -4,6 +4,8 @@
  * Keep existing names: many components use them. Add new names, never rename.
  * @type {import('tailwindcss').Config}
  */
+import plugin from 'tailwindcss/plugin';
+
 export default {
 	content: ['./src/**/*.{html,js,svelte,ts}'],
 	theme: {
@@ -103,5 +105,8 @@ export default {
 			}
 		}
 	},
-	plugins: []
+	plugins: [
+		// `coarse:` = touch screens (finger-sized targets: 44px)
+		plugin(({ addVariant }) => addVariant('coarse', '@media (pointer: coarse)'))
+	]
 };

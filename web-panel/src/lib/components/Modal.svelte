@@ -87,7 +87,7 @@
 					type="button"
 					data-close
 					aria-label="Close"
-					class="pressable -mr-2 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg"
+					class="pressable -mr-2 -mt-1 flex h-8 w-8 coarse:h-11 coarse:w-11 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg"
 					onclick={onclose}><Icon name="x" size={16} /></button
 				>
 			</header>

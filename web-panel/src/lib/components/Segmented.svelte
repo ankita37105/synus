@@ -19,9 +19,9 @@
 		<button
 			type="button"
 			aria-pressed={value === o.value}
-			class="pressable inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 {size === 'sm'
-				? 'h-7 text-sm'
-				: 'h-8 text-label'} {value === o.value
+			class="pressable inline-flex coarse:min-w-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 {size === 'sm'
+				? 'h-7 coarse:h-11 text-sm'
+				: 'h-8 coarse:h-11 text-label'} {value === o.value
 				? 'bg-raised text-fg'
 				: 'text-muted hover:text-fg'}"
 			onclick={() => {
