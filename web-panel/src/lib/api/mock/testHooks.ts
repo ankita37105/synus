@@ -13,6 +13,7 @@ import { botMakesRoutine, routinesSnapshot } from './routines';
 import { controlHooks } from './botControls';
 import { templateHooks } from './templates';
 import { defaultBot } from './bots';
+import { seedHelpers } from './botRoster';
 import type { SynusNode } from '../types';
 
 export function installTestHooks() {
@@ -141,6 +142,12 @@ export function installTestHooks() {
 			connectors: () => S.connectors.map((c) => ({ id: c.id, type: c.type, label: c.label, catalog_id: c.catalog_id })),
 			files: () => S.files.map((f) => ({ id: f.id, name: f.name, size: f.size, thread_id: f.thread_id })),
 			projects: () => S.projects.map((p) => ({ id: p.id, name: p.name, node_id: p.node_id, status: p.status })),
+			/** add the six helper bots the channel / bot-message mocks use (Engineer @eng, Researcher, ...) */
+			async seedHelperBots() {
+				const a = await authenticate();
+				if (!a) throw new Error('not logged in');
+				seedHelpers(a.user.id);
+			},
 			/** add bots with fixed ids (e.g. the memory mock's bot-ana / bot-ron) to the signed-in user */
 			async seedBots(list: { id: string; name: string }[]) {
 				const a = await authenticate();

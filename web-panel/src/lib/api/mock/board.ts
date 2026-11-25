@@ -17,8 +17,8 @@ export const MOCK_BOARD_BOTS = [
 
 /** the user's bots (the Phase 1 bots mock), or the sample bots when it has none */
 function botsOf(uid: string): { id: string; name: string }[] {
-	const own = S.bots.filter((b) => b.user_id === uid && !b.archived_at);
-	return own.length ? own : MOCK_BOARD_BOTS;
+	const own: { id: string; name: string }[] = S.bots.filter((b) => b.user_id === uid && !b.archived_at);
+	return [...own, ...MOCK_BOARD_BOTS.filter((s) => !own.some((b) => b.id === s.id))];
 }
 const hasBot = (uid: string, id: string) => botsOf(uid).some((b) => b.id === id);
 

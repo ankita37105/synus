@@ -125,7 +125,7 @@
 	}
 </script>
 
-<div class="flex w-full flex-col {cls}" data-testid="bot-settings-panel">
+<div class="flex w-full flex-col {cls}" data-testid="bot-controls-panel">
 	{#if !ready}
 		<div class="flex justify-center py-10"><Spinner /></div>
 	{:else}

@@ -16,7 +16,7 @@ const SEED: { handle: string; name: string; label: string; shape: BotAvatarShape
 	{ handle: 'ops', name: 'Ops', label: 'Operations', shape: 'ring', color: 8 }
 ];
 
-function seedHelpers(uid: string) {
+export function seedHelpers(uid: string) {
 	const def = ownDefault(uid);
 	const mine = S.bots.filter((b) => b.user_id === uid);
 	if (mine.length > 1) return;
@@ -25,7 +25,7 @@ function seedHelpers(uid: string) {
 		if (mine.some((b) => b.handle === s.handle)) return;
 		S.bots.push({
 			...def,
-			id: rid('bot'),
+			id: `${rid('bot')}_${s.handle}`, // the _handle suffix lets tests pick a bot's rows
 			handle: s.handle,
 			name: s.name,
 			label: s.label,

@@ -62,7 +62,8 @@ test('create a bot, its DM opens, switch bots, rename in settings, archive rules
 	await page.getByRole('dialog').getByRole('button', { name: /Archive/ }).click();
 	await expect(page).toHaveURL(defaultUrl);
 	await expect(row(page, renamed)).toHaveCount(0);
-	await page.getByTestId('chat-bot').click();
+	// the bot name toggles the panel: open it only when the archive left it closed
+	if (!(await page.getByTestId('bot-settings-panel').isVisible())) await page.getByTestId('chat-bot').click();
 	await expect(page.getByTestId('bot-settings-panel')).toContainText('default bot can');
 	await expect(page.getByTestId('bot-settings-panel').getByTestId('archive-bot')).toHaveCount(0);
 });

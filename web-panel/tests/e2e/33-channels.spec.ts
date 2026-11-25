@@ -4,7 +4,7 @@ import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 // channel, add / remove members, change the lead, the cap of 6, @mention routing and the lead
 // answering when nobody is named.
 
-type Hooks = { fastOnboard(): Promise<void> };
+type Hooks = { fastOnboard(): Promise<void>; seedHelperBots(): Promise<void> };
 const mock = <T,>(page: Page, fn: (m: Hooks) => T | Promise<T>) =>
 	page.evaluate(`(${fn.toString()})(window.__synusMock)`) as Promise<T>;
 
@@ -23,6 +23,7 @@ test.beforeAll(async ({ browser }) => {
 	await expect(page).toHaveURL(/\/chat$/);
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await mock(page, (m) => m.fastOnboard());
+	await mock(page, (m) => m.seedHelperBots());
 	await page.goto('/chat');
 });
 test.afterAll(async () => {
