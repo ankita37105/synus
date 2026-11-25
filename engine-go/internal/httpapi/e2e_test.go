@@ -547,7 +547,8 @@ func TestE2E_FullNodeLifecycle(t *testing.T) {
 	run := decodeData[wire.RunData](t, rf)
 	if run.TaskID != taskID || run.ThreadID != threadID || run.Mode != "deep" ||
 		run.Model.SecretID != secID || run.Model.Model != "gpt-test" ||
-		len(run.Messages) != 1 || run.Messages[0].Content != "make a Tetris game" {
+		len(run.Messages) != 1 || !strings.HasSuffix(run.Messages[0].Content, "make a Tetris game") {
+		// (an old node gets the renamed default bot's name restated in front: botrun.Preamble)
 		t.Fatalf("run = %+v", run)
 	}
 	node.ack(rf, true, "")
