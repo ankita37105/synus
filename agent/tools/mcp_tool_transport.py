@@ -34,6 +34,13 @@ def _content_type_base(resp) -> str:
     return resp.headers.get("content-type", "").split(";")[0].strip().lower()
 
 
+def _run_token_hooks(server_name: str, url: str) -> dict:
+    """SYNUS: ``{"request": [hook]}`` adding the in-flight call's run token (synus-connectors only)."""
+    from tools.synus_run_token import make_request_hook
+    hook = make_request_hook(server_name, url)
+    return {"request": [hook]} if hook is not None else {}
+
+
 def _is_2xx(resp) -> bool:
     return 200 <= resp.status_code < 300
 
@@ -581,7 +588,8 @@ class MCPServerTransportMixin:
         inner_transport = httpx.AsyncHTTPTransport(verify=ssl_verify, **_present(cert=client_cert))
         client_kwargs: dict = {"follow_redirects": True, "timeout": httpx.Timeout(float(connect_timeout), read=300.0),
                                **({"headers": headers} if headers else {}),
-                               "event_hooks": {"response": [_make_http_rejection_recorder(self._http_rejection)]},
+                               "event_hooks": {"response": [_make_http_rejection_recorder(self._http_rejection)],
+                                               **_run_token_hooks(self.name, url)},  # SYNUS: X-Synus-Run-Token
                                "transport": _make_mcp_body_cap_transport(httpx, inner_transport),
                                **_present(mounts=_mcp_proxy_mounts(httpx, url, ssl_verify, client_cert, self.name),
                                           auth=oauth_auth)}

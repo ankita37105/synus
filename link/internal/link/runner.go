@@ -142,6 +142,7 @@ func (h *Handler) handleRun(f Frame) {
 		rr.Provider = vault.ProviderRef(taskProviderID(d.TaskID))
 	}
 	if err == nil {
+		rr.ConnectorRunToken = connectorRunToken(d) // hub attributes connector calls to this task
 		rr.ModelOptions = withModeOptions(d.Mode, h.poolFallbackOptions(d)) // this run's own fallback chain (sealed pool members) + Deep reasoning effort
 	}
 	if err == nil && d.Mission != nil {

@@ -591,6 +591,8 @@ class _RunLaunch:
     walked_from: Optional[str] = None  # the swept stored session the chain moved past (``bind_api_steps``)
     # SYNUS: per-run bypass ``(approvals_off, subagent_auto_approve)`` from the request body.
     approval_bypass: tuple[bool, bool] = (False, False)
+    # SYNUS: the run's scoped hub token for connector calls (tools/synus_run_token.py); never logged.
+    connector_token: str = ""
 
     @property
     def approval_session_key(self) -> str:
@@ -723,6 +725,12 @@ def _run_approval_bypass(body: dict, session_key=None) -> tuple[bool, bool]:
     (gateway/platforms/api_server_bypass_grant.py); otherwise none."""
     from gateway.platforms.api_server_bypass_grant import granted_approval_bypass
     return granted_approval_bypass(body, session_key, _requested_approval_bypass(body))
+
+
+def _run_connector_token(body) -> str:
+    """SYNUS: the well-formed ``connector_run_token`` of the body (tools/synus_run_token.py)."""
+    from tools.synus_run_token import token_from_body
+    return token_from_body(body)
 
 
 def _requested_approval_bypass(body: dict) -> tuple[bool, bool]:
@@ -898,7 +906,8 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             **{k: agent_overrides.get(k) for k in ("requested_model", "requested_provider", "model_options")}),
         request_profile=_api_server._api_request_profile.get(),
         turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None,
-        approval_bypass=_run_approval_bypass(body, gateway_session_key))  # SYNUS: grant-gated per-run Bypass
+        approval_bypass=_run_approval_bypass(body, gateway_session_key),  # SYNUS: grant-gated per-run Bypass
+        connector_token=_run_connector_token(body))
     # A canonical Bot Chat that a Desktop holds live is that Desktop's to run: executing here would
     # be a second writer beside its lease (#114959). The owner's mailbox takes the turn and its
     # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.
@@ -913,11 +922,15 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
         from tools.approval_context import drop_run_approval_bypass, hold_run_approval_bypass
         approvals_off, subagent_auto = launch.approval_bypass
         hold_run_approval_bypass(run_id, approvals_off=approvals_off, subagent_auto_approve=subagent_auto)
+        from tools.synus_run_token import hold_run_token
+        hold_run_token(run_id, launch.connector_token)  # SYNUS
         refused = await _admit_run_to_authority(
             self, launch, run_id, session_history_delivery, _declared_selected,
             idempotency_scope, idempotency_key, _openai_error)
         if refused is not None:
             drop_run_approval_bypass(run_id)
+            from tools.synus_run_token import drop_run_token
+            drop_run_token(run_id)
             return refused
     self._activate_admitted_request()
     if admitted is not None:
@@ -991,6 +1004,10 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
                 approvals_off, subagent_auto = run.approval_bypass
                 resets.append((set_run_approval_bypass(
                     approvals_off=approvals_off, subagent_auto_approve=subagent_auto), reset_run_approval_bypass))
+            # SYNUS: the run's scoped hub token for connector calls, a contextvar like the Bypass.
+            if getattr(run, "connector_token", ""):
+                from tools.synus_run_token import reset_run_token, set_run_token
+                resets.append((set_run_token(run.connector_token), reset_run_token))
             # chat_id carries the raw session id like _run_agent() does; without it
             # tools.async_delegation sees no HERMES_SESSION_CHAT_ID and forces delegations sync.
             session_tokens = self._bind_api_server_session(
@@ -1230,6 +1247,8 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
         _unregister_approval_notify(run.approval_session_key)
         from tools.approval_context import drop_run_approval_bypass
         drop_run_approval_bypass(run_id)  # SYNUS: a turn that never drained must not keep its Bypass
+        from tools.synus_run_token import drop_run_token
+        drop_run_token(run_id)
         with suppress(Exception):
             loop.call_soon(run.put_event, None)  # close after the queued events
         _retire_live_run(self, run_id)
