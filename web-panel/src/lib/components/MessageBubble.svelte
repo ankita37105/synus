@@ -11,6 +11,8 @@
 	import RoutineSystemLine from './routines/RoutineSystemLine.svelte';
 	import { routineMeta } from '$lib/api/routines';
 	import { isImage } from '$lib/util/files';
+	import { bots, botLook } from '$lib/state/bots.svelte';
+	import BotAvatar from './bots/BotAvatar.svelte';
 
 	interface Props {
 		message: Message;
@@ -19,6 +21,9 @@
 	}
 	let { message, onretry, canRetry = false }: Props = $props();
 	let copied = $state(false);
+	// a message another bot sent this one (bot-to-bot): stored as role user, written by a bot
+	const fromBot = $derived(message.role === 'user' && message.author_kind === 'bot' ? bots.byId(message.author_bot_id) : undefined);
+	const fromBotUnknown = $derived(message.role === 'user' && message.author_kind === 'bot' && !fromBot);
 	let traceOpen = $state(false);
 
 	// reasoning trace (transient, only while this session received it) and the empty-reply states
@@ -54,7 +59,17 @@
 	}
 </script>
 
-{#if message.role === 'user'}
+{#if fromBot || fromBotUnknown}
+	<div class="rise flex justify-start gap-2.5" data-testid="bot-message-in" data-author-bot-id={message.author_bot_id ?? ''}>
+		{#if fromBot}<BotAvatar look={botLook(fromBot)} size="sm" />{/if}
+		<div class="min-w-0 max-w-[80%]">
+			<p class="mb-1 text-micro text-subtle">From {fromBot ? fromBot.name : 'another bot'}</p>
+			<div class="break-words rounded-island rounded-tl-md border border-border bg-bubble-bot px-4 py-2.5 text-base leading-relaxed text-fg">
+				<p class="whitespace-pre-wrap">{message.content}</p>
+			</div>
+		</div>
+	</div>
+{:else if message.role === 'user'}
 	<div class="rise flex justify-end">
 		<div class="max-w-[80%] break-words rounded-island rounded-br-md bg-surface px-4 py-2.5 text-base leading-relaxed text-fg" data-testid="user-bubble">
 			{#if parts.text}<p class="whitespace-pre-wrap">{parts.text}</p>{/if}
