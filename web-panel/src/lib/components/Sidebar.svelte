@@ -33,7 +33,7 @@
 		{ href: '/projects', label: 'Projects', icon: 'folder' },
 		{ href: '/activity', label: 'Activity', icon: 'activity' },
 		{ href: '/fleet', label: 'Fleet', icon: 'layers' },
-		{ href: '/scheduled', label: 'Scheduled', icon: 'clock' },
+		{ href: '/scheduled', label: 'Server jobs (legacy)', icon: 'clock' },
 		{ href: '/memory', label: 'Memory', icon: 'archive' },
 		{ href: '/servers', label: 'Servers', icon: 'server' },
 		{ href: '/settings/connectors', label: 'Connectors', icon: 'plug', section: 'connectors' },

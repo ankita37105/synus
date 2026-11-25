@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Scheduled jobs on one online server, one card each: name, next run in plain words, the last
 	// result, and which chat the results go to. Pause/resume, run now, edit, delete and past runs.
-	import { agentApi, scheduleText, type AgentJob, type AgentJobRun } from '$lib/api';
+	import { agentApi, api, scheduleText, type AgentJob, type AgentJobRun } from '$lib/api';
 	import type { SynusNode } from '$lib/api/types';
 	import { app } from '$lib/state/app.svelte';
 	import { toast } from '$lib/state/toast.svelte';
@@ -56,6 +56,19 @@
 		busy = j.id;
 		try {
 			replace(on ? await agentApi.resumeJob(node.id, j.id) : await agentApi.pauseJob(node.id, j.id));
+		} catch (e) {
+			toast.err(e);
+		} finally {
+			busy = null;
+		}
+	}
+
+	async function moveToRoutine(j: AgentJob) {
+		busy = j.id;
+		try {
+			await api.moveJobToRoutine(node.id, j.id);
+			replace({ ...j, enabled: false, state: 'paused', next_run_at: null });
+			toast.ok(`Moved “${j.name}” to a routine. It is paused here.`);
 		} catch (e) {
 			toast.err(e);
 		} finally {
@@ -171,6 +184,7 @@
 						aria-label="History of {j.name}"
 						onclick={() => toggleHistory(j)}>History</button
 					>
+					<Button size="sm" variant="ghost" label="Move {j.name} to a routine" onclick={() => moveToRoutine(j)}>Move to routine</Button>
 					<Button size="sm" variant="ghost" label="Delete {j.name}" onclick={() => (deleting = j)}>Delete</Button>
 				</div>
 				{#if open === j.id}

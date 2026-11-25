@@ -37,17 +37,54 @@ func migrateProjects(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(user_id, project_id, status)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(user_id, parent_task_id)`,
-		`CREATE TABLE IF NOT EXISTS llm_usage_daily(
-		   user_id TEXT NOT NULL,
-		   day     TEXT NOT NULL,
-		   count   INTEGER NOT NULL DEFAULT 0,
-		   PRIMARY KEY(user_id, day))`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			return err
 		}
 	}
-	return nil
+	return migrateLLMUsage(db)
+}
+
+// migrateLLMUsage creates llm_usage_daily with the per-bot shape (migration 028:
+// PK (user_id, day, bot_id), bot_id '' = not attributed) or rebuilds a dev
+// table that still has the old (user_id, day) primary key.
+func migrateLLMUsage(db *sql.DB) error {
+	const ddl = `(
+		   user_id    TEXT NOT NULL,
+		   day        TEXT NOT NULL,
+		   bot_id     TEXT NOT NULL DEFAULT '',
+		   count      INTEGER NOT NULL DEFAULT 0,
+		   tokens_in  INTEGER NOT NULL DEFAULT 0,
+		   tokens_out INTEGER NOT NULL DEFAULT 0,
+		   PRIMARY KEY(user_id, day, bot_id))`
+	var cols, hasBot int
+	if err := db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(name = 'bot_id'), 0) FROM pragma_table_info('llm_usage_daily')`).Scan(&cols, &hasBot); err != nil {
+		return err
+	}
+	if cols == 0 {
+		_, err := db.Exec(`CREATE TABLE IF NOT EXISTS llm_usage_daily` + ddl)
+		return err
+	}
+	if hasBot > 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, q := range []string{
+		`DROP TABLE IF EXISTS llm_usage_daily_v2`,
+		`CREATE TABLE llm_usage_daily_v2` + ddl,
+		`INSERT INTO llm_usage_daily_v2(user_id, day, bot_id, count) SELECT user_id, day, '', count FROM llm_usage_daily`,
+		`DROP TABLE llm_usage_daily`,
+		`ALTER TABLE llm_usage_daily_v2 RENAME TO llm_usage_daily`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return fmt.Errorf("migrate llm_usage_daily: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 const projectCols = `id, user_id, name, slug, node_id, status, max_parallel, created_at, updated_at`
@@ -240,13 +277,5 @@ func (s *Store) IncrLLMUsage(ctx context.Context, userID, day string, n int64) (
 	if err := validateUserID(userID); err != nil {
 		return 0, err
 	}
-	var total int64
-	err := s.control.QueryRowContext(ctx,
-		`INSERT INTO llm_usage_daily(user_id, day, count) VALUES(?,?,?)
-		 ON CONFLICT(user_id, day) DO UPDATE SET count = count + excluded.count
-		 RETURNING count`, userID, day, n).Scan(&total)
-	if err != nil {
-		return 0, fmt.Errorf("store: llm usage: %w", err)
-	}
-	return total, nil
+	return s.AddBotLLMUsage(ctx, userID, "", day, n, 0, 0)
 }

@@ -451,6 +451,21 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 	if t.ParentTaskID != "" {
 		run.Messages = []wire.ChatMessage{{Role: "user", Content: t.Prompt}}
 		query = t.Prompt
+	} else if th.Kind == contracts.ThreadKindRoutine {
+		// A routine run is a fresh session that sees only its own hub-written
+		// input, never the transcripts of earlier runs.
+		content := t.Prompt
+		if hist, err := o.st.ListMessages(ctx, t.UserID, t.ThreadID); err == nil {
+			for _, m := range hist {
+				if m.TaskID == t.ID && m.Role == "user" {
+					content = m.Content
+					break
+				}
+			}
+		}
+		run.Messages = []wire.ChatMessage{{Role: "user", Content: content}}
+		run.FreshSession = true
+		query, ownContent = content, content
 	} else {
 		history, err := o.st.ListMessages(ctx, t.UserID, t.ThreadID)
 		if err != nil {
@@ -532,6 +547,9 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 		} else {
 			botrun.PrependPreamble(run.Messages, botrun.Preamble(bot))
 		}
+	}
+	if th.Kind == contracts.ThreadKindRoutine && nerr == nil && wire.HasCap(node.Caps, wire.CapRoutines) {
+		run.Routine = o.routineRunFor(ctx, t)
 	}
 	rc := o.BuildContextFor(ctx, t.UserID, bot.ID, query, t.ProjectID, exclude)
 	run.Context = &rc
@@ -651,6 +669,7 @@ func (o *Orch) afterTerminal(t contracts.Task, pump bool) {
 			// cycle after the backoff instead of the 30-min safety net. The
 			// link path calls this too; MissionTaskFinished applies once.
 			o.MissionTaskFinished(ctx, t.UserID, t)
+			o.RoutineTaskFinished(ctx, t.UserID, t) // routines: finish the run, post the result
 		}
 		o.stopChildren(ctx, t)
 	})

@@ -229,7 +229,7 @@ func (s *server) servePool(w http.ResponseWriter, r *http.Request, wireName stri
 		// The incoming request was charged in llmBegin (first attempt); every
 		// failover attempt is a further upstream call and is charged too.
 		// Same counter as the per-request one (persisted when the store can).
-		if n >= 1 && !s.spendLLMBudget(ctx, userID) {
+		if n >= 1 && !s.spendLLMBudgetBot(ctx, userID, recBot(w)) {
 			break
 		}
 		n++

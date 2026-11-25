@@ -73,6 +73,7 @@ func (s *server) initCloud() {
 	s.skills = loadSkills()
 	cfg.ConnectorTools = withSkillTools(base, s.skills)
 	s.cloud = cloudagent.New(cfg)
+	s.orch.SetCloudRunner(s) // routine runs of cloud bots (cloud_routine.go)
 	go func() {
 		<-s.deps.Link.Done()
 		s.cloud.Close()
@@ -211,89 +212,15 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, f
 		writeErrCode(w, http.StatusServiceUnavailable, "cloud_unavailable", "Synus cloud is not enabled on this hub")
 		return true
 	}
-	poolRun := false
-	model := strings.TrimSpace(m.model)
-	auto := strings.EqualFold(model, llm.AutoModel)
-	secretID := m.secretID
-	var client llm.Client
-	var fallbacks []cloudagent.Fallback
-	if !auto && model != "" {
-		if cp, ok := s.poolByAlias(ctx, userID, model); ok {
-			live := s.livePool(ctx, userID, cp)
-			first := ""
-			for _, pm := range live.Members {
-				if pm.Enabled {
-					first = pm.SecretID
-					break
-				}
-			}
-			if first == "" {
-				if fallback {
-					return false
-				}
-				writeErrCode(w, http.StatusBadRequest, "model_unavailable", "that pool has no usable hub-stored key")
-				return true
-			}
-			// The pool client balances and fails over by itself (before the first
-			// delta); the agent's own retry calls Stream again and gets another member.
-			client, model, secretID = s.poolClient(userID, live), cp.Alias, first
-			poolRun = true
+	res, cerr := s.resolveCloudModel(ctx, userID, m, fallback)
+	if cerr != nil {
+		if fallback && cerr.soft {
+			return false
 		}
+		writeErrCode(w, cerr.status, cerr.code, cerr.msg)
+		return true
 	}
-	if !auto && !poolRun {
-		if secretID == "" {
-			id, ok, err := s.deps.HubKeys.Default(ctx, userID)
-			if err != nil {
-				log.Printf("httpapi: cloud default key: %v", err)
-				if fallback {
-					return false
-				}
-				writeErr(w, http.StatusInternalServerError, "could not load model keys")
-				return true
-			}
-			if !ok {
-				if fallback {
-					return false
-				}
-				writeErrCode(w, http.StatusBadRequest, "no_model", "add a model key first")
-				return true
-			}
-			secretID = id
-		}
-		c, defModel, err := s.deps.HubKeys.Client(ctx, userID, secretID)
-		switch {
-		case err != nil && model == "" && errors.Is(err, hubkeys.ErrNoModel):
-			auto = true // the key names no model: let the hub choose
-		case err != nil:
-			writeErrCode(w, http.StatusBadRequest, "model_unavailable", "that model key cannot be used for Synus cloud")
-			return true
-		default:
-			client = c
-			if model == "" {
-				model = strings.TrimSpace(defModel)
-			}
-			if model == "" {
-				auto = true
-			}
-		}
-	}
-	if !auto && !poolRun {
-		// A fixed model still gets somewhere to go when it returns nothing: the
-		// other members of a pool that holds it, else the default models of the
-		// user's other hub keys.
-		client, fallbacks = s.fixedModelFallbacks(ctx, userID, secretID, model, client)
-	}
-	if auto {
-		pick, ok := s.autoModel(ctx, userID, m)
-		if !ok {
-			if fallback {
-				return false
-			}
-			writeErrCode(w, http.StatusBadRequest, "model_required", "choose a model (Auto found no usable model on your keys)")
-			return true
-		}
-		client, model, secretID, fallbacks = pick.Client, pick.Model, pick.SecretID, pick.rest
-	}
+	client, model, secretID, fallbacks, auto := res.client, res.model, res.secretID, res.fallbacks, res.auto
 	if s.cloud.Active(userID) >= cloudagent.MaxPerUser {
 		writeErrCode(w, http.StatusTooManyRequests, "too_many_runs", fmt.Sprintf("%d cloud tasks are already running; wait for one to finish", cloudagent.MaxPerUser))
 		return true
@@ -329,6 +256,7 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, f
 
 	in := cloudagent.Input{Task: task, Client: client, Model: model, ProjectID: projectID,
 		Fallbacks: fallbacks, Auto: auto, SkillHints: s.skills.Hints(m.content, 5)}
+	in = s.meterCloudInput(in)
 	if err := s.cloud.Start(in); err != nil {
 		s.failCloudTask(userID, task, "could not start the task")
 		if errors.Is(err, cloudagent.ErrBusy) {
@@ -340,6 +268,96 @@ func (s *server) cloudPost(w http.ResponseWriter, r *http.Request, m cloudMsg, f
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"message": wire.MessageOf(msg), "task": wt})
 	return true
+}
+
+// cloudModelRes is the model a cloud run uses.
+type cloudModelRes struct {
+	client    llm.Client
+	model     string
+	secretID  string
+	fallbacks []cloudagent.Fallback
+	auto      bool
+}
+
+// cloudModelErr is a model resolution failure. soft ones are swallowed (the
+// caller returns false) when resolving for a no-server fallback.
+type cloudModelErr struct {
+	status    int
+	code, msg string
+	soft      bool
+}
+
+// resolveCloudModel picks the client and model for a cloud run: a pool alias, a
+// key (default or m.secretID) with fallbacks, or Auto. It is the model half of
+// cloudPost, shared with routine runs.
+func (s *server) resolveCloudModel(ctx context.Context, userID string, m cloudMsg, fallback bool) (cloudModelRes, *cloudModelErr) {
+	poolRun := false
+	model := strings.TrimSpace(m.model)
+	auto := strings.EqualFold(model, llm.AutoModel)
+	secretID := m.secretID
+	var client llm.Client
+	var fallbacks []cloudagent.Fallback
+	if !auto && model != "" {
+		if cp, ok := s.poolByAlias(ctx, userID, model); ok {
+			live := s.livePool(ctx, userID, cp)
+			first := ""
+			for _, pm := range live.Members {
+				if pm.Enabled {
+					first = pm.SecretID
+					break
+				}
+			}
+			if first == "" {
+				return cloudModelRes{}, &cloudModelErr{http.StatusBadRequest, "model_unavailable", "that pool has no usable hub-stored key", true}
+			}
+			// The pool client balances and fails over by itself (before the first
+			// delta); the agent's own retry calls Stream again and gets another member.
+			client, model, secretID = s.poolClient(userID, live), cp.Alias, first
+			poolRun = true
+		}
+	}
+	if !auto && !poolRun {
+		if secretID == "" {
+			id, ok, err := s.deps.HubKeys.Default(ctx, userID)
+			if err != nil {
+				log.Printf("httpapi: cloud default key: %v", err)
+				return cloudModelRes{}, &cloudModelErr{http.StatusInternalServerError, "internal", "could not load model keys", true}
+			}
+			if !ok {
+				return cloudModelRes{}, &cloudModelErr{http.StatusBadRequest, "no_model", "add a model key first", true}
+			}
+			secretID = id
+		}
+		c, defModel, err := s.deps.HubKeys.Client(ctx, userID, secretID)
+		switch {
+		case err != nil && model == "" && errors.Is(err, hubkeys.ErrNoModel):
+			auto = true // the key names no model: let the hub choose
+		case err != nil:
+			return cloudModelRes{}, &cloudModelErr{http.StatusBadRequest, "model_unavailable", "that model key cannot be used for Synus cloud", false}
+		default:
+			client = c
+			if model == "" {
+				model = strings.TrimSpace(defModel)
+			}
+			if model == "" {
+				auto = true
+			}
+		}
+	}
+	if !auto && !poolRun {
+		// A fixed model still gets somewhere to go when it returns nothing: the
+		// other members of a pool that holds it, else the default models of the
+		// user's other hub keys.
+		client, fallbacks = s.fixedModelFallbacks(ctx, userID, secretID, model, client)
+	}
+	if auto {
+		pick, ok := s.autoModel(ctx, userID, m)
+		if !ok {
+			return cloudModelRes{}, &cloudModelErr{http.StatusBadRequest, "model_required", "choose a model (Auto found no usable model on your keys)", true}
+		}
+		client, model, secretID, fallbacks = pick.Client, pick.Model, pick.SecretID, pick.rest
+	}
+	return cloudModelRes{client: client, model: model, secretID: secretID, fallbacks: fallbacks, auto: auto}, nil
 }
 
 // otherKeyFallbacks lists the default model of each of the user's other hub

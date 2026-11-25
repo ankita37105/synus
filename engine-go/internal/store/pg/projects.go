@@ -344,12 +344,5 @@ func (s *Store) IncrLLMUsage(ctx context.Context, userID, day string, n int64) (
 	if err := validateUserID(userID); err != nil {
 		return 0, err
 	}
-	var total int64
-	if err := s.pool.QueryRow(ctx,
-		`INSERT INTO llm_usage_daily(user_id, day, count) VALUES($1,$2,$3)
-		 ON CONFLICT (user_id, day) DO UPDATE SET count = llm_usage_daily.count + EXCLUDED.count
-		 RETURNING count`, userID, day, n).Scan(&total); err != nil {
-		return 0, mapErr("llm usage", err)
-	}
-	return total, nil
+	return s.AddBotLLMUsage(ctx, userID, "", day, n, 0, 0)
 }

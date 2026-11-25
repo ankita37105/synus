@@ -392,6 +392,12 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 			h.relayEvent(ctx, c, task, in.Kind, in.Payload)
 			h.memorizeReport(ctx, c.userID, task, in.Payload) // shared memory (memory_hook.go)
 		}
+	case wire.KindRoutineReport: // Phase 2: the agent ran `synus-routine quiet`; consumed by orch/routine.go
+		if x, ok := h.hdl().(interface {
+			RoutineReport(context.Context, string, contracts.Task, json.RawMessage)
+		}); ok {
+			x.RoutineReport(ctx, c.userID, task, in.Payload)
+		}
 	default:
 		log.Printf("linkhub: node %s sent unknown event kind %q", c.nodeID, in.Kind)
 	}

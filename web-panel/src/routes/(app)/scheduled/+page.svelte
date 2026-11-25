@@ -62,10 +62,10 @@
 	}
 </script>
 
-<svelte:head><title>Scheduled · Synus</title></svelte:head>
+<svelte:head><title>Server jobs (legacy) · Synus</title></svelte:head>
 
 <div class="mx-auto w-full max-w-3xl px-5 py-10 sm:px-8">
-	<PageHeader title="Scheduled" subtitle="Jobs your bots run on their own, on a timetable. Each result is posted to a chat.">
+	<PageHeader title="Server jobs (legacy)" subtitle="Cron jobs that run on your own servers. New recurring work belongs in a bot's Routines; use Move to routine on a job to bring it over.">
 		{#snippet actions()}
 			{#if online.length > 0}<Button variant="primary" size="sm" onclick={() => newJob()}><Icon name="plus" size={16} /> New schedule</Button>{/if}
 		{/snippet}

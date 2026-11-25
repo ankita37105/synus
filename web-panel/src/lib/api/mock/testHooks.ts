@@ -9,6 +9,7 @@ import { envelopeLog } from './secrets';
 import { respondLog } from './tasks';
 import { sendLog } from './threads';
 import { setConnectorEnabled as setEnabled } from './connectors';
+import { botMakesRoutine, routinesSnapshot } from './routines';
 import type { SynusNode } from '../types';
 
 export function installTestHooks() {
@@ -136,6 +137,14 @@ export function installTestHooks() {
 			connectors: () => S.connectors.map((c) => ({ id: c.id, type: c.type, label: c.label, catalog_id: c.catalog_id })),
 			files: () => S.files.map((f) => ({ id: f.id, name: f.name, size: f.size, thread_id: f.thread_id })),
 			projects: () => S.projects.map((p) => ({ id: p.id, name: p.name, node_id: p.node_id, status: p.status })),
+			/** the default bot makes a (disabled) routine and posts the "Created routine" line in its DM */
+			async botMakesRoutine(name?: string) {
+				const a = await authenticate();
+				if (!a) throw new Error('not logged in');
+				const r = botMakesRoutine(a.user.id, name);
+				return { routine_id: r.routine.id, thread_id: r.threadId };
+			},
+			routines: () => routinesSnapshot(),
 			/** what the mock "database" holds for passwords/sessions (must be hashes) */
 			dbDump: () => JSON.stringify({ users: S.users, sessions: S.sessions })
 		};

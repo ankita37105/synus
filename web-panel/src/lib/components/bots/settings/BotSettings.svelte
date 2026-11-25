@@ -114,6 +114,8 @@
 	import { tick, untrack } from 'svelte';
 	import { fly } from 'svelte/transition';
 	import { dur } from '$lib/util/a11y';
+	import { usageText } from '$lib/api/routines';
+	import type { BotUsage } from '$lib/bots/types';
 	import BotAvatar from '$lib/components/bots/BotAvatar.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -129,6 +131,8 @@
 		bot: BotDetail;
 		models?: ModelOption[];
 		servers?: ServerOption[];
+		/** this week's usage (api.botUsage); the chip is left out when absent or empty */
+		usage?: BotUsage | null;
 		onsave?: (bot: BotDetail) => void;
 		onarchive?: () => void;
 		onshare?: () => void;
@@ -140,6 +144,7 @@
 		bot,
 		models = [],
 		servers = [],
+		usage = null,
 		onsave,
 		onarchive,
 		onshare,
@@ -284,6 +289,8 @@
 	const spendText = $derived(
 		budgetCents ? `This month ${money(spend)} of ${money(budgetCents)} budget` : `This month ${money(spend)} · no budget set`
 	);
+
+	const usageLine = $derived(usageText(usage));
 
 	const optionCls =
 		'pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-40';
@@ -611,6 +618,9 @@
 		<div class="flex flex-col gap-4">
 			<div class="flex flex-col gap-2 rounded-card border border-border bg-surface px-3 py-2.5" data-testid="bot-spend" data-tone={spendTone}>
 				<p class="text-sm text-fg-2 tabular-nums">{spendText}</p>
+				{#if usageLine}
+					<p class="text-meta text-subtle tabular-nums" data-testid="bot-usage">{usageLine}</p>
+				{/if}
 				{#if budgetCents}
 					<div
 						class="h-1 w-full overflow-hidden rounded-full bg-raised"

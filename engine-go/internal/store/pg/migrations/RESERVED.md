@@ -19,3 +19,4 @@ SQLite: each feature creates its own tables lazily in its own store file
 - 025 Private Vault peer delivery (`pv_peer`)
 - 026 message read receipts (`messages.read_at`)
 - 027 bots (`bots`, `bot_folders`; threads.bot_id/kind/summary/session_epoch/last_preview; tasks.bot_id/origin/hop; messages.author_kind/author_bot_id)
+- 028 routines (`routines`, `routine_runs`, `triggers`, `trigger_events`; `llm_usage_daily` + bot_id/tokens_in/tokens_out with PK (user_id, day, bot_id); `messages.meta`)

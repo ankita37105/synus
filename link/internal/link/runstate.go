@@ -20,7 +20,7 @@ import (
 
 // runCaps lists the run-related capabilities built here.
 func runCaps() []string {
-	return []string{CapReattach, CapSessions, CapClarify, CapApprovalChoices, CapBots}
+	return []string{CapReattach, CapSessions, CapClarify, CapApprovalChoices, CapBots, CapRoutines}
 }
 
 const (
@@ -40,6 +40,8 @@ type savedTask struct {
 	StartedAt int64  `json:"started_at"`
 	WorkDir   string `json:"work_dir,omitempty"`   // project directory (helper uploads)
 	ReportKey string `json:"report_key,omitempty"` // mission cycle report key (mission.go)
+	// RoutineKey is a routine run's synus-routine report key (routine.go).
+	RoutineKey string `json:"routine_key,omitempty"`
 	// Resume is set while the task is parked for an update (drain.go): it is continued on the same
 	// session after the update, also when the link itself was replaced.
 	Resume *resumeIntent `json:"resume,omitempty"`
@@ -264,7 +266,7 @@ func (h *Handler) ResumeRuns() {
 			taskID: st.TaskID, threadID: st.ThreadID, mode: st.Mode, model: st.Model, runID: st.RunID,
 			messageID: firstNonEmpty(st.MessageID, "m_"+st.TaskID), lastSeq: st.LastSeq,
 			approvals: map[string]pendingControl{}, stepTitle: map[string]string{},
-			workDir: st.WorkDir, reportKey: st.ReportKey,
+			workDir: st.WorkDir, reportKey: st.ReportKey, routineKey: st.RoutineKey,
 		}
 		h.mu.Lock()
 		if h.tasks == nil {

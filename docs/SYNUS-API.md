@@ -882,3 +882,69 @@ Pre-bot chats (no `bot_id` stored) belong to the default bot. Hubs whose store h
 Chat: `POST /api/threads/{id}/messages` stores the user message with `author_kind:"user"` and the task with the thread's
 bot (`bot_id`, the default bot for pre-bot chats) and `origin:"user"`. Sync: `bot_update` / `bot_folder_update` (see "Live sync").
 Create, edit and archive are written to the audit log (`audit: bot created|updated|archived user=… bot=…`).
+
+## Routines, webhook triggers and the bot cost meter (Phase 2)
+
+A routine is a hub-scheduled job of one bot: an instruction plus 0..8 cron schedules. A due routine runs as a task
+(`origin:"routine"`, or `"trigger"`) in the routine's hidden `kind:"routine"` thread, every run in a fresh agent session.
+A result is posted into the bot's main chat (preceded by a `routine_ran` system line); a run that has nothing to report
+(`[quiet]`) is only recorded. Hubs whose store has no routine support answer `501 not_implemented`.
+
+`routine = {id, bot_id, name, instruction, schedules:[{cron, tz?}], enabled, created_by:"user"|"bot", next_run_at, last_run_at, thread_id?, legacy_job_id?, created_at, updated_at}`
+- `name` 1–80, `instruction` 1–8000 chars. A schedule is a plain 5-field cron (`0 9 * * 1-5`, no `@` shortcuts) with an optional IANA `tz` ("" = UTC);
+  at most 8 per routine, none may fire more often than every 2 minutes. Violations: 400 `invalid_schedule`.
+- Times are RFC3339 UTC strings or `null` (`next_run_at` is null while disabled or without schedules). Per bot: at most 50 routines (409 `too_many_routines`).
+- `run = {id, routine_id, bot_id, kind:"scheduled"|"test"|"trigger", state:"running"|"done", outcome:""|"quiet"|"posted"|"failed"|"skipped", summary, task_id?, thread_id?, trigger_id?, started_at, finished_at}`
+- `trigger = {id, routine_id, kind:"webhook", name, token_hint, has_secret, enabled, per_hour, last_fired_at, created_at}` — never the token or secret.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /api/bots/{id}/routines | – | `{routines:[routine]}` |
+| GET | /api/routines?bot= | – | `{routines:[routine]}` (all of the user's, or one bot's) |
+| POST | /api/bots/{id}/routines | `{name, instruction, schedules?, enabled? (default true)}` | 201 `routine` (a bare object). 400 `invalid_name|invalid_instruction|invalid_schedule`, 409 `bot_archived`, 409 `too_many_routines` |
+| GET | /api/routines/{id} | – | `routine` + `runs:[run]` (last 20, newest first) + `triggers:[trigger]` |
+| PATCH | /api/routines/{id} | any of `{name, instruction, schedules, enabled}` | `routine`; changing `schedules`/`enabled` recomputes `next_run_at` |
+| DELETE | /api/routines/{id} | – | 204 — also removes its runs, triggers and hidden thread |
+| POST | /api/routines/{id}/test | – | 202 `{run}` — runs now whether or not it is enabled (10 per minute per user; 429 `rate_limited`) |
+| GET | /api/routines/{id}/runs?limit= | – | `{runs:[run]}` newest first (default 50, max 200) |
+| GET | /api/routines/{id}/triggers | – | `{triggers:[trigger]}` |
+| POST | /api/routines/{id}/triggers | `{name? (default "Webhook"), secret? (≤ 200), per_hour? (1–600, default 30)}` | 201 `{trigger, token, url}` — the token (`whk_` + 32 random bytes, base64url) and `url` are shown **once**; only its SHA-256 and the last 4 characters are kept. ≤ 10 triggers per routine (409 `too_many_triggers`) |
+| PATCH | /api/triggers/{id} | any of `{name, enabled, per_hour, secret}` (`secret:""` removes the signature check) | `{trigger}` |
+| DELETE | /api/triggers/{id} | – | 204 — the URL stops working |
+| GET | /api/triggers/{id}/events | – | `{events:[{id, status, run_id?, payload_preview?, received_at}]}` newest first (50); `status` accepted · rate_limited · bad_signature · disabled |
+| POST | /api/nodes/{id}/schedules/{job}/move-to-routine | `{bot_id?}` (default bot) | 201 `routine` — copies the server cron job's name, prompt, cron and timezone into an enabled user routine (`legacy_job_id` set), then pauses the server job. 409 `node_offline` (nothing is created), 404 `schedule_not_found`, 400 `invalid_schedule` for a schedule that is not a plain cron |
+| GET | /api/bots/{id}/usage?days=7 | – | `{days:[{day, requests, tokens_in, tokens_out}], total:{requests, tokens_in, tokens_out}}`, UTC days, `days` 1–90 (400 `invalid_days`) |
+
+Other users' ids answer 404 (`routine_not_found`, `trigger_not_found`, `not_found` for bots). Create, delete and trigger create are audit-logged.
+
+### Node API (the agent calls it)
+
+Authenticated with the run's task-scoped `snl_` model token (`Authorization: Bearer`); the caller acts as the task's bot
+(task bot, else its thread's bot, else the default bot). The task must be running or waiting (403 `task_not_active`). Rate limited.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | /api/node/routines | – | `{routines:[routine]}` of this bot |
+| POST | /api/node/routines | `{name, instruction, schedules?}` | 201 `{routine}` — **always `enabled:false`**, `created_by:"bot"` (`enabled` in the body is ignored); posts a `routine_created` system line into the bot's chat; max 5 per run (429 `quota_exceeded`) |
+| PATCH | /api/node/routines/{id} | any of `{name, instruction, schedules, enabled:false}` | `{routine}` — only routines this bot created (else 404); `enabled:true` is 403 `enable_not_allowed` |
+
+### Public webhook: POST /hooks/{token}
+
+No session, no CSRF header: the URL token is the credential. Limits: 120 requests per minute per client IP (429), body ≤ 64 KB (413),
+per-trigger `per_hour` accepted events per rolling hour (429 `rate_limited`, `Retry-After`). The body is passed to the run as UNTRUSTED data (first 16 KB).
+
+- Unknown token: 404. If the trigger has a `secret`, the request needs `X-Synus-Signature` or `X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the raw body>` (GitHub-compatible), else 401 `bad_signature`.
+- Trigger or routine turned off: 409 `trigger_disabled`.
+- Deduplication: `X-Synus-Delivery`, `X-GitHub-Delivery` or `Idempotency-Key` (first one present), else the SHA-256 of the body. A key seen before on this trigger answers 200 `{status:"duplicate"}` and starts nothing.
+  (Without a delivery header, an identical body is therefore only ever accepted once.)
+- Accepted: 202 `{status:"accepted", run_id}`.
+
+### Sync
+
+User-wide events: `routine_updated {routine}`, `routine_deleted {id}`, `routine_run {run}`. Messages may carry `meta` (system lines
+`routine_created` / `routine_ran`, see the contracts `SystemMeta*`).
+
+### Cost meter
+
+The hub LLM proxy (servers' agents) and the Synus cloud agent attribute every model call to the task's bot: requests always, tokens when the
+call went through a translated endpoint. The per-user daily request budget is unchanged (summed across bots); unattributed calls count under no bot.

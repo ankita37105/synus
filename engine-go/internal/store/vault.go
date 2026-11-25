@@ -100,12 +100,12 @@ func (s *Store) SaveMessage(ctx context.Context, userID string, m contracts.Mess
 	}
 	// An existing id may only be rewritten in place (same thread, role and task).
 	res, err := v.db.ExecContext(ctx,
-		`INSERT INTO messages(id, thread_id, role, content, task_id, created_at, author_kind, author_bot_id)
-		 VALUES(?,?,?,?,?,?,?,?)
+		`INSERT INTO messages(id, thread_id, role, content, task_id, created_at, author_kind, author_bot_id, meta)
+		 VALUES(?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET content=excluded.content
 		 WHERE messages.thread_id=excluded.thread_id AND messages.role=excluded.role
 		   AND messages.task_id=excluded.task_id`,
-		m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created.Unix(), m.AuthorKind, m.AuthorBotID,
+		m.ID, m.ThreadID, m.Role, m.Content, m.TaskID, created.Unix(), m.AuthorKind, m.AuthorBotID, clipBytes(m.Meta, contracts.MaxMessageMeta),
 	)
 	if err != nil {
 		return fmt.Errorf("store: save message: %w", err)

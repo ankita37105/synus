@@ -68,10 +68,37 @@ export interface RoutineSchedule {
 
 export interface RoutineRun {
 	id: string;
+	/** when it started (ISO) */
 	at: string;
-	outcome: 'quiet' | 'posted' | 'failed' | 'skipped';
+	/** "running" while the run is still going */
+	outcome: 'quiet' | 'posted' | 'failed' | 'skipped' | 'running';
 	summary?: string;
 	kind?: 'scheduled' | 'test' | 'trigger';
+	state?: 'running' | 'done';
+	finishedAt?: string;
+	taskId?: string;
+	threadId?: string;
+	triggerId?: string;
+}
+
+export interface RoutineTrigger {
+	id: string;
+	routineId: string;
+	kind: 'webhook';
+	name: string;
+	/** last characters of the token, for recognising it in the list */
+	tokenHint: string;
+	hasSecret: boolean;
+	enabled: boolean;
+	perHour: number;
+	lastFiredAt?: string;
+}
+
+/** A trigger just created: the full token and URL are only ever shown this once. */
+export interface NewTrigger {
+	trigger: RoutineTrigger;
+	token: string;
+	url: string;
 }
 
 export interface Routine {
@@ -84,6 +111,28 @@ export interface Routine {
 	createdBy: 'user' | 'bot';
 	runs?: RoutineRun[];
 	nextRunAt?: string;
+	lastRunAt?: string;
+	/** "Stay quiet unless something needs me" (the bot may end a run with [quiet]) */
+	quiet?: boolean;
+	triggers?: RoutineTrigger[];
+	/** the hidden thread the runs live in */
+	threadId?: string;
+	/** set when this routine was made from a server cron job */
+	legacyJobId?: string;
+	createdAt?: string;
+	updatedAt?: string;
+}
+
+/** One day of a bot's usage (GET /api/bots/{id}/usage). */
+export interface BotUsageDay {
+	day: string;
+	requests: number;
+	tokensIn: number;
+	tokensOut: number;
+}
+export interface BotUsage {
+	days: BotUsageDay[];
+	total: { requests: number; tokensIn: number; tokensOut: number };
 }
 
 export interface ChoiceOption {

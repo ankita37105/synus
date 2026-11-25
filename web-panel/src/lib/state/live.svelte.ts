@@ -21,6 +21,7 @@ import { ms } from '$lib/util/time';
 import type { ConnectionStatus, StoredEvent } from '$lib/sync/types';
 import { agents } from './agents.svelte';
 import { missions, threadSettings } from './missions.svelte';
+import { routinesLive } from './routines.svelte';
 import { unread } from './unread.svelte';
 
 export interface StepRow {
@@ -240,6 +241,12 @@ class Live {
 		switch (ev.kind) {
 			case 'mission_updated': {
 				missions.apply(ev);
+				break;
+			}
+			case 'routine_updated':
+			case 'routine_deleted':
+			case 'routine_run': {
+				routinesLive.apply(ev);
 				break;
 			}
 			case 'message': {

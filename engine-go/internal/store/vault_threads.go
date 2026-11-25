@@ -135,7 +135,7 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 		return nil, err
 	}
 	rows, err := v.ro.QueryContext(ctx,
-		`SELECT id, thread_id, role, content, task_id, created_at, read_at, author_kind, author_bot_id FROM messages
+		`SELECT id, thread_id, role, content, task_id, created_at, read_at, author_kind, author_bot_id, meta FROM messages
 		 WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC`, threadID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list messages: %w", err)
@@ -148,7 +148,7 @@ func (s *Store) ListMessages(ctx context.Context, userID, threadID string) ([]co
 			cr int64
 			ra sql.NullInt64
 		)
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra, &m.AuthorKind, &m.AuthorBotID); err != nil {
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.TaskID, &cr, &ra, &m.AuthorKind, &m.AuthorBotID, &m.Meta); err != nil {
 			return nil, err
 		}
 		if m.AuthorKind == "" {

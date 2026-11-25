@@ -40,6 +40,8 @@ type taskState struct {
 	// reportKey is the synus-mission --task value of a mission cycle (task id + nonce, mission.go);
 	// "" for other runs, which never read a mission report.
 	reportKey string
+	// routineKey is the synus-routine --task value of a routine run (routine.go); "" otherwise.
+	routineKey string
 	// bypass: the run frame asked for Bypass permissions (approvals "bypass"). grantPath is the
 	// grant file a start call holds right now (bypassgrant.go; "" otherwise, guarded by mu).
 	bypass    bool
@@ -142,6 +144,9 @@ func (h *Handler) handleRun(f Frame) {
 	if err == nil && d.Mission != nil {
 		d.reportKey = newMissionReportKey(d.TaskID) // mission.go: only this run knows it
 	}
+	if err == nil && d.Routine != nil {
+		d.routineKey = routineReportKey(d) // routine.go
+	}
 	if err == nil {
 		rr.Input = rulesNote(h.RulesFile) + rr.Input
 		// Auto roster: each helper model gets a provider route before the agent sees the list.
@@ -157,7 +162,7 @@ func (h *Handler) handleRun(f Frame) {
 		taskID: d.TaskID, threadID: d.ThreadID, mode: d.Mode, model: d.Model.Model,
 		messageID: "m_" + d.TaskID,
 		approvals: map[string]pendingControl{}, stepTitle: map[string]string{}, lastSeq: -1,
-		workDir: projectWorkDir(d, h.Home), reportKey: d.reportKey, bypass: bypassOn(d),
+		workDir: projectWorkDir(d, h.Home), reportKey: d.reportKey, routineKey: d.routineKey, bypass: bypassOn(d),
 	}
 	t.baseReq = rr
 	t.baseReq.Input, t.baseReq.ConversationHistory = "", nil
@@ -216,7 +221,7 @@ func (h *Handler) handleRun(f Frame) {
 	h.runs().noteRunSession(d, rr)
 	h.runs().putTask(&savedTask{TaskID: d.TaskID, ThreadID: d.ThreadID, RunID: runID, LastSeq: -1,
 		Mode: d.Mode, Model: d.Model.Model, MessageID: t.messageID, StartedAt: time.Now().Unix(),
-		WorkDir: t.workDir, ReportKey: t.reportKey})
+		WorkDir: t.workDir, ReportKey: t.reportKey, RoutineKey: t.routineKey})
 	h.startTaskAux(t)
 	h.Log.Info("run started", "task_id", d.TaskID, "run_id", runID, "mode", d.Mode, "was_queued", acked)
 	if !acked {
@@ -917,6 +922,7 @@ func (h *Handler) finish(t *taskState, agentStatus, output, errMsg string) {
 		}))
 	}
 	h.emitMissionReport(t) // mission.go: synus-mission's report, before the task ends on the hub
+	h.emitRoutineReport(t) // routine.go: synus-routine quiet, likewise
 	h.sendOrQueue(TypeEvent, h.taskEvent(t, status, errMsg))
 	h.dropTask(t.taskID)
 	h.Log.Info("run finished", "task_id", t.taskID, "status", status)

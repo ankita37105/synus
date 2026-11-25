@@ -1,5 +1,19 @@
 // Typed endpoint helpers (see docs/SYNUS-API.md).
 import { ApiError, friendlyMessage, request, type RequestOpts } from './client';
+import {
+	mapNewTrigger,
+	mapRoutine,
+	mapRun,
+	mapTrigger,
+	mapUsage,
+	routineBody,
+	type RoutineBody,
+	type WireRoutine,
+	type WireRoutineRun,
+	type WireTrigger,
+	type WireUsage
+} from './routines';
+import type { BotUsage, NewTrigger, Routine, RoutineRun, RoutineTrigger } from '$lib/bots/types';
 import type {
 	AdminRelease,
 	ReleaseRollout,
@@ -402,6 +416,52 @@ export const api = {
 	/** add a note to a board as "you"; the hub answers 201 {id} */
 	addNote: async (board: string, text: string): Promise<string> =>
 		(await request<{ id?: string }>(`/api/notes/${encodeURIComponent(board)}`, { method: 'POST', body: { text } }))?.id ?? '',
+
+	// ---- routines, webhook triggers, bot usage (Phase 2) ----
+	routines: async (botId: string) =>
+		((await request<{ routines?: WireRoutine[] }>(`/api/bots/${encodeURIComponent(botId)}/routines`))?.routines ?? []).map(mapRoutine),
+	routine: async (id: string) => mapRoutine(await request<WireRoutine>(`/api/routines/${encodeURIComponent(id)}`)),
+	createRoutine: async (botId: string, b: RoutineBody) =>
+		mapRoutine(await request<WireRoutine>(`/api/bots/${encodeURIComponent(botId)}/routines`, { method: 'POST', body: b })),
+	/** PATCH: only the fields given */
+	updateRoutine: async (id: string, b: RoutineBody) =>
+		mapRoutine(await request<WireRoutine>(`/api/routines/${encodeURIComponent(id)}`, { method: 'PATCH', body: b })),
+	/** save a whole edited routine */
+	saveRoutine: async (r: Routine): Promise<Routine> => api.updateRoutine(r.id, routineBody(r)),
+	setRoutineEnabled: (id: string, enabled: boolean): Promise<Routine> => api.updateRoutine(id, { enabled }),
+	deleteRoutine: (id: string) => request<void>(`/api/routines/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+	/** starts a test run; the run row comes back right away (202) */
+	testRoutine: async (id: string): Promise<RoutineRun> => {
+		const r = await request<{ run: WireRoutineRun }>(`/api/routines/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} });
+		return mapRun(r.run);
+	},
+	routineRuns: async (id: string, limit = 20) =>
+		((await request<{ runs?: WireRoutineRun[] }>(`/api/routines/${encodeURIComponent(id)}/runs?limit=${limit}`))?.runs ?? []).map(mapRun),
+	routineTriggers: async (id: string): Promise<RoutineTrigger[]> =>
+		((await request<{ triggers?: WireTrigger[] }>(`/api/routines/${encodeURIComponent(id)}/triggers`))?.triggers ?? []).map(mapTrigger),
+	/** the token and URL come back once and are never shown again */
+	createTrigger: async (routineId: string, b: { name: string; secret?: string; per_hour?: number }): Promise<NewTrigger> =>
+		mapNewTrigger(
+			await request<{ trigger: WireTrigger; token: string; url: string }>(`/api/routines/${encodeURIComponent(routineId)}/triggers`, {
+				method: 'POST',
+				body: b
+			})
+		),
+	updateTrigger: async (id: string, b: { name?: string; enabled?: boolean; secret?: string; per_hour?: number }) => {
+		const r = await request<{ trigger?: WireTrigger } & Partial<WireTrigger>>(`/api/triggers/${encodeURIComponent(id)}`, { method: 'PATCH', body: b });
+		return mapTrigger((r.trigger ?? r) as WireTrigger);
+	},
+	deleteTrigger: (id: string) => request<void>(`/api/triggers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+	/** "Move to routine" on a server cron job (the job is switched off on the node) */
+	moveJobToRoutine: async (nodeId: string, jobId: string, botId?: string) =>
+		mapRoutine(
+			await request<WireRoutine>(
+				`/api/nodes/${encodeURIComponent(nodeId)}/schedules/${encodeURIComponent(jobId)}/move-to-routine`,
+				{ method: 'POST', body: botId ? { bot_id: botId } : {} }
+			)
+		),
+	botUsage: async (botId: string, days = 7): Promise<BotUsage> =>
+		mapUsage(await request<WireUsage>(`/api/bots/${encodeURIComponent(botId)}/usage?days=${days}`)),
 
 	schedules: async () =>
 		(await request<{ schedules: Schedule[] }>('/api/schedules')).schedules ?? [],

@@ -89,3 +89,4 @@ def test_install_overlay_ships_cli_and_merges_concurrency(tmp_path):
     assert dl["max_iterations"] == 99 and dl["max_concurrent_children"] == 16
     assert (work / "bin" / "synus-mission").is_file()
     assert (home / "missions").is_dir()
+    assert (work / "bin" / "synus-routine").is_file() and (home / "routines").is_dir()

@@ -208,6 +208,7 @@ func runInstructionsAt(d RunData, nodeID string, roster []rosterModel, agentHome
 	addIDLines(&sb, d.ThreadID, d.TaskID)
 	addRosterBlock(&sb, roster)
 	addMissionBlock(&sb, d.Mission, firstNonEmpty(d.reportKey, d.TaskID), dir)
+	addRoutineBlock(&sb, d.Routine, d.routineKey)
 	addFollowUpBlock(&sb, d.FollowUp)
 	return strings.TrimRight(sb.String(), "\n")
 }

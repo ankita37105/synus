@@ -312,6 +312,8 @@ export interface Message {
 	read_at?: string | number;
 	author_kind?: AuthorKind;
 	author_bot_id?: string | null;
+	/** structured part of a system line, e.g. {type:"routine_created", routine_id, ...} */
+	meta?: Record<string, unknown>;
 	/** UI-only: still receiving deltas. */
 	streaming?: boolean;
 }
@@ -519,7 +521,10 @@ export type SyncKind =
 	| 'mission_updated'
 	| 'bot_update'
 	| 'bot_folder_update'
-	| 'thread_rollover';
+	| 'thread_rollover'
+	| 'routine_updated'
+	| 'routine_deleted'
+	| 'routine_run';
 
 export interface SyncEvent {
 	seq_id: number;

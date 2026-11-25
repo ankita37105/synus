@@ -20,6 +20,7 @@ func (s *server) registerMissions(mux *http.ServeMux) {
 	mux.Handle("PUT /api/threads/{id}/settings", s.auth(http.HandlerFunc(s.handlePutThreadSettings)))
 	if s.orch != nil {
 		s.orch.StartMissions()
+		s.orch.StartRoutines() // routines (Phase 2): idempotent, no-op without a RoutineStore
 	}
 }
 

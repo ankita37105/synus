@@ -19,10 +19,20 @@ func (a *Agent) conversation(ctx context.Context, r *run) ([]llm.Message, error)
 	if err != nil {
 		return nil, err
 	}
+	var th contracts.Thread
+	if t.ThreadID != "" {
+		th, _ = a.cfg.Store.GetThread(ctx, t.UserID, t.ThreadID)
+	}
+	// A routine run (hidden thread) sees only its own hub-written input, never the
+	// transcripts of earlier runs, and never rolls over.
+	routineRun := th.Kind == contracts.ThreadKindRoutine
 	var kept []contracts.Message
 	for _, m := range history {
 		if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" {
 			continue // a blank reply from an earlier failed turn is not history
+		}
+		if routineRun && m.TaskID != t.ID {
+			continue
 		}
 		if m.Role == "user" || m.Role == "assistant" {
 			kept = append(kept, m)
@@ -30,15 +40,10 @@ func (a *Agent) conversation(ctx context.Context, r *run) ([]llm.Message, error)
 	}
 	// Bot identity (Phase 1) and DM rollover: a long or long-idle chat is
 	// seeded with the rolling summary + the last messages instead of the whole
-	// transcript (the cloud has no session of its own, so every run of a
-	// rolled-over thread keeps to the current session's messages).
-	var th contracts.Thread
-	if t.ThreadID != "" {
-		th, _ = a.cfg.Store.GetThread(ctx, t.UserID, t.ThreadID)
-	}
+	// transcript.
 	bot, hasBot := botrun.Resolve(ctx, a.cfg.Store, t.UserID, t.BotID, th.BotID)
 	handover := ""
-	if th.ID != "" && t.ParentTaskID == "" && !a.missionActive(ctx, t) {
+	if th.ID != "" && !routineRun && t.ParentTaskID == "" && !a.missionActive(ctx, t) {
 		d := botrun.Decide(kept, a.rolloverPolicy())
 		switch {
 		case d.Fresh:
