@@ -197,10 +197,12 @@ def test_plugin_register_adds_the_hook():
     plugin = _load("synus_plugin_register_under_test", PLUGIN_DIR / "__init__.py")
     calls = []
     ctx = SimpleNamespace(register_memory_provider=lambda p: calls.append(("provider", p.name)),
+                          register_tool=lambda **kw: None,
                           register_hook=lambda name, cb, **kw: calls.append(("hook", name, cb.__name__)))
     plugin.register(ctx)
     assert ("provider", "synus") in calls and ("hook", "pre_tool_call", "pre_tool_call") in calls
     # A context without register_hook still gets the provider.
     calls.clear()
-    plugin.register(SimpleNamespace(register_memory_provider=lambda p: calls.append(("provider", p.name))))
+    plugin.register(SimpleNamespace(register_memory_provider=lambda p: calls.append(("provider", p.name)),
+                                    register_tool=lambda **kw: None))
     assert calls == [("provider", "synus")]

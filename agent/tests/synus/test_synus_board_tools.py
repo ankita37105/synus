@@ -141,4 +141,5 @@ def test_register_adds_tools(plugin):
     ctx = SimpleNamespace(register_memory_provider=lambda p: seen.setdefault("p", p),
                           register_tool=lambda **kw: seen.setdefault("tools", []).append(kw["name"]))
     plugin.register(ctx)
-    assert seen["tools"] == ["board_list", "board_add", "board_move"]
+    # register() also adds the bot messaging tools (Phase 3); the board tools come in this order
+    assert [t for t in seen["tools"] if t.startswith("board_")] == ["board_list", "board_add", "board_move"]

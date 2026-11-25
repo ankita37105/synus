@@ -182,7 +182,7 @@ def test_register_adds_provider_and_bot_tools(plugin):
     plugin.register(ctx)
     assert len(calls["provider"]) == 1 and calls["provider"][0].name == "synus"
     by_name = {kw["name"]: kw for kw in calls["tools"]}
-    assert set(by_name) == {"message_bot", "list_bots"}
+    assert {"message_bot", "list_bots"} <= set(by_name)  # plus the board tools (Phase 6)
     for kw in by_name.values():
         assert kw["toolset"] == "synus_bots" and kw["schema"]["name"] == kw["name"] and callable(kw["check_fn"])
     desc = by_name["message_bot"]["schema"]["description"]
