@@ -33,7 +33,7 @@ async function newChat(text: string) {
 	await page.goto('/chat');
 	await page.getByLabel('Message').fill(text);
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+	await expect(page).toHaveURL(/\/b\/[^/]+(\/t\/[^/]+)?$/);
 }
 
 test('a handoff shows messaged, message from and an exchange that expands', async () => {

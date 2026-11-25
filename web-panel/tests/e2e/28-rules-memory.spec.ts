@@ -7,6 +7,7 @@ import { test, expect, type Browser, type Page } from '@playwright/test';
 
 type Hooks = {
 	fastOnboard(): Promise<void>;
+	seedBots(list: { id: string; name: string }[]): Promise<void>;
 	setTranscribeFail(m: string | null): void;
 	setBotConnectorFail(on: boolean): void;
 	lastAudio(): { size: number; type: string } | null;
@@ -105,6 +106,8 @@ test.describe('bot rules, connectors, reviewed', () => {
 test.describe('memory by bot', () => {
 	test('filter by All, Shared and one bot; each row shows its scope', async ({ browser }) => {
 		const { ctx, page } = await setup(browser, 'memory-bots@example.com');
+		// the memory mock's bot-private rows belong to these two bots
+		await mock(page, (m) => m.seedBots([{ id: 'bot-ana', name: 'Analytics Agent' }, { id: 'bot-ron', name: 'Rankem Engineer' }]));
 		await page.goto('/memory');
 		const rows = page.getByTestId('memory-list').last().getByTestId('memory-row');
 		await expect(rows).toHaveCount(50);

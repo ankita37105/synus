@@ -29,7 +29,7 @@ test.describe('board, Inbox, work log and brief', () => {
 		const { ctx, page } = await setup(browser, 'board@example.com');
 
 		// a project, then its board from the projects page
-		await nav(page).getByRole('link', { name: 'Projects' }).click();
+		await page.goto('/projects');
 		await page.getByLabel('Name', { exact: true }).fill('Roadmap');
 		await page.getByRole('button', { name: 'Create', exact: true }).click();
 		await expect(page.getByTestId('project-card').filter({ hasText: 'Roadmap' })).toBeVisible();
@@ -75,7 +75,7 @@ test.describe('board, Inbox, work log and brief', () => {
 		await expect(col(page, 'done').getByTestId('board-card').filter({ hasText: 'Draft the launch checklist' })).toBeVisible();
 
 		// the Inbox (the Activity page) lists both blocked items with their reasons
-		await nav(page).getByRole('link', { name: /Activity/ }).click();
+		await nav(page).getByRole('link', { name: /Inbox/ }).click();
 		await expect(page).toHaveURL(/\/activity$/);
 		await expect(page.getByRole('heading', { level: 1, name: 'Inbox' })).toBeVisible();
 		const inbox = page.getByTestId('inbox-blocked');
@@ -111,7 +111,7 @@ test.describe('board, Inbox, work log and brief', () => {
 
 	test('the brief card shows its sections, then a quiet day', async ({ browser }) => {
 		const { ctx, page } = await setup(browser, 'brief@example.com');
-		await nav(page).getByRole('link', { name: /Activity/ }).click();
+		await nav(page).getByRole('link', { name: /Inbox/ }).click();
 		// nothing is blocked yet on a fresh account (no board opened): only "what happened"
 		const brief = page.getByTestId('inbox-brief').getByTestId('brief-card');
 		await expect(brief).toHaveAttribute('data-quiet', 'false');

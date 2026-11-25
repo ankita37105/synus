@@ -144,7 +144,9 @@ test('the cost chip shows this week usage', async ({ page }) => {
 test('/scheduled is now "Server jobs (legacy)" and moves a job to a routine', async ({ page }) => {
 	await page.goto('/scheduled');
 	await expect(page.getByRole('heading', { level: 1, name: 'Server jobs (legacy)' })).toBeVisible();
-	await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Server jobs (legacy)' })).toBeVisible();
+	await page.getByTestId('user-menu').click();
+	await expect(page.getByRole('menuitem', { name: 'Server jobs (legacy)' })).toBeVisible();
+	await page.keyboard.press('Escape');
 	await expect(page.getByTestId('job-row').first()).toBeVisible();
 	await page.getByRole('button', { name: 'Move Nightly backup of ~/synus/projects to a routine' }).click();
 	await expect(page.getByText('Moved “Nightly backup of ~/synus/projects” to a routine.')).toBeVisible();

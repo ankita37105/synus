@@ -1,8 +1,7 @@
 <script lang="ts">
-	// Right panel "Routines" tab. Phase 2 (routines) replaces this placeholder with the live
-	// RoutineList / RoutineEditor for the bot.
+	// Right panel "Routines" tab: the bot's live routines (Phase 2, routines/RoutinesTab).
 	import type { Bot } from '$lib/api';
-	import PanelEmpty from './PanelEmpty.svelte';
+	import Routines from '$lib/components/routines/RoutinesTab.svelte';
 
 	interface Props {
 		bot: Bot;
@@ -11,5 +10,5 @@
 </script>
 
 <div data-testid="routines-tab">
-	<PanelEmpty icon="clock" line="Routines are coming soon." hint="{bot.name} will be able to check things on a schedule and only post when something needs you." />
+	{#key bot.id}<Routines botId={bot.id} botName={bot.name} />{/key}
 </div>

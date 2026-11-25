@@ -66,7 +66,8 @@
 	import Button from '$lib/components/Button.svelte';
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
 	import Switch from '$lib/components/Switch.svelte';
-	import BotSettings, { type ModelOption, type ServerOption } from './settings/BotSettings.svelte';
+	import type { ModelOption, ServerOption } from './settings/BotSettings.svelte';
+	import ControlsPanel from './controls/BotSettingsPanel.svelte';
 
 	interface Props {
 		bot: Bot;
@@ -123,7 +124,8 @@
 </script>
 
 <div data-testid="bot-settings-panel" class="flex flex-col">
-	<BotSettings bot={detail} {models} {servers} onsave={save} {saving} {error} />
+	<!-- identity, model, memory, rules + reviewer (Phase 4), connector access and the Reviewed list -->
+	<ControlsPanel bot={detail} {models} {servers} onsave={save} {saving} {error} onshare={() => goto(`/templates/share/${bot.id}`)} />
 
 	<section class="flex flex-col gap-3 border-t border-border px-4 py-4" aria-label="Placement in the list">
 		<div class="flex items-center justify-between gap-3">

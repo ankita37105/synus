@@ -22,6 +22,7 @@
 	import Menu from '../Menu.svelte';
 	import Modal from '../Modal.svelte';
 	import SidebarAgents from '../SidebarAgents.svelte';
+	import SidebarChannels from '../channels/SidebarChannels.svelte';
 	import BotListItem from '../bots/BotListItem.svelte';
 	import BotTile from '../bots/BotTile.svelte';
 	import FolderHeader from '../bots/FolderHeader.svelte';
@@ -154,7 +155,8 @@
 		{ href: '/fleet', label: 'Fleet', icon: 'layers' },
 		{ href: '/projects', label: 'Projects', icon: 'folder' },
 		{ href: '/memory', label: 'Memory', icon: 'archive' },
-		{ href: '/scheduled', label: 'Scheduled', icon: 'clock' },
+		{ href: '/templates', label: 'Templates', icon: 'layers' },
+		{ href: '/scheduled', label: 'Server jobs (legacy)', icon: 'clock' },
 		...(app.isAdmin ? [{ href: '/admin', label: 'Admin', icon: 'shield' as IconName }] : [])
 	]);
 	async function logout() {
@@ -287,6 +289,8 @@
 				{/if}
 			</div>
 		{/if}
+
+		{#if !searching}<SidebarChannels {onnavigate} />{/if}
 	</div>
 
 	{#if live.status !== 'open' && live.status !== 'idle'}

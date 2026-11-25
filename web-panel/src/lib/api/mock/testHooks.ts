@@ -12,6 +12,7 @@ import { setConnectorEnabled as setEnabled } from './connectors';
 import { botMakesRoutine, routinesSnapshot } from './routines';
 import { controlHooks } from './botControls';
 import { templateHooks } from './templates';
+import { defaultBot } from './bots';
 import type { SynusNode } from '../types';
 
 export function installTestHooks() {
@@ -140,6 +141,18 @@ export function installTestHooks() {
 			connectors: () => S.connectors.map((c) => ({ id: c.id, type: c.type, label: c.label, catalog_id: c.catalog_id })),
 			files: () => S.files.map((f) => ({ id: f.id, name: f.name, size: f.size, thread_id: f.thread_id })),
 			projects: () => S.projects.map((p) => ({ id: p.id, name: p.name, node_id: p.node_id, status: p.status })),
+			/** add bots with fixed ids (e.g. the memory mock's bot-ana / bot-ron) to the signed-in user */
+			async seedBots(list: { id: string; name: string }[]) {
+				const a = await authenticate();
+				if (!a) throw new Error('not logged in');
+				const def = defaultBot(a.user.id);
+				for (const [i, b] of list.entries()) {
+					if (S.bots.some((x) => x.id === b.id)) continue;
+					const handle = b.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+					S.bots.push({ ...def, id: b.id, name: b.name, handle, label: '', instructions: '', is_default: false, dm_thread_id: null, sort: i + 1 });
+				}
+				save();
+			},
 			/** the default bot makes a (disabled) routine and posts the "Created routine" line in its DM */
 			async botMakesRoutine(name?: string) {
 				const a = await authenticate();

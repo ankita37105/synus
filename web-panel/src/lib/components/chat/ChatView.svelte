@@ -55,9 +55,11 @@
 	import PanelEmpty from '$lib/components/shell/PanelEmpty.svelte';
 	import ThreadsTab from '$lib/components/shell/ThreadsTab.svelte';
 	import RoutinesTab from '$lib/components/shell/RoutinesTab.svelte';
+	import BoardTab from '$lib/components/board/BoardTab.svelte';
+	import WorkLogTab from '$lib/components/board/WorkLogTab.svelte';
 	import BotSettingsPanel from '$lib/components/bots/BotSettingsPanel.svelte';
 	import BotAvatar from '$lib/components/bots/BotAvatar.svelte';
-	import { botLook } from '$lib/state/bots.svelte';
+	import { botHref, botLook } from '$lib/state/bots.svelte';
 	import { shellPanel, type ShellTab } from '$lib/state/panel.svelte';
 	import type { PanelTab } from '$lib/components/shell/panel';
 
@@ -326,6 +328,8 @@
 		{ id: 'helpers', label: 'Helpers', count: agentTotal || undefined },
 		{ id: 'files', label: 'Files', count: fileCount || undefined },
 		{ id: 'routines', label: 'Routines' },
+		{ id: 'board', label: 'Board' },
+		{ id: 'log', label: 'Work log' },
 		{ id: 'settings', label: 'Settings' }
 	]);
 	let panelTab = $state<string>(shellPanel.tab);
@@ -747,6 +751,10 @@
 					/>
 				{:else if tab === 'routines'}
 					{#if bot}<RoutinesTab {bot} />{/if}
+				{:else if tab === 'board'}
+					{#if bot}{#key bot.id}<BoardTab boardId={bot.id} fullHref={`${botHref(bot)}/board`} />{/key}{/if}
+				{:else if tab === 'log'}
+					{#if bot}{#key bot.id}<WorkLogTab botId={bot.id} />{/key}{/if}
 				{:else if tab === 'settings'}
 					{#if bot}{#key bot.id}<BotSettingsPanel {bot} />{/key}{:else}<PanelEmpty icon="sliders" line="Bot settings need a newer hub." />{/if}
 				{/if}

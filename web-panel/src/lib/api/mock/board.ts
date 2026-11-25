@@ -15,6 +15,13 @@ export const MOCK_BOARD_BOTS = [
 	{ id: 'bot_writer', name: 'Writer', avatar: { shape: 'blob', color: 9 } }
 ];
 
+/** the user's bots (the Phase 1 bots mock), or the sample bots when it has none */
+function botsOf(uid: string): { id: string; name: string }[] {
+	const own = S.bots.filter((b) => b.user_id === uid && !b.archived_at);
+	return own.length ? own : MOCK_BOARD_BOTS;
+}
+const hasBot = (uid: string, id: string) => botsOf(uid).some((b) => b.id === id);
+
 // Board data survives a reload (localStorage, its own key: no MockState version bump).
 const KEY = 'synus.mock.board';
 const items = new Map<string, BoardItem[]>(); // uid -> items
@@ -57,7 +64,7 @@ const mineItems = (uid: string) => (ensureLoaded(), items.get(uid) ?? items.set(
 function boardOf(uid: string, id: string): { id: string; kind: 'project' | 'bot'; name: string } | null {
 	const p = S.projects.find((x) => x.id === id && x.user_id === uid);
 	if (p) return { id, kind: 'project', name: p.name };
-	const b = MOCK_BOARD_BOTS.find((x) => x.id === id);
+	const b = botsOf(uid).find((x) => x.id === id);
 	return b ? { id, kind: 'bot', name: b.name } : null;
 }
 
@@ -195,7 +202,7 @@ export function registerBoardRoutes() {
 		const status = (body.status ?? 'todo') as BoardStatus;
 		if (!STATUSES.includes(status)) return fail(400, 'invalid_status', 'Unknown status.');
 		const assignee = String(body.assignee_bot_id ?? '');
-		if (assignee && !MOCK_BOARD_BOTS.some((b) => b.id === assignee)) return fail(400, 'invalid_assignee', 'That bot does not exist.');
+		if (assignee && !hasBot(uid, assignee)) return fail(400, 'invalid_assignee', 'That bot does not exist.');
 		const reason = String(body.blocked_reason ?? '').trim();
 		if (status === 'blocked' && !reason) return fail(400, 'reason_required', 'Say what is blocking it.');
 		if (mineItems(uid).length >= 5000) return fail(409, 'board_full', 'This account has reached the board limit.');
@@ -231,7 +238,7 @@ export function registerBoardRoutes() {
 		}
 		if ('assignee_bot_id' in body) {
 			const a = String(body.assignee_bot_id ?? '');
-			if (a && !MOCK_BOARD_BOTS.some((b) => b.id === a)) return fail(400, 'invalid_assignee', 'That bot does not exist.');
+			if (a && !hasBot(uid, a)) return fail(400, 'invalid_assignee', 'That bot does not exist.');
 			item.assignee_bot_id = a;
 		}
 		if ('status' in body) {
@@ -280,9 +287,9 @@ export function registerBoardRoutes() {
 		return json(204);
 	});
 
-	route('GET', '/api/bots/([^/]+)/worklog', true, ({ m, q }) => {
+	route('GET', '/api/bots/([^/]+)/worklog', true, ({ uid, m, q }) => {
 		const id = decodeURIComponent(m[1]!);
-		if (!MOCK_BOARD_BOTS.some((b) => b.id === id)) return fail(404, 'not_found', 'Bot not found.');
+		if (!hasBot(uid, id)) return fail(404, 'not_found', 'Bot not found.');
 		const limit = Math.min(100, Math.max(1, Number(q.get('limit')) || 50));
 		const before = Number(q.get('before')) || Infinity;
 		const all = workLog(id).filter((e) => e.at < before);
