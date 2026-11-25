@@ -186,10 +186,10 @@ test.describe('bot templates', () => {
 
 		// a pasted link that does not exist
 		await page.getByTestId('template-link-input').fill('http://localhost/t/doesnotexist1');
-		await page.getByRole('button', { name: 'Review' }).click();
+		await page.getByTestId('template-link-form').getByRole('button', { name: 'Review' }).click();
 		await expect(page.getByText(/no longer available/i)).toBeVisible();
 		await page.getByTestId('template-link-input').fill('x');
-		await page.getByRole('button', { name: 'Review' }).click();
+		await page.getByTestId('template-link-form').getByRole('button', { name: 'Review' }).click();
 		await expect(page.getByTestId('template-link-error')).toBeVisible();
 		await ctx.close();
 	});
