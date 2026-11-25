@@ -173,7 +173,7 @@ func ParseSystemLine(meta string) (SystemLine, bool) {
 		return SystemLine{}, false
 	}
 	var l SystemLine
-	if json.Unmarshal([]byte(meta), &l) != nil || l.Line == "" {
+	if json.Unmarshal([]byte(meta), &l) != nil || l.Line == "" || l.Line == LineRoutineCreated || l.Line == LineRoutineRan {
 		return SystemLine{}, false
 	}
 	return l, true

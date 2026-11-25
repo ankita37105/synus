@@ -721,10 +721,10 @@ func (s *server) handleNodeCreateRoutine(w http.ResponseWriter, r *http.Request,
 	}
 	if o := s.routineOrch(); o != nil {
 		ctx := context.WithoutCancel(r.Context())
-		_, err := o.PostSystemLine(ctx, userID, c.bot.ID, fmt.Sprintf("%s created a routine “%s”", c.bot.Name, rt.Name), map[string]any{
-			"type": contracts.SystemMetaRoutineCreated, "routine_id": rt.ID, "routine_name": rt.Name,
+		_, err := o.PostSystemLine(ctx, userID, c.bot.ID, fmt.Sprintf("%s created a routine “%s”", c.bot.Name, rt.Name), contracts.RoutineLineMeta(contracts.LineRoutineCreated, map[string]any{
+			"routine_id": rt.ID, "routine_name": rt.Name,
 			"bot_id": c.bot.ID, "created_by": contracts.RoutineByBot, "enabled": false,
-		})
+		}))
 		if err != nil {
 			log.Printf("httpapi: routines: system line: %v", err)
 		}

@@ -18,6 +18,7 @@
 	import { channelRow } from '$lib/channels/rows';
 	import ChannelHeader from '$lib/components/channels/ChannelHeader.svelte';
 	import ChannelMembers from '$lib/components/channels/ChannelMembers.svelte';
+	import { systemMetaOf } from '$lib/api/systemMeta';
 	import SystemTimelineLine from '$lib/components/cards/SystemTimelineLine.svelte';
 	import BotAvatar from '$lib/components/bots/BotAvatar.svelte';
 	import MessageBubble from '$lib/components/MessageBubble.svelte';
@@ -211,7 +212,7 @@
 					{#each messages as m (m.id)}
 						{#if m.role === 'user'}
 							<MessageBubble message={m} />
-						{:else if systemLineOf(m)}
+						{:else if systemMetaOf(m)?.kind === 'bot'}
 							<SystemTimelineLine message={m} />
 						{:else if m.role === 'assistant'}
 							{@const who = author(m)}

@@ -282,7 +282,7 @@ func TestE2E_Routines_NodeRoutes(t *testing.T) {
 		t.Fatalf("system lines = %d", len(fo.lines))
 	}
 	meta := fo.lines[0]
-	if meta["type"] != "routine_created" || meta["routine_id"] != id || meta["created_by"] != "bot" || meta["enabled"] != false || meta["bot_id"] != bot {
+	if meta["type"] != "routine_created" || meta["line"] != "routine_created" || meta["routine_id"] != id || meta["created_by"] != "bot" || meta["enabled"] != false || meta["bot_id"] != bot {
 		t.Fatalf("meta = %v", meta)
 	}
 	if !strings.Contains(fo.texts[0], "created a routine “Watch prices”") {

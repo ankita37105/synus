@@ -199,7 +199,11 @@ export function maskedTokenUrl(url: string, hint: string): string {
 	return `${i >= 0 ? url.slice(0, i + 1) : url}…${hint}`;
 }
 
-/** The system-line meta a message may carry (see SystemMeta* in the hub contracts). */
+/**
+ * The routine system-line meta a message may carry (see LineRoutine* in the hub contracts).
+ * New rows carry `line` (the shared discriminator) and `type`; rows stored before only `type`.
+ * `type` is always set on the result.
+ */
 export interface RoutineMeta {
 	type: 'routine_created' | 'routine_ran';
 	routine_id: string;
@@ -212,8 +216,17 @@ export interface RoutineMeta {
 	outcome?: string;
 }
 export function routineMeta(meta: unknown): RoutineMeta | null {
-	if (!meta || typeof meta !== 'object') return null;
-	const m = meta as Partial<RoutineMeta>;
-	if ((m.type !== 'routine_created' && m.type !== 'routine_ran') || typeof m.routine_id !== 'string' || !m.routine_id) return null;
-	return m as RoutineMeta;
+	let raw = meta;
+	if (typeof raw === 'string') {
+		try {
+			raw = JSON.parse(raw);
+		} catch {
+			return null;
+		}
+	}
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+	const m = raw as Record<string, unknown>;
+	const kind = m.line === 'routine_created' || m.line === 'routine_ran' ? m.line : m.type;
+	if ((kind !== 'routine_created' && kind !== 'routine_ran') || typeof m.routine_id !== 'string' || !m.routine_id) return null;
+	return { ...(m as unknown as RoutineMeta), type: kind };
 }

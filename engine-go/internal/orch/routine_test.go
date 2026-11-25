@@ -254,7 +254,7 @@ func TestRoutine_FinishPostsIntoDM(t *testing.T) {
 		ms[1].Role != "assistant" || ms[1].AuthorKind != contracts.AuthorBot || ms[1].AuthorBotID != b.ID || ms[1].Content != "Three headlines today." {
 		t.Fatalf("dm = %+v", ms)
 	}
-	for _, want := range []string{`"type":"routine_ran"`, `"routine_id":"` + r.ID + `"`, `"run_id":"` + run.ID + `"`, `"outcome":"posted"`, `"run_kind":"test"`} {
+	for _, want := range []string{`"type":"routine_ran"`, `"line":"routine_ran"`, `"routine_id":"` + r.ID + `"`, `"run_id":"` + run.ID + `"`, `"outcome":"posted"`, `"run_kind":"test"`} {
 		if !strings.Contains(ms[0].Meta, want) {
 			t.Fatalf("meta %q lacks %s", ms[0].Meta, want)
 		}

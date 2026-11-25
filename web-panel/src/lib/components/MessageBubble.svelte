@@ -9,7 +9,7 @@
 	import Icon from './Icon.svelte';
 	import ImageThumb from './ImageThumb.svelte';
 	import RoutineSystemLine from './routines/RoutineSystemLine.svelte';
-	import { routineMeta } from '$lib/api/routines';
+	import { systemMetaOf } from '$lib/api/systemMeta';
 	import { isImage } from '$lib/util/files';
 	import { bots, botLook } from '$lib/state/bots.svelte';
 	import BotAvatar from './bots/BotAvatar.svelte';
@@ -96,7 +96,7 @@
 		</div>
 	</div>
 {:else if message.role === 'system'}
-	{#if routineMeta(message.meta)}
+	{#if systemMetaOf(message)?.kind === 'routine'}
 		<RoutineSystemLine {message} />
 	{:else}
 		<p class="text-center text-sm text-subtle">{message.content}</p>

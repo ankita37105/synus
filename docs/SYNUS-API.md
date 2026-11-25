@@ -942,7 +942,7 @@ per-trigger `per_hour` accepted events per rolling hour (429 `rate_limited`, `Re
 ### Sync
 
 User-wide events: `routine_updated {routine}`, `routine_deleted {id}`, `routine_run {run}`. Messages may carry `meta` (system lines
-`routine_created` / `routine_ran`, see the contracts `SystemMeta*`).
+`routine_created` / `routine_ran`, see "Timeline lines" below).
 
 ### Cost meter
 
@@ -996,6 +996,10 @@ Each bot's answer is an assistant message with `author_bot_id`.
 
 `message.meta` (JSON object, omitted when empty) is on `GET /api/threads/{id}/messages` and the `message` sync event:
 `{"line":"messaged"|"message_from"|"exchange"|"guard"|"joined"|"left"|"lead", bots[], link_id?, text?, code?, count?}`.
+Routine lines use the same discriminator: `{"line":"routine_created", "type":"routine_created", routine_id, routine_name, bot_id, created_by, enabled}` and
+`{"line":"routine_ran", "type":"routine_ran", routine_id, routine_name, bot_id, run_id, run_kind, outcome}`. **`line` is the one discriminator for every system line**;
+`type` repeats it on routine lines for older readers, and rows stored before the unification carry only `type` (readers accept either: web `systemMetaOf`,
+contracts `LineRoutine*` / `RoutineLineMeta`). A line is exactly one kind: routine lines never parse as bot lines (`ParseSystemLine`).
 System lines are `role:"system"`, `author_kind:"system"` with a plain-text `content`; a bot-to-bot message is
 `role:"user"`, `author_kind:"bot"`, `author_bot_id:<sender>`, `meta.line:"message_from"`. Guard `code`:
 `hop_limit|pair_rate|hourly_budget|reply_of_reply|bot_unreachable`.
