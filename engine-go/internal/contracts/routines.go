@@ -266,17 +266,36 @@ type BotUsageStore interface {
 	BotUsage(ctx context.Context, userID, botID, fromDay, toDay string) ([]BotUsageDay, error)
 }
 
-// System line types (Message.Meta "type"). A system line is a Message with
-// Role "system", AuthorKind AuthorSystem, a readable Content and Meta JSON.
+// Routine system lines (Message.Meta). A system line is a Message with Role
+// "system", AuthorKind AuthorSystem, a readable Content and Meta JSON. The one
+// discriminator for every system line (bot messaging too, see SystemLine in
+// botmsg.go) is the "line" key. Routine lines also carry the same value in the
+// legacy "type" key: rows stored before the unification have only "type", and
+// readers accept either.
 const (
-	// SystemMetaRoutineCreated: {"type","routine_id","routine_name","bot_id","created_by","enabled"}.
+	// LineRoutineCreated: {"line","type","routine_id","routine_name","bot_id","created_by","enabled"}.
 	// The web shows a "Created routine" line plus an Enable choice card while
 	// the routine is still disabled.
-	SystemMetaRoutineCreated = "routine_created"
-	// SystemMetaRoutineRan: {"type","routine_id","routine_name","bot_id","run_id","run_kind","outcome"},
+	LineRoutineCreated = "routine_created"
+	// LineRoutineRan: {"line","type","routine_id","routine_name","bot_id","run_id","run_kind","outcome"},
 	// posted right before the bot message carrying the result ("from routine").
-	SystemMetaRoutineRan = "routine_ran"
+	LineRoutineRan = "routine_ran"
+
+	// Deprecated names of the same values.
+	SystemMetaRoutineCreated = LineRoutineCreated
+	SystemMetaRoutineRan     = LineRoutineRan
 )
+
+// RoutineLineMeta stamps meta with the shared discriminator ("line", plus the
+// legacy "type") for a routine system line and returns it.
+func RoutineLineMeta(line string, meta map[string]any) map[string]any {
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["line"] = line
+	meta["type"] = line
+	return meta
+}
 
 // MaxMessageMeta caps Message.Meta (bytes).
 const MaxMessageMeta = 4096

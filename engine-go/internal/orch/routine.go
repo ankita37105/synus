@@ -595,8 +595,9 @@ func (o *Orch) postRoutineResult(ctx context.Context, r contracts.Routine, run c
 	if err != nil {
 		return err
 	}
-	meta := map[string]any{"type": contracts.SystemMetaRoutineRan, "routine_id": r.ID, "routine_name": r.Name,
+	meta := map[string]any{"routine_id": r.ID, "routine_name": r.Name,
 		"bot_id": r.BotID, "run_id": run.ID, "run_kind": run.Kind, "outcome": contracts.OutcomePosted}
+	contracts.RoutineLineMeta(contracts.LineRoutineRan, meta)
 	line, err := o.postSystemLineIn(ctx, r.UserID, dm.ID, "From routine “"+r.Name+"”", meta)
 	if err != nil {
 		return err

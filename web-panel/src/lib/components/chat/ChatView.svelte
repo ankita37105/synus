@@ -48,7 +48,7 @@
 	import MissionBar from '$lib/components/MissionBar.svelte';
 	import DigestCard from '$lib/components/DigestCard.svelte';
 	import SystemTimelineLine from '$lib/components/cards/SystemTimelineLine.svelte';
-	import { systemLineOf } from '$lib/api/channels';
+	import { systemMetaOf } from '$lib/api/systemMeta';
 	import SetupChecklist from '$lib/components/SetupChecklist.svelte';
 	import type { Bot } from '$lib/api/types';
 	import RightPanel from '$lib/components/shell/RightPanel.svelte';
@@ -648,7 +648,7 @@
 								</div>
 							{/if}
 						{/if}
-					{:else if systemLineOf(m)}
+					{:else if systemMetaOf(m)?.kind === 'bot'}
 						<SystemTimelineLine message={m} />
 					{:else if isCycleReply(m)}
 						{#if lastReplyOfTask.get(m.task_id!) === m.id}
