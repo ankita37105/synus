@@ -836,7 +836,9 @@ export interface DoctorReport {
 
 export type ApprovalMode = 'smart' | 'manual' | 'off';
 export type CronApprovals = 'queue_to_chat' | 'deny';
-export type GatewayPlatform = 'telegram' | 'discord';
+export type GatewayPlatform = 'telegram' | 'discord' | 'slack';
+/** A sealed gateway token's platform: Slack has a second one, the Socket Mode app token. */
+export type TokenPlatform = GatewayPlatform | 'slack_app';
 
 export interface AgentPlatformConfig {
 	enabled: boolean;
@@ -883,7 +885,26 @@ export interface PlatformStatus {
 	bot_name?: string | null;
 	pending_pairings?: PendingPairing[];
 	approved_users?: number;
+	/** Slack: which of its two token variables are set (names only, never values); only while one is missing */
+	tokens_set?: Record<string, boolean>;
 }
+
+/** Which bot answers on one chat app of a server (GET|PUT /api/nodes/{id}/gateway-bots). */
+export interface GatewayBotChoice {
+	platform: GatewayPlatform;
+	/** the bot that answers: the chosen one, else the default bot */
+	bot_id: string;
+	bot_name: string;
+	/** false = the default bot answers because none was chosen */
+	chosen: boolean;
+}
+export interface GatewayBots {
+	platforms: GatewayBotChoice[];
+	/** false: the server's link is too old to be told which bot answers (update the server) */
+	supported: boolean;
+}
+/** What happened to the push after a choice was saved. */
+export type GatewayBotPush = 'pushed' | 'offline' | 'old_link' | 'failed';
 
 /** Envelope for a gateway bot token; sealed to one node like model keys (docs "Sealed envelope (v1)"). */
 export interface PlatformTokenEnvelope {
@@ -891,7 +912,7 @@ export interface PlatformTokenEnvelope {
 	id: string;
 	kind: 'platform_token';
 	label: string;
-	platform: GatewayPlatform;
+	platform: TokenPlatform;
 	env: string;
 	value: string;
 	ts: number;

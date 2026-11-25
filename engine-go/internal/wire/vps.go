@@ -30,6 +30,7 @@ const (
 	CapBots            = "bots"             // run.bot + run.fresh_session understood (Phase 1)
 	CapRoutines        = "routines"         // run.routine + routine_report events (synus-routine quiet, Phase 2)
 	CapChannels        = "channels"         // run.thread_kind + run.roster + run.bot_message understood (Phase 3)
+	CapGatewayBots     = "gateway_bots"     // agent_config synus.gateway_bots + platforms.slack.enabled understood (Phase 7)
 )
 
 // HasCap reports whether caps contains c.
@@ -274,6 +275,8 @@ var AgentConfigKeys = []string{
 	"mcp_servers",                        // {name: {...}} (synus-connectors stays hub-managed)
 	"platforms.telegram.enabled",         // bool; the token is a sealed platform_token secret
 	"platforms.discord.enabled",          // bool
+	"platforms.slack.enabled",            // bool (CapGatewayBots); tokens are the sealed slack + slack_app platform_token secrets
+	GatewayBotsKey,                       // {platform: {id, handle, name, label, instructions, rules}} (CapGatewayBots)
 	// Phase 4: command globs (fnmatch, like "rm -rf *") the agent refuses
 	// unconditionally, also under Bypass. The hub merges the bots' block
 	// lists into it (httpapi/botrules_deny.go) next to the user's own entries.
@@ -282,6 +285,30 @@ var AgentConfigKeys = []string{
 	// a removed block entry removes only Synus's copy. Bookkeeping only.
 	SynusBotDenyKey, // [string]
 }
+
+// GatewayBotsKey is the agent config key naming the bot that answers on each chat app (Phase 7).
+// Only for a node that announced CapGatewayBots: the link renders the bot's identity into the
+// prompt the agent's gateway sessions use and does NOT restart the agent for it. Value: an object
+// keyed by platform (telegram, discord, slack); a platform without an entry answers as the server's
+// default agent.
+const GatewayBotsKey = "synus.gateway_bots"
+
+// GatewayBotEntry is one platform's value of GatewayBotsKey (hub -> link): the bot that answers on
+// that chat app. Same fields as RunBot plus the user's rules for the bot.
+type GatewayBotEntry struct {
+	ID           string `json:"id"`
+	Handle       string `json:"handle"`
+	Name         string `json:"name"`
+	Label        string `json:"label,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+	Rules        string `json:"rules,omitempty"`
+}
+
+// Max bot fields of a GatewayBotsKey entry (the link checks again).
+const (
+	MaxGatewayBotInstructions = 8000
+	MaxGatewayBotRules        = 4000
+)
 
 // Agent config keys of the bot block lists (Phase 4). Older links do not know
 // them and refuse a set naming them (CodeNotAllowed).

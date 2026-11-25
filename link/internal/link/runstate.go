@@ -20,7 +20,7 @@ import (
 
 // runCaps lists the run-related capabilities built here.
 func runCaps() []string {
-	return []string{CapReattach, CapSessions, CapClarify, CapApprovalChoices, CapBots, CapRoutines, CapChannels}
+	return []string{CapReattach, CapSessions, CapClarify, CapApprovalChoices, CapBots, CapRoutines, CapChannels, CapGatewayBots}
 }
 
 const (

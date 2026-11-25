@@ -29,6 +29,9 @@ var AgentConfigKeys = []string{
 	// Phase 4: command globs refused unconditionally (also under Bypass), and the subset Synus
 	// added from bot block lists (bookkeeping, so the hub removes only its own entries).
 	"approvals.deny", "synus.bot_deny",
+	// Phase 7: Slack on/off (the tokens are sealed platform_token secrets) and which bot answers on
+	// each chat app (CapGatewayBots; the link renders the hub's value, see link/gatewaybots.go).
+	"platforms.slack.enabled", "synus.gateway_bots",
 }
 
 // GatewayPlatformsEnv is the allowlist the agent's gateway reads (gateway/run.py
@@ -298,6 +301,31 @@ var cfgSpecs = map[string]cfgSpec{
 	"mcp_servers":                        {[]string{"mcp_servers"}, mcpServersV},
 	"approvals.deny":                     {[]string{"approvals", "deny"}, denyListV},
 	"synus.bot_deny":                     {[]string{"synus", "bot_deny"}, denyListV},
+	"synus.gateway_bots":                 {[]string{"synus", "gateway_bots"}, gatewayBotsV},
+}
+
+// gatewayBotsV checks the stored form of synus.gateway_bots (link/gatewaybots.go renders it):
+// {telegram|discord|slack: {bot_id, name, prompt}}, all strings, bounded.
+func gatewayBotsV(raw json.RawMessage) (any, error) {
+	if isNull(raw) {
+		return map[string]any{}, nil
+	}
+	var m map[string]map[string]string
+	if err := json.Unmarshal(raw, &m); err != nil || len(m) > 8 {
+		return nil, ErrConfigValue
+	}
+	out := map[string]any{}
+	for p, e := range m {
+		if p != "telegram" && p != "discord" && p != "slack" {
+			return nil, ErrConfigValue
+		}
+		id, name, prompt := e["bot_id"], e["name"], e["prompt"]
+		if id == "" || len(id) > 128 || len(name) > 400 || prompt == "" || len(prompt) > 64<<10 || len(e) != 3 {
+			return nil, ErrConfigValue
+		}
+		out[p] = map[string]any{"bot_id": id, "name": name, "prompt": prompt}
+	}
+	return out, nil
 }
 
 // Bounds of approvals.deny (mirror engine-go wire.MaxDenyEntries / MaxDenyRunes).
@@ -331,6 +359,7 @@ func denyListV(raw json.RawMessage) (any, error) {
 var gatewayPlatformKeys = map[string]string{
 	"platforms.telegram.enabled": "telegram",
 	"platforms.discord.enabled":  "discord",
+	"platforms.slack.enabled":    "slack",
 }
 
 // AgentConfigAllowed reports whether k may be read or set.

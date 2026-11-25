@@ -111,11 +111,12 @@ function seed(): NodeAgent {
 			approvals: { mode: 'smart', timeout: 300, allow_always: true, cron: 'queue_to_chat' },
 			model: { provider: 'openai', default: 'gpt-4.1' },
 			disabled_toolsets: ['browser', 'image_gen'],
-			platforms: { telegram: { enabled: false }, discord: { enabled: false } }
+			platforms: { telegram: { enabled: false }, discord: { enabled: false }, slack: { enabled: false } }
 		},
 		platforms: [
 			{ platform: 'telegram', token_set: false, enabled: false, state: 'not_configured', pending_pairings: [], approved_users: 0 },
-			{ platform: 'discord', token_set: false, enabled: false, state: 'not_configured', pending_pairings: [], approved_users: 0 }
+			{ platform: 'discord', token_set: false, enabled: false, state: 'not_configured', pending_pairings: [], approved_users: 0 },
+			{ platform: 'slack', token_set: false, enabled: false, state: 'not_configured', pending_pairings: [], approved_users: 0 }
 		]
 	};
 }
@@ -130,6 +131,8 @@ function save(_s: State) {
 // ---- test hooks ----
 let failNext: { re: RegExp; status: number; code: string; message: string } | null = null;
 let lastTokenPush: unknown = null;
+/** Slack: which of its two tokens a server has (per node) */
+const slackHave = new Map<string, { SLACK_BOT_TOKEN: boolean; SLACK_APP_TOKEN: boolean }>();
 
 function json(status: number, body?: unknown): Response {
 	return new Response(status === 204 ? null : JSON.stringify(body ?? {}), {
@@ -148,9 +151,9 @@ function syncPlatform(a: NodeAgent, p: GatewayPlatform) {
 	else if (!enabled) st.state = 'disabled';
 	else {
 		st.state = 'connected';
-		st.bot_name = p === 'telegram' ? '@synus_mock_bot' : 'Synus Mock#0420';
+		st.bot_name = p === 'telegram' ? '@synus_mock_bot' : p === 'slack' ? 'synus-mock' : 'Synus Mock#0420';
 		if ((st.pending_pairings ?? []).length === 0 && !st.approved_users)
-			st.pending_pairings = [{ code: 'K7Q2XM9P', user: p === 'telegram' ? '@ada' : 'ada#1815', created_at: iso(now()) }];
+			st.pending_pairings = [{ code: 'K7Q2XM9P', user: p === 'telegram' ? '@ada' : p === 'slack' ? 'ada' : 'ada#1815', created_at: iso(now()) }];
 	}
 }
 
@@ -188,6 +191,11 @@ async function agentMockHandle(uid: string, method: string, body: Record<string,
 
 	const S = load();
 	const a = (S[nodeId] ??= seed());
+	if (!a.platforms.some((x) => x.platform === 'slack')) {
+		// state saved before Slack existed
+		a.platforms.push({ platform: 'slack', token_set: false, enabled: false, state: 'not_configured', pending_pairings: [], approved_users: 0 });
+		a.config.platforms = { ...a.config.platforms, slack: { enabled: false } };
+	}
 	const isAgent = m[2]!.startsWith("agent/");
 	// like the hub proxy: what the agent answered rides in {status, body} (HTTP 200)
 	const wrap = (status: number, out?: unknown) => (isAgent ? json(200, status === 204 ? { status } : { status, body: out ?? {} }) : json(status, out));
@@ -207,6 +215,7 @@ async function agentMockHandle(uid: string, method: string, body: Record<string,
 			disabled_toolsets: a.config.disabled_toolsets,
 			'platforms.telegram.enabled': !!a.config.platforms?.telegram?.enabled,
 			'platforms.discord.enabled': !!a.config.platforms?.discord?.enabled,
+			'platforms.slack.enabled': !!a.config.platforms?.slack?.enabled,
 			'delegation.max_concurrent_children': a.config.delegation?.max_concurrent_children ?? 16
 		});
 		if (method === 'GET') return done(200, { values: flat() });
@@ -240,7 +249,7 @@ async function agentMockHandle(uid: string, method: string, body: Record<string,
 			a.config.disabled_toolsets = (values.disabled_toolsets as unknown[]).map(String);
 			for (const t of a.toolsets) t.enabled = !a.config.disabled_toolsets.includes(t.name);
 		}
-		for (const p of ['telegram', 'discord'] as const) {
+		for (const p of ['telegram', 'discord', 'slack'] as const) {
 			const k = `platforms.${p}.enabled`;
 			if (!(k in values)) continue;
 			const st = a.platforms.find((x) => x.platform === p)!;
@@ -254,13 +263,22 @@ async function agentMockHandle(uid: string, method: string, body: Record<string,
 
 	if (m[2]!.startsWith('platform-token')) {
 		if (method !== 'POST') return fail(405, 'method_not_allowed', 'Method not allowed.');
-		const platform = body.platform as GatewayPlatform;
-		if (platform !== 'telegram' && platform !== 'discord') return fail(400, 'invalid_value', 'Unknown platform.');
+		const tokenPlatform = String(body.platform ?? '');
+		// Slack has two tokens (bot + Socket Mode app token); the status counts as set only with both
+		if (!['telegram', 'discord', 'slack', 'slack_app'].includes(tokenPlatform)) return fail(400, 'invalid_value', 'Unknown platform.');
+		const platform = (tokenPlatform === 'slack_app' ? 'slack' : tokenPlatform) as GatewayPlatform;
 		const st = a.platforms.find((x) => x.platform === platform)!;
 		const sealed = String(body.sealed ?? '');
 		if (!/^[A-Za-z0-9+/=]{60,}$/.test(sealed)) return fail(400, 'invalid_envelope', 'The token must be sealed to this server.');
 		lastTokenPush = JSON.parse(JSON.stringify(body));
-		st.token_set = true;
+		if (platform === 'slack') {
+			const have = slackHave.get(nodeId) ?? { SLACK_BOT_TOKEN: false, SLACK_APP_TOKEN: false };
+			have[tokenPlatform === 'slack_app' ? 'SLACK_APP_TOKEN' : 'SLACK_BOT_TOKEN'] = true;
+			slackHave.set(nodeId, have);
+			const both = have.SLACK_BOT_TOKEN && have.SLACK_APP_TOKEN;
+			st.token_set = both;
+			st.tokens_set = both ? undefined : { ...have }; // like the agent: only while one is missing
+		} else st.token_set = true;
 		syncPlatform(a, platform);
 		return done(202, {});
 	}
@@ -390,7 +408,7 @@ async function agentMockHandle(uid: string, method: string, body: Record<string,
 	}
 	if (p === '/synus/platforms' && GET)
 		return done(200, {
-			platforms: a.platforms.map((s) => ({ name: s.platform, configured: s.token_set, enabled: s.enabled, state: s.state, error: s.error ?? undefined }))
+			platforms: a.platforms.map((s) => ({ name: s.platform, configured: s.token_set, enabled: s.enabled, state: s.state, error: s.error ?? undefined, tokens_set: s.tokens_set }))
 		});
 	return fail(404, 'not_found', `No agent route for ${method} ${p}`);
 }

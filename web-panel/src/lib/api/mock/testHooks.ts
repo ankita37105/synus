@@ -11,6 +11,7 @@ import { sendLog } from './threads';
 import { setConnectorEnabled as setEnabled } from './connectors';
 import { botMakesRoutine, routinesSnapshot } from './routines';
 import { controlHooks } from './botControls';
+import { gatewayBotHooks } from './gatewayBots';
 import { templateHooks } from './templates';
 import { defaultBot } from './bots';
 import { seedHelpers } from './botRoster';
@@ -20,6 +21,7 @@ export function installTestHooks() {
 	if (typeof window !== 'undefined') {
 		(window as unknown as { __synusMock: unknown }).__synusMock = {
 			templates: templateHooks,
+			gatewayBots: gatewayBotHooks,
 			nodes: () => S.nodes.map((n) => ({ id: n.id, name: n.name, status: n.status, pubkey: n.pubkey })),
 			/** the hub starts reporting a different public key for this node */
 			async rotateNodeKey(nodeId: string) {

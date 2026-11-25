@@ -383,9 +383,10 @@ const (
 	CapHubLLM          = "hub_llm"
 	CapPrivileged      = "privileged"
 	CapReattach        = "reattach"
-	CapBots            = "bots"     // run.bot + run.fresh_session understood (Phase 1)
-	CapRoutines        = "routines" // run.routine understood, routine_report sent (Phase 2)
-	CapChannels        = "channels" // run.thread_kind, run.roster, run.bot_message understood (Phase 3)
+	CapBots            = "bots"         // run.bot + run.fresh_session understood (Phase 1)
+	CapRoutines        = "routines"     // run.routine understood, routine_report sent (Phase 2)
+	CapChannels        = "channels"     // run.thread_kind, run.roster, run.bot_message understood (Phase 3)
+	CapGatewayBots     = "gateway_bots" // agent_config synus.gateway_bots + platforms.slack.enabled (Phase 7)
 )
 
 // Ack codes (ack.code).

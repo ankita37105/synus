@@ -505,7 +505,7 @@ Every route below is owner-checked (`404 node_not_found` for another user's serv
 | POST | /api/node/files | node token; multipart `{task_id, file}` | Node-token upload, scoped to a task of that server; `201 {file}`. Max 20 MB per file; `413 quota_exceeded` when the owner's 500 MB is full. `429 rate_limited` after 120 uploads per hour per server, `429 node_daily_budget` after 200 MB per day per server. |
 | GET | /api/node/files/{id} | node token | Downloads an attachment of a task or thread of that server. `404 file_not_found` otherwise. |
 
-Platform names and their `.env` variables: `telegram` → `TELEGRAM_BOT_TOKEN`, `discord` → `DISCORD_BOT_TOKEN`, `slack` → `SLACK_BOT_TOKEN`, `slack_app` → `SLACK_APP_TOKEN`. Gateway platforms run on the server only when they are switched on: `platforms.telegram.enabled` and `platforms.discord.enabled` in `agent-config` (Slack has no switch key yet).
+Platform names and their `.env` variables: `telegram` → `TELEGRAM_BOT_TOKEN`, `discord` → `DISCORD_BOT_TOKEN`, `slack` → `SLACK_BOT_TOKEN`, `slack_app` → `SLACK_APP_TOKEN`. Gateway platforms run on the server only when they are switched on: `platforms.telegram.enabled`, `platforms.discord.enabled` and `platforms.slack.enabled` in `agent-config` (the Slack switch needs a link that announces `gateway_bots`; older links answer `403 not_allowed`).
 
 ### Schedules (the agent's cron jobs, managed from the hub)
 | Method | Path | Body | Result |
@@ -1042,3 +1042,41 @@ Full contract: [docs/design/BOARD-API.md](design/BOARD-API.md). Summary:
 Moving an item to Blocked saves a system message in the owner bot's chat and emits `board_blocked` `{item, thread_id}`;
 other sync events: `board_item`, `board_item_deleted`. The hub sends the daily brief as a message from the default bot at the
 user's local brief time, and only when something is new.
+
+## Chat apps: which bot answers (Phase 7)
+
+Telegram, Discord and Slack are Hermes platform adapters that run on the user's server. A message there does **not**
+go through `/v1/runs` or `buildRun`: there is no task and no `run.bot`; Hermes answers it locally. So the hub keeps the
+user's choice per server and platform (table `gateway_bots`, SQLite and Postgres migration 036) and pushes the chosen
+bot's identity to the server. No choice means the user's default bot answers.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | /api/nodes/{id}/gateway-bots | `{platforms: [{platform, bot_id, bot_name, chosen}], supported}` for `telegram`, `discord`, `slack`. `bot_id` is the bot that answers (the chosen one while it exists and is not archived, else the default bot); `chosen` false = default. `supported` false = the server's link is too old (no `gateway_bots` cap). |
+| PUT | /api/nodes/{id}/gateway-bots | `{platform, bot_id}`; `bot_id` `""` or null goes back to the default bot. Replies like GET plus `push: {state}`: `pushed`, `offline` (saved; pushed again when the server reconnects), `old_link` (saved; nothing sent, update the server) or `failed`. Errors: `400 invalid_platform`, `404 not_found` (not the caller's bot, or archived), `404 node_not_found`, `501 not_implemented`. 20 per minute per server. |
+
+Push (hub to link, `agent_config` set, cap `gateway_bots`): the key `synus.gateway_bots` =
+`{platform: {id, handle, name, label?, instructions?, rules?}}`, one entry per chat app whose bot has an identity (a
+name other than the default's, a job or rules). The hub sets the whole value, so a chat app that went back to the
+default agent loses its entry. The link renders each entry with the same identity block a hub run gets (`addBotBlock`:
+"You are Ada", the user's job and rules, fenced as user policy) and keeps `{bot_id, name, prompt}` under `synus.gateway_bots`
+in `config.yaml` (stored form; the link rejects the hub form there). It does **not** restart the agent: the gateway
+re-reads the config when its mtime changes and appends `prompt` to the chat session's system prompt
+(`agent/gateway/synus_gateway_bot.py`). The hub re-pushes after a choice, after a bot's name, label, instructions or rules
+change, when a bot is archived, and when a server's link says hello. The raw key cannot be set through
+`PUT /api/nodes/{id}/agent-config` (`403 not_allowed`). A link without cap `gateway_bots` keeps working and answers as the
+default agent; it is never sent the key.
+
+Memory scope: a memory call from a chat session has no task, so the agent sends `X-Synus-Bot: <bot id>` with the node
+token. The hub honours it only for a bot the user chose for a chat app on that server (or the default bot) and then scopes
+search and saves to that bot's private memory; any other id is ignored (shared memory only).
+
+### Slack
+
+Slack uses Hermes's Socket Mode adapter. The user needs two tokens: the bot token (`xoxb-...`) and an app-level token
+(`xapp-...`, scope `connections:write`). Both are sealed in the browser and stored as `platform_token` secrets exactly like
+the Telegram and Discord tokens: `POST /api/nodes/{id}/platform-token` with `platform: "slack"` (`SLACK_BOT_TOKEN`) and
+`platform: "slack_app"` (`SLACK_APP_TOKEN`); they are never logged or shown back. `GET .../agent/synus/platforms` reports
+Slack as configured only when both are set; while one is missing the row carries `tokens_set: {SLACK_BOT_TOKEN: bool,
+SLACK_APP_TOKEN: bool}` (names and booleans, never values). Switch it on or off with `platforms.slack.enabled` in
+`agent-config`. The Slack adapter needs the `slack-bolt` and `slack-sdk` packages on the server (Hermes `slack` extra).

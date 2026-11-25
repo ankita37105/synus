@@ -64,7 +64,10 @@ import type {
 	DoctorReport,
 	DoctorStatus,
 	FileInfo,
+	GatewayBotPush,
+	GatewayBots,
 	GatewayPlatform,
+	TokenPlatform,
 	HubModel,
 	InstallOpts,
 	KeyTestResult,
@@ -577,7 +580,7 @@ export function configFromValues(values: Record<string, unknown> | undefined): A
 	const v = values ?? {};
 	const mode = get(v, 'approvals.mode');
 	const platforms: Partial<Record<GatewayPlatform, AgentPlatformConfig>> = {};
-	for (const p of ['telegram', 'discord'] as const) platforms[p] = { enabled: get(v, `platforms.${p}.enabled`) === true };
+	for (const p of ['telegram', 'discord', 'slack'] as const) platforms[p] = { enabled: get(v, `platforms.${p}.enabled`) === true };
 	return {
 		approvals: {
 			mode: (mode === 'manual' || mode === 'off' ? mode : 'smart') as ApprovalMode,
@@ -624,7 +627,21 @@ function normPlatform(r: Record<string, unknown>): PlatformStatus {
 		error: (r.error as string) ?? null,
 		bot_name: (r.bot_name as string) ?? null,
 		pending_pairings: (r.pending_pairings as PendingPairing[]) ?? [],
-		approved_users: r.approved_users as number | undefined
+		approved_users: r.approved_users as number | undefined,
+		tokens_set: (r.tokens_set as Record<string, boolean> | undefined) ?? undefined
+	};
+}
+
+function normGatewayBots(r: unknown): GatewayBots {
+	const o = (r ?? {}) as { platforms?: Record<string, unknown>[]; supported?: boolean };
+	return {
+		supported: o.supported !== false,
+		platforms: (o.platforms ?? []).map((p) => ({
+			platform: String(p.platform) as GatewayPlatform,
+			bot_id: String(p.bot_id ?? ''),
+			bot_name: String(p.bot_name ?? ''),
+			chosen: p.chosen === true
+		}))
 	};
 }
 
@@ -725,8 +742,17 @@ export const agentApi = {
 	 * `sealed`: base64 crypto_box_seal of a platform_token envelope, to this node's pinned key.
 	 * Pasting a new token replaces the old one.
 	 */
-	pushPlatformToken: (nodeId: string, platform: GatewayPlatform, sealed: string, id: string) =>
+	pushPlatformToken: (nodeId: string, platform: TokenPlatform, sealed: string, id: string) =>
 		request<void>(`${base(nodeId)}/platform-token`, { method: 'POST', body: { platform, sealed, id } }),
+
+	/** Which bot answers on each chat app of this server (default bot unless one was chosen). */
+	gatewayBots: async (nodeId: string): Promise<GatewayBots> => normGatewayBots(await request<unknown>(`${base(nodeId)}/gateway-bots`)),
+	/** `botId` null = the default bot. `push` says whether the server was told (offline: when it reconnects). */
+	setGatewayBot: async (nodeId: string, platform: GatewayPlatform, botId: string | null) => {
+		const r = await request<unknown>(`${base(nodeId)}/gateway-bots`, { method: 'PUT', body: { platform, bot_id: botId ?? '' } });
+		const push = ((r as { push?: { state?: string } } | null)?.push?.state ?? 'pushed') as GatewayBotPush;
+		return { bots: normGatewayBots(r), push };
+	},
 
 	config: async (nodeId: string) => {
 		const r = await request<{ values?: Record<string, unknown> }>(`${base(nodeId)}/agent-config`);
@@ -744,17 +770,25 @@ export const agentApi = {
 
 
 /** Env names the link accepts for a platform_token envelope (U12 allowlist). */
-export const PLATFORM_ENV: Record<GatewayPlatform, string> = {
+export const PLATFORM_ENV: Record<TokenPlatform, string> = {
 	telegram: 'TELEGRAM_BOT_TOKEN',
-	discord: 'DISCORD_BOT_TOKEN'
+	discord: 'DISCORD_BOT_TOKEN',
+	slack: 'SLACK_BOT_TOKEN',
+	slack_app: 'SLACK_APP_TOKEN'
+};
+const PLATFORM_LABEL: Record<TokenPlatform, string> = {
+	telegram: 'Telegram bot token',
+	discord: 'Discord bot token',
+	slack: 'Slack bot token',
+	slack_app: 'Slack app token'
 };
 
-export function platformTokenEnvelope(id: string, platform: GatewayPlatform, value: string): PlatformTokenEnvelope {
+export function platformTokenEnvelope(id: string, platform: TokenPlatform, value: string): PlatformTokenEnvelope {
 	return {
 		v: 1,
 		id,
 		kind: 'platform_token',
-		label: platform === 'telegram' ? 'Telegram bot token' : 'Discord bot token',
+		label: PLATFORM_LABEL[platform],
 		platform,
 		env: PLATFORM_ENV[platform],
 		value,

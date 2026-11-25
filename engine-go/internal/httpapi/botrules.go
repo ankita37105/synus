@@ -124,6 +124,7 @@ func (s *server) handlePutBotRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.pushBotDenyList(r.Context(), userID)
+	s.pushGatewayBots(r.Context(), userID) // the bot's rules reach its chat apps too
 	writeJSON(w, http.StatusOK, toBotRulesView(saved))
 }
 

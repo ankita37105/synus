@@ -1209,7 +1209,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ):
             if extra:
                 combined = (combined + "\n\n" + extra).strip()
-        return combined
+        # SYNUS: the bot the user chose for this chat app answers as itself (gateway/synus_gateway_bot.py)
+        from gateway.synus_gateway_bot import with_bot_prompt
+        return with_bot_prompt(ctx.source.platform, combined)
 
     def _append_auto_media_tags(self, final_response: str, result, agent_history, history_media_paths) -> str:
         """Append MEDIA:<path> tags from tool results (e.g. TTS) that the model's final text omits, so
