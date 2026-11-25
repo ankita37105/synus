@@ -107,7 +107,7 @@
 			<div class="mb-2" data-testid="thinking">
 				<button
 					type="button"
-					class="pressable flex items-center gap-1.5 text-sm text-subtle hover:text-fg"
+					class="pressable flex items-center gap-1.5 text-sm coarse:min-h-11 text-subtle hover:text-fg"
 					aria-expanded={traceOpen}
 					aria-controls="trace-{message.id}"
 					onclick={() => (traceOpen = !traceOpen)}
@@ -131,7 +131,7 @@
 				{#if canRetry && onretry}
 					<button
 						type="button"
-						class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg"
+						class="pressable flex h-8 coarse:h-11 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg"
 						onclick={onretry}
 						aria-label="Retry"
 					>
@@ -152,7 +152,7 @@
 			<div class="-ml-2 mt-1.5 flex gap-0.5 transition-opacity duration-fast [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 {copied ? '!opacity-100' : ''}" data-testid="reply-actions">
 				<button
 					type="button"
-					class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-subtle hover:bg-hover hover:text-fg"
+					class="pressable flex h-8 coarse:h-11 items-center gap-1.5 rounded-full px-2.5 text-sm text-subtle hover:bg-hover hover:text-fg"
 					onclick={copy}
 					aria-label="Copy reply"
 				>
@@ -163,7 +163,7 @@
 				{#if canRetry && onretry}
 					<button
 						type="button"
-						class="pressable flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg"
+						class="pressable flex h-8 coarse:h-11 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg"
 						onclick={onretry}
 						aria-label="Retry"
 					>

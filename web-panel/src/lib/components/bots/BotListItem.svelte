@@ -106,7 +106,7 @@
 						data-testid="bot-row-label">{bot.label}</span
 					>
 				{/if}
-				<span class="ml-auto shrink-0 pl-1 text-micro tabular-nums {unread ? 'text-fg-2' : 'text-subtle'}"
+				<span class="ml-auto shrink-0 pl-1 text-micro tabular-nums {unread || selected ? 'text-fg-2' : 'text-subtle'}"
 					>{time}</span
 				>
 			</span>
@@ -123,7 +123,7 @@
 					{:else if bot.preview}
 						{#if bot.status === 'running'}<span class="sr-only">Working: </span>{/if}<span class="blp" data-text={bot.preview}></span>
 					{:else}
-						<span class="text-subtle">{offline ? 'Offline' : 'No messages yet'}</span>
+						<span class={selected ? 'text-muted' : 'text-subtle'}>{offline ? 'Offline' : 'No messages yet'}</span>
 					{/if}
 				</span>
 				{#if unread > 0}

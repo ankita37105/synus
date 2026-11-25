@@ -107,6 +107,8 @@
 	);
 
 	// ---- new bot / new folder ----
+	// the dialogs below hand focus back to whatever had it when they opened: put it on the + button first
+	let newBtn = $state<HTMLButtonElement | null>(null);
 	let newBotOpen = $state(false);
 	let newBotFolder = $state<string | null>(null);
 	function openNewBot(folderId: string | null = null) {
@@ -178,7 +180,7 @@
 
 <div class="sb flex h-full w-full flex-col bg-sidebar" data-testid="bot-sidebar">
 	<div class="flex h-12 shrink-0 items-center justify-between pl-4 pr-2">
-		<a href="/chat" class="flex items-center" onclick={onnavigate} aria-label="Synus home"><Logo size={20} /></a>
+		<a href="/chat" class="flex min-h-11 items-center pr-2" onclick={onnavigate} aria-label="Synus home"><Logo size={20} /></a>
 		<span class="flex-1"></span>
 		<a
 			href="{botHref(bots.current ?? bots.default ?? 'default')}/new"
@@ -191,6 +193,7 @@
 		<Menu align="end" width="w-52">
 			{#snippet trigger({ toggle, open, controls })}
 				<button
+					bind:this={newBtn}
 					type="button"
 					class="pressable grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
 					aria-label="New"
@@ -202,10 +205,10 @@
 				>
 			{/snippet}
 			{#snippet children({ close })}
-				<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); openNewBot(); }}>
+				<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); newBtn?.focus(); openNewBot(); }}>
 					<Icon name="bot" size={14} /> New bot
 				</button>
-				<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); openNewFolder(); }}>
+				<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); newBtn?.focus(); openNewFolder(); }}>
 					<Icon name="folder" size={14} /> New folder
 				</button>
 				<button type="button" role="menuitem" class="{itemCls} cursor-not-allowed text-subtle hover:bg-transparent" disabled>

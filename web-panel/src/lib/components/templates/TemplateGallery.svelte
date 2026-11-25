@@ -57,7 +57,7 @@
 				bind:value={query}
 				placeholder="Search templates"
 				autocomplete="off"
-				class="pressable h-9 w-full rounded-full border border-[var(--input-border)] bg-transparent pl-9 pr-3 text-[16px] text-fg placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft md:text-sm"
+				class="pressable h-9 coarse:h-11 w-full rounded-full border border-[var(--input-border)] bg-transparent pl-9 pr-3 text-[16px] text-fg placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft md:text-sm"
 				data-testid="template-search"
 			/>
 		</div>

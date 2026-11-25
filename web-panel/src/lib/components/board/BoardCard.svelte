@@ -42,8 +42,8 @@
 		<div class="min-w-0 flex-1">
 			<p class="text-sm font-medium text-fg {compact ? 'truncate' : 'break-words'}" data-testid="board-card-title">{item.title}</p>
 			{#if blocked}
-				<p class="mt-1 flex items-start gap-1.5 text-meta text-waiting" data-testid="board-card-reason">
-					<Icon name="alert" size={12} class="mt-0.5 shrink-0" />
+				<p class="mt-1 flex items-start gap-1.5 text-meta text-fg-2" data-testid="board-card-reason">
+					<Icon name="alert" size={12} class="mt-0.5 shrink-0 text-waiting" />
 					<span class="min-w-0 break-words"><span class="sr-only">Blocked: </span>{item.blocked_reason}</span>
 				</p>
 			{/if}
@@ -51,7 +51,7 @@
 		{#if ondelete}
 			<button
 				type="button"
-				class="pressable grid h-6 w-6 shrink-0 place-items-center rounded-full text-subtle opacity-0 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
+				class="pressable grid h-6 w-6 coarse:h-11 coarse:w-11 shrink-0 place-items-center rounded-full text-subtle opacity-0 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
 				aria-label="Delete {item.title}"
 				data-testid="board-card-delete"
 				onclick={ondelete}
@@ -65,7 +65,7 @@
 			<label class="sr-only" for="mv-{item.id}">Move {item.title}</label>
 			<select
 				id="mv-{item.id}"
-				class="pressable h-6 max-w-full rounded-full border border-border bg-transparent px-2 text-micro text-muted hover:bg-hover hover:text-fg"
+				class="pressable h-6 coarse:h-11 max-w-full rounded-full border border-border bg-transparent px-2 text-micro coarse:text-[16px] text-muted hover:bg-hover hover:text-fg"
 				data-testid="board-move"
 				value={item.status}
 				aria-label="Move {item.title}"

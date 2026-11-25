@@ -92,7 +92,7 @@
 								<button
 									type="button"
 									aria-pressed={c.access === l}
-									class="pressable h-7 rounded-full px-3 text-sm {c.access === l ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}"
+									class="pressable h-7 coarse:h-11 coarse:min-w-11 rounded-full px-3 text-sm {c.access === l ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}"
 									data-testid="bot-connector-{l}"
 									onclick={() => set(c, l)}
 								>

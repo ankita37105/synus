@@ -41,12 +41,12 @@
 		danger: 'bg-transparent text-danger border border-border-strong hover:bg-danger-soft hover:border-transparent'
 	};
 	const sizes = {
-		sm: 'h-8 text-sm gap-1.5',
-		md: 'h-10 text-label gap-2',
+		sm: 'h-8 coarse:h-11 text-sm gap-1.5',
+		md: 'h-10 coarse:h-11 text-label gap-2',
 		lg: 'h-12 text-base gap-2'
 	};
 	const pad = { sm: 'px-3.5', md: 'px-4', lg: 'px-6' };
-	const sq = { sm: 'w-8', md: 'w-10', lg: 'w-12' };
+	const sq = { sm: 'w-8 coarse:w-11', md: 'w-10 coarse:w-11', lg: 'w-12' };
 
 	const classes = $derived(
 		`pressable inline-flex select-none items-center justify-center whitespace-nowrap font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:cursor-not-allowed disabled:opacity-40 rounded-full ${variants[variant]} ${sizes[size]} ${icon ? sq[size] : pad[size]} ${cls}`

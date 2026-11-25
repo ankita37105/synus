@@ -21,7 +21,7 @@
 </script>
 
 <section class="flex flex-col gap-1 px-2 py-3 {cls}" aria-labelledby="{uid}-h" data-testid="panel-section">
-	<div class="flex h-8 items-center gap-2 pl-2 pr-0.5">
+	<div class="flex h-8 coarse:h-11 items-center gap-2 pl-2 pr-0.5">
 		<h3 id="{uid}-h" class="min-w-0 flex-1 truncate text-sm font-medium text-fg-2">
 			{title}{#if meta}<span class="meta ml-2 font-normal">{meta}</span>{/if}
 		</h3>
@@ -29,7 +29,7 @@
 		{#if onadd}
 			<button
 				type="button"
-				class="pressable grid h-7 w-7 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
+				class="pressable grid h-7 w-7 coarse:h-11 coarse:w-11 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
 				aria-label={addLabel ?? `Add to ${title}`}
 				title={addLabel ?? 'Add'}
 				data-testid="panel-section-add"

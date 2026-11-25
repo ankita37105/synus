@@ -202,7 +202,7 @@
 			<button
 				bind:this={backBtn}
 				type="button"
-				class="pressable inline-flex h-8 min-w-0 items-center gap-1 rounded-full pl-1.5 pr-3 text-label text-fg hover:bg-hover"
+				class="pressable inline-flex min-w-0 items-center gap-1 rounded-full pl-1.5 pr-3 text-label text-fg hover:bg-hover {sheet ? 'h-11' : 'h-8'}"
 				data-testid="right-panel-back"
 				aria-label="Back to {back.label}"
 				onclick={() => back?.onback()}
@@ -233,14 +233,14 @@
 						tabindex={sel ? 0 : -1}
 						data-testid="right-panel-tab"
 						data-tab={t.id}
-						class="pressable inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm font-medium {sel
+						class="pressable inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm font-medium {sheet ? 'h-11' : 'h-8'} {sel
 							? 'bg-raised text-fg'
 							: 'text-muted hover:bg-hover hover:text-fg'}"
 						onclick={() => select(i)}
 					>
 						{#if isIcon(t.icon)}<Icon name={t.icon} size={14} />{/if}
 						{t.label}
-						{#if n}<span class="rounded-full px-1.5 text-micro tabular-nums {sel ? 'bg-active text-fg-2' : 'bg-surface text-subtle'}" aria-label="{n} items">{n}</span>{/if}
+						{#if n}<span class="rounded-full px-1.5 text-micro tabular-nums {sel ? 'bg-active text-fg-2' : 'bg-surface text-subtle'}"><span aria-hidden="true">{n}</span><span class="sr-only">, {n} items</span></span>{/if}
 					</button>
 				{/each}
 			</div>
@@ -252,7 +252,7 @@
 			{#if onsettings}
 				<button
 					type="button"
-					class="pressable grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
+					class="pressable grid {sheet ? 'h-11 w-11' : 'h-8 w-8'} place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
 					aria-label={settingsLabel}
 					title={settingsLabel}
 					data-testid="right-panel-settings"
@@ -263,7 +263,7 @@
 			{/if}
 			<button
 				type="button"
-				class="pressable grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
+				class="pressable grid {sheet ? 'h-11 w-11' : 'h-8 w-8'} place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
 				aria-label={sheet ? 'Close panel' : 'Hide panel'}
 				title={sheet ? 'Close' : 'Hide panel'}
 				data-testid="right-panel-close"
@@ -317,7 +317,7 @@
 				transition:fade={{ duration: dur(160) }}
 			></button>
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-			<section
+			<div
 				bind:this={root}
 				role="dialog"
 				aria-modal="true"
@@ -346,7 +346,7 @@
 				</div>
 				{@render header()}
 				{@render body()}
-			</section>
+			</div>
 		</div>
 	{:else}
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

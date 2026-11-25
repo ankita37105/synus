@@ -55,7 +55,7 @@
 {#snippet addButton()}
 	<button
 		type="button"
-		class="pressable relative z-[1] inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:cursor-not-allowed {added
+		class="pressable relative z-[1] inline-flex h-8 coarse:h-11 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:cursor-not-allowed {added
 			? 'border border-transparent bg-done-soft text-done'
 			: 'border border-border-strong text-fg hover:bg-hover'}"
 		disabled={added || adding}

@@ -245,7 +245,7 @@
 		{#if onback}
 			<button
 				type="button"
-				class="pressable grid h-8 w-8 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				class="pressable grid h-8 w-8 coarse:h-11 coarse:w-11 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 				aria-label="Back to routines"
 				onclick={onback}
 			>
@@ -259,7 +259,7 @@
 		</span>
 		<button
 			type="button"
-			class="pressable grid h-8 w-8 shrink-0 place-items-center rounded-full text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			class="pressable grid h-8 w-8 coarse:h-11 coarse:w-11 shrink-0 place-items-center rounded-full text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 			aria-label="Delete routine"
 			data-testid="routine-delete"
 			onclick={() => (confirmDelete = true)}
@@ -268,7 +268,7 @@
 		</button>
 		<button
 			type="button"
-			class="pressable inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-inverse px-3.5 text-sm font-medium text-on-inverse hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-60"
+			class="pressable inline-flex h-8 coarse:h-11 shrink-0 items-center gap-1.5 rounded-full bg-inverse px-3.5 text-sm font-medium text-on-inverse hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-60"
 			data-testid="routine-test"
 			disabled={testing}
 			aria-busy={testing}
@@ -354,7 +354,7 @@
 				data-testid="routine-quiet"
 			/>
 			<div class="flex flex-col gap-0.5">
-				<label for={ids.quiet} class="text-label text-fg">Stay quiet unless something needs me</label>
+				<label for={ids.quiet} class="text-label text-fg coarse:block coarse:-my-3 coarse:py-3">Stay quiet unless something needs me</label>
 				<p id={ids.quietDesc} class="text-sm text-subtle">Most runs end with nothing to say. The bot only posts when it finds something.</p>
 			</div>
 		</div>

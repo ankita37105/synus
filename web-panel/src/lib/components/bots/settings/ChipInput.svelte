@@ -70,7 +70,7 @@
 	<label for={fid} class="label">{label}</label>
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div
-		class="pressable flex min-h-10 w-full flex-wrap items-center gap-1.5 rounded-ctl border bg-transparent px-2 py-1.5 hover:border-[var(--input-border-hover)] focus-within:border-accent focus-within:ring-[3px] focus-within:ring-accent-soft {error
+		class="pressable flex min-h-10 coarse:min-h-11 w-full flex-wrap items-center gap-1.5 rounded-ctl border bg-transparent px-2 py-1.5 hover:border-[var(--input-border-hover)] focus-within:border-accent focus-within:ring-[3px] focus-within:ring-accent-soft {error
 			? 'border-danger'
 			: 'border-[var(--input-border)]'}"
 		onclick={(e) => e.target === e.currentTarget && input?.focus()}
@@ -87,7 +87,7 @@
 						<span class="truncate">{v}</span>
 						<button
 							type="button"
-							class="pressable flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							class="pressable relative flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted coarse:before:absolute coarse:before:-inset-3 coarse:before:content-['']  hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 							aria-label="Remove {v}"
 							data-testid="chip-remove"
 							onclick={() => remove(i)}
@@ -111,7 +111,7 @@
 			spellcheck="false"
 			aria-invalid={error ? 'true' : undefined}
 			aria-describedby={describedBy}
-			class="h-7 min-w-[8rem] flex-1 bg-transparent px-1 text-[16px] text-fg placeholder:text-subtle focus:outline-none md:text-sm"
+			class="h-7 coarse:h-11 min-w-[8rem] flex-1 bg-transparent px-1 text-[16px] text-fg placeholder:text-subtle focus:outline-none md:text-sm"
 			data-testid="chip-input"
 		/>
 	</div>

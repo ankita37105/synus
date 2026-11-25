@@ -369,8 +369,8 @@
 			>
 				<p class="text-fg">Run every command without asking? Dangerous commands are still blocked.</p>
 				<div class="mt-3 flex justify-end gap-1.5">
-					<button type="button" class="pressable h-8 rounded-full px-3 text-muted hover:bg-hover hover:text-fg" onclick={closeBypassAsk}>Cancel</button>
-					<button type="button" data-testid="bypass-confirm-yes" class="pressable h-8 rounded-full bg-waiting px-3 font-medium hover:opacity-90" style="color: var(--on-waiting)" onclick={confirmBypass}>Turn on</button>
+					<button type="button" class="pressable h-8 coarse:h-11 rounded-full px-3 text-muted hover:bg-hover hover:text-fg" onclick={closeBypassAsk}>Cancel</button>
+					<button type="button" data-testid="bypass-confirm-yes" class="pressable h-8 coarse:h-11 rounded-full bg-waiting px-3 font-medium hover:opacity-90" style="color: var(--on-waiting)" onclick={confirmBypass}>Turn on</button>
 				</div>
 			</div>
 		{/if}
@@ -409,14 +409,14 @@
 				syncCaret();
 			}}
 			onblur={() => setTimeout(() => (focused = false), 150)}
-			class="block w-full resize-none bg-transparent px-3.5 text-[16px] text-fg md:text-base placeholder:text-subtle focus:outline-none {large ? 'min-h-[68px] pt-3' : 'pt-2.5'}"
+			class="block w-full resize-none bg-transparent px-3.5 text-[16px] text-fg md:text-base placeholder:text-subtle focus:outline-none {large ? 'min-h-[68px] pt-3' : 'pt-2.5 coarse:min-h-11'}"
 		></textarea>
 
 		<div class="flex flex-wrap items-center gap-1.5 px-1 pb-1 pt-1">
 			<input bind:this={fileInput} type="file" multiple class="hidden" onchange={onfiles} data-testid="attach-input" />
 			<button
 				type="button"
-				class="pressable flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted hover:bg-hover hover:text-fg"
+				class="pressable flex h-8 w-8 coarse:h-11 coarse:w-11 items-center justify-center rounded-full border border-border text-muted hover:bg-hover hover:text-fg"
 				aria-label="Attach a file"
 				title="Attach a file"
 				onclick={() => fileInput?.click()}><Icon name="plus" size={16} /></button
@@ -425,7 +425,7 @@
 			<!-- project picker -->
 			{#if projectLocked}
 				{#if project}
-					<span class="inline-flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title="This chat belongs to this project" data-testid="project-chip">
+					<span class="inline-flex h-8 coarse:h-11 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title="This chat belongs to this project" data-testid="project-chip">
 						<Icon name="folder" size={15} />
 						<span class="max-w-[9rem] truncate">{project.name}</span>
 					</span>
@@ -433,7 +433,7 @@
 			{:else}
 				<Menu bind:open={projectMenu} direction="up" width="w-64">
 					{#snippet trigger({ toggle, controls })}
-						<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={projectMenu} aria-controls={projectMenu ? controls : undefined} aria-label="Project: {project?.name ?? 'Quick chat'}" data-testid="project-picker" onclick={toggle}>
+						<button type="button" class="pressable flex h-8 coarse:h-11 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={projectMenu} aria-controls={projectMenu ? controls : undefined} aria-label="Project: {project?.name ?? 'Quick chat'}" data-testid="project-picker" onclick={toggle}>
 							<Icon name="folder" size={15} />
 							<span class="max-w-[9rem] truncate">{project?.name ?? 'Quick chat'}</span>
 							<Icon name="chevron-down" size={13} class="text-subtle" />
@@ -441,7 +441,7 @@
 					{/snippet}
 					{#snippet children({ close })}
 						<p class="eyebrow px-2.5 py-1.5">Project</p>
-						<button type="button" role="menuitemradio" aria-checked={!project} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { projectSel = ''; close(); }}>
+						<button type="button" role="menuitemradio" aria-checked={!project} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 coarse:min-h-11 text-left text-sm hover:bg-hover" onclick={() => { projectSel = ''; close(); }}>
 							<span class="min-w-0 flex-1">
 								<span class="block truncate">None</span>
 								<span class="block truncate text-xs text-muted">Quick chat, no project files</span>
@@ -449,7 +449,7 @@
 							{#if !project}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
 						{#each app.activeProjects as p (p.id)}
-							<button type="button" role="menuitemradio" aria-checked={project?.id === p.id} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { projectSel = p.id; close(); }}>
+							<button type="button" role="menuitemradio" aria-checked={project?.id === p.id} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 coarse:min-h-11 text-left text-sm hover:bg-hover" onclick={() => { projectSel = p.id; close(); }}>
 								<span class="min-w-0 flex-1">
 									<span class="block truncate">{p.name}</span>
 									<span class="block truncate text-xs text-muted">{app.nodes.find((n) => n.id === p.node_id)?.name ?? 'Auto server'}</span>
@@ -459,14 +459,14 @@
 						{/each}
 					{/snippet}
 					{#snippet footer({ close })}
-						<a href="/projects" class="pressable flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Manage projects</a>
+						<a href="/projects" class="pressable flex items-center gap-2 rounded-md px-2.5 py-2 coarse:min-h-11 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Manage projects</a>
 					{/snippet}
 				</Menu>
 			{/if}
 
 			<!-- server picker -->
 			{#if pinnedNode}
-				<span class="inline-flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title={projectNode ? "This project is pinned to this server" : "This chat runs on this server"} data-testid="server-picker" data-locked="true">
+				<span class="inline-flex h-8 coarse:h-11 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title={projectNode ? "This project is pinned to this server" : "This chat runs on this server"} data-testid="server-picker" data-locked="true">
 					<Dot state={pinnedState === 'ready' ? 'done' : 'idle'} size={7} label={pinnedState === 'ready' ? 'Online:' : 'Not ready:'} />
 					{pinnedNode.name}
 					{#if pinnedState !== 'ready'}<span class="rounded-full border border-border px-1.5 text-xs text-subtle" data-testid="server-badge">{READINESS_LABEL[pinnedState]}</span>{/if}
@@ -474,7 +474,7 @@
 			{:else}
 				<Menu bind:open={nodeMenu} direction="up" width="w-64">
 					{#snippet trigger({ toggle, controls })}
-						<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={nodeMenu} aria-controls={nodeMenu ? controls : undefined} aria-label="Server: {chosenNode?.name ?? (cloudPicked ? 'Synus cloud' : 'Auto (best available)')}" data-testid="server-picker" onclick={toggle}>
+						<button type="button" class="pressable flex h-8 coarse:h-11 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={nodeMenu} aria-controls={nodeMenu ? controls : undefined} aria-label="Server: {chosenNode?.name ?? (cloudPicked ? 'Synus cloud' : 'Auto (best available)')}" data-testid="server-picker" onclick={toggle}>
 							<Icon name={cloudPicked ? 'globe' : 'server'} size={15} />
 							<span class="max-w-[9rem] truncate">{chosenNode?.name ?? (cloudPicked ? 'Synus cloud' : 'Auto')}</span>
 							<Icon name="chevron-down" size={13} class="text-subtle" />
@@ -482,12 +482,12 @@
 					{/snippet}
 					{#snippet children({ close })}
 						<p class="eyebrow px-2.5 py-1.5">Run on</p>
-						<button type="button" role="menuitemradio" aria-checked={!chosenNode && !cloudPicked} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { prefs.serverId = 'auto'; prefs.save(); close(); }}>
+						<button type="button" role="menuitemradio" aria-checked={!chosenNode && !cloudPicked} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 coarse:min-h-11 text-left text-sm hover:bg-hover" onclick={() => { prefs.serverId = 'auto'; prefs.save(); close(); }}>
 							<Icon name="bolt" size={14} class="text-subtle" />
 							<span class="flex-1 truncate">Auto (best available)</span>
 							{#if !chosenNode && !cloudPicked}<Icon name="check" size={14} class="text-accent" />{/if}
 						</button>
-						<button type="button" role="menuitemradio" aria-checked={cloudPicked} data-testid="server-option-cloud" class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover" onclick={() => { prefs.serverId = 'cloud'; prefs.save(); close(); }}>
+						<button type="button" role="menuitemradio" aria-checked={cloudPicked} data-testid="server-option-cloud" class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 coarse:min-h-11 text-left text-sm hover:bg-hover" onclick={() => { prefs.serverId = 'cloud'; prefs.save(); close(); }}>
 							<Icon name="globe" size={14} class="text-subtle" />
 							<span class="min-w-0 flex-1">
 								<span class="block truncate">Synus cloud</span>
@@ -497,7 +497,7 @@
 						</button>
 						{#each app.nodes as n (n.id)}
 							{@const rd = nodeReadiness(n, app.secrets)}
-							<button type="button" role="menuitemradio" aria-checked={chosenNode?.id === n.id} data-testid="server-option" data-node={n.name} data-ready={rd} disabled={n.status !== 'online'} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover disabled:opacity-40" onclick={() => { prefs.serverId = n.id; prefs.save(); close(); }}>
+							<button type="button" role="menuitemradio" aria-checked={chosenNode?.id === n.id} data-testid="server-option" data-node={n.name} data-ready={rd} disabled={n.status !== 'online'} class="pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 coarse:min-h-11 text-left text-sm hover:bg-hover disabled:opacity-40" onclick={() => { prefs.serverId = n.id; prefs.save(); close(); }}>
 								<Dot state={n.status === 'online' ? 'done' : 'idle'} size={7} label={n.status === 'online' ? 'Online:' : ''} />
 								<span class="flex-1 truncate">{n.name}</span>
 								{#if rd !== 'ready'}<span class="rounded-full border border-border px-1.5 text-xs text-subtle" data-testid="server-badge">{READINESS_LABEL[rd]}</span>{/if}
@@ -508,7 +508,7 @@
 						{/each}
 					{/snippet}
 					{#snippet footer({ close })}
-						<a href="/settings/servers" class="pressable flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Add a server</a>
+						<a href="/settings/servers" class="pressable flex items-center gap-2 rounded-md px-2.5 py-2 coarse:min-h-11 text-sm text-muted hover:text-fg" onclick={close}><Icon name="plus" size={14} /> Add a server</a>
 					{/snippet}
 				</Menu>
 			{/if}
@@ -516,7 +516,7 @@
 			<!-- model picker -->
 			<Menu bind:open={modelMenu} direction="up" width="w-80">
 				{#snippet trigger({ toggle, controls })}
-					<button type="button" class="pressable flex h-8 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={modelMenu} aria-controls={modelMenu ? controls : undefined} aria-label="Model: {modelName || model?.label || 'none'}" onclick={toggle}>
+					<button type="button" class="pressable flex h-8 coarse:h-11 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={modelMenu} aria-controls={modelMenu ? controls : undefined} aria-label="Model: {modelName || model?.label || 'none'}" onclick={toggle}>
 						<Icon name="cpu" size={15} />
 						<span class="max-w-[10rem] truncate" title={auto ? undefined : model?.model}>{modelChip || model?.label || 'No model'}</span>
 						<Icon name="chevron-down" size={13} class="text-subtle" />
@@ -550,7 +550,7 @@
 						</button>
 					{/snippet}
 					{#if target.autoAvailable && !modelQuery.trim()}
-						<button type="button" role="menuitemradio" aria-checked={auto} data-testid="model-option-auto" data-model="auto" class="pressable mb-1 flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-hover {auto ? 'bg-active' : ''}" onclick={() => { pickAuto(); close(); }}>
+						<button type="button" role="menuitemradio" aria-checked={auto} data-testid="model-option-auto" data-model="auto" class="pressable mb-1 flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 coarse:min-h-11 text-left text-sm hover:bg-hover {auto ? 'bg-active' : ''}" onclick={() => { pickAuto(); close(); }}>
 							<span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"><Icon name="bolt" size={14} /></span>
 							<span class="min-w-0 flex-1">
 								<span class="block truncate text-fg">Auto</span>
@@ -571,13 +571,13 @@
 					{/each}
 				{/snippet}
 				{#snippet footer({ close })}
-					<a href="/settings/models" class="pressable flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-muted hover:text-fg" onclick={close}><Icon name="key" size={14} /> Manage model keys</a>
+					<a href="/settings/models" class="pressable flex items-center gap-2 rounded-md px-2.5 py-2 coarse:min-h-11 text-sm text-muted hover:text-fg" onclick={close}><Icon name="key" size={14} /> Manage model keys</a>
 				{/snippet}
 			</Menu>
 
 			<!-- mode chips -->
 			<!-- svelte-ignore a11y_interactive_supports_focus -->
-			<div class="ml-0.5 flex h-8 items-center gap-0.5 rounded-full border border-border p-0.5" role="radiogroup" aria-label="Mode" onkeydown={radioKeys}>
+			<div class="ml-0.5 flex h-8 coarse:h-auto items-center gap-0.5 rounded-full border border-border p-0.5" role="radiogroup" aria-label="Mode" onkeydown={radioKeys}>
 				{#each modes as m (m.value)}
 					<button
 						type="button"
@@ -586,7 +586,7 @@
 						aria-label={m.label}
 						tabindex={prefs.mode === m.value ? 0 : -1}
 						title={m.hint}
-						class="pressable flex h-full items-center gap-1.5 rounded-full px-2.5 text-sm {prefs.mode === m.value ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}"
+						class="pressable flex h-full coarse:h-11 coarse:min-w-11 items-center justify-center gap-1.5 rounded-full px-2.5 text-sm {prefs.mode === m.value ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}"
 						onclick={() => { prefs.mode = m.value; prefs.save(); }}
 					>
 						<Icon name={m.icon} size={14} />
@@ -602,7 +602,7 @@
 				aria-label="Keep working"
 				title="Keeps going on its own until done or paused"
 				data-testid="keep-working"
-				class="pressable flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-sm {keepOn ? 'border-border-strong bg-raised text-fg' : 'border-transparent text-muted hover:bg-hover hover:text-fg'}"
+				class="pressable flex h-8 coarse:h-11 coarse:min-w-11 items-center justify-center gap-1.5 rounded-full border px-2.5 text-sm {keepOn ? 'border-border-strong bg-raised text-fg' : 'border-transparent text-muted hover:bg-hover hover:text-fg'}"
 				onclick={toggleKeep}
 			>
 				<Icon name="retry" size={14} class={keepOn ? 'text-accent' : ''} />
@@ -619,7 +619,7 @@
 						data-testid="bypass-toggle"
 						disabled={bypassBusy}
 						bind:this={bypassBtn}
-						class="pressable flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-sm disabled:opacity-60 {bypassOn ? 'border-waiting bg-waiting-soft text-fg' : 'border-transparent text-muted hover:bg-hover hover:text-fg'}"
+						class="pressable flex h-8 coarse:h-11 coarse:min-w-11 items-center justify-center gap-1.5 rounded-full border px-2.5 text-sm disabled:opacity-60 {bypassOn ? 'border-waiting bg-waiting-soft text-fg' : 'border-transparent text-muted hover:bg-hover hover:text-fg'}"
 						onclick={toggleBypass}
 					>
 						<Icon name="shield" size={14} class={bypassOn ? 'text-waiting' : ''} />
@@ -629,11 +629,11 @@
 
 			<div class="ml-auto flex items-center gap-1.5">
 				{#if running}
-					<button type="button" class="pressable flex h-9 w-9 items-center justify-center rounded-full border border-border-strong text-fg hover:bg-hover" aria-label="Stop" title="Stop" onclick={() => onstop?.()}>
+					<button type="button" class="pressable flex h-9 w-9 coarse:h-11 coarse:w-11 items-center justify-center rounded-full border border-border-strong text-fg hover:bg-hover" aria-label="Stop" title="Stop" onclick={() => onstop?.()}>
 						<Icon name="stop" size={15} />
 					</button>
 				{/if}
-				<button type="button" class="pressable flex h-9 w-9 items-center justify-center rounded-full bg-inverse text-on-inverse hover:opacity-85 disabled:opacity-25" aria-label="Send" title={running ? 'Send (Enter): the running task picks it up' : 'Send (Enter)'} disabled={!canSend} onclick={submit}>
+				<button type="button" class="pressable flex h-9 w-9 coarse:h-11 coarse:w-11 items-center justify-center rounded-full bg-inverse text-on-inverse hover:opacity-85 disabled:opacity-25" aria-label="Send" title={running ? 'Send (Enter): the running task picks it up' : 'Send (Enter)'} disabled={!canSend} onclick={submit}>
 					<Icon name="arrow-up" size={17} />
 				</button>
 			</div>

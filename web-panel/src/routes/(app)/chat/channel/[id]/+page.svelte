@@ -25,12 +25,16 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import { focusables, portal, registerModal, trapTab, unregisterModal } from '$lib/util/a11y';
 
 	const id = $derived(page.params.id ?? '');
 	let channel = $state<Channel | null>(null);
 	let loading = $state(true);
 	let notFound = $state(false);
 	let membersOpen = $state(false);
+	// phones: the members list is a modal sheet (focus moves in, Tab stays inside, Escape closes, focus goes back)
+	let sheetHost = $state<HTMLElement | null>(null);
+	let sheetEl = $state<HTMLElement | null>(null);
 	let desktop = $state(typeof matchMedia === 'function' ? matchMedia('(min-width: 1024px)').matches : true);
 	onMount(() => {
 		if (typeof matchMedia !== 'function') return;
@@ -40,6 +44,26 @@
 		mq.addEventListener?.('change', on);
 		return () => mq.removeEventListener?.('change', on);
 	});
+
+	$effect(() => {
+		if (desktop || !membersOpen || !sheetHost) return;
+		const host = sheetHost;
+		const prev = document.activeElement as HTMLElement | null;
+		registerModal(host);
+		queueMicrotask(() => (sheetEl ? (focusables(sheetEl)[0] ?? sheetEl) : host).focus());
+		return () => {
+			unregisterModal(host);
+			prev?.focus?.();
+		};
+	});
+	function onSheetKey(e: KeyboardEvent) {
+		if (e.key === 'Escape') {
+			e.stopPropagation();
+			membersOpen = false;
+			return;
+		}
+		trapTab(e, sheetEl);
+	}
 
 	const messages = $derived(live.messages[id] ?? []);
 	const tasks = $derived(Object.values(live.tasks).filter((t) => t.thread_id === id));
@@ -164,7 +188,7 @@
 	onMount(() => composer?.focus());
 
 	const headBtn =
-		'pressable inline-flex h-8 items-center gap-1.5 rounded-full border border-border px-3 text-xs text-muted hover:border-border-strong hover:bg-hover hover:text-fg';
+		'pressable inline-flex h-8 coarse:h-11 coarse:min-w-11 items-center justify-center gap-1.5 rounded-full border border-border px-3 text-xs text-muted hover:border-border-strong hover:bg-hover hover:text-fg';
 	const mentionBots = $derived(members);
 </script>
 
@@ -183,11 +207,10 @@
 						type="button"
 						class="{headBtn} {membersOpen ? 'border-border-strong bg-raised !text-fg' : ''}"
 						aria-pressed={membersOpen}
-						aria-label="Members, {members.length}"
 						data-testid="channel-members-toggle"
 						onclick={() => (membersOpen = !membersOpen)}
 					>
-						<Icon name="users" size={12} /> <span class="hidden sm:inline">Members</span><span class="tabular-nums text-subtle">{members.length}</span>
+						<Icon name="users" size={12} /> <span class="sr-only sm:not-sr-only">Members</span><span class="tabular-nums text-subtle">{members.length}</span>
 					</button>
 				{/snippet}
 			</ChannelHeader>
@@ -253,9 +276,27 @@
 				{@render membersPanel()}
 			</aside>
 		{:else}
-			<div class="fixed inset-0 z-modal flex flex-col justify-end" data-testid="channel-members-panel">
-				<button type="button" class="absolute inset-0 bg-overlay" aria-label="Close members" tabindex="-1" onclick={() => (membersOpen = false)}></button>
-				<div class="relative max-h-[85dvh] overflow-y-auto rounded-t-xl border-t border-border bg-bg p-3 shadow-pop">
+			<div bind:this={sheetHost} use:portal class="fixed inset-0 z-modal flex flex-col justify-end" data-testid="channel-members-panel">
+				<button type="button" class="absolute inset-0 bg-overlay" aria-hidden="true" tabindex="-1" onclick={() => (membersOpen = false)}></button>
+				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+				<div
+					bind:this={sheetEl}
+					role="dialog"
+					aria-modal="true"
+					aria-label="Channel members"
+					tabindex="-1"
+					class="relative max-h-[85dvh] overflow-y-auto rounded-t-xl border-t border-border bg-bg p-3 shadow-pop outline-none"
+					onkeydown={onSheetKey}
+				>
+					<div class="flex justify-end">
+						<button
+							type="button"
+							class="pressable grid h-11 w-11 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
+							aria-label="Close members"
+							data-testid="channel-members-close"
+							onclick={() => (membersOpen = false)}><Icon name="x" size={16} /></button
+						>
+					</div>
 					{@render membersPanel()}
 				</div>
 			</div>

@@ -121,6 +121,11 @@
 			border-color var(--dur-fast) var(--ease),
 			color var(--dur-fast) var(--ease);
 	}
+	@media (pointer: coarse) {
+		.chip {
+			min-height: 44px;
+		}
+	}
 	.chip:hover {
 		background: var(--hover);
 		color: var(--text);

@@ -50,7 +50,7 @@
 				<h2 id="starter-title" class="text-label">Start with a bot</h2>
 				<p class="text-sm text-muted">Ready-made bots you can read first and add in one step.</p>
 			</div>
-			<a href="/templates" class="pressable rounded-full px-3 py-1.5 text-sm text-fg hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="starter-see-all">See all</a>
+			<a href="/templates" class="pressable inline-flex coarse:min-h-11 items-center rounded-full px-3 py-1.5 text-sm text-fg hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="starter-see-all">See all</a>
 		</div>
 		<ul class="grid grid-cols-1 gap-3 sm:grid-cols-2" aria-label="Starter bots">
 			{#each shown as t (t.id)}

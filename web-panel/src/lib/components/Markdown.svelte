@@ -139,9 +139,16 @@
 		padding: 0.15rem 0.6rem;
 		border-radius: var(--r-full);
 		cursor: pointer;
+		min-height: var(--md-copy-min, 0);
 		background: none;
 		border: 0;
 		transition: background-color var(--dur) var(--ease);
+	}
+	@media (pointer: coarse) {
+		.md :global(.md-codebar button) {
+			--md-copy-min: 44px;
+			min-width: 44px;
+		}
 	}
 	.md :global(.md-codebar button:hover) {
 		background: var(--hover);

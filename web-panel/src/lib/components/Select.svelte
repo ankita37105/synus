@@ -22,7 +22,7 @@
 			bind:value
 			onchange={() => onchange?.(value)}
 			aria-describedby={hint ? descId : undefined}
-			class="pressable h-10 w-full appearance-none rounded-ctl border border-input-border bg-bg pl-3 pr-9 text-base text-fg hover:border-input-border-hover focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft"
+			class="pressable h-10 coarse:h-11 w-full appearance-none rounded-ctl border border-input-border bg-bg pl-3 pr-9 text-base text-fg hover:border-input-border-hover focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft"
 		>
 			{#each options as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
 		</select>

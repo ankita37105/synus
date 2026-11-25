@@ -90,7 +90,7 @@
 	<div class="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
 		<button
 			type="button"
-			class="pressable -ml-1 inline-flex min-w-0 max-w-full items-center gap-2 rounded-full py-1 pl-1 pr-3 text-label text-muted hover:text-fg"
+			class="pressable -ml-1 inline-flex min-w-0 max-w-full items-center gap-2 rounded-full py-1 coarse:min-h-11 pl-1 pr-3 text-label text-muted hover:text-fg"
 			aria-expanded={hasWork ? open : undefined}
 			disabled={!hasWork}
 			onclick={() => ontoggle?.()}

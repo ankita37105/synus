@@ -124,7 +124,7 @@
 				{#if drafts.length > 1}
 					<button
 						type="button"
-						class="pressable grid h-10 w-10 shrink-0 place-items-center rounded-full text-subtle hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						class="pressable grid h-10 w-10 coarse:h-11 coarse:w-11 shrink-0 place-items-center rounded-full text-subtle hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						aria-label="Remove schedule {i + 1}"
 						data-testid="schedule-remove"
 						{disabled}
@@ -146,7 +146,7 @@
 								aria-pressed={on}
 								aria-label={DAY_NAMES[day]}
 								{disabled}
-								class="pressable h-8 min-w-10 rounded-full px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {on
+								class="pressable h-8 coarse:h-11 min-w-10 coarse:min-w-11 rounded-full px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {on
 									? 'bg-inverse text-on-inverse'
 									: 'border border-border-strong text-muted hover:bg-hover hover:text-fg'}"
 								onclick={() => toggleDay(i, day)}
@@ -168,7 +168,7 @@
 						max="31"
 						inputmode="numeric"
 						{disabled}
-						class="pressable h-10 w-24 rounded-ctl border border-[var(--input-border)] bg-transparent px-3 text-base text-fg hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft"
+						class="pressable h-10 coarse:h-11 w-24 rounded-ctl border border-[var(--input-border)] bg-transparent px-3 text-base text-fg hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft"
 						value={d.monthDay}
 						aria-describedby={showErr ? rid(i, 'err') : undefined}
 						oninput={(e) => {
@@ -204,7 +204,7 @@
 						aria-invalid={showErr ? 'true' : undefined}
 						aria-describedby={showErr ? rid(i, 'err') : rid(i, 'cronhint')}
 						data-testid="schedule-cron"
-						class="pressable h-10 w-full rounded-ctl border bg-transparent px-3 font-mono text-sm text-fg placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft {showErr
+						class="pressable h-10 coarse:h-11 w-full rounded-ctl border bg-transparent px-3 font-mono text-sm text-fg placeholder:text-subtle hover:border-[var(--input-border-hover)] focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft {showErr
 							? 'border-danger'
 							: 'border-[var(--input-border)]'}"
 					/>
@@ -226,12 +226,12 @@
 									{disabled}
 									bind:value={d.times[ti]}
 									onblur={() => (touched[i] = true)}
-									class="h-9 rounded-ctl bg-transparent pl-2.5 pr-1 text-sm text-fg focus:outline-none"
+									class="h-9 coarse:h-11 rounded-ctl bg-transparent pl-2.5 pr-1 text-sm text-fg focus:outline-none"
 								/>
 								{#if d.times.length > 1}
 									<button
 										type="button"
-										class="pressable grid h-9 w-7 place-items-center text-subtle hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-ctl"
+										class="pressable grid h-9 w-7 coarse:h-11 coarse:w-11 place-items-center text-subtle hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-ctl"
 										aria-label="Remove time {ti + 1}"
 										{disabled}
 										onclick={() => d.times.splice(ti, 1)}
@@ -243,7 +243,7 @@
 						{/each}
 						<button
 							type="button"
-							class="pressable inline-flex h-9 items-center gap-1 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							class="pressable inline-flex h-9 coarse:h-11 items-center gap-1 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 							{disabled}
 							onclick={() => addTime(i)}
 						>
@@ -272,7 +272,7 @@
 
 	<button
 		type="button"
-		class="pressable inline-flex h-9 items-center gap-1.5 self-start rounded-full px-3 text-sm text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+		class="pressable inline-flex h-9 coarse:h-11 items-center gap-1.5 self-start rounded-full px-3 text-sm text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 		data-testid="schedule-add"
 		{disabled}
 		onclick={addRow}
