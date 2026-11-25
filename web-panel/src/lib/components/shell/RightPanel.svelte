@@ -112,6 +112,29 @@
 		else if (r > list.scrollLeft + list.clientWidth) list.scrollLeft = r - list.clientWidth + 8;
 	});
 
+	// fade the edge that hides tabs (the scrollbar is hidden, so this is the only overflow hint)
+	let fadeL = $state(false);
+	let fadeR = $state(false);
+	function measureTabs() {
+		const list = tablist;
+		if (!list) return;
+		fadeL = list.scrollLeft > 2;
+		fadeR = list.scrollLeft + list.clientWidth < list.scrollWidth - 2;
+	}
+	$effect(() => {
+		const list = tablist;
+		if (!list) return;
+		void tabs.length;
+		measureTabs();
+		const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measureTabs) : null;
+		ro?.observe(list);
+		list.addEventListener('scroll', measureTabs, { passive: true });
+		return () => {
+			ro?.disconnect();
+			list.removeEventListener('scroll', measureTabs);
+		};
+	});
+
 	// drill-in / back out: move focus to the new header control when focus was in the panel
 	let wasBack: boolean | null = null;
 	$effect(() => {
@@ -218,6 +241,9 @@
 				aria-label={name}
 				aria-orientation="horizontal"
 				class="rp-tabs flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"
+				class:fade-l={fadeL}
+				class:fade-r={fadeR}
+				data-overflow={fadeL || fadeR ? 'true' : undefined}
 				onkeydown={onTabKey}
 			>
 				{#each tabs as t, i (t.id)}
@@ -233,7 +259,7 @@
 						tabindex={sel ? 0 : -1}
 						data-testid="right-panel-tab"
 						data-tab={t.id}
-						class="pressable inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm font-medium {sel
+						class="pressable inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-sm font-medium {sel
 							? 'bg-raised text-fg'
 							: 'text-muted hover:bg-hover hover:text-fg'}"
 						onclick={() => select(i)}
@@ -375,6 +401,15 @@
 	}
 	.rp-tabs::-webkit-scrollbar {
 		display: none;
+	}
+	.rp-tabs.fade-r {
+		mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+	}
+	.rp-tabs.fade-l {
+		mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent);
+	}
+	.rp-tabs.fade-l.fade-r {
+		mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.rp-tabs {
