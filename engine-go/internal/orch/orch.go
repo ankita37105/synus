@@ -111,6 +111,9 @@ type Orch struct {
 	// SummaryGrace is how long a finished child waits for its task_summary
 	// before delegate_result goes out without it (default 3s).
 	SummaryGrace time.Duration
+	// RecoverDelay overrides the wait before the n-th (0-based) automatic
+	// recovery of a failed Auto turn (autorecover.go); nil = the defaults.
+	RecoverDelay func(n int) time.Duration
 
 	// ackRecheckDelay is how long after a run-ack timeout a silent task is
 	// declared lost (default 30s).
@@ -541,6 +544,12 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 				run.Messages = append(run.Messages, wire.ChatMessage{Role: role, Content: content})
 			}
 		}
+		if own == nil && !isMission && IsRecoveryTask(t) {
+			// A recovery turn stores no user bubble: its continuation text is the last turn.
+			in := strings.TrimPrefix(t.Prompt, recoveryMarker)
+			run.Messages = append(run.Messages, wire.ChatMessage{Role: "user", Content: in})
+			query = in
+		}
 		if isMission && strings.TrimSpace(missionIn) != "" {
 			// A cycle stores no user bubble: its continuation text is the last turn.
 			run.Messages = append(run.Messages, wire.ChatMessage{Role: "user", Content: missionIn})
@@ -676,6 +685,7 @@ func (o *Orch) TaskFinished(_ context.Context, _ string, t contracts.Task) {
 // afterTerminal runs the consequences of a task finishing: release the project
 // lock, report to a delegating parent, stop orphaned children.
 func (o *Orch) afterTerminal(t contracts.Task, pump bool) {
+	wasAuto := len(o.runOptions(t.ID).Models) > 0
 	o.dropRunOptions(t.ID)
 	o.async(func(ctx context.Context) {
 		if pump && t.ProjectID != "" {
@@ -691,6 +701,14 @@ func (o *Orch) afterTerminal(t contracts.Task, pump bool) {
 			// link path calls this too; MissionTaskFinished applies once.
 			o.MissionTaskFinished(ctx, t.UserID, t)
 			o.RoutineTaskFinished(ctx, t.UserID, t) // routines: finish the run, post the result
+			// A chat turn on Auto cut off by a model error continues on another model.
+			o.wg.Add(1)
+			go func() {
+				defer o.wg.Done()
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(o.ctx), 2*time.Minute)
+				defer cancel()
+				o.maybeAutoRecover(rctx, t, wasAuto)
+			}()
 		}
 		o.stopChildren(ctx, t)
 	})

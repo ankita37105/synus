@@ -461,8 +461,13 @@ func (s *server) handleBotLinkExchange(w http.ResponseWriter, r *http.Request) {
 
 var mentionRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_@.-])@([A-Za-z0-9][A-Za-z0-9-]{0,39})`)
 
+// everyoneHandles address every member at once ("@everyone", "@all"), unless
+// a member's own handle is one of them.
+var everyoneHandles = map[string]bool{"everyone": true, "all": true}
+
 // addressedBots returns the members mentioned with @handle (in order of first
-// mention, at most 6); the lead when nobody is mentioned.
+// mention, at most 6); every member (lead first) for @everyone / @all; the lead
+// when nobody is mentioned.
 func addressedBots(content string, members []contracts.ChannelMember, handles map[string]string) []string {
 	byHandle := map[string]string{}
 	for _, m := range members {
@@ -470,11 +475,27 @@ func addressedBots(content string, members []contracts.ChannelMember, handles ma
 	}
 	var out []string
 	seen := map[string]bool{}
-	for _, sm := range mentionRe.FindAllStringSubmatch(content, -1) {
-		id, ok := byHandle[strings.ToLower(strings.TrimRight(sm[1], "-"))]
-		if ok && !seen[id] && len(out) < maxChannelMention {
+	add := func(id string) {
+		if !seen[id] && len(out) < maxChannelMention {
 			seen[id] = true
 			out = append(out, id)
+		}
+	}
+	for _, sm := range mentionRe.FindAllStringSubmatch(content, -1) {
+		h := strings.ToLower(strings.TrimRight(sm[1], "-"))
+		if id, ok := byHandle[h]; ok {
+			add(id)
+			continue
+		}
+		if everyoneHandles[h] {
+			for _, m := range members {
+				if m.IsLead {
+					add(m.BotID)
+				}
+			}
+			for _, m := range members {
+				add(m.BotID)
+			}
 		}
 	}
 	if len(out) == 0 {

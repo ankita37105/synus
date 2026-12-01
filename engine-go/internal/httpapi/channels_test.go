@@ -156,12 +156,24 @@ func TestAddressedBots(t *testing.T) {
 		{"@nobody hi", "1"},
 		{"hi @lead-bot, and @design.", "1,3"},
 		{"(@eng)", "2"},
+		{"@everyone standup please", "1,2,3"},
+		{"@design first, then @all", "3,1,2"},
+		{"@ALL hi", "1,2,3"},
+		{"mail team@everyone.com", "1"},
 	}
 	for _, c := range cases {
 		got := strings.Join(addressedBots(c.text, members, handles), ",")
 		if got != c.want {
 			t.Errorf("addressedBots(%q) = %q, want %q", c.text, got, c.want)
 		}
+	}
+}
+
+func TestAddressedBots_MemberNamedEveryoneWins(t *testing.T) {
+	members := []contracts.ChannelMember{{BotID: "1", IsLead: true}, {BotID: "2"}}
+	handles := map[string]string{"1": "lead", "2": "everyone"}
+	if got := strings.Join(addressedBots("@everyone hi", members, handles), ","); got != "2" {
+		t.Fatalf("got %q, want the bot whose handle is everyone", got)
 	}
 }
 
