@@ -84,7 +84,7 @@ class BotsState {
 			label: b.label || undefined,
 			look: botLook(b),
 			status,
-			preview: last?.last_preview || undefined,
+			preview: plainPreview(last?.last_preview) || undefined,
 			lastAt: last ? new Date(ms(last.updated_at)).toISOString() : undefined,
 			unread: this.unreadOf(b.id),
 			pinned: b.pinned,
@@ -239,3 +239,13 @@ class BotsState {
 }
 
 export const bots = new BotsState();
+
+/** a chat preview line without markdown marks ("**Your daily brief**" -> "Your daily brief") */
+export function plainPreview(s: string | null | undefined): string {
+	return (s ?? '')
+		.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/[*`~]+|__/g, '')
+		.replace(/^\s*(#{1,6}|>|[-•])\s+/gm, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}

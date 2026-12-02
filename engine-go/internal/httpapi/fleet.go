@@ -117,8 +117,18 @@ func (s *server) planView(ctx context.Context, f *orch.Fleet, userID string, p c
 	if err != nil {
 		return planView{}, err
 	}
+	// A "pending" lane with no task of a plan this hub no longer runs ended before it
+	// started. A plan still marked running and only just created may not be registered
+	// yet, so it gets a minute before its lanes are called dead (a hub restart leaves
+	// plans marked running).
+	dead := !f.IsLive(p.ID) && (p.Status != contracts.PlanRunning || time.Since(p.CreatedAt) > time.Minute)
 	for i := range lanes {
 		lanes[i].Waiting = f.Note(p.ID, lanes[i].Label)
+		if lanes[i].Status == "pending" && lanes[i].TaskID == "" && dead {
+			// it ended before it ever had a task: show why, not "Queued" forever
+			lanes[i].Status, lanes[i].Waiting = contracts.TaskFailed, ""
+			lanes[i].Error = "Could not start: " + f.LaneEnd(p.ID, lanes[i].Label)
+		}
 		scrubLane(&lanes[i])
 		if lanes[i].Summary != "" {
 			lanes[i].Summary = fleetClip(lanes[i].Summary, 2048)

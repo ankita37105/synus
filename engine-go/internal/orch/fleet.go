@@ -68,6 +68,11 @@ type Fleet struct {
 	plans    map[string]*planRun // plan id -> live plan
 	notes    map[string]string   // planID\x00label -> why the lane is waiting
 	stopped  map[string]bool     // task id -> the user/agent stopped it (never reassign)
+	// planID\x00label -> why a lane ended before it ever had a task (server offline,
+	// no server with the tag). The store has no row for such a lane, so without
+	// this it would read as "pending" forever. In memory only: after a restart
+	// LaneEnd falls back to a generic reason.
+	ended map[string]string
 }
 
 var _ contracts.FleetAPI = (*Fleet)(nil)
@@ -93,7 +98,7 @@ func (o *Orch) Fleet() *Fleet {
 	}
 	f := &Fleet{o: o, fs: fs, PollEvery: defaultFleetPoll, ClaimTTL: defaultClaimTTL, ClaimWait: defaultClaimWait,
 		WaitMax: defaultFleetWait, StopGrace: defaultStopGrace, StartWait: defaultStartSettle, Now: time.Now,
-		inflight: map[string]int{}, plans: map[string]*planRun{}, notes: map[string]string{}, stopped: map[string]bool{}}
+		inflight: map[string]int{}, plans: map[string]*planRun{}, notes: map[string]string{}, stopped: map[string]bool{}, ended: map[string]string{}}
 	fleets[o] = f
 	f.SweepClaims()
 	// Not tracked by o.wg: it only ends with the orchestrator context, and Wait() must return.
@@ -233,6 +238,28 @@ func (f *Fleet) setNote(planID, label, note string) {
 	} else {
 		f.notes[planID+"\x00"+label] = note
 	}
+}
+
+// maxEndedLanes bounds Fleet.ended (it is reset when it grows past this).
+const maxEndedLanes = 4096
+
+// IsLive reports whether the plan is still running in this hub process.
+func (f *Fleet) IsLive(planID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.plans[planID]
+	return ok
+}
+
+// LaneEnd is why a lane that never got a task ended. Only meaningful for a
+// "pending" lane of a plan that is no longer live.
+func (f *Fleet) LaneEnd(planID, label string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if why := f.ended[planID+"\x00"+label]; why != "" {
+		return why
+	}
+	return "it never started (its server was offline or the hub restarted)"
 }
 
 // Note is why a lane is not running yet ("" = nothing to say).
@@ -384,6 +411,18 @@ func (f *Fleet) Run(ctx context.Context, parent contracts.Task, lanes []contract
 		cancel()
 		f.mu.Lock()
 		delete(f.plans, plan.ID)
+		if len(f.ended) > maxEndedLanes {
+			f.ended = map[string]string{}
+		}
+		for _, l := range runs {
+			if o := l.snapshot(); o.TaskID == "" {
+				why := orDefault(o.Error, o.Note)
+				if o.Status == contracts.TaskStopped {
+					why = "stopped before it started"
+				}
+				f.ended[plan.ID+"\x00"+l.label] = orDefault(why, "it never started")
+			}
+		}
 		f.mu.Unlock()
 		close(pr.done)
 	}()
@@ -1050,10 +1089,16 @@ func (f *Fleet) StopLane(ctx context.Context, userID, planID, label string) erro
 			return errors.New("no such plan")
 		}
 		for _, l := range lanes {
-			if l.Label == label && l.TaskID != "" {
+			if l.Label != label {
+				continue
+			}
+			if l.TaskID != "" {
 				_, err := f.Stop(ctx, userID, l.TaskID)
 				return err
 			}
+			// a lane that ended before it had a task: nothing is running, so
+			// "stop" has already happened
+			return nil
 		}
 		return errors.New("no such lane")
 	}

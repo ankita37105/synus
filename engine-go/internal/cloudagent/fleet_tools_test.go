@@ -61,6 +61,7 @@ func TestFleetPromptGolden(t *testing.T) {
 		"NAMES ONLY",
 		"- \"Gmail app password\"\n- \"shop.example login\"\n",
 		"Never put passwords or keys in a goal",
+		"CAN create accounts on websites",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, got)

@@ -85,7 +85,10 @@
 	const bubbles = $derived(splitBubbles(message.content));
 
 	// reasoning trace (transient, only while this session received it) and the empty-reply states
-	const thinking = $derived(live.thinking[message.id] ?? '');
+	// A reply that belongs to a task shows its reasoning inside that task's line (TaskBlock), so
+	// the chat has one "Thinking…" row, not two.
+	const ownedByTask = $derived(!!message.task_id && !!live.tasks[message.task_id]);
+	const thinking = $derived(ownedByTask ? '' : (live.thinking[message.id] ?? ''));
 	const empty = $derived(!message.content.trim());
 	const taskError = $derived.by(() => {
 		const t = message.task_id ? live.tasks[message.task_id] : undefined;
@@ -212,7 +215,7 @@
 				{/if}
 			</div>
 		{:else if empty && message.streaming}
-			{#if !thinking}<span class="inline-block h-4 w-[2px] translate-y-[3px] bg-accent" style="animation: pulse-dot 1s ease-in-out infinite" aria-hidden="true"></span>{/if}
+			{#if !thinking && !ownedByTask}<span class="inline-block h-4 w-[2px] translate-y-[3px] bg-accent" style="animation: pulse-dot 1s ease-in-out infinite" aria-hidden="true"></span>{/if}
 		{:else}
 			<div class="flex flex-col items-start gap-1.5" data-testid="reply-bubbles">
 				{#each bubbles as b, i (i)}

@@ -84,6 +84,11 @@ func FleetPrompt(servers []contracts.FleetServer, connectors []string) string {
 		"Use run_on_servers to do the same job on many servers at once (one lane per server, or a tag to pick any server with it). " +
 		"Lanes that need the same site, database or file must declare it in resources so they run one after another; servers with role or tag \"db\" are exclusive by default. " +
 		"Never put passwords or keys in a goal: servers use their saved logins (vault) by label.\n")
+	sb.WriteString("Each server agent has a real web browser and CAN create accounts on websites: it fills the signup form, " +
+		"generates the password itself (browser_vault create_login) and saves the login to the user's Private Vault, so every server can reuse it later. " +
+		"So never tell the user you cannot register on sites, sign up, post, or do browser work: hand that work to a server with a goal like " +
+		"\"sign up on <site> with a new login and save it to the vault, then ...\". Only a CAPTCHA or a phone/SMS check needs the user; the server agent asks them in the chat. " +
+		"If no server is ready (offline), say plainly that the browser part starts once a server is back online, and meanwhile do what you can here (research, plans, drafts).\n")
 	sb.WriteString("The user's servers (live status: list_servers):\n")
 	vault := map[string]bool{}
 	for i, s := range servers {

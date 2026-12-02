@@ -108,6 +108,17 @@ async function problems(page: Page, phone: boolean): Promise<string[]> {
 
 async function scan(page: Page, label: string, phone: boolean, found: string[]) {
 	await page.waitForTimeout(350); // transitions settle
+	// fade-ins ("rise") still running would make axe read blended, low-contrast colours: wait for every
+	// finite animation (looping ones, like the pulse dot, never finish)
+	// (polled: content that mounts a moment later, e.g. after a redirect, starts its own fade-in)
+	await page
+		.waitForFunction(
+			() => document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.getTiming().iterations !== Infinity).length === 0,
+			undefined,
+			{ timeout: 5_000, polling: 100 }
+		)
+		.catch(() => {});
+	await page.waitForTimeout(150);
 	for (const p of await problems(page, phone)) found.push(`${label}: ${p}`);
 }
 

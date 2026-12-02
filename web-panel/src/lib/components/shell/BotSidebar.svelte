@@ -9,7 +9,7 @@
 	import type { Bot, BotFolder, Project, Thread } from '$lib/api/types';
 	import type { BotSummary } from '$lib/bots/types';
 	import { app } from '$lib/state/app.svelte';
-	import { bots, botHref, threadHref } from '$lib/state/bots.svelte';
+	import { bots, botHref, threadHref, plainPreview } from '$lib/state/bots.svelte';
 	import { sidebarProjects } from '$lib/state/sidebarProjects.svelte';
 	import { api } from '$lib/api';
 	import { ms } from '$lib/util/time';
@@ -145,6 +145,7 @@
 	// the helpers roster nests under the current bot's row; if that row is not on screen it goes last
 	const projectsOpen = $derived(searching || sidebarProjects.isOpen('projects', true));
 	const otherOpen = $derived(searching || sidebarProjects.isOpen('other-bots', true));
+	const chatsOpen = $derived(searching || sidebarProjects.isOpen('chats', true));
 	/** a project opens by default when the bot or chat on screen belongs to it */
 	function projectHasCurrent(projectId: string): boolean {
 		if (bots.current?.project_id === projectId) return true;
@@ -298,12 +299,26 @@
 			toast.err(err);
 		}
 	}
-	async function archiveBot(b: Bot) {
+	// "Delete bot": it leaves the sidebar and stops answering, like clearing a helper. The hub keeps
+	// it archived (its chats and memory stay) so Settings > Bots can still bring it back.
+	let deleteBotFor = $state<Bot | null>(null);
+	let deleteBotBusy = $state(false);
+	async function confirmDeleteBot() {
+		const b = deleteBotFor;
+		if (!b) return;
+		deleteBotBusy = true;
 		try {
 			await bots.archive(b.id);
-			if (bots.currentId === b.id && bots.default && bots.default.id !== b.id) void goto(botHref(bots.default));
+			deleteBotFor = null;
+			toast.ok(`${b.name} deleted`);
+			if (bots.currentId === b.id) {
+				onnavigate?.();
+				void goto(botHref(bots.default ?? 'default'));
+			}
 		} catch (err) {
 			toast.err(err);
+		} finally {
+			deleteBotBusy = false;
 		}
 	}
 	// inline rename (double-click the name, or Rename in the menu); a bot with no row on screen gets a dialog
@@ -614,8 +629,9 @@
 		<button type="button" role="menuitem" class={itemCls} data-testid="bot-hide" onclick={() => { close(); void patchBot(b, { hidden: !b.hidden }); }}>
 			<Icon name={b.hidden ? 'eye' : 'eye-off'} size={14} class="text-muted" />{b.hidden ? 'Show in sidebar' : 'Hide'}
 		</button>
-		<button type="button" role="menuitem" class={itemCls} data-testid="bot-archive" onclick={() => { close(); void archiveBot(b); }}>
-			<Icon name="archive" size={14} class="text-muted" />Archive
+		<div class="my-1 border-t border-border"></div>
+		<button type="button" role="menuitem" class="{itemCls} text-danger" data-testid="bot-delete" onclick={() => { close(); deleteBotFor = b; }}>
+			<Icon name="trash" size={14} />Delete bot
 		</button>
 	{/if}
 {/snippet}
@@ -736,95 +752,45 @@
 		</div>
 	</div>
 
+	<nav class="px-2 pb-1" aria-label="Main">
+		<a
+			href="/activity"
+			onclick={onnavigate}
+			aria-current={path.startsWith('/activity') ? 'page' : undefined}
+			class="{rowCls} {path.startsWith('/activity') ? 'is-on text-fg' : 'text-muted hover:text-fg'}"
+			data-testid="sidebar-inbox"
+		>
+			<Icon name="activity" size={15} />
+			<span class="flex-1">Inbox</span>
+			{#if app.waitingCount > 0}
+				<span class="flex h-4 min-w-4 items-center justify-center rounded-full bg-waiting px-1 text-[10px] font-semibold text-on-waiting">{app.waitingCount}<span class="sr-only"> waiting for you</span></span>
+			{/if}
+		</a>
+	</nav>
+
 	<div class="relative min-h-0 flex-1">
 	<div class="sb-body h-full overflow-y-auto overscroll-auto px-2 pb-2" data-testid="sidebar-body" bind:this={bodyEl}>
-		<!-- the main bot: the one default bot, with its own chats under it -->
-		{#if mainBot && mainShown}
-			<div class="mb-1" data-testid="main-bot">
-				{@render botRow(mainBot)}
-				{#if mainChats.length}
-					{@const shownMain = mainChatsAll || searching ? mainChats : mainChats.slice(0, MAIN_CHATS)}
-					<ul role="list" class="ml-6 flex flex-col gap-px" data-testid="main-bot-chats">
-						{#each shownMain as t (t.id)}
-							{@const n = unread.count(t.id)}
-							<li>
-								<a
-									href={threadHref(mainBot.id, t.id)}
-									onclick={onnavigate}
-									class="sb-row pressable flex min-h-8 items-center gap-2 rounded-ctl px-2.5 text-[13px] text-muted hover:text-fg [@media(pointer:coarse)]:min-h-11"
-									data-testid="main-bot-chat"
-								>
-									<span class="min-w-0 flex-1 truncate">{t.title || 'New chat'}</span>
-									{#if n > 0}<span class="rounded-full bg-accent px-1.5 text-[10px] font-semibold text-on-accent">{n > 9 ? '9+' : n}<span class="sr-only"> unread</span></span>{/if}
-								</a>
-							</li>
-						{/each}
-					</ul>
-					{#if !searching && mainChats.length > MAIN_CHATS}
-						<button type="button" class="pressable ml-8 min-h-8 text-meta text-subtle hover:text-fg [@media(pointer:coarse)]:min-h-11" onclick={() => (mainChatsAll = !mainChatsAll)} data-testid="main-chats-more">
-							{mainChatsAll ? 'Show fewer' : `Show ${mainChats.length - MAIN_CHATS} more`}
-						</button>
-					{/if}
-				{/if}
-			</div>
-		{/if}
-
-		<!-- projects: each one lists its bots and chats -->
-		{#if !searching || projectRows.length}
-			<div class="mt-2 border-t border-border pt-2" data-testid="projects-group">
+		<!-- Bots: the main bot first, then every bot outside a project (pinned tiles, folders) -->
+		{#if mainShown || shown.length || !searching}
+			<div data-testid="bots-group">
 				<FolderHeader
-					name="Projects"
-					count={projects.length}
-					collapsed={!projectsOpen}
-					controls="sb-projects"
-					ontoggle={() => sidebarProjects.toggle('projects', true)}
-					onadd={openNewProject}
-					addLabel="New project"
-				/>
-				{#if projectsOpen}
-					<div id="sb-projects" class="flex flex-col gap-0.5">
-						{#each projectRows as r (r.project.id)}
-							<ProjectSection
-								project={r.project}
-								items={r.items}
-								chats={r.chats}
-								{botRow}
-								{searching}
-								openByDefault={projectHasCurrent(r.project.id)}
-								onaddbot={() => openNewBot(null, r.project.id)}
-								{onnavigate}
-							>
-								{#snippet helpers()}
-									<HelperTree projectId={r.project.id} {onnavigate} />
-								{/snippet}
-							</ProjectSection>
-						{/each}
-						{#if !projects.length && !searching}
-							<button type="button" class="pressable ml-2 flex min-h-8 items-center gap-2 rounded-ctl px-2.5 text-[13px] text-muted hover:text-fg [@media(pointer:coarse)]:min-h-11" data-testid="new-project" onclick={openNewProject}>
-								<Icon name="plus" size={14} /> New project
-							</button>
-						{/if}
-					</div>
-				{/if}
-			</div>
-		{/if}
-
-		<!-- other bots: made before projects existed, or outside any project -->
-		{#if shown.length || (!searching && (hasFolders || bots.visible.some((b) => !b.is_default)))}
-			<div class="mt-2 border-t border-border pt-2" data-testid="other-bots">
-				<FolderHeader
-					name="Other bots"
-					count={shown.length}
+					name="Bots"
+					count={(mainShown ? 1 : 0) + shown.length}
 					collapsed={!otherOpen}
-					controls="sb-other-bots"
+					controls="sb-bots"
 					ontoggle={() => sidebarProjects.toggle('other-bots', true)}
 					onadd={() => openNewBot()}
 					addLabel="New bot"
 				/>
 				{#if otherOpen}
-					<div id="sb-other-bots">
+					<div id="sb-bots" class="flex flex-col gap-px">
+						{#if mainBot && mainShown}
+							<div data-testid="main-bot">{@render botRow(mainBot)}</div>
+						{/if}
+						{#if shown.length || hasFolders}
+							<div data-testid="other-bots">
 								{#if pinned.length}
-									<div class="mb-2 grid grid-cols-[repeat(auto-fill,minmax(66px,1fr))] justify-items-center gap-1" data-testid="pinned-bots">
+									<div class="my-1 grid grid-cols-[repeat(auto-fill,minmax(66px,1fr))] justify-items-center gap-1" data-testid="pinned-bots">
 										{#each pinned as b (b.id)}
 											<div data-bot-id={b.id} use:ctxMenu class="group relative flex w-full justify-center [-webkit-touch-callout:none]">
 												<BotTile bot={summaryOf(b)} href={botHref(b)} selected={bots.currentId === b.id} onclick={onnavigate} />
@@ -865,6 +831,7 @@
 											onadd={() => openNewBot(f.id)}
 											addLabel="New bot in {f.name}"
 											menuLabel="Options for folder {f.name}"
+											class="pl-2"
 										>
 											{#snippet menu({ close })}
 												<button type="button" role="menuitem" class={itemCls} data-testid="folder-rename" onclick={() => { close(); openRename(f); }}>
@@ -876,14 +843,91 @@
 											{/snippet}
 										</FolderHeader>
 									{:else if hasFolders}
-										<FolderHeader name="Unassigned" count={s.total} {collapsed} controls={listId} ontoggle={() => (unassignedOpen = !unassignedOpen)} />
+										<FolderHeader name="Unassigned" count={s.total} {collapsed} controls={listId} ontoggle={() => (unassignedOpen = !unassignedOpen)} class="pl-2" />
 									{/if}
 									{#if !collapsed}
 										<ul id={listId} role="list" class="flex flex-col gap-px">
-											{#each s.items as b (b.id)}<li>{@render botRow(b)}</li>{/each}
+											{#each s.items.filter((b) => !b.pinned) as b (b.id)}<li>{@render botRow(b)}</li>{/each}
 										</ul>
 									{/if}
 								{/each}
+							</div>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
+
+		<!-- Chats: the main bot's conversations (other bots keep theirs on their own page) -->
+		{#if mainBot && mainChats.length}
+			{@const shownMain = mainChatsAll || searching ? mainChats : mainChats.slice(0, MAIN_CHATS)}
+			<div class="mt-2 border-t border-border pt-2" data-testid="main-bot-chats-group">
+				<FolderHeader
+					name="Chats"
+					count={mainChats.length}
+					collapsed={!chatsOpen}
+					controls="sb-chats"
+					ontoggle={() => sidebarProjects.toggle('chats', true)}
+					onadd={() => { onnavigate?.(); void goto(`${botHref(mainBot)}/new`); }}
+					addLabel="New chat with {mainBot.name}"
+				/>
+				{#if chatsOpen}
+					<ul id="sb-chats" role="list" class="flex flex-col gap-px" data-testid="main-bot-chats">
+						{#each shownMain as t (t.id)}
+							{@const n = unread.count(t.id)}
+							<li>
+								<a
+									href={threadHref(mainBot.id, t.id)}
+									onclick={onnavigate}
+									aria-current={page.params.id === t.id ? 'page' : undefined}
+									class="sb-row pressable flex min-h-8 items-center gap-2 rounded-ctl px-2.5 text-[13px] [@media(pointer:coarse)]:min-h-11 {page.params.id === t.id ? 'is-on text-fg' : 'text-muted hover:text-fg'}"
+									data-testid="main-bot-chat"
+								>
+									<span class="min-w-0 flex-1 truncate">{plainPreview(t.title) || 'New chat'}</span>
+									{#if n > 0}<span class="rounded-full bg-accent px-1.5 text-[10px] font-semibold text-on-accent">{n > 9 ? '9+' : n}<span class="sr-only"> unread</span></span>{/if}
+								</a>
+							</li>
+						{/each}
+					</ul>
+					{#if !searching && mainChats.length > MAIN_CHATS}
+						<button type="button" class="pressable ml-2.5 min-h-8 text-meta text-subtle hover:text-fg [@media(pointer:coarse)]:min-h-11" onclick={() => (mainChatsAll = !mainChatsAll)} data-testid="main-chats-more">
+							{mainChatsAll ? 'Show fewer' : `Show ${mainChats.length - MAIN_CHATS} more`}
+						</button>
+					{/if}
+				{/if}
+			</div>
+		{/if}
+
+		<!-- Projects: each one lists its bots and chats; with none yet, only the header and its "+" -->
+		{#if !searching || projectRows.length}
+			<div class="mt-2 border-t border-border pt-2" data-testid="projects-group">
+				<FolderHeader
+					name="Projects"
+					count={projects.length}
+					collapsed={!projectsOpen || !projects.length}
+					controls="sb-projects"
+					ontoggle={() => (projects.length ? sidebarProjects.toggle('projects', true) : openNewProject())}
+					onadd={openNewProject}
+					addLabel="New project"
+				/>
+				{#if projectsOpen && projects.length}
+					<div id="sb-projects" class="flex flex-col gap-0.5">
+						{#each projectRows as r (r.project.id)}
+							<ProjectSection
+								project={r.project}
+								items={r.items}
+								chats={r.chats}
+								{botRow}
+								{searching}
+								openByDefault={projectHasCurrent(r.project.id)}
+								onaddbot={() => openNewBot(null, r.project.id)}
+								{onnavigate}
+							>
+								{#snippet helpers()}
+									<HelperTree projectId={r.project.id} {onnavigate} />
+								{/snippet}
+							</ProjectSection>
+						{/each}
 					</div>
 				{/if}
 			</div>
@@ -949,30 +993,6 @@
 		</div>
 	{/if}
 
-	<nav class="space-y-px border-t border-border px-2 py-2" aria-label="Main">
-		<a
-			href="/activity"
-			onclick={onnavigate}
-			aria-current={path.startsWith('/activity') ? 'page' : undefined}
-			class="{rowCls} {path.startsWith('/activity') ? 'is-on text-fg' : 'text-muted hover:text-fg'}"
-		>
-			<Icon name="activity" size={15} />
-			<span class="flex-1">Inbox</span>
-			{#if app.waitingCount > 0}
-				<span class="flex h-4 min-w-4 items-center justify-center rounded-full bg-waiting px-1 text-[10px] font-semibold text-on-waiting">{app.waitingCount}<span class="sr-only"> waiting for you</span></span>
-			{/if}
-		</a>
-		<a
-			href="/settings/connectors"
-			onclick={onnavigate}
-			aria-label="Connectors — connect apps"
-			class="sb-row pressable mt-1 flex h-9 w-full items-center justify-center gap-2 rounded-full border border-border-strong text-[13px] font-medium [@media(pointer:coarse)]:h-11 {settings.open && settings.section === 'connectors' ? 'is-on text-fg' : 'text-fg-2 hover:text-fg'}"
-			aria-current={settings.open && settings.section === 'connectors' ? 'page' : undefined}
-		>
-			<Icon name="plug" size={15} />
-			<span>Connect apps</span>
-		</a>
-	</nav>
 
 	<div class="flex items-center gap-0.5 border-t border-border p-1.5">
 		<div class="min-w-0 flex-1">
@@ -997,6 +1017,17 @@
 				{#snippet children({ close })}{@render accountItems(close)}{/snippet}
 			</Menu>
 		</div>
+		<a
+			href="/settings/connectors"
+			onclick={onnavigate}
+			aria-label="Connect apps"
+			title="Connect apps"
+			data-testid="sidebar-connectors"
+			aria-current={settings.open && settings.section === 'connectors' ? 'page' : undefined}
+			class="sb-row pressable flex h-8 w-8 shrink-0 items-center justify-center rounded-ctl hover:text-fg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {settings.open && settings.section === 'connectors' ? 'is-on text-fg' : 'text-muted'}"
+		>
+			<Icon name="plug" size={15} />
+		</a>
 		<button
 			type="button"
 			class="sb-row pressable flex h-8 w-8 shrink-0 items-center justify-center rounded-ctl text-muted hover:text-fg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
@@ -1068,6 +1099,16 @@
 	{#snippet footer()}
 		<Button variant="ghost" onclick={() => (renameFor = null)}>Cancel</Button>
 		<Button variant="primary" loading={renameBusy} onclick={() => saveRename()}>Save</Button>
+	{/snippet}
+</Modal>
+
+<Modal open={!!deleteBotFor} title="Delete {deleteBotFor?.name ?? 'bot'}?" width="max-w-sm" onclose={() => (deleteBotFor = null)}>
+	<p class="text-sm text-muted" data-testid="bot-delete-text">
+		{deleteBotFor?.name} leaves your sidebar and stops working: its routines and chat apps stop using it. Its chats stay saved, and you can restore it from Settings › Bots.
+	</p>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (deleteBotFor = null)}>Cancel</Button>
+		<Button variant="danger" loading={deleteBotBusy} onclick={confirmDeleteBot}>Delete bot</Button>
 	{/snippet}
 </Modal>
 

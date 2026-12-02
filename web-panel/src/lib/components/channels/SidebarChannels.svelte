@@ -70,11 +70,12 @@
 				type="button"
 				class="pressable flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-ctl px-2 text-left hover:text-fg coarse:min-h-11"
 				style="font:inherit"
-				aria-expanded={open}
-				aria-controls="sb-channels-body"
-				onclick={() => (open = !open)}
+				aria-expanded={rows.length ? open : undefined}
+				aria-controls={rows.length ? 'sb-channels-body' : undefined}
+				title={rows.length ? undefined : 'Put a few bots in one room'}
+				onclick={() => (rows.length ? (open = !open) : (creating = true))}
 			>
-				<Icon name="chevron-down" size={14} class="shrink-0 text-subtle transition-transform motion-reduce:transition-none {open ? '' : '-rotate-90'}" />
+				<Icon name="chevron-down" size={14} class="shrink-0 text-subtle transition-transform motion-reduce:transition-none {open && rows.length ? '' : '-rotate-90'}" />
 				Channels
 				<span class="tabular-nums text-subtle">{rows.length}</span>
 			</button>
@@ -88,13 +89,13 @@
 				<Icon name="plus" size={13} />
 			</button>
 		</h2>
-		<div id="sb-channels-body" class="space-y-px px-2 pb-1" hidden={!open}>
-			{#each rows as c (c.id)}
-				<ChannelListItem channel={c} href={channelHref(c.id)} selected={page.params.id === c.id} onclick={onnavigate} />
-			{:else}
-				<p class="px-2.5 py-1.5 text-[13px] text-subtle">Put a few bots in one room.</p>
-			{/each}
-		</div>
+		{#if rows.length}
+			<div id="sb-channels-body" class="space-y-px pb-1" hidden={!open}>
+				{#each rows as c (c.id)}
+					<ChannelListItem channel={c} href={channelHref(c.id)} selected={page.params.id === c.id} onclick={onnavigate} />
+				{/each}
+			</div>
+		{/if}
 	</div>
 	<NewChannelModal
 		open={creating}

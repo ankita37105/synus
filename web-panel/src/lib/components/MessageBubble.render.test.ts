@@ -262,3 +262,23 @@ describe('deep link highlight', () => {
 		expect(document.getElementById('m-mx1')!.className).not.toContain('ring-2');
 	});
 });
+
+describe('MessageBubble: reasoning of a task reply', () => {
+	it('leaves the "Thinking…" row to the task block when the reply belongs to a task', async () => {
+		const { live } = await import('$lib/state/live.svelte');
+		live.tasks = { tk1: { id: 'tk1', thread_id: 't1', status: 'running', started_at: 1_700_000_000 } as any };
+		live.thinking = { m1: 'considering options' };
+		show(msg({ content: '', streaming: true, task_id: 'tk1' }));
+		expect(screen.queryByTestId('thinking')).toBeNull();
+		live.tasks = {};
+		live.thinking = {};
+	});
+
+	it('still shows its own reasoning toggle for a reply without a task', async () => {
+		const { live } = await import('$lib/state/live.svelte');
+		live.thinking = { m1: 'considering options' };
+		show(msg({ content: '', streaming: true }));
+		expect(screen.getByTestId('thinking')).toBeTruthy();
+		live.thinking = {};
+	});
+});

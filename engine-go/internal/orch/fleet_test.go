@@ -762,3 +762,35 @@ func TestDelegate_TagTarget(t *testing.T) {
 		t.Fatalf("after refusal = %+v", r)
 	}
 }
+
+// A lane on an offline server with no tag fails before it ever has a task: the
+// store has no row for it, so the hub remembers why, and Stop is a no-op
+// instead of "no such lane".
+func TestFleet_LaneThatNeverStartedStopsCleanly(t *testing.T) {
+	e := newFleetEnv(t)
+	e.node("vps1", nodeOpt{offline: true})
+	planID, out, err := e.f.Run(e.ctx, e.parent, []contracts.FleetLaneIn{{Server: "vps1", Goal: "seo"}}, 1, true)
+	if err != nil || len(out) != 1 || out[0].Status != contracts.TaskFailed || out[0].TaskID != "" {
+		t.Fatalf("Run = %q %+v %v", planID, out, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for e.f.IsLive(planID) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if e.f.IsLive(planID) {
+		t.Fatal("plan still live")
+	}
+	lanes, err := e.f.fs.ListPlanLanes(e.ctx, e.user, planID)
+	if err != nil || len(lanes) != 1 || lanes[0].Status != "pending" {
+		t.Fatalf("lanes %+v %v", lanes, err)
+	}
+	if why := e.f.LaneEnd(planID, lanes[0].Label); why == "" || strings.Contains(why, "hub restarted") {
+		t.Fatalf("LaneEnd = %q, want the real reason", why)
+	}
+	if err := e.f.StopLane(e.ctx, e.user, planID, lanes[0].Label); err != nil {
+		t.Fatalf("StopLane = %v", err)
+	}
+	if err := e.f.StopLane(e.ctx, e.user, planID, "nope"); err == nil {
+		t.Fatal("unknown lane should still be an error")
+	}
+}

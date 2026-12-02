@@ -160,7 +160,18 @@
 				: `Thought for ${duration(elapsed)}`
 	);
 	const tally = $derived(summarizeSteps(steps));
-	const hasBody = $derived(steps.length > 0);
+	// the model's reasoning for this task (streamed on its reply message; MessageBubble leaves it
+	// to this block so there is one "Thinking…" row)
+	const thinking = $derived.by(() => {
+		const threadId = task?.thread_id;
+		if (!threadId) return '';
+		const parts: string[] = [];
+		for (const m of live.messages[threadId] ?? []) {
+			if (m.task_id === taskId && m.role === 'assistant' && live.thinking[m.id]) parts.push(live.thinking[m.id]!);
+		}
+		return parts.join('\n\n').trim();
+	});
+	const hasBody = $derived(steps.length > 0 || !!thinking);
 	// the task's final answer: the last assistant message posted for it
 	const answer = $derived.by(() => {
 		const threadId = task?.thread_id;
@@ -204,6 +215,16 @@
 {/snippet}
 
 {#snippet stepList()}
+	{#if thinking}
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<pre
+			tabindex="0"
+			aria-label="Reasoning"
+			class="mt-1.5 ml-[7px] max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l border-border pl-5 font-mono text-xs leading-relaxed text-subtle"
+			data-testid="thinking-trace"
+		>{thinking}</pre>
+	{/if}
+	{#if steps.length}
 	<ol class="relative mt-1 ml-[7px] space-y-0.5 border-l border-border pl-5" data-testid="steps">
 		{#each steps as s (s.step_id)}
 			{@const view = stepView(s)}
@@ -245,6 +266,7 @@
 			</li>
 		{/each}
 	</ol>
+	{/if}
 {/snippet}
 
 {#if task}
