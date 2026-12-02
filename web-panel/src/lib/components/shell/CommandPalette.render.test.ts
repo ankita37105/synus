@@ -176,5 +176,112 @@ describe('CommandPalette', () => {
 		const again = await openPalette();
 		expect((again as HTMLInputElement).value).toBe('');
 	});
+
+	describe('shortcuts', () => {
+		const typing = () => {
+			const ta = document.createElement('textarea');
+			document.body.appendChild(ta);
+			ta.focus();
+			return ta;
+		};
+
+		it('Ctrl+N and Alt+N start a new chat while the composer is focused', async () => {
+			render(CommandPalette);
+			const ta = typing();
+			await fireEvent.keyDown(ta, { key: 'n', ctrlKey: true });
+			await waitFor(() => expect(goto).toHaveBeenCalledWith('/b/b1/new'));
+			goto.mockClear();
+			await fireEvent.keyDown(ta, { key: 'n', code: 'KeyN', altKey: true });
+			await waitFor(() => expect(goto).toHaveBeenCalledWith('/b/b1/new'));
+		});
+
+		it('Alt+2 and Ctrl+2 jump to the second bot while typing', async () => {
+			render(CommandPalette);
+			const ta = typing();
+			await fireEvent.keyDown(ta, { key: '2', code: 'Digit2', altKey: true });
+			expect(goto).toHaveBeenCalledWith('/b/b2');
+			goto.mockClear();
+			await fireEvent.keyDown(ta, { key: '2', ctrlKey: true });
+			expect(goto).toHaveBeenCalledWith('/b/b2');
+		});
+
+		it('AltGr (Ctrl+Alt) combos do nothing', async () => {
+			render(CommandPalette);
+			const ta = typing();
+			await fireEvent.keyDown(ta, { key: '2', code: 'Digit2', altKey: true, ctrlKey: true });
+			await fireEvent.keyDown(ta, { key: 'n', code: 'KeyN', altKey: true, ctrlKey: true });
+			expect(goto).not.toHaveBeenCalled();
+		});
+
+		it('a bare ? is ignored while typing but opens the sheet otherwise', async () => {
+			render(CommandPalette);
+			const ta = typing();
+			await fireEvent.keyDown(ta, { key: '?', shiftKey: true });
+			expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull();
+			ta.blur();
+			await fireEvent.keyDown(window, { key: '?', shiftKey: true });
+			await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+		});
+
+		it('other shortcuts stay quiet while another dialog is open, but Ctrl+K still opens the palette on top', async () => {
+			render(CommandPalette);
+			const other = document.createElement('div');
+			other.setAttribute('role', 'dialog');
+			other.setAttribute('aria-modal', 'true');
+			document.body.appendChild(other);
+			await fireEvent.keyDown(window, { key: '2', ctrlKey: true });
+			expect(goto).not.toHaveBeenCalled();
+			await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+			await screen.findByRole('dialog', { name: 'Command palette' });
+		});
+
+		it('the sheet lists the Alt variants', async () => {
+			render(CommandPalette);
+			await fireEvent.keyDown(window, { key: '?', shiftKey: true });
+			const dlg = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+			expect(dlg.textContent).toContain('Alt');
+			expect(dlg.textContent).toContain('1 to 9');
+		});
+	});
+
+	describe('message search', () => {
+		it('hides hits of the old query as soon as the query changes, so Enter cannot open them', async () => {
+			const hit = {
+				message_id: 'm9', thread_id: 't1', thread_title: 'Old thread', bot_id: 'b2', role: 'assistant',
+				snippet: 'zebra stripes', matches: [[0, 5]], created_at: 1
+			} as any;
+			const spy = vi.spyOn(api, 'searchMessages').mockResolvedValue([hit]);
+			render(CommandPalette);
+			const input = await openPalette();
+			await fireEvent.input(input, { target: { value: 'zebra' } });
+			await waitFor(() => expect(options().some((o) => o.textContent!.includes('zebra stripes'))).toBe(true));
+			// the next query is still in flight: the old hit must be gone and Enter must not open it
+			spy.mockImplementation(() => new Promise(() => {}));
+			await fireEvent.input(input, { target: { value: 'zebrax' } });
+			await waitFor(() => expect(options().some((o) => o.textContent!.includes('zebra stripes'))).toBe(false));
+			await fireEvent.keyDown(input, { key: 'Enter' });
+			expect(goto).not.toHaveBeenCalledWith(expect.stringContaining('#m-m9'));
+		});
+
+		it('opening a hit asks the bubble to highlight, again for the same hit', async () => {
+			const { deepLink } = await import('$lib/state/deeplink.svelte');
+			const hit = {
+				message_id: 'm9', thread_id: 't1', thread_title: 'Old thread', bot_id: 'b2', role: 'assistant',
+				snippet: 'zebra stripes', matches: [[0, 5]], created_at: 1
+			} as any;
+			vi.spyOn(api, 'searchMessages').mockResolvedValue([hit]);
+			render(CommandPalette);
+			const n0 = deepLink.nonce;
+			for (let k = 1; k <= 2; k++) {
+				const input = await openPalette();
+				await fireEvent.input(input, { target: { value: 'zebra' } });
+				await waitFor(() => expect(options().some((o) => o.textContent!.includes('zebra stripes'))).toBe(true));
+				await fireEvent.click(options().find((o) => o.textContent!.includes('zebra stripes'))!);
+				await waitFor(() => expect(deepLink.nonce).toBe(n0 + k));
+				expect(deepLink.id).toBe('m-m9');
+				await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull());
+			}
+		});
+	});
 });
 

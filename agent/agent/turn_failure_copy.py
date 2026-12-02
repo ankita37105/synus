@@ -26,12 +26,24 @@ SITE_FAILURE_CODES = frozenset({
 
 
 def synus_mode() -> bool:
-    """True when this agent runs as a Synus deployment (web chat, no CLI): the Synus brand is active AND
-    the process was launched by the Synus installer/link (``SYNUS_HOME``) or for a Synus task
-    (``SYNUS_TASK_ID``). Upstream and plain-CLI runs keep the CLI hints (``/retry``, ``/model``, ``hermes ...``)."""
+    """True when the current turn is a Synus web-chat turn (Retry button, chat options): the Synus brand
+    is active, the process was launched for a Synus task (``SYNUS_TASK_ID``), and the session surface is
+    not a messaging gateway (Telegram/Discord/... keep their normal wording: no Retry button there). A
+    bare ``SYNUS_HOME`` (installer/dev shell, CLI/TUI) is not enough, so CLI runs keep their hints
+    (``/retry``, ``/model``, ``hermes ...``); a session bound to the ``api_server`` surface under a
+    ``SYNUS_HOME`` launch (``synus link run``) counts as web chat too."""
     from synus_brand import active
 
-    return active() and any(os.environ.get(k, "").strip() for k in ("SYNUS_HOME", "SYNUS_TASK_ID"))
+    if not active():
+        return False
+    from gateway.session_context import get_session_env, session_is_messaging_surface
+
+    if session_is_messaging_surface():
+        return False
+    if os.environ.get("SYNUS_TASK_ID", "").strip():
+        return True
+    surface = (get_session_env("HERMES_SESSION_SOURCE", "") or get_session_env("HERMES_SESSION_PLATFORM", "")).strip().lower()
+    return bool(os.environ.get("SYNUS_HOME", "").strip()) and surface == "api_server"
 
 
 def launch_credentials_copy(error: Any) -> str:

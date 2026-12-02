@@ -29,12 +29,17 @@ class _Classified:
 def synus(monkeypatch):
     monkeypatch.delenv("SYNUS_BRAND", raising=False)
     monkeypatch.setenv("SYNUS_HOME", "/home/synus/.synus")
+    monkeypatch.setenv("SYNUS_TASK_ID", "tk_fixture")
+    for k in ("HERMES_PLATFORM", "HERMES_SESSION_PLATFORM", "HERMES_SESSION_SOURCE"):
+        monkeypatch.delenv(k, raising=False)
 
 
 @pytest.fixture
 def cli(monkeypatch):
     monkeypatch.delenv("SYNUS_HOME", raising=False)
     monkeypatch.delenv("SYNUS_TASK_ID", raising=False)
+    for k in ("HERMES_PLATFORM", "HERMES_SESSION_PLATFORM", "HERMES_SESSION_SOURCE"):
+        monkeypatch.delenv(k, raising=False)
 
 
 def _all_synus_copy():
@@ -110,5 +115,30 @@ def test_repetition_and_truncation_wording_follow_mode(cli, monkeypatch):
     from agent.turn_truncation import repetition_copy
 
     assert "/model" in repetition_copy("x", "y", "z")[1]
-    monkeypatch.setenv("SYNUS_HOME", "/h")
+    monkeypatch.setenv("SYNUS_TASK_ID", "tk_1")
     assert "/model" not in repetition_copy("x", "y", "z")[1]
+
+
+def test_synus_home_alone_keeps_cli_wording(cli, monkeypatch):
+    monkeypatch.setenv("SYNUS_HOME", "/home/dev/.synus")
+    assert not synus_mode()
+    assert "/retry" in site_copy("invalid_response", label="X", attempts=3, detail="d")
+
+
+@pytest.mark.parametrize("platform", ["telegram", "discord"])
+def test_gateway_surface_keeps_normal_wording_even_with_task_env(synus, monkeypatch, platform):
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", platform)
+    assert not synus_mode()
+    assert "/retry" in site_copy("invalid_response", label="X", attempts=3, detail="d")
+
+
+def test_cli_surface_with_synus_home_keeps_cli_wording(cli, monkeypatch):
+    monkeypatch.setenv("SYNUS_HOME", "/h")
+    monkeypatch.setenv("HERMES_SESSION_SOURCE", "cli")
+    assert not synus_mode()
+
+
+def test_link_run_api_server_surface_is_web_chat(cli, monkeypatch):
+    monkeypatch.setenv("SYNUS_HOME", "/h")
+    monkeypatch.setenv("HERMES_SESSION_SOURCE", "api_server")
+    assert synus_mode()

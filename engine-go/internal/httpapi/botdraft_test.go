@@ -157,3 +157,28 @@ func TestBotDraftEndpoint(t *testing.T) {
 		t.Fatal("never rate limited")
 	}
 }
+
+// A 503 with no model to call does not use up the user's daily budget.
+func TestBotDraftNoModelDoesNotCharge(t *testing.T) {
+	keys := &multiKeys{
+		clients: map[string]llm.Client{"kA": &usageLLM{text: goodDraft}},
+		models:  map[string][]string{"kA": {"gpt-5-mini"}},
+	}
+	e := autoE2E(t, keys)
+	tok := e.user("botdraft-nocharge@example.com")
+	uid := e.uidOf(tok)
+
+	old := nodeLLMBudgetFn
+	nodeLLMBudgetFn = func() int { return 1 }
+	defer func() { nodeLLMBudgetFn = old }()
+
+	for i := 0; i < 3; i++ {
+		if code, _ := e.do("POST", "/api/bots/draft", tok, map[string]any{"goal": "triage my inbox"}); code != 503 {
+			t.Fatalf("no key %d: %d", i, code)
+		}
+	}
+	e.hubKey(uid, "kA", "openai")
+	if code, m := e.do("POST", "/api/bots/draft", tok, map[string]any{"goal": "triage my inbox"}); code != 200 {
+		t.Fatalf("budget was burnt by 503s: %d %v", code, m)
+	}
+}

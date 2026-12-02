@@ -132,11 +132,12 @@ func TestRecoverableFailure_Table(t *testing.T) {
 		"You exceeded your current quota",
 		"Too Many Requests",
 		"HTTP 503: service unavailable",
+		"your model keys via Synus: provider unavailable",
 		"HTTP 500: boom",
 		"502 Bad Gateway",
 		"the model is overloaded",
-		"upstream request timeout",
-		"context deadline exceeded",
+		"provider upstream request timeout",
+		"model request: context deadline exceeded",
 		"the AI model service did not respond in time: timed out",
 		"empty response from the model",
 		"model returned no content",
@@ -147,7 +148,7 @@ func TestRecoverableFailure_Table(t *testing.T) {
 		"maximum context length is 8192 tokens",
 		"the prompt is too long for this model",
 		"read tcp: connection reset by peer",
-		"dial tcp: connection refused",
+		"model provider: dial tcp: connection refused",
 		"unexpected EOF",
 		"EOF",
 		"Provider said: content filter triggered",
@@ -161,6 +162,9 @@ func TestRecoverableFailure_Table(t *testing.T) {
 		"Daily model limit reached for hub keys. Add your own key",
 		"permission denied writing /etc/hosts", "syntax error in main.go", "port 5000 in use",
 		"429 budget exceeded", "HTTP 401: invalid api key",
+		"command timed out after 60s", "app unavailable: connection refused to localhost:3000",
+		"tool error: 500 from api.example.com", "dial tcp 10.0.0.1:22: connection refused", "shell: EOF while reading",
+		"npm test: timeout of 5000ms exceeded", "thinking.md not found",
 	}
 	for _, m := range yes {
 		if !recoverableFailure(m) {
@@ -253,5 +257,29 @@ func TestRecoveryPrompt_ChecksBeforeRepeating(t *testing.T) {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt lacks %q", want)
 		}
+	}
+}
+
+// The quota is only used up when the recovery really starts: a no-op launch
+// (a newer turn exists) books nothing.
+func TestAutoRecover_NoOpLaunchDoesNotBurnQuota(t *testing.T) {
+	resetRecoverRT()
+	e, n, th := recoveryEnv(t)
+	first := startTurn(t, e, n, th, true)
+	failTurn(t, e, first.ID, "HTTP 500: boom")
+	eventually(t, "recovery turn", func() bool { return len(recoveryTasks(e, th.ID)) == 1 })
+	recoverRT.mu.Lock()
+	got := len(recoverRT.tries[threadKey(e.user, th.ID)])
+	recoverRT.mu.Unlock()
+	if got != 1 {
+		t.Fatalf("booked = %d, want 1", got)
+	}
+	// a launch for an old task finds a newer turn and books nothing
+	e.o.launchRecovery(e.ctx, first)
+	recoverRT.mu.Lock()
+	got = len(recoverRT.tries[threadKey(e.user, th.ID)])
+	recoverRT.mu.Unlock()
+	if got != 1 {
+		t.Fatalf("booked after no-op launch = %d, want 1", got)
 	}
 }

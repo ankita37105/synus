@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/templates"
 )
 
 // Team sharing for saved templates. Synus has no teams/orgs, so "Team" is an
@@ -19,9 +21,10 @@ import (
 // (trimmed, lower-cased) email the owner typed, whether or not an account has
 // it. Adding an unknown, own or already-shared email all answer the same 200
 // and the owner's list shows exactly what they typed. A recipient is whoever
-// holds an account with exactly that email when they read (the store joins
-// users.email), and can only read the manifest through the install review
-// flow (source "team"). The owner can revoke at any time. Trade-off: an
+// holds an account with that email, VERIFIED as their security email, when they
+// read (the store matches account_email, never users.email), and can only read
+// the manifest through the install review flow (source "team"); the shared list
+// carries a summary only. The owner can revoke at any time. Trade-off: an
 // account created later with a shared email gains access, which is what the
 // owner asked for by typing that email; it relies on login emails being the
 // account's identity.
@@ -38,12 +41,43 @@ type shareView struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// sharedTemplateView is the recipient's list row: a summary only. The full
+// manifest (instructions, memories, routine prompts) is never sent here; the
+// install review loads it with shared_id. Summary keeps the `manifest` key the
+// web list already reads (description), with no instruction/memory/routine text.
 type sharedTemplateView struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	OwnerName string          `json:"owner_name"`
-	Manifest  json.RawMessage `json:"manifest"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	ID        string                `json:"id"`
+	Name      string                `json:"name"`
+	OwnerName string                `json:"owner_name"`
+	Summary   sharedManifestSummary `json:"manifest"`
+	UpdatedAt time.Time             `json:"updated_at"`
+}
+
+type sharedManifestSummary struct {
+	Name        string `json:"name,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+	Category    string `json:"category,omitempty"`
+	Look        any    `json:"look,omitempty"`
+	Includes    struct {
+		Memories   int `json:"memories"`
+		Skills     int `json:"skills"`
+		Connectors int `json:"connectors"`
+		Routines   int `json:"routines"`
+	} `json:"includes"`
+}
+
+func summarizeManifest(raw []byte) sharedManifestSummary {
+	var sum sharedManifestSummary
+	var m templates.Manifest
+	if json.Unmarshal(raw, &m) != nil {
+		return sum
+	}
+	sum.Name, sum.Label, sum.Description, sum.Category = m.Name, m.Label, m.Description, m.Category
+	sum.Look = m.Look
+	sum.Includes.Memories, sum.Includes.Skills = len(m.Memories), len(m.Skills)
+	sum.Includes.Connectors, sum.Includes.Routines = len(m.Connectors), len(m.Routines)
+	return sum
 }
 
 func (s *server) registerTemplateTeam(mux *http.ServeMux, h func(http.HandlerFunc) http.Handler) {
@@ -282,12 +316,11 @@ func (s *server) handleTemplateVisibility(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if err := st.SetTemplateShares(ctx, userID, t.ID, emails); err != nil {
-		s.templateErr(w, err, "template")
-		return
-	}
-	switch in.Visibility {
-	case "link":
+	// Two stores, no shared transaction: change the link first (it can fail on a
+	// link-id collision), then rewrite the allow-list, and put the link back if
+	// that second step fails, so an error leaves the template as it was.
+	prev := t
+	if in.Visibility == "link" {
 		if t.LinkID == "" {
 			for i := 0; i < 3; i++ {
 				t, err = svc.Templates.SetTemplateLink(ctx, userID, t.ID, newLinkID())
@@ -295,13 +328,23 @@ func (s *server) handleTemplateVisibility(w http.ResponseWriter, r *http.Request
 					break
 				}
 			}
+			if err != nil {
+				s.templateErr(w, err, "template")
+				return
+			}
 		}
-	default:
-		if t.LinkID != "" {
-			t, err = svc.Templates.SetTemplateLink(ctx, userID, t.ID, "")
+	} else if t.LinkID != "" {
+		if t, err = svc.Templates.SetTemplateLink(ctx, userID, t.ID, ""); err != nil {
+			s.templateErr(w, err, "template")
+			return
 		}
 	}
-	if err != nil {
+	if err := st.SetTemplateShares(ctx, userID, t.ID, emails); err != nil {
+		if t.LinkID != prev.LinkID {
+			if _, rerr := svc.Templates.SetTemplateLink(ctx, userID, t.ID, prev.LinkID); rerr != nil {
+				log.Printf("httpapi: template %s visibility: could not restore link after share error: %v", t.ID, rerr)
+			}
+		}
 		s.templateErr(w, err, "template")
 		return
 	}
@@ -329,11 +372,7 @@ func (s *server) handleSharedTemplates(w http.ResponseWriter, r *http.Request) {
 				}
 				names[sh.OwnerID] = name
 			}
-			m := json.RawMessage(sh.Template.Manifest)
-			if len(m) == 0 || !json.Valid(m) {
-				m = json.RawMessage("null")
-			}
-			out = append(out, sharedTemplateView{ID: sh.Template.ID, Name: sh.Template.Name, OwnerName: name, Manifest: m, UpdatedAt: sh.Template.UpdatedAt})
+			out = append(out, sharedTemplateView{ID: sh.Template.ID, Name: sh.Template.Name, OwnerName: name, Summary: summarizeManifest(sh.Template.Manifest), UpdatedAt: sh.Template.UpdatedAt})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"templates": out})

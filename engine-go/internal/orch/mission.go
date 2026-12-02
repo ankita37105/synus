@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
@@ -542,7 +543,7 @@ func missionInput(m contracts.Mission, taskID string) string {
 	// so the task id is deliberately not offered here.
 	_ = taskID
 	b.WriteString("Use the exact synus-mission commands from the mission block of your run instructions: their --task value is this run's report key, not the task id.\n")
-	b.WriteString("Keep a short plan (at most 12 steps) in your report: end the report text with a fenced block ```plan with one line per step, \"- [pending|running|done|blocked] title | short note\", and update it each cycle.\n")
+	b.WriteString("Keep a short plan (at most 12 steps). Preferred: write it to a file and run synus-mission report --plan-file <file> (one line per step, \"- [pending|running|done|blocked] title | short note\"). Otherwise end the report text with a fenced block ```plan with one line per step, \"- [pending|running|done|blocked] title | short note\", and update it each cycle.\n")
 	b.WriteString("If only the user can unblock you, or this cycle cannot make progress, run synus-mission block with the reason; never end silently. If the whole goal is done, run synus-mission done. Otherwise end with synus-mission report.")
 	return b.String()
 }
@@ -570,7 +571,7 @@ func (o *Orch) MissionRunFor(ctx context.Context, t contracts.Task) (rm *wire.Ru
 	last := clip(m.LastReport, wire.MaxMissionReportChars)
 	if pl := planForPrompt(m.Plan); pl != "" {
 		// Part of the agent's own notes (fenced as data by the link).
-		last = clip(last, wire.MaxMissionReportChars-len(pl)-40) + "\n\nYour plan so far:\n" + pl
+		last = clip(last, max(0, wire.MaxMissionReportChars-utf8.RuneCountInString(pl)-40)) + "\n\nYour plan so far:\n" + pl
 	}
 	return &wire.RunMission{Goal: m.Goal, Cycle: m.Cycle, LastReport: last, Tracker: MissionTracker,
 		FreshSession: !IsMissionTurn(t), Notes: o.missionNotesSummary(ctx, t.UserID, t.ThreadID)}, input, true
@@ -846,14 +847,15 @@ func (o *Orch) MissionReport(ctx context.Context, userID string, t contracts.Tas
 		return false
 	}
 	rep.TaskID = t.ID
-	rep.Text = clip(rep.Text, wire.MaxMissionReportChars)
-	// Plan: the structured field wins; else a fenced ```plan block in the text.
+	// Plan first (from the unclipped text, so a trailing block keeps its fence), then
+	// clip what remains. The structured field wins over a fenced ```plan block.
 	if rest, plan, found := ParsePlan(rep.Text); found {
 		rep.Text = rest
 		if rep.Plan == nil {
 			rep.Plan = plan
 		}
 	}
+	rep.Text = clip(rep.Text, wire.MaxMissionReportChars)
 	if rep.Plan != nil {
 		rep.Plan = CleanPlan(rep.Plan)
 	}

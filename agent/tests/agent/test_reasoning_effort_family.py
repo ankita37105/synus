@@ -52,23 +52,51 @@ def test_other_families_keep_their_effort_on_relays():
 
 
 def test_rejection_cache_is_case_insensitive_and_per_model():
-    assert not re_.is_reasoning_rejected("Foo-1")
-    re_.mark_reasoning_rejected("Foo-1")
-    assert re_.is_reasoning_rejected("foo-1")
-    assert not re_.is_reasoning_rejected("foo-2")
-    re_.mark_reasoning_rejected(None)
-    assert not re_.is_reasoning_rejected(None)
+    assert not re_.is_reasoning_rejected("Foo-1", "relay-a")
+    re_.mark_reasoning_rejected("Foo-1", "relay-a")
+    assert re_.is_reasoning_rejected("foo-1", "RELAY-A")
+    assert not re_.is_reasoning_rejected("foo-2", "relay-a")
+    re_.mark_reasoning_rejected(None, "relay-a")
+    assert not re_.is_reasoning_rejected(None, "relay-a")
 
 
-def test_wire_config_dropped_for_cached_model():
+def test_rejection_is_scoped_to_route_and_effort():
+    re_.mark_reasoning_rejected("foo-1", "https://relay-a/v1", "max")
+    assert re_.is_reasoning_rejected("foo-1", "https://relay-a/v1", "max")
+    assert re_.is_reasoning_rejected("foo-1", "https://relay-a/v1")  # any level
+    assert not re_.is_reasoning_rejected("foo-1", "https://relay-a/v1", "medium")
+    assert not re_.is_reasoning_rejected("foo-1", "https://relay-b/v1", "max")
+    assert not re_.is_reasoning_rejected("foo-1", None, "max")
+
+
+def test_rejection_expires(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(re_.time, "monotonic", lambda: now[0])
+    re_.mark_reasoning_rejected("foo-1", "relay-a", "max")
+    now[0] += re_.REASONING_REJECTION_TTL_SECONDS - 1
+    assert re_.is_reasoning_rejected("foo-1", "relay-a", "max")
+    now[0] += 2
+    assert not re_.is_reasoning_rejected("foo-1", "relay-a", "max")
+    assert not re_._REASONING_REJECTED_MODELS
+
+
+def test_wire_config_dropped_only_for_same_route_model_and_effort():
     from types import SimpleNamespace
 
     from agent.chat_completion_helpers import _reasoning_config_for_wire
 
-    agent = SimpleNamespace(model="foo-1", reasoning_config={"enabled": True, "effort": "medium"})
-    assert _reasoning_config_for_wire(agent) == {"enabled": True, "effort": "medium"}
-    re_.mark_reasoning_rejected("foo-1")
-    assert _reasoning_config_for_wire(agent) is None
+    def agent(base_url, effort="medium"):
+        return SimpleNamespace(
+            model="foo-1", base_url=base_url, provider="custom",
+            reasoning_config={"enabled": True, "effort": effort},
+        )
+
+    cfg = {"enabled": True, "effort": "medium"}
+    assert _reasoning_config_for_wire(agent("https://a/v1")) == cfg
+    re_.mark_reasoning_rejected("foo-1", re_.reasoning_route_key("https://a/v1/", "custom"), "medium")
+    assert _reasoning_config_for_wire(agent("https://a/v1")) is None
+    assert _reasoning_config_for_wire(agent("https://b/v1")) == cfg
+    assert _reasoning_config_for_wire(agent("https://a/v1", "high")) == {"enabled": True, "effort": "high"}
 
 
 def test_deepseek_level_400_is_classified_as_reasoning_rejection():
@@ -77,3 +105,7 @@ def test_deepseek_level_400_is_classified_as_reasoning_rejection():
         "in chat_template_kwargs"
     )
     assert is_reasoning_level_rejection(msg)
+
+
+def test_chat_template_kwargs_alone_is_not_a_reasoning_field():
+    assert not is_reasoning_level_rejection("chat_template_kwargs must be one of the allowed keys")

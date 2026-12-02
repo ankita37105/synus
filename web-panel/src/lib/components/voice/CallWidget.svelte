@@ -92,6 +92,8 @@
 	const listenVad = new Vad(LISTEN_VAD);
 	const talkOverVad = new Vad(INTERRUPT_VAD);
 
+	/** set once the call is shut down or the component is destroyed: late async results are dropped */
+	let down = false;
 	const env = micEnv ?? browserEnv();
 	const recorder = new Recorder({
 		env,
@@ -110,8 +112,15 @@
 			return false;
 		}
 		try {
-			stream = await env.getUserMedia!({ audio: { echoCancellation: true, noiseSuppression: true } });
+			const s = await env.getUserMedia!({ audio: { echoCancellation: true, noiseSuppression: true } });
+			if (down) {
+				// the call ended while the permission prompt was open: release the mic at once
+				for (const t of s.getTracks()) t.stop();
+				return false;
+			}
+			stream = s;
 		} catch (e) {
+			if (down) return false;
 			const c = classifyError(e);
 			dispatch({ type: 'problem', problem: c === 'denied' ? 'denied' : c === 'no-device' ? 'no-mic' : 'failed' });
 			return false;
@@ -309,6 +318,7 @@
 
 	let closed = false;
 	function shutdown() {
+		down = true;
 		if (meterTimer) clearInterval(meterTimer);
 		meterTimer = null;
 		recorder.dispose();
@@ -347,7 +357,7 @@
 		void tick().then(() => root?.focus());
 		if (!synth) dispatch({ type: 'no-speech-output' });
 		void (async () => {
-			if (!(await openMic())) return;
+			if (!(await openMic()) || down) return;
 			dispatch({ type: 'ready' });
 			startListening();
 		})();

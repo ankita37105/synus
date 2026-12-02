@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,6 +47,16 @@ func (s *Store) reactionDB(ctx context.Context) (*sql.DB, error) {
 	if _, err := s.control.ExecContext(ctx, schemaReactions); err != nil {
 		return nil, fmt.Errorf("store: apply reactions schema: %w", err)
 	}
+	// Fold rows stored before variation selectors were normalized.
+	const stripVS = `REPLACE(REPLACE(emoji, char(65039), ''), char(65038), '')`
+	if _, err := s.control.ExecContext(ctx,
+		`UPDATE OR IGNORE message_reactions SET emoji=`+stripVS+` WHERE emoji LIKE '%'||char(65039)||'%' OR emoji LIKE '%'||char(65038)||'%'`); err != nil {
+		return nil, fmt.Errorf("store: normalize reactions: %w", err)
+	}
+	if _, err := s.control.ExecContext(ctx,
+		`DELETE FROM message_reactions WHERE emoji LIKE '%'||char(65039)||'%' OR emoji LIKE '%'||char(65038)||'%'`); err != nil {
+		return nil, fmt.Errorf("store: normalize reactions: %w", err)
+	}
 	reactionSchemaDone.Store(s, struct{}{})
 	return s.control, nil
 }
@@ -66,6 +77,7 @@ func (s *Store) SetReaction(ctx context.Context, userID, messageID, emoji string
 	if err := validateUserID(userID); err != nil {
 		return "", err
 	}
+	emoji = contracts.NormalizeReaction(emoji)
 	if !contracts.ValidReaction(emoji) {
 		return "", contracts.ErrReactionInvalid
 	}
@@ -90,27 +102,49 @@ func (s *Store) SetReaction(ctx context.Context, userID, messageID, emoji string
 			userID, messageID, emoji)
 		return threadID, err
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	// One statement: the cap check and the insert cannot interleave with
+	// another writer. Re-adding an emoji already set is a no-op.
+	const ins = `INSERT INTO message_reactions(user_id, message_id, thread_id, emoji, created_at)
+		SELECT ?,?,?,?,?
+		WHERE (SELECT COUNT(*) FROM message_reactions WHERE user_id=? AND message_id=? AND emoji<>?) < ?
+		ON CONFLICT(user_id, message_id, emoji) DO NOTHING`
+	var res sql.Result
+	for attempt := 0; ; attempt++ {
+		res, err = db.ExecContext(ctx, ins, userID, messageID, threadID, emoji, time.Now().Unix(),
+			userID, messageID, emoji, contracts.MaxReactionsPerMessage)
+		if err == nil || !isSQLiteBusy(err) {
+			break
+		}
+		if attempt >= 4 {
+			return "", contracts.ErrReactionBusy
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Duration(25<<attempt) * time.Millisecond):
+		}
+	}
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback() //nolint:errcheck
-	var others int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM message_reactions WHERE user_id=? AND message_id=? AND emoji<>?`,
-		userID, messageID, emoji).Scan(&others); err != nil {
-		return "", err
+	if n, _ := res.RowsAffected(); n == 0 {
+		// Either already set (fine) or refused by the cap.
+		var have int
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM message_reactions WHERE user_id=? AND message_id=? AND emoji=?`,
+			userID, messageID, emoji).Scan(&have); err != nil {
+			return "", err
+		}
+		if have == 0 {
+			return "", contracts.ErrReactionInvalid
+		}
 	}
-	if others >= contracts.MaxReactionsPerMessage {
-		return "", contracts.ErrReactionInvalid
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO message_reactions(user_id, message_id, thread_id, emoji, created_at) VALUES(?,?,?,?,?)
-		 ON CONFLICT(user_id, message_id, emoji) DO NOTHING`,
-		userID, messageID, threadID, emoji, time.Now().Unix()); err != nil {
-		return "", err
-	}
-	return threadID, tx.Commit()
+	return threadID, nil
+}
+
+func isSQLiteBusy(err error) bool {
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "database is locked") || strings.Contains(m, "sqlite_busy") || strings.Contains(m, "database table is locked")
 }
 
 func (s *Store) queryReactions(ctx context.Context, q string, args ...any) (map[string][]contracts.Reaction, error) {

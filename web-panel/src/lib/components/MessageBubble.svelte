@@ -20,6 +20,7 @@
 	import Menu from './Menu.svelte';
 	import ReactionBar from './ReactionBar.svelte';
 	import { page } from '$app/state';
+	import { deepLink } from '$lib/state/deeplink.svelte';
 
 	interface Props {
 		message: Message;
@@ -38,14 +39,25 @@
 	// a link like /chat/x#m-<id> scrolls to this message and highlights it briefly
 	let hl = $state(false);
 	const anchor = $derived(`m-${message.id}`);
-	// page.url.hash also changes when the palette jumps within the chat already open (goto with a hash)
+	// Two triggers: the URL hash (cold navigation, or a link to another message) and the deepLink
+	// nonce (the palette opening a hit, also the same one twice, which leaves the hash unchanged).
+	let seenNonce = deepLink.nonce;
+	let seenHash = '';
+	let hlTimer: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => {
-		if (page.url.hash !== `#${anchor}`) return;
+		const hash = page.url.hash;
+		const nonce = deepLink.nonce;
+		const byEvent = nonce !== seenNonce && deepLink.id === anchor && deepLink.fresh;
+		const byHash = hash === `#${anchor}` && hash !== seenHash;
+		seenNonce = nonce;
+		seenHash = hash;
+		if (!byEvent && !byHash) return;
 		hl = true;
-		queueMicrotask(() => document.getElementById(anchor)?.scrollIntoView({ block: 'center' }));
-		const t = setTimeout(() => (hl = false), 2200);
-		return () => clearTimeout(t);
+		queueMicrotask(() => document.getElementById(anchor)?.scrollIntoView?.({ block: 'center' }));
+		clearTimeout(hlTimer);
+		hlTimer = setTimeout(() => (hl = false), 2200);
 	});
+	$effect(() => () => clearTimeout(hlTimer));
 	const hlClass = $derived(hl ? 'rounded-xl ring-2 ring-accent/60 transition-shadow' : '');
 	function quoteText(): string {
 		const lines = message.content.split(NEWLINE).map((l) => l.trim()).filter(Boolean).slice(0, 3);

@@ -138,6 +138,27 @@ describe('CallWidget', () => {
 		expect(b.props.onend).toHaveBeenCalledOnce();
 	});
 
+	it('releases a mic that arrives after the call ended and never starts listening', async () => {
+		const f = fakeEnv();
+		let resolve!: (s: MediaStream) => void;
+		const stream = await f.env.getUserMedia!({ audio: true });
+		(f.env.getUserMedia as ReturnType<typeof vi.fn>).mockImplementation(
+			() => new Promise<MediaStream>((r) => (resolve = r))
+		);
+		const startSpy = vi.spyOn(f.env.MediaRecorder!.prototype as { start: () => void }, 'start');
+		const AC = vi.fn();
+		vi.stubGlobal('AudioContext', AC);
+		const props = { botName: 'Nova', look, messages: [], running: false, send: vi.fn(async () => true), onend: vi.fn(), micEnv: f.env, synth: fakeSynth().synth };
+		render(CallWidget, props as any);
+		await fireEvent.click(screen.getByTestId('call-end'));
+		resolve(stream);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(f.track.stop).toHaveBeenCalled();
+		expect(AC).not.toHaveBeenCalled();
+		expect(startSpy).not.toHaveBeenCalled();
+		expect(phase()).toBe('ended');
+	});
+
 	it('sends what was said and shows it in the transcript while thinking', async () => {
 		const m = mountWidget({ running: true });
 		await waitPhase('listening');

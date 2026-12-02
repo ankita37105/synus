@@ -32,4 +32,4 @@ SQLite: each feature creates its own tables lazily in its own store file
 - 038 message reactions (`message_reactions`; SQLite creates it lazily in store/reactions.go)
 - 039 template team sharing (`template_shares`: owner allow-list keyed by normalized email; recipients need a VERIFIED `account_email`; SQLite creates it lazily in store/templates.go)
 - 040 mission plan (`thread_missions.plan` jsonb; SQLite adds the column in store/missions.go)
-- 041 message search trigram index (`pg_trgm` extension + GIN `messages_content_trgm_idx` on `messages(content)`, built CONCURRENTLY; `-- +goose NO TRANSACTION`, idempotent; SQLite unaffected)
+- 041 message search trigram index (`pg_trgm` extension + GIN `messages_content_trgm_idx` on `messages(content)`; `-- +goose NO TRANSACTION`, idempotent, non-fatal: privilege errors become NOTICEs, invalid leftover dropped, built in a DO block when messages < 256 MB else skipped with a NOTICE giving the manual CONCURRENTLY statement; SQLite unaffected)

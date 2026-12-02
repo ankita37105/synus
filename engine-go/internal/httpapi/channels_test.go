@@ -397,23 +397,94 @@ func TestPickResponder(t *testing.T) {
 		{"the and for", "1", ""},
 	}
 	for _, c := range cases {
-		id, picked, why := pickResponder(c.text, members, bots)
+		id, picked, why := pickResponder(c.text, members, bots, "")
 		if id != c.want || why != c.reason || picked != (c.want != "1") {
 			t.Errorf("pickResponder(%q) = %q,%v,%q want %q,%q", c.text, id, picked, why, c.want, c.reason)
 		}
 	}
 	// two members match: only the higher score (one bot) is picked
-	if id, _, _ := pickResponder("engineering design", members, bots); id != "3" {
+	if id, _, _ := pickResponder("engineering design", members, bots, ""); id != "3" {
 		t.Errorf("two matches = %q, want the higher scorer 3", id)
 	}
 	// the lead wins when it fits as well
 	bots["1"] = contracts.Bot{ID: "1", Name: "Chief", Handle: "chief", Instructions: "Fix bugs and review code."}
-	if id, _, _ := pickResponder("fix bugs and review code", members, bots); id != "1" {
+	if id, _, _ := pickResponder("fix bugs and review code", members, bots, ""); id != "1" {
 		t.Errorf("lead fits equally, got %q", id)
 	}
 	// single member: always the lead
-	if id, picked, _ := pickResponder("fix bugs", members[:1], bots); id != "1" || picked {
+	if id, picked, _ := pickResponder("fix bugs", members[:1], bots, ""); id != "1" || picked {
 		t.Errorf("single member got %q picked=%v", id, picked)
+	}
+}
+
+func TestPickResponderRules(t *testing.T) {
+	now := time.Now()
+	members := []contracts.ChannelMember{{BotID: "1", IsLead: true}, {BotID: "2"}, {BotID: "3"}}
+	mk := func() map[string]contracts.Bot {
+		return map[string]contracts.Bot{
+			"1": {ID: "1", Name: "Chief", Handle: "chief", Label: "Lead", Instructions: "Coordinate the team."},
+			"2": {ID: "2", Name: "Pip", Handle: "pip", Label: "Engineering", Instructions: "Fix bugs, review code."},
+			"3": {ID: "3", Name: "Dot", Handle: "dot", Label: "Design", Instructions: "Design mockups."},
+		}
+	}
+	cases := []struct {
+		name     string
+		text     string
+		archive  string
+		prev     string
+		want     string
+		wantPick bool
+	}{
+		{"archived best fit is skipped", "fix the engineering bugs", "2", "", "1", false},
+		{"archived lead stands in", "good morning", "1", "", "2", false},
+		{"continuity keeps previous bot", "and the second one?", "", "3", "3", true},
+		{"continuity ignores lead as prev", "and the second one?", "", "1", "1", false},
+		{"continuity skips archived prev", "and the second one?", "3", "3", "1", false},
+		{"topic beats continuity", "fix the engineering bugs", "", "3", "2", true},
+		{"digits only: no tokens, continuity", "42 1000", "", "2", "2", true},
+		{"digits only, no prev", "42 1000", "", "", "1", false},
+	}
+	for _, c := range cases {
+		bots := mk()
+		if c.archive != "" {
+			b := bots[c.archive]
+			b.ArchivedAt = &now
+			bots[c.archive] = b
+		}
+		id, picked, _ := pickResponder(c.text, members, bots, c.prev)
+		if id != c.want || picked != c.wantPick {
+			t.Errorf("%s: got %q,%v want %q,%v", c.name, id, picked, c.want, c.wantPick)
+		}
+	}
+}
+
+func TestPickStem(t *testing.T) {
+	for in, want := range map[string]string{
+		"bugs": "bug", "uses": "use", "tests": "test", "order": "order", "need": "need", "sing": "sing", "boxes": "box", "fixes": "fix", "files": "file",
+		"stories": "story", "testing": "test", "class": "class", "status": "status", "analysis": "analysis",
+		"engineering": "engineer", "layouts": "layout", "cat": "cat", "ties": "tie",
+	} {
+		if got := pickStem(in); got != want {
+			t.Errorf("pickStem(%q)=%q want %q", in, got, want)
+		}
+	}
+	if toks := pickTokens("order 12345 and 678"); toks["12345"] || toks["678"] || !toks["order"] {
+		t.Errorf("digit tokens not ignored: %v", toks)
+	}
+}
+
+func TestPrevChannelBot(t *testing.T) {
+	now := time.Now()
+	msgs := []contracts.Message{
+		{Role: "assistant", AuthorBotID: "2", CreatedAt: now.Add(-3 * time.Minute)},
+		{Role: "user", CreatedAt: now.Add(-2 * time.Minute)},
+	}
+	if got := prevChannelBot(msgs, now, 10*time.Minute); got != "2" {
+		t.Errorf("recent = %q", got)
+	}
+	msgs[0].CreatedAt = now.Add(-30 * time.Minute)
+	if got := prevChannelBot(msgs, now, 10*time.Minute); got != "" {
+		t.Errorf("stale = %q", got)
 	}
 }
 

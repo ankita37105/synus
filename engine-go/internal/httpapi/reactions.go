@@ -51,7 +51,7 @@ func (s *server) handleSetReaction(on bool) func(http.ResponseWriter, *http.Requ
 			writeErrCode(w, http.StatusTooManyRequests, "rate_limited", "That is a lot of reactions at once. Try again in a minute.")
 			return
 		}
-		msgID, emoji := r.PathValue("id"), r.PathValue("emoji")
+		msgID, emoji := r.PathValue("id"), contracts.NormalizeReaction(r.PathValue("emoji"))
 		threadID, err := rs.SetReaction(ctx, userID, msgID, emoji, on)
 		switch {
 		case errors.Is(err, contracts.ErrNotFound):
@@ -59,6 +59,10 @@ func (s *server) handleSetReaction(on bool) func(http.ResponseWriter, *http.Requ
 			return
 		case errors.Is(err, contracts.ErrReactionInvalid):
 			writeErrCode(w, http.StatusBadRequest, "invalid_reaction", "use a single emoji (at most 12 different ones per message)")
+			return
+		case errors.Is(err, contracts.ErrReactionBusy):
+			w.Header().Set("Retry-After", "1")
+			writeErrCode(w, http.StatusServiceUnavailable, "busy", "Reactions are busy, try again in a moment.")
 			return
 		case err != nil:
 			writeErr(w, http.StatusInternalServerError, "could not save the reaction")

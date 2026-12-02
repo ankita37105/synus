@@ -18,6 +18,7 @@
 	import { prefs } from '$lib/state/prefs.svelte';
 	import { app } from '$lib/state/app.svelte';
 	import { live } from '$lib/state/live.svelte';
+	import { deepLink, isMessageHash } from '$lib/state/deeplink.svelte';
 	import { sendInThread } from '$lib/state/chat';
 	import { toast } from '$lib/state/toast.svelte';
 	import Composer from '$lib/components/Composer.svelte';
@@ -402,8 +403,17 @@
 	$effect(() => {
 		const current = id;
 		if (current) untrack(() => void load(current));
-		stick = true;
+		// a link to a message (#m-<id>) lands on it: following the stream would scroll it away
+		stick = !untrack(() => isMessageHash(page.url.hash));
 		newBelow = false;
+	});
+	// opening a message of this chat from the palette: same, stop following until the reader returns
+	let seenJump = deepLink.nonce;
+	$effect(() => {
+		const n = deepLink.nonce;
+		if (n === seenJump) return;
+		seenJump = n;
+		stick = false;
 	});
 
 	/** smooth scrolling, unless the reader asked the OS for less motion */

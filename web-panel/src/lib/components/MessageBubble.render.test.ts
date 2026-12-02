@@ -236,3 +236,29 @@ describe('MessageBubble: system', () => {
 		expect(screen.queryByTestId('user-bubble')).toBeNull();
 	});
 });
+
+describe('deep link highlight', () => {
+	const msg = { id: 'mx1', role: 'assistant', content: 'hello there', thread_id: 't', created_at: 1 } as unknown as Message;
+	it('highlights again each time the same message is requested, and scrolls to it', async () => {
+		const { deepLink } = await import('$lib/state/deeplink.svelte');
+		const scroll = vi.fn();
+		Element.prototype.scrollIntoView = scroll;
+		render(MessageBubble, { message: msg });
+		const el = () => document.getElementById('m-mx1')!;
+		expect(el().className).not.toContain('ring-2');
+		deepLink.jump('m-mx1');
+		await waitFor(() => expect(el().className).toContain('ring-2'));
+		await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(el().className).not.toContain('ring-2'), { timeout: 4000 });
+		deepLink.jump('m-mx1');
+		await waitFor(() => expect(el().className).toContain('ring-2'));
+		await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
+	});
+	it('ignores a request for another message', async () => {
+		const { deepLink } = await import('$lib/state/deeplink.svelte');
+		render(MessageBubble, { message: msg });
+		deepLink.jump('m-other');
+		await new Promise((r) => setTimeout(r, 20));
+		expect(document.getElementById('m-mx1')!.className).not.toContain('ring-2');
+	});
+});

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/synus/hub/internal/contracts"
 )
@@ -18,11 +19,26 @@ import (
 const (
 	planTitleMax = 160
 	planNoteMax  = 240
+	// planTotalMax caps the rendered plan (runes) so it always fits the prompt budget.
+	planTotalMax = 2000
 )
 
-var planFence = regexp.MustCompile("(?s)```plan[ \t]*\r?\n(.*?)```")
+var planFence = regexp.MustCompile("(?s)```plan[ \t]*\r?\n(.*?)(?:```|\\z)")
 
-var planLine = regexp.MustCompile(`^\s*(?:[-*]|\d+[.)])?\s*(?:\[\s*([A-Za-z_ -]*?)\s*\]|\(\s*([A-Za-z_ -]*?)\s*\))?\s*(.+)$`)
+var planLine = regexp.MustCompile(`^\s*(?:[-*]|\d+[.)])?\s*(\[[^\]]*\]|\([^)]*\))?\s*(.+)$`)
+
+// isPlanState reports whether a bracketed word is a state marker (not part of
+// the title like "(Backend) wire the API").
+func isPlanState(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "x", ">", "!", "pending", "todo", "to do", "to-do", "open", "queued", "planned", "next",
+		"done", "complete", "completed", "finished",
+		"running", "doing", "active", "in progress", "in_progress", "in-progress", "wip", "now",
+		"blocked", "stuck":
+		return true
+	}
+	return false
+}
 
 // normPlanState maps free-form state words onto the four plan states.
 func normPlanState(s string) string {
@@ -40,13 +56,32 @@ func normPlanState(s string) string {
 // CleanPlan trims, clips and caps a plan; nil when no step has a title.
 func CleanPlan(in []contracts.PlanStep) []contracts.PlanStep {
 	out := []contracts.PlanStep{}
+	total := 0
 	for _, s := range in {
 		title := clip(strings.Join(strings.Fields(s.Title), " "), planTitleMax)
 		if title == "" {
 			continue
 		}
-		out = append(out, contracts.PlanStep{Title: title, State: normPlanState(s.State),
-			Note: clip(strings.Join(strings.Fields(s.Note), " "), planNoteMax)})
+		note := clip(strings.Join(strings.Fields(s.Note), " "), planNoteMax)
+		st := normPlanState(s.State)
+		// Rendered line is "- [state] title | note"; keep the total bounded.
+		fixed := utf8.RuneCountInString(st) + 6
+		room := planTotalMax - total - fixed
+		if room < 1 {
+			break
+		}
+		title = clip(title, room)
+		room -= utf8.RuneCountInString(title)
+		if room > 4 && note != "" {
+			note = clip(note, room-3)
+		} else {
+			note = ""
+		}
+		total += fixed + utf8.RuneCountInString(title)
+		if note != "" {
+			total += 3 + utf8.RuneCountInString(note)
+		}
+		out = append(out, contracts.PlanStep{Title: title, State: st, Note: note})
 		if len(out) == contracts.MaxPlanSteps {
 			break
 		}
@@ -80,11 +115,15 @@ func ParsePlan(text string) (rest string, plan []contracts.PlanStep, found bool)
 		if m == nil {
 			continue
 		}
-		state := m[1]
-		if state == "" {
-			state = m[2]
+		state, rest := "", m[2]
+		if br := m[1]; br != "" {
+			if inner := br[1 : len(br)-1]; isPlanState(inner) {
+				state = inner
+			} else {
+				rest = br + " " + rest
+			}
 		}
-		title, note, _ := strings.Cut(m[3], "|")
+		title, note, _ := strings.Cut(rest, "|")
 		steps = append(steps, contracts.PlanStep{Title: title, State: state, Note: note})
 	}
 	return rest, CleanPlan(steps), true
@@ -100,5 +139,5 @@ func planForPrompt(p []contracts.PlanStep) string {
 		}
 		b.WriteByte('\n')
 	}
-	return strings.TrimSpace(b.String())
+	return clip(b.String(), planTotalMax+200)
 }

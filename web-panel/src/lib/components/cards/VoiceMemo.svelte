@@ -3,6 +3,7 @@
 	// elapsed / total time, a 1x / 1.5x / 2x speed chip and a collapsible transcript. The audio comes
 	// from the hub through the session as a blob: URL (loaded when scrolled into view). It uses
 	// currentColor, so it sits inside the dark user pill or a grey bubble alike.
+	import { tick } from 'svelte';
 	import { fetchBlob, fileUrl } from '$lib/api';
 	import Icon from '../Icon.svelte';
 	import {
@@ -61,7 +62,13 @@
 		if (durationMs && !total) total = durationMs / 1000;
 	});
 
-	async function load() {
+	let loading: Promise<void> | null = null;
+	/** one load, shared by the scroll observer and the first Play tap */
+	function load(): Promise<void> {
+		if (!loading) loading = doLoad();
+		return loading;
+	}
+	async function doLoad() {
 		if (phase !== 'idle') return;
 		phase = 'loading';
 		try {
@@ -113,7 +120,9 @@
 	});
 
 	async function toggle() {
-		if (phase === 'idle') await load();
+		await load();
+		// the <audio> element is rendered once src is set
+		await tick();
 		if (!audio) return;
 		if (audio.paused) {
 			try {

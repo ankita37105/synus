@@ -54,4 +54,16 @@ describe('VoiceMemo', () => {
 		show({ transcript: '' });
 		expect(q('voice-memo-transcript')?.textContent).toContain('No transcript');
 	});
+	it('the very first Play tap loads the file and plays it', async () => {
+		// an observer that never fires: the tap itself has to start the load
+		vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+		URL.createObjectURL = vi.fn(() => 'blob:x');
+		URL.revokeObjectURL = vi.fn();
+		const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+		show();
+		q('voice-memo-play')!.click();
+		await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+		vi.unstubAllGlobals();
+		play.mockRestore();
+	});
 });

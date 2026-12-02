@@ -131,18 +131,6 @@ func (s *server) channelLine(ctx context.Context, userID, threadID, line string,
 	s.orch.EmitLine(ctx, userID, threadID, contracts.SystemLine{Line: line, Bots: botIDs}, line)
 }
 
-// channelPickedLine says in the channel that a non-lead bot took an unaddressed message.
-func (s *server) channelPickedLine(ctx context.Context, userID, threadID string, b contracts.Bot, reason string) {
-	if s.orch == nil {
-		return
-	}
-	text := b.Name + " picked this up"
-	if reason != "" {
-		text += " — matches its " + reason
-	}
-	s.orch.EmitLine(ctx, userID, threadID, contracts.SystemLine{Line: contracts.LinePicked, Bots: []string{b.ID}, Text: text}, text)
-}
-
 // ---- routes ----
 
 // GET /api/channels
@@ -607,7 +595,11 @@ func (s *server) postChannelMessage(w http.ResponseWriter, r *http.Request, thre
 	addressed := addressedBots(c.content, members, handles)
 	var pickedBot, pickedReason string
 	if !mentionsMember(c.content, handles) {
-		if id, ok, why := pickResponder(c.content, members, bots); ok {
+		prev := ""
+		if msgs, err := s.deps.Store.ListMessages(ctx, userID, thread.ID); err == nil {
+			prev = prevChannelBot(msgs, time.Now(), 10*time.Minute)
+		}
+		if id, ok, why := pickResponder(c.content, members, bots, prev); ok {
 			addressed, pickedBot, pickedReason = []string{id}, id, why
 		}
 	}
@@ -709,8 +701,8 @@ func (s *server) postChannelMessage(w http.ResponseWriter, r *http.Request, thre
 		writeErr(w, http.StatusInternalServerError, "could not save message")
 		return
 	}
-	if pickedBot != "" && saved && len(pending) > 0 {
-		s.channelPickedLine(ctx, userID, thread.ID, bots[pickedBot], pickedReason)
+	if pickedBot != "" && saved && (len(pending) > 0 || len(steerNow) > 0) {
+		s.emitPickedLine(ctx, userID, thread.ID, bots[pickedBot], pickedReason, len(pending) == 0)
 	}
 	for _, t := range pending {
 		s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindTaskUpdate, wire.TaskOf(t))

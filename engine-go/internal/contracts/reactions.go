@@ -11,6 +11,25 @@ import (
 // ErrReactionInvalid is a bad emoji or too many emojis on one message.
 var ErrReactionInvalid = errors.New("store: invalid reaction")
 
+// ErrReactionBusy means the reaction store was briefly locked; the caller may retry.
+var ErrReactionBusy = errors.New("store: reactions busy")
+
+// NormalizeReaction strips the text/emoji variation selectors (U+FE0E, U+FE0F)
+// so "❤" and "❤️" are one reaction. Keycaps normalize the same way
+// ("1️⃣" -> "1⃣"), and ValidReaction accepts that form. Every store and the
+// HTTP layer call this before validating, storing or comparing.
+func NormalizeReaction(s string) string {
+	if !strings.ContainsRune(s, 0xFE0E) && !strings.ContainsRune(s, 0xFE0F) {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if r == 0xFE0E || r == 0xFE0F {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // Reaction is one emoji on a message: how many users set it and whether the
 // asking user did.
 type Reaction struct {

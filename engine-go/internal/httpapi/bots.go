@@ -644,14 +644,18 @@ func (s *server) handleSetDefaultBot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"bot": toBotView(cur)})
 		return
 	}
-	old, _ := bs.DefaultBot(r.Context(), userID)
-	b, err := sw.SetDefaultBot(r.Context(), userID, cur.ID)
+	b, old, err := sw.SetDefaultBot(r.Context(), userID, cur.ID)
 	if err != nil {
 		switch {
 		case errors.Is(err, contracts.ErrNotFound):
 			s.botErr(w, err)
 		case errors.Is(err, contracts.ErrConflict):
-			writeErrCode(w, http.StatusConflict, "bot_archived", "an archived bot cannot be the main bot")
+			// Only a real archived conflict is bot_archived (archived after our check).
+			if nb, gerr := bs.GetBot(r.Context(), userID, cur.ID); gerr == nil && nb.ArchivedAt != nil {
+				writeErrCode(w, http.StatusConflict, "bot_archived", "an archived bot cannot be the main bot")
+			} else {
+				writeErrCode(w, http.StatusConflict, "conflict", "the main bot changed at the same time; try again")
+			}
 		default:
 			log.Printf("httpapi: set default bot: %v", err)
 			writeErr(w, http.StatusInternalServerError, "could not change the main bot")
@@ -659,10 +663,8 @@ func (s *server) handleSetDefaultBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("audit: main bot changed user=%s bot=%s", userID, b.ID)
-	if old.ID != "" {
-		if ob, err := bs.GetBot(r.Context(), userID, old.ID); err == nil {
-			s.emitBot(r.Context(), userID, ob)
-		}
+	if old.ID != "" && old.ID != b.ID {
+		s.emitBot(r.Context(), userID, old)
 	}
 	s.emitBot(r.Context(), userID, b)
 	if s.deps.Link != nil {

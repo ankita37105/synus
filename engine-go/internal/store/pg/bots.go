@@ -350,14 +350,14 @@ var _ contracts.DefaultBotSwitcher = (*Store)(nil)
 // (so they stay with it), then the flag moves (old cleared before new is set so
 // bots_user_default_idx holds) and agent_profiles mirrors the new default for
 // the legacy /api/agent view.
-func (s *Store) SetDefaultBot(ctx context.Context, userID, botID string) (contracts.Bot, error) {
+func (s *Store) SetDefaultBot(ctx context.Context, userID, botID string) (contracts.Bot, contracts.Bot, error) {
 	if err := validateUserID(userID); err != nil {
-		return contracts.Bot{}, err
+		return contracts.Bot{}, contracts.Bot{}, err
 	}
 	if _, err := s.DefaultBot(ctx, userID); err != nil { // make sure an old default exists
-		return contracts.Bot{}, err
+		return contracts.Bot{}, contracts.Bot{}, err
 	}
-	var out contracts.Bot
+	var out, prev contracts.Bot
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		if err := lockUserBots(ctx, tx, userID); err != nil {
 			return err
@@ -368,7 +368,7 @@ func (s *Store) SetDefaultBot(ctx context.Context, userID, botID string) (contra
 			return err
 		}
 		if nb.IsDefault {
-			out = nb
+			out, prev = nb, nb
 			return nil
 		}
 		if nb.ArchivedAt != nil {
@@ -376,6 +376,9 @@ func (s *Store) SetDefaultBot(ctx context.Context, userID, botID string) (contra
 		}
 		var oldID string
 		if err := tx.QueryRow(ctx, `SELECT id FROM bots WHERE user_id = $1 AND is_default`, userID).Scan(&oldID); err != nil {
+			return err
+		}
+		if prev, err = scanBot(tx.QueryRow(ctx, `SELECT `+botCols+` FROM bots WHERE user_id = $1 AND id = $2`, userID, oldID)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE threads SET bot_id = $2 WHERE user_id = $1 AND bot_id = ''`, userID, oldID); err != nil {
@@ -400,9 +403,9 @@ func (s *Store) SetDefaultBot(ctx context.Context, userID, botID string) (contra
 		return err
 	})
 	if err != nil {
-		return contracts.Bot{}, mapErr("set default bot", err)
+		return contracts.Bot{}, contracts.Bot{}, mapErr("set default bot", err)
 	}
-	return out, nil
+	return out, prev, nil
 }
 
 // ---- folders ----

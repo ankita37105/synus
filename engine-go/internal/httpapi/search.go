@@ -5,10 +5,11 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"net/http"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
@@ -22,7 +23,8 @@ const (
 
 var (
 	searchLimiters sync.Map // *server -> Limiter
-	searchInFlight sync.Map // userID -> *atomic.Int32
+	searchInFlightMu sync.Mutex
+	searchInFlight   = map[string]int{} // userID -> running searches (entry removed at 0)
 )
 
 func (s *server) searchLimiter() Limiter {
@@ -42,16 +44,21 @@ func (s *server) searchLimiter() Limiter {
 
 // acquireSearch takes one in-flight slot for the user; the returned func releases it.
 func acquireSearch(userID string) (func(), bool) {
-	v, _ := searchInFlight.LoadOrStore(userID, new(atomic.Int32))
-	c := v.(*atomic.Int32)
-	if c.Add(1) > searchMaxInFlight {
-		c.Add(-1)
+	searchInFlightMu.Lock()
+	defer searchInFlightMu.Unlock()
+	if searchInFlight[userID] >= searchMaxInFlight {
 		return nil, false
 	}
+	searchInFlight[userID]++
+	var once sync.Once
 	return func() {
-		if c.Add(-1) == 0 {
-			searchInFlight.CompareAndDelete(userID, v)
-		}
+		once.Do(func() {
+			searchInFlightMu.Lock()
+			defer searchInFlightMu.Unlock()
+			if searchInFlight[userID]--; searchInFlight[userID] <= 0 {
+				delete(searchInFlight, userID)
+			}
+		})
 	}, true
 }
 
@@ -80,20 +87,26 @@ func (s *server) handleSearchMessages(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"results": []contracts.MessageHit{}})
 		return
 	}
-	if !s.searchLimiter().Allow("user:" + uid) {
-		writeErrCode(w, http.StatusTooManyRequests, "rate_limited", searchBusyMsg)
-		return
-	}
+	// In-flight cap first: a request it rejects must not spend a rate-limit token.
 	release, ok := acquireSearch(uid)
 	if !ok {
 		writeErrCode(w, http.StatusTooManyRequests, "rate_limited", searchBusyMsg)
 		return
 	}
 	defer release()
+	if !s.searchLimiter().Allow("user:" + uid) {
+		writeErrCode(w, http.StatusTooManyRequests, "rate_limited", searchBusyMsg)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	hits, err := ss.SearchMessages(ctx, uid, q, limit)
 	if err != nil {
+		if searchTimedOut(err) {
+			w.Header().Set("Retry-After", "2")
+			writeErrCode(w, http.StatusServiceUnavailable, "search_busy", "Search is taking too long right now, try again in a moment.")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "could not search messages")
 		return
 	}
@@ -101,4 +114,18 @@ func (s *server) handleSearchMessages(w http.ResponseWriter, r *http.Request) {
 		hits = []contracts.MessageHit{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": hits})
+}
+
+// searchTimedOut reports a context deadline/cancel or a Postgres statement
+// timeout (SQLSTATE 57014, query_canceled).
+func searchTimedOut(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var coder interface{ SQLState() string }
+	if errors.As(err, &coder) && coder.SQLState() == "57014" {
+		return true
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "statement timeout") || strings.Contains(m, "sqlstate 57014")
 }

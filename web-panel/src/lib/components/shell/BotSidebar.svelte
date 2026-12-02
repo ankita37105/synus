@@ -290,6 +290,7 @@
 			sx = e.clientX;
 			sy = e.clientY;
 			fired = false;
+			clearTimeout(resetTimer);
 			clear();
 			timer = setTimeout(() => {
 				fired = true;
@@ -298,6 +299,19 @@
 		};
 		const onmove = (e: PointerEvent) => {
 			if (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10) clear();
+		};
+		let resetTimer: ReturnType<typeof setTimeout> | undefined;
+		// the click that ends a long press arrives right after pointerup; swallow only that one
+		const onup = () => {
+			clear();
+			if (!fired) return;
+			clearTimeout(resetTimer);
+			resetTimer = setTimeout(() => (fired = false), 400);
+		};
+		const oncancel = () => {
+			clear();
+			clearTimeout(resetTimer);
+			fired = false;
 		};
 		const onclickCap = (e: MouseEvent) => {
 			if (!fired) return;
@@ -308,17 +322,18 @@
 		node.addEventListener('contextmenu', oncontextmenu);
 		node.addEventListener('pointerdown', ondown);
 		node.addEventListener('pointermove', onmove);
-		node.addEventListener('pointerup', clear);
-		node.addEventListener('pointercancel', clear);
+		node.addEventListener('pointerup', onup);
+		node.addEventListener('pointercancel', oncancel);
 		node.addEventListener('click', onclickCap, true);
 		return {
 			destroy() {
 				clear();
+				clearTimeout(resetTimer);
 				node.removeEventListener('contextmenu', oncontextmenu);
 				node.removeEventListener('pointerdown', ondown);
 				node.removeEventListener('pointermove', onmove);
-				node.removeEventListener('pointerup', clear);
-				node.removeEventListener('pointercancel', clear);
+				node.removeEventListener('pointerup', onup);
+				node.removeEventListener('pointercancel', oncancel);
 				node.removeEventListener('click', onclickCap, true);
 			}
 		};

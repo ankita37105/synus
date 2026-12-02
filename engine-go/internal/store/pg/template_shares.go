@@ -99,16 +99,23 @@ func (s *Store) ListTemplateShares(ctx context.Context, ownerID, templateID stri
 	return out, mapErr("list template shares", rows.Err())
 }
 
+// sharedExists is true when template t is shared (by email) with a VERIFIED
+// email of account $1. EXISTS (not a join) so a recipient never gets one row
+// per matching share/email.
+const sharedExists = `EXISTS (SELECT 1 FROM template_shares x JOIN account_email ae ON lower(ae.email) = x.email AND ae.verified_at IS NOT NULL
+		WHERE x.template_id = t.id AND ae.user_id = $1)`
+
 const sharedTplCols = `t.id, t.user_id, t.bot_id, t.name, t.manifest, t.link_id, t.link_created_at, t.created_at, t.updated_at`
 
-// ListTemplatesSharedWith returns the templates others shared with userID.
+// ListTemplatesSharedWith returns the templates others shared with userID, once each.
 func (s *Store) ListTemplatesSharedWith(ctx context.Context, userID string) ([]contracts.SharedTemplate, error) {
 	if err := validateUserID(userID); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+sharedTplCols+` FROM template_shares x JOIN templates t ON t.id = x.template_id
-		JOIN account_email ae ON lower(ae.email) = x.email AND ae.verified_at IS NOT NULL
-		WHERE ae.user_id = $1 AND t.user_id <> ae.user_id ORDER BY x.created_at DESC, x.ord DESC`, userID)
+	rows, err := s.pool.Query(ctx, `SELECT `+sharedTplCols+` FROM templates t
+		WHERE t.user_id <> $1 AND `+sharedExists+`
+		ORDER BY (SELECT MAX(x.created_at) FROM template_shares x WHERE x.template_id = t.id) DESC,
+		         (SELECT MAX(x.ord) FROM template_shares x WHERE x.template_id = t.id) DESC`, userID)
 	if err != nil {
 		return nil, mapErr("list shared templates", err)
 	}
@@ -129,9 +136,8 @@ func (s *Store) SharedTemplateFor(ctx context.Context, userID, templateID string
 	if err := validateUserID(userID); err != nil {
 		return contracts.SharedTemplate{}, err
 	}
-	t, err := scanTemplate(s.pool.QueryRow(ctx, `SELECT `+sharedTplCols+` FROM template_shares x JOIN templates t ON t.id = x.template_id
-		JOIN account_email ae ON lower(ae.email) = x.email AND ae.verified_at IS NOT NULL
-		WHERE ae.user_id = $1 AND t.user_id <> ae.user_id AND x.template_id = $2`, userID, templateID))
+	t, err := scanTemplate(s.pool.QueryRow(ctx, `SELECT `+sharedTplCols+` FROM templates t
+		WHERE t.id = $2 AND t.user_id <> $1 AND `+sharedExists, userID, templateID))
 	if err != nil {
 		return contracts.SharedTemplate{}, err
 	}

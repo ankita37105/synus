@@ -600,7 +600,7 @@ UNSUPPORTED_PARAM_MARKERS = (
 # using this account" is route gating for the provider-fallback rung) nor the adjective in
 # "... not supported with reasoning models".
 _REASONING_FIELD_TOKEN = re.compile(
-    r"(?<![\w\-/])(?:reasoning_effort|chat_template_kwargs|thinking_config|thinking_budget|enable_thinking|thinkingconfig"
+    r"(?<![\w\-/])(?:reasoning_effort|thinking_config|thinking_budget|enable_thinking|thinkingconfig"
     r"|thinkingbudget|reasoning|thinking|think)(?![\w\-/])(?!\s+models?\b)"
 )
 
@@ -629,8 +629,11 @@ _REASONING_REQUIRED_MARKERS = (
 # without these markers the title lane fails outright instead of retrying at the floor.
 _REASONING_LEVEL_REJECTION_MARKERS = (
     "must be one of", "invalid value for",
-    # DeepSeek V4.1 relay: "reasoning_effort must be low, high, xhigh, max, or an integer ...".
-    "must be low", "must be minimal", "must be medium", "must be high",
+)
+# DeepSeek V4.1 relay: "reasoning_effort must be low, high, xhigh, max, or an integer ...". A level
+# word only, never a comparison ("max_tokens must be higher than thinking.budget_tokens").
+_REASONING_LEVEL_VALUE_RE = re.compile(
+    r"""must be (?:one of )?['"]?(?:low|minimal|medium|high|xhigh|max)\b(?!er)"""
 )
 
 
@@ -647,7 +650,7 @@ def is_reasoning_level_rejection(error_msg: str) -> bool:
     if token is None:
         return False
     near = msg[max(0, token.start() - 48):token.end() + 96]
-    return any(m in near for m in _REASONING_LEVEL_REJECTION_MARKERS)
+    return any(m in near for m in _REASONING_LEVEL_REJECTION_MARKERS) or bool(_REASONING_LEVEL_VALUE_RE.search(near))
 
 
 def is_reasoning_required_rejection(error_msg: str) -> bool:

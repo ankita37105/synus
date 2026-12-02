@@ -56,3 +56,23 @@ def test_rejected_enabled_level_retries_with_the_route_default(body):
     _recover(agent, body)
     assert _wire_reasoning_config(agent) is None, "retry must not resend reasoning_effort=medium"
     assert any("rejects reasoning effort medium" in n for n in agent.notices)
+
+
+@pytest.mark.parametrize("body", [
+    "Error code: 400 - max_tokens must be higher than thinking.budget_tokens",
+    "Error code: 400 - thinking.budget_tokens must be lower than max_tokens",
+])
+def test_comparison_wording_is_not_a_reasoning_level_rejection(body):
+    from agent.error_classifier import is_reasoning_level_rejection
+
+    assert not is_reasoning_level_rejection(body)
+    result = classify_api_error(_APIError(body, 400), provider="custom", model="m")
+    assert result.reason != FailoverReason.reasoning_mandatory
+
+
+def test_deepseek_level_wording_still_matches():
+    from agent.error_classifier import is_reasoning_level_rejection
+
+    assert is_reasoning_level_rejection(
+        "reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100]"
+    )

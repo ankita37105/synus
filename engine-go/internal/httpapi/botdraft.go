@@ -26,12 +26,13 @@ import (
 
 const (
 	botDraftMax       = 6 // requests per user per minute
-	botDraftTimeout   = 12 * time.Second
+	botDraftTimeout   = 15 * time.Second // overall cap for all attempts
+	botDraftAttempt   = 6 * time.Second  // one model attempt
 	botDraftGoalMax   = 1000
 	botDraftNameMax   = 32
 	botDraftLabelMax  = 24
 	botDraftInstrMax  = 2000
-	botDraftMaxTokens = 900
+	botDraftMaxTokens = 1600
 )
 
 var botDraftShapes = map[string]bool{
@@ -185,16 +186,17 @@ func (s *server) handleBotDraft(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// counts one request against the user's daily model budget (the same
-	// counter the hub LLM proxy and cloud runs use); over it, no draft.
-	if !s.spendLLMBudget(r.Context(), userID) {
-		writeErrCode(w, http.StatusServiceUnavailable, "draft_unavailable", "no model available to draft a bot")
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), botDraftTimeout)
 	defer cancel()
 	pick, ok := s.autoModel(ctx, userID, cloudMsg{content: goal, mode: "fast"})
 	if !ok {
+		writeErrCode(w, http.StatusServiceUnavailable, "draft_unavailable", "no model available to draft a bot")
+		return
+	}
+	// counts one request against the user's daily model budget (the same
+	// counter the hub LLM proxy and cloud runs use), only now that a model
+	// call will happen; over it, no draft.
+	if !s.spendLLMBudget(r.Context(), userID) {
 		writeErrCode(w, http.StatusServiceUnavailable, "draft_unavailable", "no model available to draft a bot")
 		return
 	}
@@ -206,7 +208,9 @@ func (s *server) handleBotDraft(w http.ResponseWriter, r *http.Request) {
 		if f.Client == nil {
 			continue
 		}
-		text, err := botDraftComplete(ctx, f.Client, f.Model, goal, s.botDraftRecorder(userID))
+		actx, acancel := context.WithTimeout(ctx, botDraftAttempt)
+		text, err := botDraftComplete(actx, f.Client, f.Model, goal, s.botDraftRecorder(userID))
+		acancel()
 		if err == nil {
 			var d botDraft
 			if d, err = parseBotDraft(text); err == nil {

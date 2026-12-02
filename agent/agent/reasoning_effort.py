@@ -13,6 +13,7 @@ rejects a level fix its declared set, never a predicate.
 from __future__ import annotations
 
 import re
+import time
 from typing import Optional, Sequence
 
 #: Matches ``k3`` as a delimited token (``k3``, ``k3-256k``, ``kimi-k3-cot``), never K2-era names (``kimi-k2.6``).
@@ -118,19 +119,55 @@ def family_effort_policy(model: Optional[str]) -> Optional[tuple[tuple[str, ...]
     return None
 
 
-# Process-lifetime memory of model ids whose route 400'd on the reasoning fields, so later calls
-# (new sessions / agents in the same process) skip them instead of paying a failed round trip.
-_REASONING_REJECTED_MODELS: set[str] = set()
+#: How long a reasoning-level rejection is remembered. Relays get fixed / re-pointed, so the memory
+#: expires rather than disabling reasoning for the life of the process.
+REASONING_REJECTION_TTL_SECONDS = 6 * 3600
+
+# (route, model) -> {rejected effort level -> monotonic expiry}. A 400 on one relay says nothing
+# about the same model on another route, nor about other effort levels on this one.
+_REASONING_REJECTED_MODELS: dict[tuple[str, str], dict[str, float]] = {}
+
+_ANY_EFFORT = ""
 
 
-def mark_reasoning_rejected(model: Optional[str]) -> None:
-    key = (model or "").strip().lower()
-    if key:
-        _REASONING_REJECTED_MODELS.add(key)
+def reasoning_route_key(base_url: Optional[str] = None, provider: Optional[str] = None) -> str:
+    """Stable route identity: the base_url when known (distinguishes relays under one provider
+    name), else the provider name."""
+    return (str(base_url or "").strip().rstrip("/") or str(provider or "").strip()).lower()
 
 
-def is_reasoning_rejected(model: Optional[str]) -> bool:
-    return (model or "").strip().lower() in _REASONING_REJECTED_MODELS
+def _rejection_key(route: Optional[str], model: Optional[str]) -> tuple[str, str]:
+    return (str(route or "").strip().lower(), (model or "").strip().lower())
+
+
+def mark_reasoning_rejected(
+    model: Optional[str], route: Optional[str] = None, effort: Optional[str] = None,
+    *, ttl: float = REASONING_REJECTION_TTL_SECONDS,
+) -> None:
+    """Remember that ``route`` + ``model`` 400'd on reasoning ``effort`` (None → the fields as a
+    whole), for ``ttl`` seconds, so later calls on the same route skip it instead of paying a failed
+    round trip."""
+    key = _rejection_key(route, model)
+    if key[1]:
+        level = str(effort or "").strip().lower() or _ANY_EFFORT
+        _REASONING_REJECTED_MODELS.setdefault(key, {})[level] = time.monotonic() + ttl
+
+
+def is_reasoning_rejected(model: Optional[str], route: Optional[str] = None, effort: Optional[str] = None) -> bool:
+    """True when this exact route + model has an unexpired rejection for ``effort`` (or a blanket
+    one); ``effort`` None matches any recorded level. Expired entries are dropped."""
+    key = _rejection_key(route, model)
+    levels = _REASONING_REJECTED_MODELS.get(key)
+    if not levels:
+        return False
+    now = time.monotonic()
+    for level in [lvl for lvl, expiry in levels.items() if expiry <= now]:
+        del levels[level]
+    if not levels:
+        del _REASONING_REJECTED_MODELS[key]
+        return False
+    wanted = str(effort or "").strip().lower()
+    return not wanted or wanted in levels or _ANY_EFFORT in levels
 
 
 def is_astra_model(model: Optional[str]) -> bool:

@@ -1,3 +1,15 @@
+<script module lang="ts">
+	import type { Reaction as Rx } from '$lib/api/types';
+	interface Queue {
+		/** what the hub last confirmed (or what the chat showed before the first pending toggle) */
+		confirmed: Rx[];
+		pending: { emoji: string; on: boolean }[];
+		running: boolean;
+	}
+	/** toggles are sent one at a time per message, so responses can never arrive out of order */
+	const queues = new Map<string, Queue>();
+</script>
+
 <script lang="ts">
 	// Emoji reactions under a message: chips (emoji + count, highlighted when mine, click toggles) and
 	// an add button that opens a six-emoji picker. The two parts are separate so a bubble can show
@@ -29,18 +41,40 @@
 	const reactions = $derived<Reaction[]>(message.reactions ?? []);
 	const mineSet = $derived(new Set(reactions.filter((r) => r.mine).map((r) => r.emoji)));
 
+	function shown(q: Queue): Rx[] {
+		return q.pending.reduce((l, p) => withReaction(l, p.emoji, p.on), q.confirmed);
+	}
+
 	async function toggle(emoji: string, on: boolean) {
-		const before = message.reactions ?? [];
-		const next = withReaction(before, emoji, on);
-		live.setReactions(message.thread_id, message.id, next);
+		const threadId = message.thread_id;
+		const id = message.id;
+		const key = `${threadId}/${id}`;
+		let q = queues.get(key);
+		if (!q) {
+			q = { confirmed: message.reactions ?? [], pending: [], running: false };
+			queues.set(key, q);
+		}
+		q.pending.push({ emoji, on });
+		const next = shown(q);
+		live.setReactions(threadId, id, next);
 		const n = next.find((r) => r.emoji === emoji)?.count ?? 0;
 		announce = `${emoji} ${on ? 'added' : 'removed'}, ${n} ${n === 1 ? 'reaction' : 'reactions'}`;
-		try {
-			live.setReactions(message.thread_id, message.id, await api.setReaction(message.id, emoji, on));
-		} catch {
-			live.setReactions(message.thread_id, message.id, before);
-			toast.err('Could not save the reaction.');
+		if (q.running) return;
+		q.running = true;
+		while (q.pending.length) {
+			const op = q.pending[0]!;
+			try {
+				q.confirmed = await api.setReaction(id, op.emoji, op.on);
+				q.pending.shift();
+			} catch {
+				// drop only the failed toggle; later ones stay on top of the last confirmed state
+				q.pending.shift();
+				toast.err('Could not save the reaction.');
+			}
+			live.setReactions(threadId, id, shown(q));
 		}
+		q.running = false;
+		queues.delete(key);
 	}
 
 	function pick(emoji: string) {

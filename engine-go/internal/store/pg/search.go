@@ -3,7 +3,7 @@ package pg
 // search.go: message search for the command palette (contracts.MessageSearchStore).
 // ILIKE substring over the user's own messages (user_id is the first PK column, so the
 // scan is confined to one user), bounded by limit and the caller's context deadline.
-// No trigram index yet: add one in a numbered migration if scans get slow.
+// Migration 041 adds the trigram index that backs these ILIKE scans.
 
 import (
 	"context"

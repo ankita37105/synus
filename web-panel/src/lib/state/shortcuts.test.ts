@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adjacentBot, botOrder, isTypingTarget, matchShortcut } from './shortcuts';
+import { adjacentBot, botOrder, isTypingTarget, matchShortcut, SHORTCUT_ROWS, WORKS_WHILE_TYPING, worksWhileTyping } from './shortcuts';
 
 const ev = (key: string, o: Partial<Record<'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey', boolean>> = {}) => ({
 	key,
@@ -34,6 +34,41 @@ describe('matchShortcut', () => {
 		expect(matchShortcut(ev('f', { ctrlKey: true }))).toBeNull();
 		expect(matchShortcut(ev('?', { shiftKey: true }))?.id).toBe('help');
 		expect(matchShortcut(ev('a'))).toBeNull();
+	});
+});
+
+describe('Alt alternatives', () => {
+	it('Alt+N, Alt+Shift+N and Alt+1..9', () => {
+		expect(matchShortcut(ev('n', { altKey: true }))).toEqual({ id: 'new-chat', alt: true });
+		expect(matchShortcut(ev('N', { altKey: true, shiftKey: true }))).toEqual({ id: 'new-channel', alt: true });
+		expect(matchShortcut(ev('4', { altKey: true }))).toEqual({ id: 'bot-jump', n: 4, alt: true });
+		expect(matchShortcut(ev('0', { altKey: true }))).toBeNull();
+	});
+	it('uses the physical key when Option makes key a dead key (macOS)', () => {
+		expect(matchShortcut({ ...ev('Dead', { altKey: true }), code: 'KeyN' })?.id).toBe('new-chat');
+		expect(matchShortcut({ ...ev('¡', { altKey: true }), code: 'Digit1' })).toEqual({ id: 'bot-jump', n: 1, alt: true });
+	});
+	it('ignores AltGr (Ctrl+Alt) so special characters still type', () => {
+		expect(matchShortcut(ev('n', { altKey: true, ctrlKey: true }))).toBeNull();
+		expect(matchShortcut(ev('2', { altKey: true, ctrlKey: true }))).toBeNull();
+		expect(matchShortcut(ev('n', { altKey: true, metaKey: true }))).toBeNull();
+	});
+	it('are listed in the shortcuts sheet', () => {
+		const flat = SHORTCUT_ROWS.map((r) => r.keys.join('+'));
+		expect(flat).toContain('Alt+N');
+		expect(flat).toContain('Alt+Shift+N');
+		expect(flat).toContain('Alt+1 to 9');
+	});
+});
+
+describe('while typing', () => {
+	it('every modified shortcut works, only the bare ? does not', () => {
+		expect(worksWhileTyping(matchShortcut(ev('?', { shiftKey: true }))!)).toBe(false);
+		for (const e of [ev('n', { ctrlKey: true }), ev('b', { metaKey: true }), ev('2', { ctrlKey: true }), ev('ArrowUp', { altKey: true }), ev('f', { ctrlKey: true, shiftKey: true }), ev('/', { ctrlKey: true })]) {
+			expect(worksWhileTyping(matchShortcut(e)!)).toBe(true);
+		}
+		expect(WORKS_WHILE_TYPING).not.toContain('help');
+		expect(WORKS_WHILE_TYPING).toContain('new-chat');
 	});
 });
 

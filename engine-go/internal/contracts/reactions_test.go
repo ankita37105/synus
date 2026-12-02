@@ -34,3 +34,23 @@ func TestSanitizeReactionForPrompt(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestNormalizeReaction(t *testing.T) {
+	cases := map[string]string{
+		"❤":             "❤",
+		"❤️":       "❤",
+		"❤︎":       "❤",
+		"1️⃣":      "1⃣",
+		"1⃣":            "1⃣",
+		"👍":         "👍",
+	}
+	for in, want := range cases {
+		got := NormalizeReaction(in)
+		if got != want {
+			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)
+		}
+		if !ValidReaction(got) {
+			t.Errorf("normalized %q not valid", got)
+		}
+	}
+}

@@ -12,10 +12,11 @@
 	import { sidebarRail } from '$lib/state/sidebarRail.svelte';
 	import { theme } from '$lib/state/theme.svelte';
 	import { openSettings } from '$lib/state/settings.svelte';
-	import { isTypingTarget, matchShortcut, WORKS_WHILE_TYPING, botOrder, adjacentBot, SHORTCUT_ROWS } from '$lib/state/shortcuts';
+	import { isTypingTarget, matchShortcut, worksWhileTyping, botOrder, adjacentBot, SHORTCUT_ROWS } from '$lib/state/shortcuts';
 	import { GROUP_LABEL, rankItems, stepIndex, type PaletteGroup, type PaletteItem } from '$lib/util/paletteRank';
 	import { dur, portal, registerModal, trapTab, unregisterModal } from '$lib/util/a11y';
 	import { ms } from '$lib/util/time';
+	import { deepLink } from '$lib/state/deeplink.svelte';
 	import { api } from '$lib/api';
 	import { ApiError } from '$lib/api/client';
 	import type { MessageHit } from '$lib/api/types';
@@ -78,9 +79,9 @@
 			id: `a:${id}`, group: 'action', label, icon, run, hint, keywords, order: out.length
 		});
 		out.push(
-			act('chat', bots.current ? `New chat with ${bots.current.name}` : 'New chat', 'compose', newChatWithCurrent, `${modKey}+N`, 'thread conversation'),
+			act('chat', bots.current ? `New chat with ${bots.current.name}` : 'New chat', 'compose', newChatWithCurrent, `${modKey}+N or Alt+N`, 'thread conversation'),
 			act('bot', 'New bot', 'bot', openNewBot, undefined, 'create add assistant'),
-			act('channel', 'New channel', 'users', openNewChannel, `${modKey}+Shift+N`, 'group create add'),
+			act('channel', 'New channel', 'users', openNewChannel, `${modKey}+Shift+N or Alt+Shift+N`, 'group create add'),
 			act('settings', 'Settings', 'sliders', () => openSettings('general'), `${modKey}+,`, 'preferences account'),
 			act('connectors', 'Connectors', 'plug', () => openSettings('connectors'), undefined, 'apps plugins integrations'),
 			act('theme', theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme', theme.value === 'dark' ? 'sun' : 'moon', () => theme.toggle(), undefined, 'toggle theme appearance dark light mode'),
@@ -127,6 +128,8 @@
 	let searchFailed = $state(false);
 	let searchBusy = $state(false);
 	let seq = 0;
+	/** the query `hits` answer; while the box says something else the old hits are stale and hidden */
+	let hitsFor = $state('');
 
 	function openHit(h: MessageHit) {
 		const b = bots.byId(h.bot_id);
@@ -136,13 +139,15 @@
 			: `/chat/${encodeURIComponent(h.thread_id)}`;
 		const anchor = `m-${h.message_id}`;
 		void goto(`${base}#${anchor}`).then(async () => {
-			// already on that page: the bubble only reads the hash when it mounts, so scroll here too
+			// the hash does not change when the same hit is opened twice: the nonce makes the bubble
+			// scroll to itself and highlight again (also covers a bubble that mounts a moment later)
+			deepLink.jump(anchor);
 			await tick();
 			document.getElementById(anchor)?.scrollIntoView?.({ block: 'center' });
 		});
 	}
 	const messageRows = $derived<Row[]>(
-		hits.map((h, i) => ({
+		(hitsFor === query.trim() ? hits : []).map((h, i) => ({
 			id: `m:${h.message_id}`, group: 'message' as const, label: h.thread_title || 'Untitled chat',
 			hint: bots.byId(h.bot_id)?.name, icon: 'chat' as IconName, order: i, botId: h.bot_id || undefined, hit: h,
 			run: () => openHit(h)
@@ -153,6 +158,7 @@
 		if (!open || [...q].length < MIN_MESSAGE_QUERY) {
 			seq++;
 			hits = [];
+			hitsFor = '';
 			searching = false;
 			searchFailed = false;
 			searchBusy = false;
@@ -165,12 +171,14 @@
 				.then((r) => {
 					if (mine !== seq) return;
 					hits = r;
+					hitsFor = q;
 					searchFailed = false;
 					searchBusy = false;
 				})
 				.catch((e) => {
 					if (mine !== seq) return;
 					hits = [];
+					hitsFor = '';
 					searchBusy = e instanceof ApiError && e.status === 429;
 					searchFailed = !searchBusy;
 				})
@@ -289,8 +297,9 @@
 		const m = matchShortcut(e);
 		if (!m) return;
 		if (m.id === 'palette') {
-			// works from inside fields and over other dialogs it can sit on top of
-			if (document.querySelector('[aria-modal="true"]') && !open) return;
+			// works from inside fields and over other dialogs: the palette portals to <body> after them
+			// and registerModal makes it the top of the modal stack (the rest goes inert, Tab is trapped,
+			// Escape closes only it, and focus returns to the opener on close)
 			e.preventDefault();
 			if (open) close();
 			else show();
@@ -302,7 +311,9 @@
 			return;
 		}
 		if (open || helpOpen || newBotOpen || newChannelOpen) return;
-		if (isTypingTarget(e.target) && !WORKS_WHILE_TYPING.includes(m.id)) return;
+		// only the bare "?" must not steal typing; on a Mac Option+letter/digit types characters, so
+		// the Alt variants stay out of text fields there (Cmd works)
+		if (isTypingTarget(e.target) && (!worksWhileTyping(m) || (m.alt && isMac))) return;
 		// another dialog (Settings, a modal, the phone menu) is on screen
 		if (document.querySelector('[aria-modal="true"]')) return;
 		e.preventDefault();

@@ -5,7 +5,9 @@ package httpapi
 // picks the best-fit member, defaulting to the lead.
 
 import (
+	"context"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/synus/hub/internal/contracts"
@@ -36,7 +38,7 @@ func pickTokens(text string) map[string]bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
 	for _, w := range words {
-		if len(w) < 3 || pickStopwords[w] {
+		if len(w) < 3 || pickStopwords[w] || isDigits(w) {
 			continue
 		}
 		if s := pickStem(w); len(s) >= 3 {
@@ -46,16 +48,57 @@ func pickTokens(text string) map[string]bool {
 	return out
 }
 
+// pickStem trims a plural or verb ending so "bugs" matches "bug". Words of
+// three letters or fewer are left alone, four-letter words lose only a plain
+// plural s ("bugs" -> "bug"), "order"/"early" keep their ending, and
+// -es is only stripped after s/x/z/ch/sh ("boxes" -> "box", "files" -> "file").
 func pickStem(w string) string {
+	if len(w) <= 3 {
+		return w
+	}
 	for _, suf := range []string{"ing", "ers", "ies", "ed", "er", "es", "ly", "s"} {
-		if strings.HasSuffix(w, suf) && len(w)-len(suf) >= 3 {
-			if suf == "ies" {
-				return w[:len(w)-3] + "y"
-			}
-			return w[:len(w)-len(suf)]
+		if !strings.HasSuffix(w, suf) || len(w)-len(suf) < 3 {
+			continue
 		}
+		if len(w) == 4 && suf != "s" { // short words: only a plain plural comes off
+			continue
+		}
+		if (suf == "er" || suf == "ed" || suf == "ly") && len(w)-len(suf) < 4 {
+			continue // "order", "need", "early" are not inflections
+		}
+		stem := w[:len(w)-len(suf)]
+		switch suf {
+		case "ies":
+			return stem + "y"
+		case "es":
+			if strings.HasSuffix(stem, "s") || strings.HasSuffix(stem, "x") || strings.HasSuffix(stem, "z") ||
+				strings.HasSuffix(stem, "ch") || strings.HasSuffix(stem, "sh") {
+				return stem
+			}
+			continue // "files": let the plain -s rule handle it
+		case "s":
+			if strings.HasSuffix(w, "ss") || strings.HasSuffix(w, "us") || strings.HasSuffix(w, "is") {
+				return w
+			}
+		}
+		return stem
 	}
 	return w
+}
+
+func isDigits(w string) bool {
+	for _, r := range w {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return w != ""
+}
+
+// pickEligible: a bot that may be picked is known and not archived.
+func pickEligible(bots map[string]contracts.Bot, id string) bool {
+	b, ok := bots[id]
+	return ok && b.ArchivedAt == nil
 }
 
 // pickScore is how well a bot fits the message words.
@@ -83,10 +126,13 @@ func pickScore(msg map[string]bool, b contracts.Bot) (score int, labelHit bool) 
 }
 
 // pickResponder chooses the one member who answers an unaddressed message: the
-// lead, unless another member scores clearly higher. It returns the bot id and,
+// lead, unless another member scores clearly higher. Archived members are never
+// picked. prevBot is the bot that answered the previous channel message a short
+// while ago ("" if none): when nobody scores above the threshold it keeps the
+// conversation instead of bouncing back to the lead. It returns the bot id and,
 // when a non-lead was picked, the reason ("Engineering role" or "").
 // Pure: no store, no clock.
-func pickResponder(text string, members []contracts.ChannelMember, bots map[string]contracts.Bot) (id string, picked bool, reason string) {
+func pickResponder(text string, members []contracts.ChannelMember, bots map[string]contracts.Bot, prevBot string) (id string, picked bool, reason string) {
 	leadID := ""
 	for _, m := range members {
 		if m.IsLead {
@@ -97,38 +143,82 @@ func pickResponder(text string, members []contracts.ChannelMember, bots map[stri
 	if leadID == "" && len(members) > 0 {
 		leadID = members[0].BotID
 	}
+	if !pickEligible(bots, leadID) { // archived lead: first live member stands in
+		for _, m := range members {
+			if pickEligible(bots, m.BotID) {
+				leadID = m.BotID
+				break
+			}
+		}
+	}
 	if len(members) < 2 {
 		return leadID, false, ""
 	}
 	msg := pickTokens(text)
-	if len(msg) == 0 {
-		return leadID, false, ""
-	}
 	leadScore := 0
-	if b, ok := bots[leadID]; ok {
+	if b, ok := bots[leadID]; ok && len(msg) > 0 {
 		leadScore, _ = pickScore(msg, b)
 	}
 	best, bestScore, bestLabel := leadID, leadScore, false
-	for _, m := range members {
-		if m.BotID == leadID {
+	if len(msg) > 0 {
+		for _, m := range members {
+			if m.BotID == leadID || !pickEligible(bots, m.BotID) {
+				continue
+			}
+			s, lh := pickScore(msg, bots[m.BotID])
+			if s > bestScore { // strict: ties keep the earlier (lead, then member order)
+				best, bestScore, bestLabel = m.BotID, s, lh
+			}
+		}
+		if best != leadID && bestScore >= pickMinScore && bestScore-leadScore > pickMargin {
+			if bestLabel {
+				return best, true, bots[best].Label + " role"
+			}
+			return best, true, ""
+		}
+	}
+	// No clear topical winner. Keep talking to the bot that just answered,
+	// unless the lead itself is a real match for the words.
+	if prevBot != "" && prevBot != leadID && leadScore < pickMinScore && pickEligible(bots, prevBot) {
+		for _, m := range members {
+			if m.BotID == prevBot {
+				return prevBot, true, ""
+			}
+		}
+	}
+	return leadID, false, ""
+}
+
+// emitPickedLine posts the "X picked this up" system line; busy means the bot
+// was already working and got the message as a steer.
+func (s *server) emitPickedLine(ctx context.Context, userID, threadID string, b contracts.Bot, reason string, busy bool) {
+	if s.orch == nil {
+		return
+	}
+	text := b.Name + " picked this up"
+	if busy {
+		text = "Sent to " + b.Name + ", who is working on it"
+	}
+	if reason != "" {
+		text += " — matches its " + reason
+	}
+	s.orch.EmitLine(ctx, userID, threadID, contracts.SystemLine{Line: contracts.LinePicked, Bots: []string{b.ID}, Text: text}, text)
+}
+
+// prevChannelBot is the bot that wrote the latest bot message in msgs when it
+// is no older than window, else "".
+func prevChannelBot(msgs []contracts.Message, now time.Time, window time.Duration) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.AuthorBotID == "" || m.Role == "user" {
 			continue
 		}
-		b, ok := bots[m.BotID]
-		if !ok {
-			continue
+		if now.Sub(m.CreatedAt) <= window {
+			return m.AuthorBotID
 		}
-		s, lh := pickScore(msg, b)
-		if s > bestScore { // strict: ties keep the earlier (lead, then member order)
-			best, bestScore, bestLabel = m.BotID, s, lh
-		}
+		return ""
 	}
-	if best == leadID || bestScore < pickMinScore || bestScore-leadScore <= pickMargin {
-		return leadID, false, ""
-	}
-	if bestLabel {
-		return best, true, bots[best].Label + " role"
-	}
-	return best, true, ""
+	return ""
 }
 
 // mentionsMember reports whether the text @mentions a member or @everyone/@all.

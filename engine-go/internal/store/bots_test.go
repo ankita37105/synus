@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/synus/hub/internal/contracts"
@@ -283,9 +284,15 @@ func TestBotsSetDefaultKeepsThreadOwnership(t *testing.T) {
 	if err != nil || th.BotID != "" {
 		t.Fatalf("thread: %+v %v", th, err)
 	}
-	got, err := s.SetDefaultBot(ctx, uid, nb.ID)
+	got, prev, err := s.SetDefaultBot(ctx, uid, nb.ID)
 	if err != nil || !got.IsDefault || got.ID != nb.ID {
 		t.Fatalf("switch: %+v %v", got, err)
+	}
+	if err != nil || prev.ID != old.ID || prev.IsDefault {
+		t.Fatalf("previous default = %+v (%v), want %s", prev, err, old.ID)
+	}
+	if again, prev2, err := s.SetDefaultBot(ctx, uid, nb.ID); err != nil || again.ID != nb.ID || prev2.ID != nb.ID {
+		t.Fatalf("no-op switch: %+v %+v %v", again, prev2, err)
 	}
 	if d, _ := s.DefaultBot(ctx, uid); d.ID != nb.ID {
 		t.Fatalf("default = %s", d.ID)
@@ -310,10 +317,10 @@ func TestBotsSetDefaultKeepsThreadOwnership(t *testing.T) {
 	if _, err := s.UpdateBot(ctx, uid, arch.ID, contracts.BotPatch{Archived: &yes}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetDefaultBot(ctx, uid, arch.ID); !errors.Is(err, contracts.ErrConflict) {
+	if _, _, err := s.SetDefaultBot(ctx, uid, arch.ID); !errors.Is(err, contracts.ErrConflict) {
 		t.Fatalf("archived: %v", err)
 	}
-	if _, err := s.SetDefaultBot(ctx, uid, "nope"); !errors.Is(err, contracts.ErrNotFound) {
+	if _, _, err := s.SetDefaultBot(ctx, uid, "nope"); !errors.Is(err, contracts.ErrNotFound) {
 		t.Fatalf("unknown: %v", err)
 	}
 	if d, _ := s.DefaultBot(ctx, uid); d.ID != nb.ID {
@@ -322,5 +329,54 @@ func TestBotsSetDefaultKeepsThreadOwnership(t *testing.T) {
 	// The legacy profile view follows the new default.
 	if p, _ := s.GetAgentProfile(ctx, uid); p.Name != "Second" {
 		t.Fatalf("profile = %+v", p)
+	}
+}
+
+// Concurrent switches serialize under defaultBotMu: exactly one default
+// remains and every call reports a previous default that existed.
+func TestBotsSetDefaultConcurrent(t *testing.T) {
+	needFTS5(t)
+	ctx := context.Background()
+	s := newTestStore(t)
+	const uid = "u10"
+	if _, err := s.control.Exec(`INSERT INTO users(id, email, name, pw_hash, created_at) VALUES(?,?,?,?,?)`, uid, "u10@x", "", "x", 1); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.DefaultBot(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{first.ID}
+	for _, n := range []string{"B", "C", "D"} {
+		b, err := s.CreateBot(ctx, contracts.Bot{UserID: uid, Name: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, b.ID)
+	}
+	var wg sync.WaitGroup
+	for _, id := range ids[1:] {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			got, prev, err := s.SetDefaultBot(ctx, uid, id)
+			if err != nil || got.ID != id || prev.ID == "" {
+				t.Errorf("switch %s: %+v %+v %v", id, got, prev, err)
+			}
+		}(id)
+	}
+	wg.Wait()
+	bots, err := s.ListBots(ctx, uid, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, b := range bots {
+		if b.IsDefault {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d default bots", n)
 	}
 }

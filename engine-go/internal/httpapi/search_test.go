@@ -2,7 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,5 +138,54 @@ func TestSearchMessages_ShortTermsAndRateLimit(t *testing.T) {
 	}
 	if !limited {
 		t.Fatal("never rate limited")
+	}
+}
+
+func TestAcquireSearch_CapHoldsUnderConcurrency(t *testing.T) {
+	var cur, peak, admitted atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for k := 0; k < 200; k++ {
+				rel, ok := acquireSearch("u-race")
+				if !ok {
+					continue
+				}
+				admitted.Add(1)
+				n := cur.Add(1)
+				for {
+					p := peak.Load()
+					if n <= p || peak.CompareAndSwap(p, n) {
+						break
+					}
+				}
+				cur.Add(-1)
+				rel()
+				rel() // double release must be harmless
+			}
+		}()
+	}
+	wg.Wait()
+	if peak.Load() > searchMaxInFlight {
+		t.Fatalf("peak in-flight = %d, cap %d", peak.Load(), searchMaxInFlight)
+	}
+	if admitted.Load() == 0 {
+		t.Fatal("nothing admitted")
+	}
+	searchInFlightMu.Lock()
+	defer searchInFlightMu.Unlock()
+	if _, left := searchInFlight["u-race"]; left {
+		t.Fatal("counter entry leaked")
+	}
+}
+
+func TestSearchTimedOut(t *testing.T) {
+	if !searchTimedOut(context.DeadlineExceeded) || !searchTimedOut(errors.New("ERROR: canceling statement due to statement timeout (SQLSTATE 57014)")) {
+		t.Fatal("timeouts not detected")
+	}
+	if searchTimedOut(errors.New("boom")) {
+		t.Fatal("false positive")
 	}
 }

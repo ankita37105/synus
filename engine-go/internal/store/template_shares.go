@@ -156,11 +156,17 @@ func (s *Store) ListTemplateShares(ctx context.Context, ownerID, templateID stri
 	return out, rows.Err()
 }
 
+// sharedExists is true when template t is shared (by email) with a VERIFIED
+// email of the account bound as the last "?". EXISTS (not a join) so a
+// recipient never gets one row per matching share/email.
+const sharedExists = `EXISTS (SELECT 1 FROM template_shares x JOIN account_email ae ON lower(ae.email) = x.email AND ae.verified_at > 0
+		WHERE x.template_id = t.id AND ae.user_id = ?)`
+
 const sharedTplCols = `t.id, t.user_id, t.bot_id, t.name, t.manifest, t.link_id, t.link_created_at, t.created_at, t.updated_at`
 
 // ListTemplatesSharedWith returns the templates others shared with userID
 // (matched on the account's VERIFIED security email, never users.email; a template is never "shared" back
-// to its own owner).
+// to its own owner). Each template appears once..
 func (s *Store) ListTemplatesSharedWith(ctx context.Context, userID string) ([]contracts.SharedTemplate, error) {
 	if err := validateUserID(userID); err != nil {
 		return nil, err
@@ -172,9 +178,10 @@ func (s *Store) ListTemplatesSharedWith(ctx context.Context, userID string) ([]c
 	if _, err := s.pvx(ctx); err != nil { // creates account_email lazily
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT `+sharedTplCols+` FROM template_shares x JOIN templates t ON t.id = x.template_id
-		JOIN account_email ae ON lower(ae.email) = x.email AND ae.verified_at > 0
-		WHERE ae.user_id = ? AND t.user_id <> ae.user_id ORDER BY x.created_at DESC, x.rowid DESC`, userID)
+	rows, err := db.QueryContext(ctx, `SELECT `+sharedTplCols+` FROM templates t
+		WHERE t.user_id <> ? AND `+sharedExists+`
+		ORDER BY (SELECT MAX(x.created_at) FROM template_shares x WHERE x.template_id = t.id) DESC,
+		         (SELECT MAX(x.rowid) FROM template_shares x WHERE x.template_id = t.id) DESC`, userID, userID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list shared templates: %w", err)
 	}
@@ -202,9 +209,8 @@ func (s *Store) SharedTemplateFor(ctx context.Context, userID, templateID string
 	if _, err := s.pvx(ctx); err != nil { // creates account_email lazily
 		return contracts.SharedTemplate{}, err
 	}
-	t, err := scanTemplate(db.QueryRowContext(ctx, `SELECT `+sharedTplCols+` FROM template_shares x JOIN templates t ON t.id = x.template_id
-		JOIN account_email ae ON lower(ae.email) = x.email AND ae.verified_at > 0
-		WHERE ae.user_id = ? AND t.user_id <> ae.user_id AND x.template_id = ?`, userID, templateID))
+	t, err := scanTemplate(db.QueryRowContext(ctx, `SELECT `+sharedTplCols+` FROM templates t
+		WHERE t.id = ? AND t.user_id <> ? AND `+sharedExists, templateID, userID, userID))
 	if err != nil {
 		return contracts.SharedTemplate{}, err
 	}

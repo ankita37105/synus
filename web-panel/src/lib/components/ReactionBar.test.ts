@@ -115,4 +115,46 @@ describe('ReactionBar', () => {
 		await tick();
 		expect(live.messages['t1'][0].reactions).toEqual([{ emoji: '👍', count: 1, mine: true }]);
 	});
+
+	it('serializes quick toggles: out-of-order responses cannot leave a stale state', async () => {
+		show(msg([{ emoji: '👍', count: 1, mine: false }]), { showAdd: false });
+		const resolvers: ((r: Reaction[]) => void)[] = [];
+		setReaction.mockImplementation(() => new Promise<Reaction[]>((r) => resolvers.push(r)));
+		const chip = () => q('[data-testid="reaction-chip"]')!;
+		chip().click();
+		flushSync();
+		chip().click();
+		flushSync();
+		// optimistic: on then off again
+		expect(live.messages['t1'][0].reactions).toEqual([{ emoji: '👍', count: 1, mine: false }]);
+		await tick();
+		// only the first request is out; the second waits its turn
+		expect(setReaction).toHaveBeenCalledTimes(1);
+		expect(setReaction.mock.calls[0]).toEqual(['m1', '👍', true]);
+		resolvers[0]([{ emoji: '👍', count: 2, mine: true }]);
+		await tick();
+		expect(setReaction).toHaveBeenCalledTimes(2);
+		expect(setReaction.mock.calls[1]).toEqual(['m1', '👍', false]);
+		// the first confirmed state must not overwrite the optimistic "off"
+		expect(live.messages['t1'][0].reactions?.[0]).toMatchObject({ mine: false });
+		resolvers[1]([{ emoji: '👍', count: 1, mine: false }]);
+		await tick();
+		expect(live.messages['t1'][0].reactions).toEqual([{ emoji: '👍', count: 1, mine: false }]);
+	});
+
+	it('a failed first toggle rolls back without undoing the later one', async () => {
+		show(msg([{ emoji: '👍', count: 1, mine: false }, { emoji: '🎉', count: 1, mine: false }]), { showAdd: false });
+		const rs: { ok: (r: Reaction[]) => void; no: () => void }[] = [];
+		setReaction.mockImplementation(() => new Promise<Reaction[]>((ok, no) => rs.push({ ok, no: () => no(new Error('x')) })));
+		const chip = (e: string) => qa('[data-testid="reaction-chip"]').find((c) => c.dataset.emoji === e)!;
+		chip('👍').click();
+		flushSync();
+		chip('🎉').click();
+		flushSync();
+		rs[0].no();
+		await tick();
+		rs[1].ok([{ emoji: '👍', count: 1, mine: false }, { emoji: '🎉', count: 2, mine: true }]);
+		await tick();
+		expect(live.messages['t1'][0].reactions).toEqual([{ emoji: '👍', count: 1, mine: false }, { emoji: '🎉', count: 2, mine: true }]);
+	});
 });
