@@ -262,7 +262,7 @@ test.describe('dialogs and sheets keep focus', () => {
 		await openBot(page, false);
 		await openPanel(page);
 		const tabs = page.getByRole('tab');
-		await expect(tabs).toHaveCount(7);
+		await expect(tabs).toHaveCount(8) // Overview + the seven detail tabs;
 		const first = tabs.first();
 		await first.focus();
 		await page.keyboard.press('ArrowRight');

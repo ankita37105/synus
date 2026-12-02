@@ -28,7 +28,8 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	const newChat = page.getByRole('link', { name: 'New chat' }).filter({ visible: true });
 	if (await newChat.count()) await newChat.first().click();
 	else {
-		await page.keyboard.press('ControlOrMeta+n'); // new chat with the bot on screen (Ctrl+K is the command palette)
+		await expect(page.locator('[aria-modal="true"]')).toHaveCount(0); // Settings has finished closing
+		await page.keyboard.press('Alt+n'); // new chat with the bot on screen (browsers keep Ctrl+N for themselves; Ctrl+K is the palette)
 		await expect(page).toHaveURL(/\/b\/[^/]+\/new$/); // wait for the new page before typing
 	}
 	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
