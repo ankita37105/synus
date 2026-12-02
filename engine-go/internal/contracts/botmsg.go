@@ -125,6 +125,9 @@ type BotMsgStore interface {
 	ListBotLinksForTask(ctx context.Context, userID, taskID string) ([]BotLink, error)
 	// ListExchange returns the root link and every link below it (parent chain), oldest first.
 	ListExchange(ctx context.Context, userID, rootLinkID string) ([]BotLink, error)
+	// ListBotLinksBetween returns the links between bots a and b in either direction
+	// (blocked ones included), oldest first, at most the newest limit (<= 0: 500).
+	ListBotLinksBetween(ctx context.Context, userID, a, b string, limit int) ([]BotLink, error)
 }
 
 // ClipLinkText is the stored form of BotLink.Text.
@@ -146,6 +149,7 @@ const (
 	LineJoined      = "joined"
 	LineLeft        = "left"
 	LineLead        = "lead"
+	LinePicked      = "picked"
 )
 
 // SystemLine is the JSON in Message.Meta of a timeline line.

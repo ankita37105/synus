@@ -44,13 +44,46 @@
 		/** reference time for the row clock (tests / kit) */
 		now?: Date;
 		class?: string;
+		/** inline rename: the name becomes an input (Enter saves, Escape cancels) */
+		renaming?: boolean;
+		onrename?: (name: string | null) => void;
+		/** double-click on the name asks to rename */
+		onrequestrename?: () => void;
+		/** leave room on the right for an absolutely placed row-options button */
+		reserveMenu?: boolean;
 	}
-	let { bot, selected = false, href, onclick, compact = false, now, class: cls = '' }: Props = $props();
+	let { bot, selected = false, href, onclick, compact = false, now, class: cls = '', renaming = false, onrename, onrequestrename, reserveMenu = false }: Props = $props();
+
+	let draft = $state('');
+	let done = false;
+	function startEdit(el: HTMLInputElement) {
+		draft = bot.name;
+		el.value = bot.name;
+		done = false;
+		el.focus();
+		el.select();
+	}
+	function finish(save: boolean) {
+		if (done) return;
+		done = true;
+		onrename?.(save ? draft.trim() : null);
+	}
+	function editKey(e: KeyboardEvent) {
+		e.stopPropagation();
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			finish(true);
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			finish(false);
+		}
+	}
 
 	const unread = $derived(Math.max(0, bot.unread ?? 0));
 	const time = $derived(rowTime(bot.lastAt, now ?? new Date()));
 	const offline = $derived(bot.status === 'offline');
-	const tag = $derived(href ? 'a' : onclick ? 'button' : 'div');
+	// while renaming the row is a plain div so the input is not nested inside a link
+	const tag = $derived(renaming && !compact ? 'div' : href ? 'a' : onclick ? 'button' : 'div');
 	const statusText = $derived(STATUS_TEXT[bot.status]);
 	const aria = $derived(
 		[bot.name, statusText, unread ? `${unreadText(unread)} unread` : ''].filter(Boolean).join(', ')
@@ -65,15 +98,16 @@
 		{onclick}
 		class="group pressable relative grid h-11 w-11 place-items-center rounded-card {selected
 			? 'bg-active'
-			: 'hover:bg-hover'} {offline ? 'opacity-60' : ''} {cls}"
+			: 'hover:bg-hover'} {cls}"
 		aria-current={selected ? 'page' : undefined}
 		aria-label={aria}
+		title={bot.name}
 		data-testid="bot-row"
 		data-compact="true"
 		data-status={bot.status}
 		role={tag === 'div' ? 'group' : undefined}
 	>
-		<BotAvatar look={bot.look} size="md" status={bot.status} unread={unread > 0} />
+		<BotAvatar look={bot.look} size="md" status={bot.status} unread={unread > 0} class={offline ? 'opacity-60' : ''} />
 		<span
 			class="pointer-events-none absolute left-full top-1/2 z-popover ml-2 -translate-y-1/2 whitespace-nowrap rounded-ctl bg-inverse px-2 py-1 text-meta text-on-inverse opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-visible:opacity-100"
 			aria-hidden="true">{bot.name}</span
@@ -82,24 +116,40 @@
 {:else}
 	<svelte:element
 		this={tag}
-		{href}
+		href={tag === 'a' ? href : undefined}
 		type={tag === 'button' ? 'button' : undefined}
-		{onclick}
-		class="pressable flex w-full min-w-0 items-center gap-3 rounded-card px-2 py-2 text-left {selected
-			? 'bg-active'
-			: 'hover:bg-hover'} {offline ? 'opacity-60' : ''} {cls}"
+		onclick={tag === 'div' ? undefined : onclick}
+		class="pressable flex w-full min-w-0 items-center gap-3 rounded-card py-2 pl-2 text-left {reserveMenu
+			? 'pr-9 [@media(pointer:coarse)]:pr-14'
+			: 'pr-2'} {selected ? 'bg-active' : 'hover:bg-hover'} {cls}"
 		aria-current={selected ? 'page' : undefined}
 		data-testid="bot-row"
 		data-status={bot.status}
 		data-selected={selected || undefined}
 	>
-		<BotAvatar look={bot.look} size="md" status={bot.status} unread={unread > 0} class="shrink-0" />
+		<BotAvatar look={bot.look} size="md" status={bot.status} unread={unread > 0} class="shrink-0 {offline ? 'opacity-60' : ''}" />
 		<span class="flex min-w-0 flex-1 flex-col">
 			<span class="flex min-w-0 items-center gap-1.5">
-				<span
-					class="truncate text-sm {unread ? 'font-semibold text-fg' : 'font-medium text-fg'}"
-					data-testid="bot-row-name">{bot.name}</span
-				>
+				{#if renaming}
+					<input
+						use:startEdit
+						bind:value={draft}
+						aria-label="Rename {bot.name}"
+						data-testid="bot-row-rename"
+						maxlength="60"
+						autocomplete="off"
+						class="h-6 min-w-0 flex-1 rounded-ctl border border-accent bg-bg px-1.5 text-sm font-medium text-fg focus:outline-none"
+						onclick={(e) => { e.preventDefault(); e.stopPropagation(); }}
+						onkeydown={editKey}
+						onblur={() => finish(true)}
+					/>
+				{:else}
+					<span
+						class="truncate text-sm {unread ? 'font-semibold text-fg' : 'font-medium text-fg'}"
+						data-testid="bot-row-name"
+						ondblclick={onrequestrename ? (e) => { e.preventDefault(); onrequestrename(); } : undefined}>{bot.name}</span
+					>
+				{/if}
 				{#if bot.label}
 					<span
 						class="block h-4 min-w-[2.5rem] max-w-[40%] shrink-[3] truncate rounded-full bg-raised px-1.5 text-micro leading-4 text-muted"
@@ -126,7 +176,11 @@
 						<span class={selected ? 'text-muted' : 'text-subtle'}>{offline ? 'Offline' : 'No messages yet'}</span>
 					{/if}
 				</span>
-				{#if unread > 0}
+				{#if unread === 1}
+					<span class="inline-flex h-2 w-2 shrink-0 rounded-full bg-accent" data-testid="bot-row-unread"
+						><span class="sr-only">1 unread</span></span
+					>
+				{:else if unread > 1}
 					<span
 						class="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-accent px-1 text-micro font-semibold tabular-nums text-on-accent"
 						data-testid="bot-row-unread"

@@ -32,6 +32,7 @@ describe('SystemTimelineLine', () => {
 		await waitFor(() => expect(screen.getAllByTestId('exchange-item')).toHaveLength(2));
 		expect(ex).toHaveBeenCalledWith('l1');
 		expect(screen.getByTestId('exchange-list').textContent).toContain('Yes, all green.');
+		expect(screen.getByTestId('open-pair').getAttribute('href')).toBe('/b/b1/with/b2');
 	});
 
 	it('renders a guard line with its reason, not expandable', () => {

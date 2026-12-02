@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { newBotBody, randomLook, validateNewBot } from './NewBotDialog.svelte';
+import { newBotBody, randomLook, usableModelDraft, validateNewBot } from './NewBotDialog.svelte';
 
 describe('validateNewBot', () => {
 	it('needs a name', () => {
@@ -38,5 +38,19 @@ describe('newBotBody', () => {
 	});
 	it('defaults to no folder', () => {
 		expect(newBotBody({ name: 'A', label: '', instructions: '', look: { shape: 'orb', color: 1 } }).folder_id).toBeNull();
+	});
+});
+
+describe('usableModelDraft', () => {
+	const ok = { name: ' Juniper ', label: 'Inbox', instructions: 'Triage mail.', shape: 'hex', color: 5 };
+	it('accepts a good draft and trims it', () => {
+		expect(usableModelDraft(ok)).toMatchObject({ name: 'Juniper', look: { shape: 'hex', color: 5 } });
+	});
+	it('rejects anything that does not fit the form', () => {
+		expect(usableModelDraft(null)).toBeNull();
+		expect(usableModelDraft({ ...ok, shape: 'cube' })).toBeNull();
+		expect(usableModelDraft({ ...ok, color: 11 })).toBeNull();
+		expect(usableModelDraft({ ...ok, name: '  ' })).toBeNull();
+		expect(usableModelDraft({ ...ok, label: 'y'.repeat(25) })).toBeNull();
 	});
 });

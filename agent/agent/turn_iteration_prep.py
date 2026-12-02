@@ -558,7 +558,11 @@ def apply_retry_restarts(
     # All retries may exhaust with `response` still None; break out cleanly.
     if response is None:
         _turn_exit_reason = "all_retries_exhausted_no_response"
-        agent._emit_diagnostic_status("❌ The model provider didn't answer after all retries. Send /retry, or switch models with /model.")
+        from agent.turn_failure_copy import synus_chat_copy
+
+        agent._emit_diagnostic_status(synus_chat_copy(
+            "no_response_after_retries",
+            "❌ The model provider didn't answer after all retries. Send /retry, or switch models with /model."))
         agent._persist_session(messages, conversation_history)
         return _verdict("break")
     # A response arrived, so the turn is not stuck re-issuing a cancelled request: start

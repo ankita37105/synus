@@ -127,4 +127,14 @@ describe('ChoiceCard', () => {
 		await fireEvent.keyDown(card(), { key: 'Escape' });
 		expect(ondismiss).toHaveBeenCalledTimes(2);
 	});
+
+	it('is a quiet bubble with the check at the right once picked', async () => {
+		render(ChoiceCard, { title: 'Send it?', options, onpick: () => {} });
+		expect(card().className).toContain('bg-bubble-bot');
+		expect(card().className).not.toMatch(/border/);
+		await fireEvent.click(screen.getAllByTestId('choice-option')[0]);
+		await tick();
+		const row = screen.getByTestId('choice-picked');
+		expect(row.lastElementChild?.tagName.toLowerCase() === 'svg').toBeTruthy();
+	});
 });

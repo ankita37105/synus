@@ -36,6 +36,7 @@ func RunTemplates(t *testing.T, st TemplatesStore) {
 	}
 	t.Run("TemplatesCRUD", func(t *testing.T) { templatesCRUD(t, st, user(t), user(t)) })
 	t.Run("TemplateLinks", func(t *testing.T) { templateLinks(t, st, user(t), user(t)) })
+	t.Run("TemplateShares", func(t *testing.T) { templateShares(t, st, user(t), user(t)) })
 	t.Run("TemplateInstalls", func(t *testing.T) { templateInstalls(t, st, user(t), user(t)) })
 }
 

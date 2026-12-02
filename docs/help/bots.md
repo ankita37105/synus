@@ -6,13 +6,19 @@ Your first bot is your **default bot**. Chats you made before bots existed belon
 
 ## Create a bot
 
+Synus asks one question, drafts the bot for you, and lets you check it.
+
 1. Click **+** at the top of the sidebar, then **New bot**.
-2. Fill in the fields:
+2. Answer the question: "What's the main thing you want this bot to do?" Write it the way you would tell a new coworker. You can click an example, or click the mic and say it out loud. Click **Next**.
+3. Synus drafts a name, label, look and instructions from your answer. Wait a moment while it says **Drafting**. If the draft cannot be made, Synus still fills the form from your words.
+4. Review the draft. Change what you like:
    - **Name**: required, up to 40 characters.
    - **Label**: optional, up to 24 characters. It shows as a small chip next to the name, for example "Research".
-   - **Look**: pick a shape and a colour. A random look is chosen for you.
-   - **Instructions**: optional, up to 8,000 characters. Write it like a job description. Say what the bot owns, what good looks like, and when it should stop and ask you.
-3. Click **Create bot**. Synus opens the bot's main chat.
+   - **Look**: pick a shape and a colour.
+   - **Instructions**: optional, up to 8,000 characters. Click **Edit instructions** to change them. Say what the bot owns, what good looks like, and when it should stop and ask you.
+5. Click **Create bot**. Synus opens the bot's main chat.
+
+Prefer to fill in the form yourself? On the question, click **Set it up myself**. Click **Back** on the review to change your answer.
 
 You can change all of these later in the bot's settings.
 
@@ -30,6 +36,8 @@ To delete an extra thread, hover over it in the **Threads** tab, click the trash
 ## The right panel
 
 Each bot's chats open with a right panel beside them. On a wide screen it stays open next to the chat. On a narrow screen it opens as a sheet over the chat.
+
+The panel opens on **Overview**, a short summary of the bot, its routines, helpers and files. See [The sidebar and the right panel](sidebar-and-panel.md). The other tabs are:
 
 | Tab | What it shows |
 |---|---|
@@ -55,6 +63,8 @@ The settings are grouped into sections:
 When you change something, **Save** and **Cancel** appear at the bottom.
 
 ## Pin, hide and archive
+
+You can also right-click a bot in the sidebar to pin, rename, hide or archive it, or to **Make main bot**. See [The sidebar and the right panel](sidebar-and-panel.md#pin-rename-and-more).
 
 - **Pin to top**: turn on **Pin to top** in **Settings**. Pinned bots show as tiles at the top of the sidebar.
 - **Hide from the list**: turn on **Hide from the list** in **Settings**. The bot moves to a **Hidden bots** section at the bottom of the sidebar. Open that section to find it.

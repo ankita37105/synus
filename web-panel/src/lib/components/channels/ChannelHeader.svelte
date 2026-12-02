@@ -31,47 +31,59 @@
 	);
 </script>
 
+<!-- floats over the conversation (the page gives the scroller top padding); content scrolls under a soft blurred strip -->
 <header
-	class="flex min-w-0 items-center gap-2 border-b border-border bg-bg {compact ? 'h-14 px-2' : 'h-16 px-4'} {cls}"
+	class="relative z-10 flex min-w-0 shrink-0 items-center justify-between gap-2 px-3 md:gap-3 md:px-6 {cls}"
+	style="height: calc(3.5rem + env(safe-area-inset-top)); padding-top: calc(0.25rem + env(safe-area-inset-top)); margin-bottom: calc(-3.5rem - env(safe-area-inset-top))"
 	data-testid="channel-header"
 	data-compact={compact ? 'true' : undefined}
 >
-	{#if back}<div class="shrink-0">{@render back()}</div>{/if}
+	<div
+		class="pointer-events-none absolute inset-x-0 top-0 -z-10 bg-gradient-to-b from-bg from-40% to-transparent"
+		style="height: calc(5rem + env(safe-area-inset-top)); -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); backdrop-filter: blur(10px)"
+		aria-hidden="true"
+	></div>
+
+	<div class="flex shrink-0 items-center gap-2">
+		{#if back}{@render back()}{/if}
+		{#if lead && !compact}
+			<span
+				class="hidden min-w-0 items-center gap-1.5 rounded-full border border-border bg-bg/80 py-1 pl-1 pr-2.5 text-meta text-muted shadow-sm backdrop-blur-md lg:inline-flex"
+				data-testid="channel-lead"
+			>
+				<BotAvatar look={lead.look} size={16} />
+				<span class="truncate">Answers by default: <span class="text-fg">{lead.name}</span></span>
+			</span>
+		{/if}
+	</div>
 
 	{#snippet title()}
-		<BotAvatar look={first} stack={looks} size={compact ? 'sm' : 'md'} label={stackLabel} />
-		<span class="flex min-w-0 flex-col text-left">
-			<span class="truncate text-label text-fg" data-testid="channel-name">{channel.name}</span>
-			<span class="truncate text-meta text-muted" data-testid="channel-count">
+		<BotAvatar look={first} stack={looks} size="sm" label={stackLabel} />
+		<span class="flex min-w-0 items-baseline gap-1.5">
+			<span class="truncate text-sm font-medium text-fg"><span class="text-subtle" aria-hidden="true">#</span><span data-testid="channel-name">{channel.name}</span></span>
+			<span class="shrink-0 text-meta text-muted" data-testid="channel-count">
 				{countText}{#if compact && lead}<span class="sr-only">, {lead.name} answers by default</span>{/if}
 			</span>
 		</span>
 	{/snippet}
 
-	{#if ontitleclick}
-		<button
-			type="button"
-			class="pressable -ml-1 flex min-w-0 items-center gap-2.5 rounded-card px-1.5 py-1 coarse:min-h-11 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-			onclick={ontitleclick}
-			aria-label="{channel.name}, {countText}. Show members"
-		>
-			{@render title()}
-		</button>
-	{:else}
-		<div class="flex min-w-0 items-center gap-2.5 px-0.5">{@render title()}</div>
-	{/if}
+	<div class="flex min-w-0 items-center max-md:flex-1 max-md:justify-center md:absolute md:left-1/2 md:max-w-[40%] md:-translate-x-1/2">
+		{#if ontitleclick}
+			<button
+				type="button"
+				class="pressable flex min-w-0 items-center gap-2 rounded-full border border-border bg-bg/80 py-1.5 pl-2 pr-3.5 shadow-sm backdrop-blur-md hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-11 md:h-[42px] md:py-1"
+				onclick={ontitleclick}
+				aria-label="{channel.name}, {countText}. Show members"
+			>
+				{@render title()}
+			</button>
+		{:else}
+			<div class="flex min-w-0 items-center gap-2 rounded-full border border-border bg-bg/80 py-1.5 pl-2 pr-3.5 shadow-sm backdrop-blur-md md:h-[42px] md:py-1">{@render title()}</div>
+		{/if}
+	</div>
 
-	{#if lead && !compact}
-		<span
-			class="ml-1 hidden min-w-0 items-center gap-1.5 rounded-full bg-raised py-1 pl-1 pr-2.5 text-meta text-muted md:inline-flex"
-			data-testid="channel-lead"
-		>
-			<BotAvatar look={lead.look} size={16} />
-			<span class="truncate">Answers by default: <span class="text-fg">{lead.name}</span></span>
-		</span>
-	{/if}
-
-	<div class="ml-auto flex shrink-0 items-center gap-1">
+	<!-- on phones under 380px these hide; the pill still opens the members panel -->
+	<div class="flex shrink-0 items-center gap-1 max-[379px]:hidden">
 		{@render actions?.()}
 	</div>
 </header>

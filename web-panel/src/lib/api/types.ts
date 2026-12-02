@@ -315,8 +315,38 @@ export interface Message {
 	/** structured part of a system line: {type:"routine_created", routine_id, ...} (Phase 2) or
 	 * {line:"messaged", ...} (Phase 3). The hub sends an object; parse with routineMeta() / messageMeta(). */
 	meta?: string | Record<string, unknown> | null;
+	/** the user's emoji reactions; absent when none */
+	reactions?: Reaction[];
 	/** UI-only: still receiving deltas. */
 	streaming?: boolean;
+}
+
+/** one emoji on a message: how many set it and whether the user did */
+export interface Reaction {
+	emoji: string;
+	count: number;
+	mine: boolean;
+}
+
+/** one hit of GET /api/search/messages */
+export interface MessageHit {
+	message_id: string;
+	thread_id: string;
+	thread_title: string;
+	thread_kind?: string;
+	bot_id: string;
+	role: 'user' | 'assistant' | 'system';
+	snippet: string;
+	/** [start, end) offsets into `snippet`, in UTF-16 units (JS string indexes) */
+	matches: [number, number][];
+	created_at: string | number;
+}
+
+/** hub event `message_reaction`: the message's full reaction list after a change */
+export interface ReactionPayload {
+	thread_id: string;
+	message_id: string;
+	reactions: Reaction[];
 }
 
 export type TaskStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
@@ -374,6 +404,13 @@ export interface SendMessageBody {
 // ---- missions, per-chat settings, digest, unread (docs/autonomy-contract.md) ----
 export type MissionState = 'active' | 'paused' | 'blocked' | 'done';
 /** an agent that keeps working on a chat's goal in cycles (GET/PUT /api/threads/{id}/mission) */
+/** one step of a mission plan */
+export interface MissionPlanStep {
+	title: string;
+	state: 'pending' | 'running' | 'done' | 'blocked';
+	note?: string;
+}
+
 export interface Mission {
 	thread_id: string;
 	goal: string;
@@ -389,6 +426,8 @@ export interface Mission {
 	last_report: string;
 	/** what the mission needs from the user when blocked ("Connect Gmail") */
 	needs: string[];
+	/** the agent's short plan for the mission (at most 12 steps); absent on an older hub */
+	plan?: MissionPlanStep[];
 	updated_at: number;
 	created_at?: number;
 }
@@ -505,6 +544,7 @@ export interface SecretAckPayload {
 export type SyncKind =
 	| 'message'
 	| 'message_read'
+	| 'message_reaction'
 	| 'delta'
 	| 'step'
 	| 'subagent_delta'

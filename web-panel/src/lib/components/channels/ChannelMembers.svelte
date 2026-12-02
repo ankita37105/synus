@@ -19,6 +19,8 @@
 		onadd?: (bot: BotSummary) => void;
 		onremove?: (bot: BotSummary) => void;
 		onsetlead?: (bot: BotSummary) => void;
+		/** shows a "Rename channel" button at the top (for phones where the header hides it) */
+		onrename?: () => void;
 		class?: string;
 	}
 	let {
@@ -30,6 +32,7 @@
 		onadd,
 		onremove,
 		onsetlead,
+		onrename,
 		class: cls = ''
 	}: Props = $props();
 
@@ -59,9 +62,22 @@
 </script>
 
 <section class="flex flex-col gap-2 {cls}" data-testid="channel-members" aria-labelledby="{uid}-h">
+	{#if onrename}
+		<div class="px-1">
+			<button
+				type="button"
+				class="pressable inline-flex h-10 coarse:h-11 items-center gap-3.5 rounded-full px-2.5 text-base text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				data-testid="channel-rename-sheet"
+				onclick={onrename}
+			>
+				<Icon name="compose" size={15} />
+				Rename channel
+			</button>
+		</div>
+	{/if}
 	<div class="flex items-baseline justify-between px-1">
-		<h3 id="{uid}-h" class="text-label">Members</h3>
-		<span class="meta" data-testid="channel-members-count">{members.length} of {cap}</span>
+		<h3 id="{uid}-h" class="text-label text-muted">Members</h3>
+		<span class="meta tabular-nums" data-testid="channel-members-count">{members.length} of {cap}</span>
 	</div>
 
 	{#if members.length}
@@ -69,15 +85,15 @@
 			{#each rows as m (m.id)}
 				{@const isLead = m.id === leadId}
 				<li
-					class="group flex items-center gap-2.5 rounded-card px-1.5 py-1.5 hover:bg-hover"
+					class="group flex items-center gap-3 rounded-card px-1.5 py-1.5 coarse:min-h-11 hover:bg-hover"
 					data-testid="channel-member"
 					data-bot-id={m.id}
 					data-lead={isLead ? 'true' : undefined}
 				>
-					<BotAvatar look={m.look} size="sm" status={m.status} />
+					<BotAvatar look={m.look} size="md" status={m.status} />
 					<span class="flex min-w-0 flex-1 flex-col">
 						<span class="flex min-w-0 items-center gap-1.5">
-							<span class="truncate text-sm text-fg">{m.name}</span>
+							<span class="truncate text-base text-fg">{m.name}</span>
 							{#if isLead}<Badge tone="accent">Lead</Badge>{/if}
 						</span>
 						{#if m.label}<span class="truncate text-meta text-subtle">{m.label}</span>{/if}
@@ -141,7 +157,7 @@
 			{#snippet trigger({ toggle, open, controls })}
 				<button
 					type="button"
-					class="pressable inline-flex h-9 coarse:h-11 items-center gap-2 rounded-full px-3 text-sm text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+					class="pressable inline-flex h-10 coarse:h-11 items-center gap-3.5 rounded-full px-2.5 text-base text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
 					aria-haspopup="menu"
 					aria-expanded={open}
 					aria-controls={open ? controls : undefined}
@@ -151,7 +167,7 @@
 					onclick={toggle}
 				>
 					<Icon name="plus" size={15} />
-					Add member
+					Add Member
 				</button>
 			{/snippet}
 			{#snippet header()}
@@ -197,7 +213,8 @@
 				{/if}
 			{/snippet}
 		</Menu>
-		<p id="{uid}-cap" class="text-meta {atCap ? 'text-waiting' : 'text-subtle'}" data-testid="channel-cap-note">
+		<!-- only shown when it matters; the "N of 6" count above says the rest -->
+		<p id="{uid}-cap" class={atCap ? 'text-meta text-waiting' : 'sr-only'} data-testid="channel-cap-note">
 			{atCap ? `This channel is full: up to ${cap} bots. Remove one to add another.` : `Up to ${cap} bots per channel.`}
 		</p>
 	</div>

@@ -114,6 +114,10 @@ type Orch struct {
 	// RecoverDelay overrides the wait before the n-th (0-based) automatic
 	// recovery of a failed Auto turn (autorecover.go); nil = the defaults.
 	RecoverDelay func(n int) time.Duration
+	// RecoverAllowed, when set, is asked before an automatic recovery starts
+	// whether the user may still run (not suspended, within budget); false
+	// skips the recovery.
+	RecoverAllowed func(ctx context.Context, userID string) bool
 
 	// ackRecheckDelay is how long after a run-ack timeout a silent task is
 	// declared lost (default 30s).
@@ -534,6 +538,7 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 		if len(history) > maxHistory {
 			history = history[len(history)-maxHistory:]
 		}
+		reacted := o.recentReactionNotes(ctx, t.UserID, t.ThreadID, history)
 		for _, m := range history {
 			exclude["msg:"+m.ID] = true
 			if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" {
@@ -541,6 +546,9 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 			}
 			if m.Role == "user" || m.Role == "assistant" || m.Role == "system" {
 				role, content := brc.render(m)
+				if note := reacted[m.ID]; note != "" && role == "assistant" {
+					content += "\n\n" + note
+				}
 				run.Messages = append(run.Messages, wire.ChatMessage{Role: role, Content: content})
 			}
 		}
@@ -868,4 +876,47 @@ func (o *Orch) steerTask(ctx context.Context, userID string, task contracts.Task
 	}
 	o.link.Emit(ctx, userID, msg.ThreadID, wire.KindMessage, wire.MessageOf(msg))
 	return true, nil
+}
+
+// reactionNoteWindow is how many of the newest assistant messages get a note
+// about the user's emoji reactions.
+const reactionNoteWindow = 8
+
+// recentReactionNotes returns, by message id, "[The user reacted 👍 to this
+// reply]" for the newest assistant messages of history the user reacted to.
+// One query for the whole thread; empty when the store has no reactions.
+// The notes go into the run only, never into the stored messages.
+func (o *Orch) recentReactionNotes(ctx context.Context, userID, threadID string, history []contracts.Message) map[string]string {
+	rs, ok := o.st.(contracts.ReactionStore)
+	if !ok || threadID == "" {
+		return nil
+	}
+	var recent []string
+	for i := len(history) - 1; i >= 0 && len(recent) < reactionNoteWindow; i-- {
+		if history[i].Role == "assistant" {
+			recent = append(recent, history[i].ID)
+		}
+	}
+	if len(recent) == 0 {
+		return nil
+	}
+	all, err := rs.ListReactions(ctx, userID, threadID)
+	if err != nil || len(all) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, id := range recent {
+		var emojis []string
+		for _, r := range all[id] {
+			if r.Count > 0 && r.Mine {
+				if e := contracts.SanitizeReactionForPrompt(r.Emoji); e != "" {
+					emojis = append(emojis, e)
+				}
+			}
+		}
+		if len(emojis) > 0 {
+			out[id] = "[The user reacted " + strings.Join(emojis, " ") + " to this reply]"
+		}
+	}
+	return out
 }

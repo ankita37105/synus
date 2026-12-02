@@ -29,3 +29,7 @@ SQLite: each feature creates its own tables lazily in its own store file
 - 035 unused (reserved for setup packs, which need no table — goose allows the gap)
 - 036 gateway bots (gateway_bots: which bot answers on Telegram/Discord/Slack per server); SQLite creates it lazily in store/gatewaybots.go
 - 037 inbox dismissals (`inbox_dismissed`; SQLite creates it lazily next to board_items)
+- 038 message reactions (`message_reactions`; SQLite creates it lazily in store/reactions.go)
+- 039 template team sharing (`template_shares`: owner allow-list keyed by normalized email; recipients need a VERIFIED `account_email`; SQLite creates it lazily in store/templates.go)
+- 040 mission plan (`thread_missions.plan` jsonb; SQLite adds the column in store/missions.go)
+- 041 message search trigram index (`pg_trgm` extension + GIN `messages_content_trgm_idx` on `messages(content)`, built CONCURRENTLY; `-- +goose NO TRANSACTION`, idempotent; SQLite unaffected)

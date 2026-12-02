@@ -1,8 +1,15 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import MessageBubble from '$lib/components/MessageBubble.svelte';
 import { live } from '$lib/state/live.svelte';
 import type { Message, Task } from '$lib/api/types';
+
+// MessageBubble reads page.url.hash (message links); the real $app/state needs a SvelteKit client
+vi.mock('$app/state', () => ({
+	page: { url: new URL('http://localhost/'), params: {}, route: { id: null }, status: 200, error: null, data: {}, state: {}, form: null },
+	navigating: { to: null },
+	updated: { current: false, check: async () => false }
+}));
 
 const msg = (over: Partial<Message> = {}): Message => ({
 	id: 'a1', thread_id: 't1', role: 'assistant', content: '', task_id: 'k1', created_at: 5, ...over

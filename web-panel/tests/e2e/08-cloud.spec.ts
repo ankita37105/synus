@@ -1,6 +1,6 @@
 import { test, expect, type Browser } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { expectNoSecretsInStorage } from './helpers';
+import { expectNoSecretsInStorage, openComposerOptions } from './helpers';
 
 const CLOUD_KEY = 'sk-cloud-E2E-SECRET-91ac4d7e';
 
@@ -77,6 +77,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 	await page.goto('/chat/new');
 	await expect(page.getByText('Add a model key to start')).toHaveCount(0);
 	// "Auto model" is the default; the key's model is offered in the picker
+	await openComposerOptions(page);
 	const modelPicker = page.getByRole('button', { name: /^Model:/ });
 	await expect(modelPicker).toHaveAccessibleName('Model: Auto model');
 	await modelPicker.click();
@@ -147,6 +148,7 @@ test('no server: add a key that lives on Synus, chat, search, get a Word file to
 	await expect(page.getByTestId('files-count')).toHaveText('1');
 
 	// ---- explicit "Synus cloud" in the server picker; a plain chat makes no file ----
+	await openComposerOptions(page);
 	await page.getByTestId('server-picker').click();
 	await page.getByTestId('server-option-cloud').click();
 	await expect(page.getByTestId('server-picker')).toHaveAttribute('aria-label', 'Server: Synus cloud');
@@ -200,6 +202,7 @@ test('with an unverified server: Synus keys still work and both kinds of key are
 	await expect(page.locator('li', { hasText: 'Anthropic' }).getByTestId('storage-badge')).toHaveText('Synus');
 	// the composer offers both kinds of key
 	await page.goto('/chat/new');
+	await openComposerOptions(page);
 	await page.getByRole('button', { name: /^Model:/ }).click();
 	// one group per key: the server's key says where it lives, the Synus key is named after its provider
 	const menu = page.getByRole('menu');

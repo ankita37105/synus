@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS thread_missions(
   last_report  TEXT NOT NULL DEFAULT '',
   needs        TEXT NOT NULL DEFAULT '[]',
   auto         INTEGER NOT NULL DEFAULT 0,
+  plan         TEXT NOT NULL DEFAULT '[]',
   created_at   INTEGER NOT NULL DEFAULT 0,
   updated_at   INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, thread_id)
@@ -80,6 +81,10 @@ func (s *Store) mdb(ctx context.Context) (*sql.DB, error) {
 		!strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 		return nil, fmt.Errorf("store: apply missions schema: %w", err)
 	}
+	if _, err := s.control.ExecContext(ctx, `ALTER TABLE thread_missions ADD COLUMN plan TEXT NOT NULL DEFAULT '[]'`); err != nil &&
+		!strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return nil, fmt.Errorf("store: apply missions schema: %w", err)
+	}
 	missionSchemaDone.Store(s, struct{}{})
 	return s.control, nil
 }
@@ -107,21 +112,45 @@ func decodeNeeds(s string) []string {
 	return out
 }
 
+// encodePlan stores a plan as a JSON array ("[]" when empty).
+func encodePlan(p []contracts.PlanStep) string {
+	if len(p) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func decodePlan(s string) []contracts.PlanStep {
+	out := []contracts.PlanStep{}
+	if strings.TrimSpace(s) != "" {
+		_ = json.Unmarshal([]byte(s), &out)
+	}
+	if out == nil {
+		out = []contracts.PlanStep{}
+	}
+	return out
+}
+
 const missionCols = `user_id, thread_id, node_id, goal, state, cycle, cycles_today, day,
-  daily_cap, next_wake_at, idle, last_report, needs, auto, created_at, updated_at`
+  daily_cap, next_wake_at, idle, last_report, needs, auto, plan, created_at, updated_at`
 
 func scanMission(r rowScanner) (contracts.Mission, error) {
 	var m contracts.Mission
-	var needs string
+	var needs, plan string
 	var auto int
 	err := r.Scan(&m.UserID, &m.ThreadID, &m.NodeID, &m.Goal, &m.State, &m.Cycle,
 		&m.CyclesToday, &m.Day, &m.DailyCap, &m.NextWakeAt, &m.Idle, &m.LastReport,
-		&needs, &auto, &m.CreatedAt, &m.UpdatedAt)
+		&needs, &auto, &plan, &m.CreatedAt, &m.UpdatedAt)
 	if err != nil {
 		return m, err
 	}
 	m.Needs = decodeNeeds(needs)
 	m.Auto = auto != 0
+	m.Plan = decodePlan(plan)
 	return m, nil
 }
 
@@ -186,19 +215,19 @@ func (s *Store) putMission(ctx context.Context, m contracts.Mission, cond bool, 
 	where := ""
 	args := []any{m.UserID, m.ThreadID, m.NodeID, m.Goal, m.State, m.Cycle, m.CyclesToday, m.Day,
 		m.DailyCap, m.NextWakeAt, m.Idle, m.LastReport, encodeNeeds(m.Needs), auto,
-		m.CreatedAt, m.UpdatedAt}
+		encodePlan(m.Plan), m.CreatedAt, m.UpdatedAt}
 	if cond {
 		where = ` WHERE thread_missions.updated_at = ?`
 		args = append(args, seen)
 	}
 	res, err := db.ExecContext(ctx,
-		`INSERT INTO thread_missions(`+missionCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		`INSERT INTO thread_missions(`+missionCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(user_id, thread_id) DO UPDATE SET
 		   node_id=excluded.node_id, goal=excluded.goal, state=excluded.state,
 		   cycle=excluded.cycle, cycles_today=excluded.cycles_today, day=excluded.day,
 		   daily_cap=excluded.daily_cap, next_wake_at=excluded.next_wake_at,
 		   idle=excluded.idle, last_report=excluded.last_report, needs=excluded.needs,
-		   auto=excluded.auto, updated_at=excluded.updated_at`+where, args...)
+		   auto=excluded.auto, plan=excluded.plan, updated_at=excluded.updated_at`+where, args...)
 	if err != nil {
 		return false, fmt.Errorf("store: put mission: %w", err)
 	}

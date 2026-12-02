@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 // Shared memory (/memory) and the team notes on a mission, against the mock (src/lib/api/mock/memory.ts):
 // ~60 memories on 3 servers, 25 entities with edges, and a notes board seeded on first read.
@@ -69,6 +70,7 @@ test.describe('shared memory', () => {
 	test('a mission shows its team notes', async ({ browser }) => {
 		const { ctx, page } = await setup(browser, 'memory-notes@example.com');
 		await page.goto('/chat/new');
+		await openComposerOptions(page);
 		await expect(page.getByTestId('server-picker')).toContainText('Auto');
 		const keep = page.getByTestId('keep-working');
 		await expect(keep).toHaveAttribute('aria-pressed', 'false');

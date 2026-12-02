@@ -94,6 +94,45 @@ META_AI_EFFORTS: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
 GEMINI4_THINKING_LEVELS: tuple[str, ...] = ("low", "medium", "high")
 
 
+#: DeepSeek V4.1+ behind an OpenAI-compatible relay: ``medium`` 400s ("reasoning_effort must be
+#: low, high, xhigh, max, or an integer within [1, 100]"); medium rounds up to high, minimal to low.
+DEEPSEEK_RELAY_EFFORTS: tuple[str, ...] = ("low", "high", "xhigh", "max")
+DEEPSEEK_RELAY_OVERRIDES: dict[str, str] = {"medium": "high", "minimal": "low"}
+
+#: OpenAI o-series reasoning models: low/medium/high only.
+OPENAI_O_SERIES_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
+_OPENAI_O_SERIES_RE = re.compile(r"(?:^|[^a-z0-9])o[34](?:[^a-z0-9]|$)")
+
+
+def family_effort_policy(model: Optional[str]) -> Optional[tuple[tuple[str, ...], dict[str, str]]]:
+    """``(supported efforts, overrides)`` for a model *family* detected from the id string, for a
+    route whose vocabulary is undiscoverable (custom / OpenAI-compatible relays such as the Synus
+    hub proxy). None → family unknown, leave the configured effort as is (the rejection cache in
+    :func:`mark_reasoning_rejected` is the backstop). Case-insensitive substring match on the
+    bare slug (``vendor/`` prefix ignored)."""
+    m = (model or "").strip().lower().rsplit("/", 1)[-1]
+    if "deepseek" in m:
+        return DEEPSEEK_RELAY_EFFORTS, DEEPSEEK_RELAY_OVERRIDES
+    # Other families keep their configured effort on relays (their own provider profiles already
+    # clamp it); only DeepSeek was seen rejecting "medium" through the Synus hub relay.
+    return None
+
+
+# Process-lifetime memory of model ids whose route 400'd on the reasoning fields, so later calls
+# (new sessions / agents in the same process) skip them instead of paying a failed round trip.
+_REASONING_REJECTED_MODELS: set[str] = set()
+
+
+def mark_reasoning_rejected(model: Optional[str]) -> None:
+    key = (model or "").strip().lower()
+    if key:
+        _REASONING_REJECTED_MODELS.add(key)
+
+
+def is_reasoning_rejected(model: Optional[str]) -> bool:
+    return (model or "").strip().lower() in _REASONING_REJECTED_MODELS
+
+
 def is_astra_model(model: Optional[str]) -> bool:
     """``gpt-6-astra`` or its Hermes-side ``-900k`` picker alias, with or without a ``vendor/`` prefix.
     The single home for the slug set: picker gating, effort vocabulary and the request sanitizer all

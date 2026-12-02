@@ -73,6 +73,8 @@ import type {
 	KeyTestResult,
 	McpConnectorBody,
 	Message,
+	Reaction,
+	MessageHit,
 	Mode,
 	ModelOptions,
 	NodeLogs,
@@ -320,6 +322,9 @@ export const api = {
 		(await request<{ bot: Bot }>(`/api/bots/${encodeURIComponent(id)}`, { method: 'PATCH', body: b })).bot,
 	/** archives the bot (its chats stay); 409 default_bot / last_bot */
 	archiveBot: (id: string) => request<void>(`/api/bots/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+	/** makes the bot the user's main bot (409 bot_archived); chats without a bot stay with the old one */
+	makeMainBot: async (id: string) =>
+		(await request<{ bot: Bot }>(`/api/bots/${encodeURIComponent(id)}/default`, { method: 'PUT', body: {} })).bot,
 	/** the bot's main chat, created on first call */
 	botDM: (id: string) =>
 		request<{ thread: Thread; created: boolean }>(`/api/bots/${encodeURIComponent(id)}/dm`, { method: 'POST', body: {} }),
@@ -338,6 +343,17 @@ export const api = {
 		(await request<{ thread: Thread }>('/api/threads', { method: 'POST', body: b })).thread,
 	messages: async (threadId: string) =>
 		(await request<{ messages: Message[] }>(`/api/threads/${threadId}/messages`)).messages ?? [],
+	/** palette message search across the user's chats and channels, newest first */
+	searchMessages: async (q: string, limit = 12) =>
+		(await request<{ results: MessageHit[] }>(`/api/search/messages?q=${encodeURIComponent(q)}&limit=${limit}`)).results ?? [],
+	/** add (on) or remove the user's emoji reaction; answers the message's full reaction list */
+	setReaction: async (messageId: string, emoji: string, on: boolean) =>
+		(
+			await request<{ reactions: Reaction[] }>(
+				`/api/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}`,
+				{ method: on ? 'PUT' : 'DELETE' }
+			)
+		).reactions ?? [],
 	deleteThread: (id: string) => request<void>(`/api/threads/${id}`, { method: 'DELETE' }),
 	sendMessage: (threadId: string, b: SendMessageBody) =>
 		request<{ message: Message; task: Task }>(`/api/threads/${threadId}/messages`, {

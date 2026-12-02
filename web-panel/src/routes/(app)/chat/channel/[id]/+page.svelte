@@ -32,6 +32,8 @@
 	import { app } from '$lib/state/app.svelte';
 	import { errMessage } from '$lib/api/client';
 	import { focusables, portal, registerModal, trapTab, unregisterModal } from '$lib/util/a11y';
+	import { colorVar } from '$lib/bots/look';
+	import { mentionsEveryone, runFlags, workingLabel } from '$lib/util/runs';
 
 	const id = $derived(page.params.id ?? '');
 	let channel = $state<Channel | null>(null);
@@ -196,6 +198,58 @@
 		return b ? { name: b.name, look: b.look } : botDirectory.chip(bid);
 	}
 
+	// runs: consecutive answers by one bot share a name label and an avatar (both at the top of the run)
+	const flags = $derived(
+		runFlags(
+			messages.map((m) => ({
+				key: m.role === 'assistant' && systemMetaOf(m)?.kind !== 'bot' ? (m.author_bot_id ?? leadId ?? '') : null
+			}))
+		)
+	);
+	const flagsById = $derived(new Map(messages.map((m, i) => [m.id, flags[i] ?? null] as const)));
+
+	// who is working right now: live tasks of this thread that belong to a bot
+	const workers = $derived.by(() => {
+		const seen = new Map<string, { name: string; look: BotSummary['look'] }>();
+		for (const t of tasks) {
+			if (!t.bot_id || seen.has(t.bot_id)) continue;
+			if (t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting') continue;
+			const b = members.find((x) => x.id === t.bot_id) ?? botDirectory.byId(t.bot_id);
+			seen.set(t.bot_id, b ? { name: b.name, look: b.look } : botDirectory.chip(t.bot_id));
+		}
+		return [...seen.values()];
+	});
+
+	// screen readers: say "<Bot> replied" once when an answer finishes (history on open is not announced)
+	let replied = $state({ n: 0, text: '' });
+	let seenReplies = new Set<string>();
+	let seenThread = '';
+	let baselined = false;
+	$effect(() => {
+		const tid = id;
+		const ready = !loading;
+		const list = messages;
+		untrack(() => {
+			if (seenThread !== tid) {
+				seenThread = tid;
+				seenReplies = new Set();
+				baselined = false;
+				replied = { n: 0, text: '' };
+			}
+			if (!ready) return;
+			const done = list.filter((m) => m.role === 'assistant' && systemMetaOf(m)?.kind !== 'bot' && !m.streaming && m.content);
+			if (!baselined) {
+				baselined = true;
+				for (const m of done) seenReplies.add(m.id);
+				return;
+			}
+			const fresh = done.filter((m) => !seenReplies.has(m.id));
+			for (const m of fresh) seenReplies.add(m.id);
+			const last = fresh.at(-1);
+			if (last) replied = { n: replied.n + 1, text: `${author(last)?.name ?? 'A bot'} replied` };
+		});
+	});
+
 	let scroller = $state<HTMLDivElement | null>(null);
 	let stick = true;
 	$effect(() => {
@@ -225,14 +279,25 @@
 	onMount(() => composer?.focus());
 
 	const headBtn =
-		'pressable inline-flex h-8 coarse:h-11 coarse:min-w-11 items-center justify-center gap-1.5 rounded-full border border-border px-3 text-xs text-muted hover:border-border-strong hover:bg-hover hover:text-fg';
-	const mentionBots = $derived(members);
+		'pressable relative inline-flex h-9 w-9 coarse:h-11 coarse:w-11 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+	// "@everyone" (2+ members) asks every bot; the hub also takes "@all".
+	const EVERYONE = '__everyone';
+	const mentionBots = $derived(
+		members.length > 1 && !members.some((m) => m.handle === 'everyone')
+			? [...members, { id: EVERYONE, handle: 'everyone', name: 'everyone', label: `All ${members.length} bots`, look: { shape: 'ring' as const, color: 10 as const }, status: 'idle' as const }]
+			: members
+	);
+	// "Reply" on a bot's answer: the next message goes to that bot
+	function replyHandle(m: Message): string | null {
+		const bid = m.author_bot_id ?? leadId;
+		return members.find((x) => x.id === bid)?.handle ?? null;
+	}
 </script>
 
 <svelte:head><title>{channel ? `#${channel.name}` : 'Channel'} · Synus</title></svelte:head>
 
 {#snippet membersPanel()}
-	<ChannelMembers {members} {bench} {leadId} cap={CHANNEL_CAP} onadd={add} onremove={remove} onsetlead={setLead} />
+	<ChannelMembers {members} {bench} {leadId} cap={CHANNEL_CAP} onadd={add} onremove={remove} onsetlead={setLead} onrename={openRename} />
 {/snippet}
 
 <div class="flex h-full" data-testid="channel-page">
@@ -248,51 +313,72 @@
 						data-testid="channel-rename"
 						onclick={openRename}
 					>
-						<Icon name="compose" size={12} /> <span class="hidden sm:inline">Rename</span>
+						<Icon name="compose" size={16} /><span class="sr-only">Rename</span>
 					</button>
 					<button
 						type="button"
-						class="{headBtn} {membersOpen ? 'border-border-strong bg-raised !text-fg' : ''}"
+						class="{headBtn} {membersOpen ? 'bg-raised !text-fg' : ''}"
 						aria-pressed={membersOpen}
 						data-testid="channel-members-toggle"
 						onclick={() => (membersOpen = !membersOpen)}
 					>
-						<Icon name="users" size={12} /> <span class="sr-only sm:not-sr-only">Members</span><span class="tabular-nums text-subtle">{members.length}</span>
+						<Icon name="users" size={16} /><span class="sr-only">Members {members.length}</span>
 					</button>
 				{/snippet}
 			</ChannelHeader>
 		{:else}
-			<header class="flex h-12 shrink-0 items-center px-5"><h1 class="text-label text-muted">Channel</h1></header>
+			<header class="flex h-12 shrink-0 items-center px-5" style="padding-top: env(safe-area-inset-top)"><h1 class="text-label text-muted">Channel</h1></header>
 		{/if}
 
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-		<div bind:this={scroller} {onscroll} tabindex="0" role="region" aria-label="Conversation" class="min-h-0 flex-1 overflow-y-auto">
-			<div class="mx-auto w-full max-w-col space-y-5 px-5 pb-10 pt-6">
+		<div bind:this={scroller} {onscroll} tabindex="0" role="region" aria-label="Conversation" class="min-h-0 flex-1 scroll-pt-20 overflow-y-auto">
+			<div class="mx-auto w-full max-w-col space-y-5 px-5 pb-10 pt-20" style={summary ? 'padding-top: calc(5rem + env(safe-area-inset-top))' : undefined}>
 				{#if loading}
 					<div class="flex justify-center py-16 text-subtle"><Spinner size={18} /></div>
 				{:else if notFound}
 					<EmptyState icon="users" title="Channel not found" body="It may have been deleted. Start a new one from the sidebar." />
 				{:else}
 					{#if !messages.length && channel}
-						<p class="py-10 text-center text-sm text-subtle" data-testid="channel-empty">
-							{lead ? `${lead.name} answers when you don't name anyone. Type @ to talk to a specific bot.` : 'Add a bot to start.'}
-						</p>
+						<div class="mx-auto flex max-w-sm flex-col items-center gap-3 py-10 text-center" data-testid="channel-empty">
+							{#if summary}<BotAvatar look={summary.members[0]?.look ?? { shape: 'orb', color: 10 }} stack={summary.members.map((m) => m.look)} size="lg" label={channel.name} />{/if}
+							{#if lead}
+								<p class="text-sm text-muted">
+									A group chat with {members.length === 1 ? 'one bot' : `${members.length} bots`}. {lead.name} answers when you don't name anyone.
+								</p>
+								<ul class="w-full space-y-1.5 text-left text-sm text-subtle">
+									<li class="flex gap-2"><span class="w-20 shrink-0 font-mono text-fg-2">@name</span><span>Ask one bot.</span></li>
+									{#if members.length > 1}<li class="flex gap-2"><span class="w-20 shrink-0 font-mono text-fg-2">@everyone</span><span>Ask all of them.</span></li>{/if}
+									<li class="flex gap-2"><span class="w-20 shrink-0 font-mono text-fg-2">Reply</span><span>Hover or focus a bot's answer and press Reply.</span></li>
+								</ul>
+							{:else}
+								<p class="text-sm text-subtle">Add a bot to start.</p>
+							{/if}
+						</div>
 					{/if}
 					{#each messages as m (m.id)}
 						{#if m.role === 'user'}
 							<MessageBubble message={m} />
+							{#if mentionsEveryone(m.content)}
+								<p class="-mt-3 text-center text-micro text-subtle" data-testid="channel-broadcast">Asked everyone</p>
+							{/if}
 						{:else if systemMetaOf(m)?.kind === 'bot'}
 							<SystemTimelineLine message={m} />
 						{:else if m.role === 'assistant'}
 							{@const who = author(m)}
-							<div data-testid="channel-reply" data-author-bot-id={m.author_bot_id ?? ''}>
-								{#if who}
-									<p class="mb-1 flex items-center gap-1.5 text-micro text-muted">
-										<span aria-hidden="true"><BotAvatar look={who.look} size={16} /></span>
-										<span class="font-medium" data-testid="channel-reply-author">{who.name}</span>
-									</p>
-								{/if}
-								<MessageBubble message={m} />
+							{@const rh = replyHandle(m)}
+							{@const fl = flagsById.get(m.id)}
+							<div class="flex items-start gap-2" style={fl && !fl.first ? 'margin-top:0.25rem' : undefined} data-testid="channel-reply" data-author-bot-id={m.author_bot_id ?? ''}>
+								<span class="w-6 shrink-0 pt-0.5" aria-hidden="true">
+									{#if who && fl?.first}<BotAvatar look={who.look} size={24} />{/if}
+								</span>
+								<div class="min-w-0 flex-1">
+									{#if who && fl?.first}
+										<p class="mb-1 text-micro font-medium" style="color:color-mix(in srgb, {colorVar(who.look.color)} 65%, var(--text))">
+											<span data-testid="channel-reply-author">{who.name}</span>
+										</p>
+									{/if}
+									<MessageBubble message={m} replyName={who?.name} onreply={rh ? () => composer?.replyTo(rh) : undefined} onquote={(q) => composer?.quote(q)} />
+								</div>
 							</div>
 						{/if}
 					{/each}
@@ -300,9 +386,21 @@
 			</div>
 		</div>
 
-		<div class="shrink-0 px-5 pb-4 pt-2">
+		<div class="sr-only" role="status" data-testid="channel-replied">{#key replied.n}{replied.text}{/key}</div>
+
+		<div class="shrink-0 px-5 pb-4 pt-2" style="padding-bottom: calc(1rem + env(safe-area-inset-bottom))">
 			<div class="mx-auto w-full max-w-col">
-				<Composer
+				<div role="status" data-testid="channel-working">
+					{#if workers.length}
+						<p class="mb-2 flex items-center gap-2 px-1 text-micro text-muted">
+							<span class="flex -space-x-1.5" aria-hidden="true">
+								{#each workers.slice(0, 4) as w (w.name)}<BotAvatar look={w.look} size={18} class="rounded-full ring-2 ring-[var(--bg)]" />{/each}
+							</span>
+							<span>{workingLabel(workers.map((w) => w.name))}</span>
+						</p>
+					{/if}
+				</div>
+					<Composer
 					bind:this={composer}
 					projectLocked
 					projectId={null}

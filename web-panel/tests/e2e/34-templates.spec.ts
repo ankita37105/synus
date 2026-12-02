@@ -86,7 +86,7 @@ test.describe('bot templates', () => {
 		// the default bot has a memory with an email and a phone number: left out, and listed
 		await expect(flow.getByTestId('share-stripped')).toContainText('memories[1]');
 		await expect(flow.getByTestId('share-template')).toHaveAttribute('data-status', 'draft');
-		await flow.getByRole('button', { name: 'Create link' }).click();
+		await flow.getByRole('button', { name: 'Publish' }).click();
 		await expect(flow.getByTestId('share-template')).toHaveAttribute('data-status', 'shared');
 		const link = await flow.getByTestId('share-template-link').inputValue();
 		expect(link).toMatch(/\/t\/[a-z0-9]+$/);

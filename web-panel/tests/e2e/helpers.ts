@@ -49,3 +49,10 @@ export async function showAllSteps(page: Page) {
 	if ((await detail.getAttribute('aria-pressed')) !== 'true') await detail.click();
 	await expect(detail).toHaveAttribute('aria-pressed', 'true');
 }
+
+/** The composer keeps project / server / model / mode / Keep working / Bypass in its options panel; open it (idempotent). */
+export async function openComposerOptions(page: Page) {
+	const btn = page.getByTestId('composer-options');
+	if ((await btn.getAttribute('aria-expanded')) !== 'true') await btn.click();
+	await expect(page.getByTestId('composer-options-panel')).toBeVisible();
+}

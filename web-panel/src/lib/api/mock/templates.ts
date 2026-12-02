@@ -63,6 +63,8 @@ interface Saved {
 	bot_id: string;
 	name: string;
 	link_id: string | null;
+	/** Team allow-list keyed by normalized email (mirrors the hub's template_shares) */
+	shares?: { email: string; created_at: string }[];
 	manifest: MockManifest;
 	created_at: string;
 	updated_at: string;
@@ -84,6 +86,12 @@ function load(): TplState {
 	}
 	return { bots: [], saved: [], agentInstructions: {} };
 }
+/** A template shared with uid: some share matches the account's email (never the owner). */
+function mineShared(s: Saved, uid: string): boolean {
+	const me = S.users.find((u) => u.id === uid)?.email.toLowerCase();
+	return !!me && s.user_id !== uid && (s.shares ?? []).some((h) => h.email === me);
+}
+
 const T: TplState = load();
 const save = () => {
 	try {
@@ -197,7 +205,10 @@ const review = (uid: string, manifest: MockManifest, source: string, stripped: F
 	warnings: [] as string[]
 });
 
+const visibilityOf = (s: Saved) => (s.link_id ? 'link' : (s.shares ?? []).length ? 'team' : 'private');
 const savedView = (s: Saved) => ({
+	visibility: visibilityOf(s),
+	shared_with: s.shares ?? [],
 	id: s.id,
 	bot_id: s.bot_id,
 	name: s.name,
@@ -244,12 +255,18 @@ function getBot(uid: string, id: string): MockBot | undefined {
 	return T.bots.find((b) => b.id === id && b.user_id === uid);
 }
 
-function resolve(body: Record<string, any>): { manifest: MockManifest; source: string; stripped: Finding[] } | { error: Response } {
+function resolve(uid: string, body: Record<string, any>): { manifest: MockManifest; source: string; stripped: Finding[] } | { error: Response } {
 	if (typeof body.slug === 'string') {
 		const g = GALLERY.find((t) => t.slug === body.slug);
 		if (!g) return { error: fail(404, 'template_not_found', 'That template is not in the gallery.') };
 		const n = normalise(g);
 		return 'error' in n ? n : { ...n, source: 'gallery' };
+	}
+	if (typeof body.shared_id === 'string') {
+		const s = T.saved.find((x) => x.id === body.shared_id && mineShared(x, uid));
+		if (!s) return { error: fail(404, 'not_found', 'shared template not found') };
+		const n = normalise(s.manifest);
+		return 'error' in n ? n : { ...n, source: 'team' };
 	}
 	if (typeof body.link_id === 'string') {
 		const s = T.saved.find((x) => x.link_id === body.link_id);
@@ -530,11 +547,11 @@ export function registerTemplateRoutes() {
 		return json(200, { pack, stripped: [] });
 	});
 	route('POST', '/api/templates/preview', true, ({ uid, body }) => {
-		const r = resolve(body);
+		const r = resolve(uid, body);
 		return 'error' in r ? r.error : json(200, review(uid, r.manifest, r.source, r.stripped));
 	});
 	route('POST', '/api/templates/install', true, ({ uid, body }) => {
-		const r = resolve(body);
+		const r = resolve(uid, body);
 		if ('error' in r) return r.error;
 		const m = r.manifest;
 		const name = str(body.name, 40) || m.name;
@@ -617,6 +634,67 @@ export function registerTemplateRoutes() {
 
 	route('GET', '/api/templates', true, ({ uid }) => json(200, { templates: T.saved.filter((s) => s.user_id === uid).map(savedView) }));
 	const own = (uid: string, id: string) => T.saved.find((s) => s.id === decodeURIComponent(id) && s.user_id === uid);
+	route('GET', '/api/templates/shared', true, ({ uid }) =>
+		json(200, {
+			templates: T.saved
+				.filter((s) => mineShared(s, uid))
+				.map((s) => ({
+					id: s.id,
+					name: s.name,
+					owner_name: S.users.find((u) => u.id === s.user_id)?.name ?? '',
+					manifest: s.manifest,
+					updated_at: s.updated_at
+				}))
+		})
+	);
+	// Shares are keyed by the typed email; unknown/own/repeated emails look identical (no account oracle).
+	const addShare = (_uid: string, s: Saved, email: unknown): Response | null => {
+		const e = typeof email === 'string' ? email.trim().toLowerCase() : '';
+		if (!e.includes('@') || e.length > 254) return fail(400, 'invalid_email', 'enter a full account email address');
+		s.shares ??= [];
+		if (s.shares.some((h) => h.email === e)) return null;
+		if (s.shares.length >= 25) return fail(409, 'too_many_shares', 'a template can be shared with at most 25 people');
+		s.shares.push({ email: e, created_at: now() });
+		return null;
+	};
+	route('PUT', '/api/templates/([^/]+)/visibility', true, ({ uid, m, body }) => {
+		const s = own(uid, m[1]!);
+		if (!s) return fail(404, 'not_found', 'No such template.');
+		const v = body?.visibility;
+		if (v !== 'private' && v !== 'team' && v !== 'link') return fail(400, 'invalid_request', 'visibility must be private, team or link');
+		if (v === 'team') {
+			// SET the list: build it on a scratch copy so a bad email changes nothing.
+			const next = { ...s, shares: [] as { email: string; created_at: string }[] } as Saved;
+			for (const e of Array.isArray(body.emails) ? body.emails : []) {
+				const err = addShare(uid, next, e);
+				if (err) return err;
+			}
+			s.shares = (next.shares ?? []).map((n) => (s.shares ?? []).find((o) => o.email === n.email) ?? n);
+			if (!(s.shares ?? []).length) return fail(400, 'invalid_request', 'add at least one account email to share with');
+			s.link_id = null;
+		} else {
+			s.shares = [];
+			s.link_id = v === 'link' ? (s.link_id ?? linkId()) : null;
+		}
+		save();
+		return json(200, { template: savedView(s) });
+	});
+	route('POST', '/api/templates/([^/]+)/shares', true, ({ uid, m, body }) => {
+		const s = own(uid, m[1]!);
+		if (!s) return fail(404, 'not_found', 'No such template.');
+		const err = addShare(uid, s, body?.email);
+		if (err) return err;
+		save();
+		return json(200, { template: savedView(s) });
+	});
+	route('DELETE', '/api/templates/([^/]+)/shares/([^/]+)', true, ({ uid, m }) => {
+		const s = own(uid, m[1]!);
+		const target = decodeURIComponent(m[2]!);
+		if (!s || !(s.shares ?? []).some((h) => h.email === target.toLowerCase())) return fail(404, 'not_found', 'share not found');
+		s.shares = (s.shares ?? []).filter((h) => h.email !== target.toLowerCase());
+		save();
+		return json(200, { template: savedView(s) });
+	});
 	route('GET', '/api/templates/([^/]+)', true, ({ uid, m }) => {
 		const s = own(uid, m[1]!);
 		return s ? json(200, savedView(s)) : fail(404, 'not_found', 'No such template.');

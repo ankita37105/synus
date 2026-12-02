@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 // "Keep working" (a mission): the agent goes on in cycles on a chat's goal. Run against the mock
 // (VITE_MOCK): a cycle runs every ~8 s (src/lib/api/mock/missions.ts, MOCK_CYCLE_MS) and a goal that
@@ -21,6 +22,7 @@ async function setup(browser: Browser, email: string) {
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await mock(page, (m) => m.fastOnboard());
 	await page.goto('/chat/new');
+	await openComposerOptions(page);
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 	return { ctx, page };
 }
@@ -54,6 +56,7 @@ test.describe('missions (Keep working)', () => {
 		await expect(bar(page).getByTestId('mission-goal')).toContainText(goal);
 		await expect(bar(page).getByTestId('mission-pause')).toBeVisible();
 		await expect(bar(page).getByTestId('mission-resume')).toHaveCount(0);
+		await openComposerOptions(page);
 		await expect(page.getByTestId('keep-working')).toHaveAttribute('aria-pressed', 'true'); // stays on for a running mission
 
 		// cycles start when the first task has ended, then one about every 8 s in the mock
@@ -85,6 +88,7 @@ test.describe('missions (Keep working)', () => {
 		await expect(meta(page)).toContainText(`cycle ${frozen + 1}`, { timeout: 45_000 });
 
 		// the composer's own Keep working button pauses a running mission too
+		await openComposerOptions(page);
 		await page.getByTestId('keep-working').click();
 		await expect(bar(page)).toHaveAttribute('data-state', 'paused');
 		await expect(page.getByTestId('keep-working')).toHaveAttribute('aria-pressed', 'false');
@@ -97,6 +101,7 @@ test.describe('missions (Keep working)', () => {
 		await expect(bar(page)).toContainText('Finished');
 		await expect(bar(page).getByTestId('mission-stop')).toHaveCount(0);
 		await expect(bar(page).getByTestId('mission-resume')).toHaveText('Start again');
+		await openComposerOptions(page);
 		await expect(page.getByTestId('keep-working')).toHaveAttribute('aria-pressed', 'false');
 		await ctx.close();
 	});

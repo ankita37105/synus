@@ -271,6 +271,8 @@ func (s *server) ensureAutoSource() {
 	s.orch.SetAutoCooling(func(secretID, model string) bool {
 		return s.poolHealth().Cooling(pool.Deployment{SecretID: secretID, Model: model})
 	})
+	// An automatic recovery needs the same standing as a new run: not suspended, within the daily budget.
+	s.orch.RecoverAllowed = s.recoveryAllowed
 	s.orch.SetAutoSource(func(ctx context.Context, userID string) ([]llm.Candidate, error) {
 		entries, err := s.listModels(ctx, userID, true)
 		if err != nil {

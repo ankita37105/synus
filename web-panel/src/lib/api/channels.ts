@@ -74,14 +74,17 @@ export const channelsApi = {
 			.channel,
 	exchange: async (linkId: string) =>
 		(await request<{ links: BotLinkRow[] }>(`/api/bot-links/${encodeURIComponent(linkId)}/exchange`)).links ?? [],
+	/** every message between two bots, both directions, oldest first (the pair view) */
+	pair: async (botId: string, otherId: string) =>
+		(await request<{ links: BotLinkRow[] }>(`/api/bots/${encodeURIComponent(botId)}/links?with=${encodeURIComponent(otherId)}`)).links ?? [],
 	/** every bot, archived ones too (old timeline lines still name them) */
 	bots: async () => (await request<{ bots: HubBot[] }>('/api/bots?archived=1')).bots ?? []
 };
 
 // ---- system line meta ----
 
-export type MetaLine = 'messaged' | 'message_from' | 'exchange' | 'guard' | 'joined' | 'left' | 'lead';
-const LINES: readonly MetaLine[] = ['messaged', 'message_from', 'exchange', 'guard', 'joined', 'left', 'lead'];
+export type MetaLine = 'messaged' | 'message_from' | 'exchange' | 'guard' | 'joined' | 'left' | 'lead' | 'picked';
+const LINES: readonly MetaLine[] = ['messaged', 'message_from', 'exchange', 'guard', 'joined', 'left', 'lead', 'picked'];
 
 export interface MessageMeta {
 	line: MetaLine;

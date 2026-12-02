@@ -574,6 +574,65 @@ func (s *Store) backfillBotIDs(ctx context.Context, userID, botID string) error 
 	return vaultBotBackfill(v.db)
 }
 
+var _ contracts.DefaultBotSwitcher = (*Store)(nil)
+
+// SetDefaultBot makes botID the user's default bot. Threads and tasks that still
+// have an empty bot_id (they belong to the old default) are stamped with the
+// old default's id first, so they do not move. The flag swap is one control.db
+// transaction (clear the old, set the new) so idx_bots_default stays valid.
+// Threads live in the user's vault.db, so the backfill is a separate, repeatable
+// step that runs before the swap; a crash between them leaves the old default.
+func (s *Store) SetDefaultBot(ctx context.Context, userID, botID string) (contracts.Bot, error) {
+	cur, err := s.GetBot(ctx, userID, botID)
+	if err != nil {
+		return contracts.Bot{}, err
+	}
+	if cur.IsDefault {
+		return cur, nil
+	}
+	if cur.ArchivedAt != nil {
+		return contracts.Bot{}, fmt.Errorf("store: set default bot: archived: %w", contracts.ErrConflict)
+	}
+	old, err := s.ensureDefaultBot(ctx, userID)
+	if err != nil {
+		return contracts.Bot{}, err
+	}
+	if err := s.backfillBotIDs(ctx, userID, old.ID); err != nil {
+		return contracts.Bot{}, fmt.Errorf("store: set default bot: %w", err)
+	}
+	db, err := s.bdb(ctx)
+	if err != nil {
+		return contracts.Bot{}, err
+	}
+	defaultBotMu.Lock()
+	defer defaultBotMu.Unlock()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return contracts.Bot{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC().Unix()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE bots SET is_default = 0, updated_at = ? WHERE user_id = ? AND is_default = 1`, now, userID); err != nil {
+		return contracts.Bot{}, fmt.Errorf("store: set default bot: %w", err)
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE bots SET is_default = 1, updated_at = ? WHERE id = ? AND user_id = ? AND archived_at = 0`, now, botID, userID)
+	if err != nil {
+		return contracts.Bot{}, fmt.Errorf("store: set default bot: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return contracts.Bot{}, fmt.Errorf("store: set default bot: %w", contracts.ErrConflict)
+	}
+	if err := tx.Commit(); err != nil {
+		return contracts.Bot{}, err
+	}
+	// New default: later backfills stamp its id; the profile view follows it
+	// (defaultBotProfile reads the default bot row).
+	botsBackfilled.Delete(botsBackfillKey{s, userID})
+	return s.GetBot(ctx, userID, botID)
+}
+
 // syncDefaultBotFromProfile mirrors a saved legacy agent profile onto the
 // default bot (creating it from the profile when missing).
 func (s *Store) syncDefaultBotFromProfile(ctx context.Context, userID string, p contracts.AgentProfile) error {

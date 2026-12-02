@@ -358,6 +358,19 @@ func (s *Store) ListBotLinksForTask(ctx context.Context, userID, taskID string) 
 		ORDER BY created_at ASC, ord ASC`, userID, taskID)
 }
 
+// ListBotLinksBetween returns the newest limit links between a and b (either direction), oldest first.
+func (s *Store) ListBotLinksBetween(ctx context.Context, userID, a, b string, limit int) ([]contracts.BotLink, error) {
+	if err := validateUserID(userID); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	return s.queryLinks(ctx, `SELECT `+linkCols+` FROM (SELECT `+linkCols+`, ord FROM bot_links WHERE user_id = $1
+		AND ((from_bot_id = $2 AND to_bot_id = $3) OR (from_bot_id = $3 AND to_bot_id = $2))
+		ORDER BY created_at DESC, ord DESC LIMIT $4) x ORDER BY created_at ASC, ord ASC`, userID, a, b, limit)
+}
+
 // ListExchange returns the root link and everything below it, oldest first.
 func (s *Store) ListExchange(ctx context.Context, userID, rootLinkID string) ([]contracts.BotLink, error) {
 	if err := validateUserID(userID); err != nil {

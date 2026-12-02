@@ -59,7 +59,7 @@
 <script lang="ts">
 	import { colorVar } from '$lib/bots/look';
 
-	let { look, size = 'md', status = 'idle', unread = false, stack, label, class: cls = '' }: BotAvatarProps =
+	let { look, size = 'md', status, unread = false, stack, label, class: cls = '' }: BotAvatarProps =
 		$props();
 
 	const uid = $props.id();
@@ -82,7 +82,7 @@
 	const name = $derived.by(() => {
 		if (!label) return undefined;
 		const parts = [label];
-		const w = STATUS_WORDS[status];
+		const w = status ? STATUS_WORDS[status] : undefined;
 		if (w) parts.push(w);
 		if (unread) parts.push('unread');
 		return parts.join(', ');
@@ -111,7 +111,7 @@
 	aria-hidden={name ? undefined : 'true'}
 	data-testid="bot-avatar"
 	data-shape={single?.shape ?? 'stack'}
-	data-status={status}
+	data-status={status ?? 'idle'}
 >
 	{#if single}
 		{@render shape(single, `${uid}-g`)}
@@ -133,11 +133,11 @@
 			>
 		{/if}
 	{/if}
-	{#if status === 'running' || status === 'waiting' || status === 'error' || status === 'offline'}
+	{#if status === 'running' || status === 'waiting' || status === 'error' || status === 'offline' || status === 'idle'}
 		<span class="dot dot-{status} absolute rounded-full" data-testid="bot-avatar-status"></span>
 	{/if}
 	{#if unread}
-		<span class="dot dot-unread absolute rounded-full bg-accent" data-testid="bot-avatar-unread"></span>
+		<span class="dot dot-unread absolute rounded-full" data-testid="bot-avatar-unread"></span>
 	{/if}
 </span>
 
@@ -180,6 +180,7 @@
 	.dot-running,
 	.dot-waiting,
 	.dot-error,
+	.dot-idle,
 	.dot-offline {
 		right: -4%;
 		bottom: -4%;
@@ -187,6 +188,14 @@
 	.dot-unread {
 		right: -4%;
 		top: -4%;
+	}
+	/* online and ready: a steady green dot */
+	.dot-idle {
+		background: var(--st-done);
+	}
+	/* unread: blue, top right, so it never sits on the status dot */
+	.dot-unread {
+		background: var(--st-running);
 	}
 	.dot-running {
 		background: var(--st-running);

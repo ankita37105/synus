@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Pinned bot tile for the top of the bot-first sidebar: big avatar, name, optional label chip.
-	// Fixed width (w-tile) so 3 fit in a 300px sidebar with gaps. Selected = rounded raised plate.
+	// Fixed width (w-tile) 4 fit in a 300px sidebar (the grid decides) with gaps. Selected = rounded raised plate.
 	import type { BotSummary } from '$lib/bots/types';
 	import BotAvatar from './BotAvatar.svelte';
 	import { STATUS_TEXT, unreadText } from './BotListItem.svelte';
@@ -30,8 +30,8 @@
 	{href}
 	type={tag === 'button' ? 'button' : undefined}
 	{onclick}
-	class="pressable flex w-tile shrink-0 flex-col items-center gap-1 rounded-lg px-1 pb-2 pt-2.5 text-center {selected
-		? 'bg-raised'
+	class="pressable flex w-full min-w-0 max-w-[84px] flex-col items-center gap-1 rounded-lg px-1 pb-2 pt-2.5 text-center {selected
+		? 'bg-active'
 		: 'hover:bg-hover'} {bot.status === 'offline' ? 'opacity-60' : ''} {cls}"
 	aria-current={selected ? 'page' : undefined}
 	aria-label={aria}
@@ -48,7 +48,7 @@
 	{#if bot.label}
 		<span
 			class="block h-4 max-w-full truncate rounded-full px-1.5 text-micro leading-4 text-muted {selected
-				? 'bg-active'
+				? 'bg-sidebar'
 				: 'bg-raised'}"
 			aria-hidden="true">{bot.label}</span
 		>

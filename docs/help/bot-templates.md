@@ -27,11 +27,23 @@ A template's text was written by someone else. Read the instructions before you 
 ## Share one of your bots
 
 1. Open the bot's **Settings** tab and click **Share as template**. For your default bot, you can also open **Templates** and click **Share a bot**.
-2. Click **Create link**. Synus makes the template and an unlisted link.
-3. Click **Copy link** and send it to someone. Anyone with the link can add the bot.
-4. To stop sharing, click **Stop sharing**. The link stops working at once.
+2. Synus makes a card marked **Unpublished**. Only you can see it. Nothing is shared yet.
+3. Choose who can add the bot:
+   - **Public link**: click **Publish**. Synus makes a link. Anyone with the link can add the bot.
+   - **Team**: type the email of a Synus account and click **Share**. Add as many people as you like. Only accounts with that exact email can add the bot. Click **Remove** next to a person to take them off.
+4. For a public link, click **Copy link** and send it to someone. You can also click **Download file**.
+5. To stop sharing a public link, click **Stop sharing**. The link stops working at once.
 
-The share card says what the template keeps, such as the instructions and some memories.
+Click **View details** to see the template before you publish.
+
+The card says what the template keeps. The list is the same everywhere you add a template:
+
+| Included | Not included |
+|---|---|
+| Instructions | Passwords, keys and tokens |
+| Starting memories (a count) | Chat history |
+| Connectors you must connect yourself (a count) | Personal memories |
+| Routines, turned off | Custom code and files |
 
 What never goes into a template:
 
@@ -47,3 +59,5 @@ Use this when you would rather describe a bot than fill in a form.
 3. Read the proposal. Click **Edit** to change the name, shape, colour or instructions. Click **Create** to make the bot, or **Cancel** to drop it.
 
 The new bot's routines start off, like any template.
+
+For a quicker way with a single question, use **+** then **New bot** in the sidebar. See [Bots](bots.md#create-a-bot).

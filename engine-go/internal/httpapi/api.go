@@ -384,6 +384,8 @@ func New(deps Deps) http.Handler {
 	s.registerBoard(mux)           // board.go: task boards, blocked items, node board routes (Phase 6)
 	s.registerWorklog(mux)         // worklog.go: GET /api/bots/{id}/worklog
 	s.registerBrief(mux)           // brief.go: daily brief, brief settings, scheduler
+	s.registerReactions(mux)      // reactions.go: PUT/DELETE /api/messages/{id}/reactions/{emoji}
+	s.registerSearch(mux)         // search.go: GET /api/search/messages
 	s.registerInbox(mux)           // inbox.go: GET /api/inbox
 	s.ensureAutoSource()           // Auto on server runs (chat, missions, follow-ups) lists hub models
 

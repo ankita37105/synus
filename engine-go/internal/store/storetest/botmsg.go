@@ -393,6 +393,17 @@ func bmExchange(t *testing.T, st BotMsgStore, u, other string) {
 	if _, err := st.ListExchange(ctx, u, "nope"); !errors.Is(err, contracts.ErrNotFound) {
 		t.Fatalf("unknown exchange = %v, want ErrNotFound", err)
 	}
+	// Everything between a and b, either direction, oldest first; the other pair and user stay out.
+	bt, err := st.ListBotLinksBetween(ctx, u, "b", "a", 0)
+	if err != nil || len(bt) != 3 || bt[0].ID != root.ID || bt[1].ID != rep.ID || bt[2].ID != follow.ID {
+		t.Fatalf("links between b and a = %v %v", bt, err)
+	}
+	if bt, _ := st.ListBotLinksBetween(ctx, u, "a", "b", 2); len(bt) != 2 || bt[0].ID != rep.ID || bt[1].ID != follow.ID {
+		t.Fatalf("limited links = %v, want the newest two oldest-first", bt)
+	}
+	if bt, _ := st.ListBotLinksBetween(ctx, other, "a", "b", 0); len(bt) != 0 {
+		t.Fatalf("another user sees links between the bots: %v", bt)
+	}
 	// Links of a task: the ones it sent and the ones that created it.
 	ls, err := st.ListBotLinksForTask(ctx, u, "tA2")
 	if err != nil || len(ls) != 2 || ls[0].ID != rep.ID || ls[1].ID != follow.ID {

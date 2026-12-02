@@ -90,3 +90,24 @@ def test_install_overlay_ships_cli_and_merges_concurrency(tmp_path):
     assert (work / "bin" / "synus-mission").is_file()
     assert (home / "missions").is_dir()
     assert (work / "bin" / "synus-routine").is_file() and (home / "routines").is_dir()
+
+
+def test_plan_file_appends_fenced_block_within_cap(tmp_path):
+    plan = tmp_path / "plan.txt"
+    plan.write_text("- [done] Repo | ok\n\n- [running] API ```x\n", encoding="utf-8")
+    assert _run(tmp_path, "report", "--task", "t", "--plan-file", str(plan), "built", "api").returncode == 0
+    text = _read(tmp_path, "t")["text"]
+    assert text == "built api\n\n```plan\n- [done] Repo | ok\n- [running] API x\n```"
+    # The whole report is cut at 4000 by the node, so a long text gives way to the plan, never the reverse.
+    assert _run(tmp_path, "block", "--task", "t2", "--plan-file", str(plan), "y" * 5000).returncode == 0
+    text = _read(tmp_path, "t2")["text"]
+    assert len(text) <= 4000 and text.endswith("```") and "- [done] Repo | ok" in text
+
+
+def test_plan_file_errors_and_stdin(tmp_path):
+    assert _run(tmp_path, "report", "--task", "t", "--plan-file", str(tmp_path / "missing"), "x").returncode == 2
+    empty = tmp_path / "empty.txt"
+    empty.write_text("\n", encoding="utf-8")
+    assert _run(tmp_path, "report", "--task", "t", "--plan-file", str(empty)).returncode == 2  # still needs text
+    assert _run(tmp_path, "report", "--task", "t", "--plan-file", str(empty), "x").returncode == 0
+    assert _read(tmp_path, "t")["text"] == "x"

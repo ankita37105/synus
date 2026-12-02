@@ -32,6 +32,7 @@
 	import ConnectModal from '$lib/components/connectors/ConnectModal.svelte';
 	import CustomMcpModal from '$lib/components/connectors/CustomMcpModal.svelte';
 	import GoogleScopesModal from '$lib/components/connectors/GoogleScopesModal.svelte';
+	import PluginsDialog from '$lib/components/connectors/PluginsDialog.svelte';
 	import NodeLocalModal from '$lib/components/connectors/NodeLocalModal.svelte';
 	import ConnectorActivity from '$lib/components/connectors/ConnectorActivity.svelte';
 	import PrivateModeModal from '$lib/components/connectors/PrivateModeModal.svelte';
@@ -54,6 +55,7 @@
 	let nodeEntry = $state<CatalogEntry | null>(null);
 	let customOpen = $state(false);
 	let googleOpen = $state(false);
+	let pluginsOpen = $state(false);
 	let toRemove = $state<Connector | null>(null);
 	let tab = $state<'accounts' | 'activity'>('accounts');
 	let privateFor = $state<Connector | null>(null);
@@ -193,7 +195,8 @@
 	const github = $derived(availOf('github'));
 </script>
 
-<div class="mb-8">
+<div class="mb-8 flex flex-wrap items-center gap-3">
+	<Button variant="primary" size="sm" onclick={() => (pluginsOpen = true)}><Icon name="plug" size={14} /> Plugins</Button>
 	<Segmented
 		label="Connectors view"
 		size="sm"
@@ -305,6 +308,21 @@
 </SettingsSection>
 {/if}
 
+<PluginsDialog
+	open={pluginsOpen}
+	{catalog}
+	{connectors}
+	busy={busy}
+	builtins={[
+		{ type: 'google', name: 'Google', description: 'Gmail, Calendar and Drive. You choose what your bots can do.', unavailable: google?.enabled ? '' : 'Not configured on this Synus yet' },
+		{ type: 'github', name: 'GitHub', description: 'Search code and read repositories, open issues and comment.', unavailable: github?.enabled ? '' : 'Not configured on this Synus yet' }
+	]}
+	onclose={() => (pluginsOpen = false)}
+	onadd={connectEntryDirect}
+	onaddbuiltin={(t) => (t === 'google' && (google?.scopes_available?.length ?? 0) > 0 ? (googleOpen = true) : startBuiltin(t))}
+	onremove={(c) => (toRemove = c)}
+	oncustom={() => (customOpen = true)}
+/>
 <ConnectModal entry={connectEntry} onclose={() => (connectEntry = null)} ondone={finished} />
 <NodeLocalModal entry={nodeEntry} onclose={() => (nodeEntry = null)} ondone={(e) => finished(e)} />
 <CustomMcpModal open={customOpen} onclose={() => (customOpen = false)} ondone={customDone} />

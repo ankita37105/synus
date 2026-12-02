@@ -1,6 +1,7 @@
 <script lang="ts">
 	// The bot-first sidebar: pinned tiles, bots by folder, hidden bots, then Inbox / Connectors and
 	// the account menu. Chats of a bot live in the right panel, not here.
+	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { Bot, BotFolder } from '$lib/api/types';
@@ -24,6 +25,7 @@
 	import SidebarAgents from '../SidebarAgents.svelte';
 	import SidebarChannels from '../channels/SidebarChannels.svelte';
 	import NewChannelModal from '../channels/NewChannelModal.svelte';
+	import { sidebarRail } from '$lib/state/sidebarRail.svelte';
 	import BotAvatar from '../bots/BotAvatar.svelte';
 	import { channels } from '$lib/state/channels.svelte';
 	import { channelHref } from '$lib/channels/rows';
@@ -36,8 +38,10 @@
 
 	interface Props {
 		onnavigate?: () => void;
+		/** the desktop aside: may collapse to the avatar rail */
+		railable?: boolean;
 	}
-	let { onnavigate }: Props = $props();
+	let { onnavigate, railable = false }: Props = $props();
 
 	const path = $derived(page.url.pathname);
 
@@ -201,6 +205,150 @@
 		}
 	}
 
+	// ---- bot actions: pin, rename, hide, archive (same calls as the rest of the app) ----
+	async function patchBot(b: Bot, p: Parameters<typeof bots.patch>[1]) {
+		try {
+			await bots.patch(b.id, p);
+		} catch (err) {
+			toast.err(err);
+		}
+	}
+	async function makeMain(b: Bot) {
+		try {
+			await bots.makeMain(b.id);
+			toast.ok(`${b.name} is now your main bot`);
+		} catch (err) {
+			toast.err(err);
+		}
+	}
+	async function archiveBot(b: Bot) {
+		try {
+			await bots.archive(b.id);
+			if (bots.currentId === b.id && bots.default && bots.default.id !== b.id) void goto(botHref(bots.default));
+		} catch (err) {
+			toast.err(err);
+		}
+	}
+	// inline rename (double-click the name, or Rename in the menu); a bot with no row on screen gets a dialog
+	let renamingId = $state<string | null>(null);
+	let renameBotFor = $state<Bot | null>(null);
+	let renameBotName = $state('');
+	/** the row's link for a bot, to put focus back on after an inline edit */
+	function rowLink(id: string): HTMLElement | null {
+		return bodyEl?.querySelector<HTMLElement>(`[data-bot-id="${CSS.escape(id)}"] a`) ?? null;
+	}
+	async function saveBotName(b: Bot, name: string | null) {
+		const inline = renamingId === b.id;
+		renamingId = null;
+		renameBotFor = null;
+		if (inline) {
+			await tick();
+			// only when focus fell to the page; a blur toward another control keeps its target
+			const a = document.activeElement;
+			if (!a || a === document.body) rowLink(b.id)?.focus();
+		}
+		if (name && name !== b.name) await patchBot(b, { name });
+	}
+	function startBotRename(b: Bot) {
+		if (bodyEl?.querySelector(`[data-bot-id="${CSS.escape(b.id)}"] [data-testid="bot-row"]`)) renamingId = b.id;
+		else {
+			renameBotName = b.name;
+			renameBotFor = b;
+		}
+	}
+
+	// ---- right-click / long-press menu on a bot row or tile ----
+	let ctx = $state<{ bot: Bot; x: number; y: number } | null>(null);
+	let ctxEl = $state<HTMLDivElement | null>(null);
+	let ctxOpener: HTMLElement | null = null;
+	/** close the menu; with `restore` focus goes back to what opened it (if still on the page) */
+	function closeCtx(restore = false) {
+		const o = ctxOpener;
+		ctx = null;
+		ctxOpener = null;
+		if (restore && o?.isConnected) o.focus();
+	}
+	function ctxMenu(node: HTMLElement) {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let sx = 0;
+		let sy = 0;
+		let fired = false;
+		const open = (x: number, y: number) => {
+			const b = bots.byId(node.dataset.botId);
+			if (!b) return;
+			const a = document.activeElement;
+			ctxOpener = (a && a !== document.body ? (a as HTMLElement) : node.querySelector<HTMLElement>('a, button')) ?? null;
+			ctx = { bot: b, x, y };
+		};
+		const clear = () => clearTimeout(timer);
+		const oncontextmenu = (e: MouseEvent) => {
+			e.preventDefault();
+			open(e.clientX, e.clientY);
+		};
+		const ondown = (e: PointerEvent) => {
+			if (e.pointerType !== 'touch') return;
+			sx = e.clientX;
+			sy = e.clientY;
+			fired = false;
+			clear();
+			timer = setTimeout(() => {
+				fired = true;
+				open(sx, sy);
+			}, 550);
+		};
+		const onmove = (e: PointerEvent) => {
+			if (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10) clear();
+		};
+		const onclickCap = (e: MouseEvent) => {
+			if (!fired) return;
+			fired = false;
+			e.preventDefault();
+			e.stopPropagation();
+		};
+		node.addEventListener('contextmenu', oncontextmenu);
+		node.addEventListener('pointerdown', ondown);
+		node.addEventListener('pointermove', onmove);
+		node.addEventListener('pointerup', clear);
+		node.addEventListener('pointercancel', clear);
+		node.addEventListener('click', onclickCap, true);
+		return {
+			destroy() {
+				clear();
+				node.removeEventListener('contextmenu', oncontextmenu);
+				node.removeEventListener('pointerdown', ondown);
+				node.removeEventListener('pointermove', onmove);
+				node.removeEventListener('pointerup', clear);
+				node.removeEventListener('pointercancel', clear);
+				node.removeEventListener('click', onclickCap, true);
+			}
+		};
+	}
+	$effect(() => {
+		if (ctx && ctxEl) ctxEl.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+	});
+	function ctxKey(e: KeyboardEvent) {
+		if (!ctx) return;
+		if (e.key === 'Escape') {
+			closeCtx(true);
+			return;
+		}
+		if (e.key === 'Tab') {
+			e.preventDefault();
+			closeCtx(true);
+			return;
+		}
+		if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+		const its = [...(ctxEl?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+		const i = its.indexOf(document.activeElement as HTMLElement);
+		e.preventDefault();
+		if (e.key === 'Home') its[0]?.focus();
+		else if (e.key === 'End') its[its.length - 1]?.focus();
+		else its[(i + (e.key === 'ArrowDown' ? 1 : -1) + its.length) % its.length]?.focus();
+	}
+	function ctxOutside(e: PointerEvent) {
+		if (ctx && !(e.target as Element | null)?.closest('[data-testid="bot-ctx-menu"]')) closeCtx();
+	}
+
 	// ---- archived bots: loaded once the list is, restored from the group at the bottom ----
 	let archivedLoaded = false;
 	$effect(() => {
@@ -249,13 +397,154 @@
 		await goto('/', { replaceState: true });
 	}
 
+	// ---- collapsed rail (desktop sidebar only): the layout narrows its aside from sidebarRail ----
+	const railOk = $derived(railable);
+	const rail = $derived(sidebarRail.on);
+	const compact = $derived(railOk && rail);
+	const setRail = (v: boolean) => sidebarRail.set(v);
+	const railBots = $derived([...pinned, ...shown.filter((b) => !pinned.some((p) => p.id === b.id))]);
+
+	// ---- "More unreads" pill: unread rows below the visible part of the list ----
+	let bodyEl = $state<HTMLDivElement | null>(null);
+	let moreBelow = $state(false);
+	const UNREAD_SEL = '[data-testid="bot-row-unread"], [data-testid="channel-row-unread"], [data-compact] [data-testid="bot-avatar-unread"]';
+	function unreadBelow(): HTMLElement | null {
+		if (!bodyEl) return null;
+		const edge = bodyEl.getBoundingClientRect().bottom;
+		for (const el of bodyEl.querySelectorAll<HTMLElement>(UNREAD_SEL)) {
+			if (el.getBoundingClientRect().top >= edge - 4) return el;
+		}
+		return null;
+	}
+	function measure() {
+		moreBelow = unreadBelow() !== null;
+	}
+	function jumpToUnread() {
+		const calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+		const target = unreadBelow();
+		if (!target) return;
+		target.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+		// keyboard users land on the row they were sent to, without a second scroll jump
+		const row = target.closest<HTMLElement>('a, button') ?? target.closest<HTMLElement>('li, [data-bot-id]')?.querySelector<HTMLElement>('a, button');
+		row?.focus({ preventScroll: true });
+	}
+	$effect(() => {
+		const el = bodyEl;
+		if (!el) return;
+		const raf = () => requestAnimationFrame(measure);
+		el.addEventListener('scroll', measure, { passive: true });
+		const ro = new ResizeObserver(raf);
+		ro.observe(el);
+		const mo = new MutationObserver(raf);
+		mo.observe(el, { childList: true, subtree: true });
+		raf();
+		return () => {
+			el.removeEventListener('scroll', measure);
+			ro.disconnect();
+			mo.disconnect();
+		};
+	});
+
 	const rowCls = 'sb-row pressable flex min-h-8 items-center gap-2 rounded-ctl px-2.5 text-[13px] [@media(pointer:coarse)]:min-h-11';
 	const itemCls = 'pressable flex w-full min-h-9 items-center gap-2.5 rounded-ctl px-2.5 text-left text-sm hover:bg-hover [@media(pointer:coarse)]:min-h-11';
 </script>
 
+{#snippet newMenu(mode: 'full' | 'rail')}
+	<Menu align={mode === 'rail' ? 'start' : 'end'} width="w-52">
+		{#snippet trigger({ toggle, open, controls })}
+			<button
+				bind:this={newBtn}
+				type="button"
+				class="pressable grid place-items-center rounded-full text-muted hover:bg-hover hover:text-fg {mode === 'rail' ? 'h-9 w-9 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11' : 'h-8 w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
+				aria-label="New"
+				aria-haspopup="menu"
+				aria-expanded={open}
+				aria-controls={controls}
+				data-testid="sidebar-new"
+				onclick={toggle}><Icon name="plus" size={16} /></button
+			>
+		{/snippet}
+		{#snippet children({ close })}
+			<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); newBtn?.focus(); openNewBot(); }}>
+				<Icon name="bot" size={14} /> New bot
+			</button>
+			<button type="button" role="menuitem" class={itemCls} data-testid="sidebar-new-channel" onclick={() => { close(); newChannelOpen = true; }}>
+				<Icon name="users" size={14} /> New channel
+			</button>
+			<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); newBtn?.focus(); openNewFolder(); }}>
+				<Icon name="folder" size={14} /> New folder
+			</button>
+		{/snippet}
+	</Menu>
+{/snippet}
+
+{#snippet accountItems(close: () => void)}
+	{#each accountLinks as l (l.href)}
+		<a
+			href={l.href}
+			role="menuitem"
+			class={itemCls}
+			data-testid="user-menu-{l.label.toLowerCase()}"
+			onclick={() => { close(); onnavigate?.(); }}
+		>
+			<Icon name={l.icon} size={14} class="text-muted" />{l.label}
+		</a>
+	{/each}
+	<div class="my-1 border-t border-border"></div>
+	<button type="button" role="menuitem" class={itemCls} data-testid="user-menu-logout" onclick={() => { close(); void logout(); }}>
+		<Icon name="logout" size={14} class="text-muted" />Log out
+	</button>
+{/snippet}
+
+{#snippet botActions(b: Bot, close: () => void)}
+	<button type="button" role="menuitem" class={itemCls} data-testid="bot-pin" onclick={() => { close(); void patchBot(b, { pinned: !b.pinned }); }}>
+		<Icon name={b.pinned ? 'pin-off' : 'pin'} size={14} class="text-muted" />{b.pinned ? 'Unpin' : 'Pin'}
+	</button>
+	<button type="button" role="menuitem" class={itemCls} data-testid="bot-rename" onclick={() => { close(); startBotRename(b); }}>
+		<Icon name="compose" size={14} class="text-muted" />Rename
+	</button>
+	{#each bots.folders.filter((f) => f.id !== b.folder_id) as f (f.id)}
+		<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-to" data-folder-id={f.id} onclick={() => { close(); void moveBot(b, f.id); }}>
+			<Icon name="folder" size={14} class="text-muted" /><span class="truncate">Move to {f.name}</span>
+		</button>
+	{/each}
+	{#if b.folder_id && folderIds.has(b.folder_id)}
+		<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-out" onclick={() => { close(); void moveBot(b, null); }}>
+			<Icon name="folder" size={14} class="text-muted" />Remove from folder
+		</button>
+	{/if}
+	{#if !bots.folders.length}
+		<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); openNewFolder(); }}>
+			<Icon name="folder" size={14} class="text-muted" />New folder
+		</button>
+	{/if}
+	{#if !b.is_default && !b.archived_at}
+		<button type="button" role="menuitem" class={itemCls} data-testid="bot-make-main" onclick={() => { close(); void makeMain(b); }}>
+			<Icon name="check" size={14} class="text-muted" />Make main bot
+		</button>
+	{/if}
+	{#if !b.is_default}
+		<button type="button" role="menuitem" class={itemCls} data-testid="bot-hide" onclick={() => { close(); void patchBot(b, { hidden: !b.hidden }); }}>
+			<Icon name={b.hidden ? 'eye' : 'eye-off'} size={14} class="text-muted" />{b.hidden ? 'Show in sidebar' : 'Hide'}
+		</button>
+		<button type="button" role="menuitem" class={itemCls} data-testid="bot-archive" onclick={() => { close(); void archiveBot(b); }}>
+			<Icon name="archive" size={14} class="text-muted" />Archive
+		</button>
+	{/if}
+{/snippet}
+
 {#snippet botRow(b: Bot)}
-	<div data-bot-id={b.id} class="group relative">
-		<BotListItem bot={summaryOf(b)} href={botHref(b)} selected={bots.currentId === b.id} onclick={onnavigate} />
+	<div data-bot-id={b.id} class="group relative [-webkit-touch-callout:none]" use:ctxMenu>
+		<BotListItem
+			bot={summaryOf(b)}
+			href={botHref(b)}
+			selected={bots.currentId === b.id}
+			onclick={onnavigate}
+			renaming={renamingId === b.id}
+			reserveMenu
+			onrename={(n) => void saveBotName(b, n)}
+			onrequestrename={() => startBotRename(b)}
+		/>
 		<div class="absolute right-1 top-1.5">
 			<Menu align="end" width="w-56">
 				{#snippet trigger({ toggle, open, controls })}
@@ -270,31 +559,58 @@
 						onclick={toggle}><Icon name="more" size={14} /></button
 					>
 				{/snippet}
-				{#snippet children({ close })}
-					{#each bots.folders.filter((f) => f.id !== b.folder_id) as f (f.id)}
-						<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-to" data-folder-id={f.id} onclick={() => { close(); void moveBot(b, f.id); }}>
-							<Icon name="folder" size={14} class="text-muted" /><span class="truncate">Move to {f.name}</span>
-						</button>
-					{/each}
-					{#if b.folder_id && folderIds.has(b.folder_id)}
-						<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-out" onclick={() => { close(); void moveBot(b, null); }}>
-							<Icon name="folder" size={14} class="text-muted" />Remove from folder
-						</button>
-					{/if}
-					{#if !bots.folders.length}
-						<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); openNewFolder(); }}>
-							<Icon name="folder" size={14} class="text-muted" />New folder
-						</button>
-					{/if}
-				{/snippet}
+					{#snippet children({ close })}
+						{@render botActions(b, close)}
+					{/snippet}
 			</Menu>
 		</div>
 	</div>
 	{#if bots.currentId === b.id}<SidebarAgents {onnavigate} />{/if}
 {/snippet}
 
-<div class="sb flex h-full w-full flex-col bg-sidebar" data-testid="bot-sidebar">
-	<div class="flex h-12 shrink-0 items-center justify-between pl-4 pr-2">
+<div class="sb flex h-full w-full flex-col bg-sidebar" data-testid="bot-sidebar" data-rail={compact || undefined}>
+{#if compact}
+	<div class="flex shrink-0 flex-col items-center gap-1 pb-1 pt-2">
+		<button
+			type="button"
+			class="pressable grid h-9 w-9 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+			aria-label="Expand sidebar"
+			title="Expand sidebar"
+			data-testid="sidebar-expand"
+			onclick={() => setRail(false)}><Icon name="sidebar-right" size={16} class="-scale-x-100" /></button
+		>
+		{@render newMenu('rail')}
+	</div>
+	<div class="relative min-h-0 flex-1">
+		<div class="sb-body flex h-full flex-col items-center gap-1 overflow-y-auto overscroll-auto px-1 pb-2" data-testid="sidebar-body" bind:this={bodyEl}>
+			{#each railBots as b (b.id)}
+				<BotListItem compact bot={summaryOf(b)} href={botHref(b)} selected={bots.currentId === b.id} onclick={onnavigate} />
+			{/each}
+			{#if !searching}<SidebarChannels {onnavigate} compact />{/if}
+		</div>
+		{#if moreBelow}
+			<button type="button" class="pressable absolute bottom-2 left-1/2 grid h-8 w-8 -translate-x-1/2 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 place-items-center rounded-full bg-inverse text-on-inverse shadow-pop" aria-label="More unreads" data-testid="more-unreads" onclick={jumpToUnread}><Icon name="arrow-up" size={14} class="rotate-180" /></button>
+		{/if}
+	</div>
+	<div class="flex flex-col items-center gap-1 border-t border-border py-2">
+		<a
+			href="/settings/connectors"
+			onclick={onnavigate}
+			class="sb-row pressable grid h-9 w-9 place-items-center rounded-full text-muted hover:text-fg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+			aria-label="Connectors"
+			title="Connectors"><Icon name="plug" size={16} /></a
+		>
+		<Menu direction="up" align="start" width="w-60">
+			{#snippet trigger({ toggle, open, controls })}
+				<button type="button" class="pressable grid h-9 w-9 place-items-center rounded-full [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11" aria-label="Account menu" aria-haspopup="menu" aria-expanded={open} aria-controls={controls} onclick={toggle}>
+					<Avatar name={app.user?.name ?? ''} size={26} />
+				</button>
+			{/snippet}
+			{#snippet children({ close })}{@render accountItems(close)}{/snippet}
+		</Menu>
+	</div>
+{:else}
+	<div class="flex h-12 shrink-0 items-center gap-0.5 pl-4 pr-2">
 		<a href="/chat" class="flex min-h-11 items-center pr-2" onclick={onnavigate} aria-label="Synus home"><Logo size={20} /></a>
 		<span class="flex-1"></span>
 		<a
@@ -305,32 +621,17 @@
 			data-testid="sidebar-new-chat"
 			onclick={onnavigate}><Icon name="compose" size={15} /></a
 		>
-		<Menu align="end" width="w-52">
-			{#snippet trigger({ toggle, open, controls })}
-				<button
-					bind:this={newBtn}
-					type="button"
-					class="pressable grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
-					aria-label="New"
-					aria-haspopup="menu"
-					aria-expanded={open}
-					aria-controls={controls}
-					data-testid="sidebar-new"
-					onclick={toggle}><Icon name="plus" size={16} /></button
-				>
-			{/snippet}
-			{#snippet children({ close })}
-				<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); newBtn?.focus(); openNewBot(); }}>
-					<Icon name="bot" size={14} /> New bot
-				</button>
-				<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); newBtn?.focus(); openNewFolder(); }}>
-					<Icon name="folder" size={14} /> New folder
-				</button>
-				<button type="button" role="menuitem" class={itemCls} data-testid="sidebar-new-channel" onclick={() => { close(); newChannelOpen = true; }}>
-					<Icon name="users" size={14} /> New channel
-				</button>
-			{/snippet}
-		</Menu>
+		{@render newMenu('full')}
+		{#if railOk}
+			<button
+				type="button"
+				class="pressable grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+				aria-label="Collapse sidebar"
+				title="Collapse sidebar"
+				data-testid="sidebar-collapse"
+				onclick={() => setRail(true)}><Icon name="sidebar-right" size={16} class="-scale-x-100" /></button
+			>
+		{/if}
 	</div>
 
 	<div class="px-3 pb-2">
@@ -342,16 +643,38 @@
 				aria-label="Search bots"
 				placeholder="Search"
 				autocomplete="off"
-				class="pressable h-8 w-full rounded-ctl border border-border bg-transparent pl-8 pr-2 text-[16px] text-fg placeholder:text-subtle hover:border-input-border-hover focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft md:text-sm [@media(pointer:coarse)]:h-11"
+				class="pressable h-8 w-full rounded-ctl border border-transparent bg-raised pl-8 pr-2 text-[16px] text-fg placeholder:text-subtle hover:border-input-border-hover focus:border-accent focus:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft md:text-sm [@media(pointer:coarse)]:h-11"
 			/>
 		</div>
 	</div>
 
-	<div class="sb-body min-h-0 flex-1 overflow-y-auto overscroll-auto px-2 pb-2" data-testid="sidebar-body">
+	<div class="relative min-h-0 flex-1">
+	<div class="sb-body h-full overflow-y-auto overscroll-auto px-2 pb-2" data-testid="sidebar-body" bind:this={bodyEl}>
 		{#if pinned.length}
-			<div class="mb-2 flex flex-wrap gap-1" data-testid="pinned-bots">
+			<div class="mb-2 grid grid-cols-[repeat(auto-fill,minmax(66px,1fr))] justify-items-center gap-1" data-testid="pinned-bots">
 				{#each pinned as b (b.id)}
-					<BotTile bot={summaryOf(b)} href={botHref(b)} selected={bots.currentId === b.id} onclick={onnavigate} />
+					<div data-bot-id={b.id} use:ctxMenu class="group relative flex w-full justify-center [-webkit-touch-callout:none]">
+						<BotTile bot={summaryOf(b)} href={botHref(b)} selected={bots.currentId === b.id} onclick={onnavigate} />
+						<div class="absolute right-0 top-0">
+							<Menu align="end" width="w-56">
+								{#snippet trigger({ toggle, open, controls })}
+									<button
+										type="button"
+										class="pressable grid h-6 w-6 place-items-center rounded-full bg-sidebar text-subtle hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {open ? 'opacity-100' : 'opacity-0'}"
+										aria-label="Options for {b.name}"
+										aria-haspopup="menu"
+										aria-expanded={open}
+										aria-controls={open ? controls : undefined}
+										data-testid="bot-tile-menu"
+										onclick={toggle}><Icon name="more" size={12} /></button
+									>
+								{/snippet}
+								{#snippet children({ close })}
+									{@render botActions(b, close)}
+								{/snippet}
+							</Menu>
+						</div>
+					</div>
 				{/each}
 			</div>
 		{/if}
@@ -384,7 +707,7 @@
 				<FolderHeader name="Unassigned" count={s.total} {collapsed} controls={listId} ontoggle={() => (unassignedOpen = !unassignedOpen)} />
 			{/if}
 			{#if !collapsed}
-				<ul id={listId} class="flex flex-col gap-px">
+				<ul id={listId} role="list" class="flex flex-col gap-px">
 					{#each s.items as b (b.id)}<li>{@render botRow(b)}</li>{/each}
 				</ul>
 			{/if}
@@ -409,7 +732,7 @@
 					ontoggle={() => (hiddenOpen = !hiddenOpen)}
 				/>
 				{#if searching || hiddenOpen}
-					<ul id="sb-list-hidden" class="flex flex-col gap-px">
+					<ul id="sb-list-hidden" role="list" class="flex flex-col gap-px">
 						{#each shownHidden as b (b.id)}<li>{@render botRow(b)}</li>{/each}
 					</ul>
 				{/if}
@@ -426,7 +749,7 @@
 					ontoggle={() => (archivedOpen = !archivedOpen)}
 				/>
 				{#if archivedOpen}
-					<ul id="sb-list-archived" class="flex flex-col gap-px">
+					<ul id="sb-list-archived" role="list" class="flex flex-col gap-px">
 						{#each bots.archived as b (b.id)}
 							<li class="flex items-center gap-2.5 rounded-card px-2 py-1.5" data-testid="archived-bot-row" data-bot-id={b.id}>
 								<BotAvatar look={botLook(b)} size="sm" class="shrink-0 opacity-60" />
@@ -440,6 +763,15 @@
 		{/if}
 
 		{#if !searching}<SidebarChannels {onnavigate} />{/if}
+	</div>
+	{#if moreBelow}
+		<button
+			type="button"
+			class="pressable absolute bottom-3 left-1/2 flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full bg-inverse px-3 text-meta font-medium text-on-inverse shadow-pop [@media(pointer:coarse)]:h-11"
+			data-testid="more-unreads"
+			onclick={jumpToUnread}><Icon name="arrow-up" size={12} class="rotate-180" />More unreads</button
+		>
+	{/if}
 	</div>
 
 	{#if live.status !== 'open' && live.status !== 'idle'}
@@ -481,11 +813,12 @@
 		<a
 			href="/settings/connectors"
 			onclick={onnavigate}
-			class="{rowCls} {settings.open && settings.section === 'connectors' ? 'is-on text-fg' : 'text-muted hover:text-fg'}"
+			aria-label="Connectors — connect apps"
+			class="sb-row pressable mt-1 flex h-9 w-full items-center justify-center gap-2 rounded-full border border-border-strong text-[13px] font-medium [@media(pointer:coarse)]:h-11 {settings.open && settings.section === 'connectors' ? 'is-on text-fg' : 'text-fg-2 hover:text-fg'}"
 			aria-current={settings.open && settings.section === 'connectors' ? 'page' : undefined}
 		>
 			<Icon name="plug" size={15} />
-			<span class="flex-1">Connectors</span>
+			<span>Connect apps</span>
 		</a>
 	</nav>
 
@@ -509,23 +842,7 @@
 						</span>
 					</button>
 				{/snippet}
-				{#snippet children({ close })}
-					{#each accountLinks as l (l.href)}
-						<a
-							href={l.href}
-							role="menuitem"
-							class={itemCls}
-							data-testid="user-menu-{l.label.toLowerCase()}"
-							onclick={() => { close(); onnavigate?.(); }}
-						>
-							<Icon name={l.icon} size={14} class="text-muted" />{l.label}
-						</a>
-					{/each}
-					<div class="my-1 border-t border-border"></div>
-					<button type="button" role="menuitem" class={itemCls} data-testid="user-menu-logout" onclick={() => { close(); void logout(); }}>
-						<Icon name="logout" size={14} class="text-muted" />Log out
-					</button>
-				{/snippet}
+				{#snippet children({ close })}{@render accountItems(close)}{/snippet}
 			</Menu>
 		</div>
 		<button
@@ -547,7 +864,35 @@
 			<Icon name="sliders" size={15} />
 		</button>
 	</div>
+{/if}
 </div>
+
+<svelte:window onkeydown={ctxKey} onpointerdown={ctxOutside} onresize={() => closeCtx()} />
+
+{#if ctx}
+	{@const c = ctx}
+	<div
+		bind:this={ctxEl}
+		role="menu"
+		aria-label="Options for {c.bot.name}"
+		data-testid="bot-ctx-menu"
+		class="fixed z-popover max-h-[calc(100dvh-1rem)] w-56 overflow-y-auto rounded-card border border-border bg-raised p-1 shadow-pop"
+		style="left:{Math.max(8, Math.min(c.x, (typeof innerWidth === 'number' ? innerWidth : 1000) - 232))}px;top:{Math.max(8, Math.min(c.y, (typeof innerHeight === 'number' ? innerHeight : 800) - 300))}px"
+	>
+		{@render botActions(c.bot, () => closeCtx(true))}
+	</div>
+{/if}
+
+<Modal open={!!renameBotFor} title="Rename bot" width="max-w-sm" onclose={() => (renameBotFor = null)}>
+	<form onsubmit={(e) => { e.preventDefault(); if (renameBotFor) void saveBotName(renameBotFor, renameBotName.trim()); }} novalidate>
+		<Input label="Name" bind:value={renameBotName} required autocomplete="off" />
+		<button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">Save</button>
+	</form>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (renameBotFor = null)}>Cancel</Button>
+		<Button variant="primary" onclick={() => renameBotFor && saveBotName(renameBotFor, renameBotName.trim())}>Save</Button>
+	{/snippet}
+</Modal>
 
 <NewBotDialog bind:open={newBotOpen} folderId={newBotFolder} />
 

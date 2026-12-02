@@ -207,7 +207,7 @@
 	aria-labelledby="{uid}-title"
 	aria-describedby={subtitle ? `${uid}-sub` : undefined}
 	aria-keyshortcuts={!locked && options.length ? options.slice(0, 26).map((_, i) => letterOf(i)).join(' ') : undefined}
-	class="choice rise relative rounded-card border border-border bg-surface text-fg outline-none focus-visible:outline-2 {compact
+	class="choice rise relative rounded-[20px] bg-bubble-bot text-fg outline-none focus-visible:outline-2 {compact
 		? 'p-3'
 		: 'p-4'} {cardState === 'expired' ? 'opacity-60' : ''} {cardState === 'done' ? 'py-2.5' : ''} {cls}"
 	data-testid="choice-card"
@@ -219,7 +219,6 @@
 		<!-- settled: one compact row -->
 		<div class="flex min-w-0 items-center gap-2.5" data-testid="choice-picked">
 			<span id="{uid}-title" class="sr-only">{title}</span>
-			<Icon name="check" size={16} class="shrink-0 text-done" />
 			{#if pickedOption && letterOf(pickedIndex)}
 				<span class="key key-done" aria-hidden="true">{letterOf(pickedIndex)}</span>
 			{/if}
@@ -230,13 +229,14 @@
 			{#if undoLeft > 0}
 				<button
 					type="button"
-					class="pressable ml-auto shrink-0 rounded-full px-2.5 py-1 text-meta text-muted hover:bg-hover hover:text-fg"
+					class="pressable shrink-0 rounded-full px-2.5 py-1 {compact ? 'ml-auto' : ''} text-meta text-muted hover:bg-hover hover:text-fg"
 					data-testid="choice-undo"
 					onclick={undo}
 				>
 					Undo <span class="tabular-nums text-subtle">{undoLeft}s</span>
 				</button>
 			{/if}
+			<Icon name="check" size={16} class="ml-auto shrink-0 text-done {undoLeft > 0 ? '!ml-0' : ''}" />
 		</div>
 	{:else if cardState === 'expired'}
 		<div class="flex min-w-0 items-center gap-2.5" data-testid="choice-expired">
@@ -286,7 +286,7 @@
 				{#if longDetail}
 					<button
 						type="button"
-						class="pressable flex w-full items-center gap-1 border-t border-border px-3 py-1.5 text-meta text-subtle hover:text-fg"
+						class="pressable flex w-full items-center gap-1 px-3 py-1.5 text-meta text-subtle hover:text-fg"
 						aria-expanded={showDetail}
 						aria-controls="{uid}-detail"
 						data-testid="choice-detail-toggle"
@@ -371,7 +371,7 @@
 				<span class="min-w-0 flex-1">{errText}</span>
 				<button
 					type="button"
-					class="pressable shrink-0 rounded-full px-2.5 py-1 text-meta font-medium hover:bg-hover"
+					class="pressable shrink-0 rounded-full px-2.5 py-1 {compact ? 'ml-auto' : ''} text-meta font-medium hover:bg-hover"
 					data-testid="choice-retry"
 					onclick={retry}
 				>
@@ -391,7 +391,7 @@
 		flex-shrink: 0;
 		width: 24px;
 		height: 24px;
-		border-radius: var(--r-sm);
+		border-radius: 9999px;
 		border: 1px solid var(--border-strong);
 		background: var(--raised);
 		color: var(--muted);

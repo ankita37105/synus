@@ -13,6 +13,24 @@ const (
 // DefaultMissionDailyCap is the cycles-per-UTC-day cap when none is set.
 const DefaultMissionDailyCap = 200
 
+// MaxPlanSteps caps Mission.Plan.
+const MaxPlanSteps = 12
+
+// Plan step states.
+const (
+	StepPending = "pending"
+	StepRunning = "running"
+	StepDone    = "done"
+	StepBlocked = "blocked"
+)
+
+// PlanStep is one line of a mission plan.
+type PlanStep struct {
+	Title string `json:"title"`
+	State string `json:"state"` // pending | running | done | blocked
+	Note  string `json:"note,omitempty"`
+}
+
 // Mission is a thread's "keep working" loop. One per (user, thread).
 type Mission struct {
 	ThreadID    string   `json:"thread_id"`
@@ -28,6 +46,8 @@ type Mission struct {
 	Idle        int      `json:"idle"`         // consecutive cycles with nothing new
 	LastReport  string   `json:"last_report"`
 	Needs       []string `json:"needs"` // never nil when read from a store
+	// Plan is the agent's short step list for the mission (<= MaxPlanSteps); never nil.
+	Plan []PlanStep `json:"plan"`
 	// Auto: the chat was started on the Auto model, so every cycle re-picks the
 	// model and sends the helpers' roster (contract 4.3).
 	Auto      bool  `json:"-"`

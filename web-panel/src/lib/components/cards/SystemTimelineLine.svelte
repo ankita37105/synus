@@ -61,6 +61,12 @@
 			.finally(() => (loading = false));
 	});
 	const name = (id: string) => botDirectory.chip(id).name;
+	/** the read-only A ⇄ B conversation behind this exchange (the first link names both bots) */
+	const pairHref = $derived.by(() => {
+		const first = links?.[0];
+		if (!first || !first.from_bot_id || !first.to_bot_id) return '';
+		return `/b/${encodeURIComponent(first.from_bot_id)}/with/${encodeURIComponent(first.to_bot_id)}`;
+	});
 </script>
 
 {#if meta}
@@ -86,6 +92,11 @@
 								</li>
 							{/each}
 						</ol>
+						{#if pairHref}
+							<a href={pairHref} class="mt-2.5 inline-flex rounded-full border border-border px-3 py-1 text-micro font-medium text-muted hover:bg-hover hover:text-fg" data-testid="open-pair">
+								Open conversation
+							</a>
+						{/if}
 					{:else}
 						<p class="text-sm text-subtle">No messages to show.</p>
 					{/if}

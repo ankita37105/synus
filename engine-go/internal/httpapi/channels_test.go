@@ -379,3 +379,49 @@ func TestChannelMessageRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestPickResponder(t *testing.T) {
+	members := []contracts.ChannelMember{{BotID: "1", IsLead: true}, {BotID: "2"}, {BotID: "3"}}
+	bots := map[string]contracts.Bot{
+		"1": {ID: "1", Name: "Chief", Handle: "chief", Label: "Lead", Instructions: "Coordinate the team and answer general questions."},
+		"2": {ID: "2", Name: "Pip", Handle: "pip", Label: "Engineering", Instructions: "Fix bugs, review code, write tests for the backend."},
+		"3": {ID: "3", Name: "Dot", Handle: "dot", Label: "Design", Instructions: "Design mockups, colors and layouts."},
+	}
+	cases := []struct {
+		text, want, reason string
+	}{
+		{"can you fix the engineering bugs in this code", "2", "Engineering role"},
+		{"please review the design layouts", "3", "Design role"},
+		{"good morning", "1", ""},
+		{"", "1", ""},
+		{"the and for", "1", ""},
+	}
+	for _, c := range cases {
+		id, picked, why := pickResponder(c.text, members, bots)
+		if id != c.want || why != c.reason || picked != (c.want != "1") {
+			t.Errorf("pickResponder(%q) = %q,%v,%q want %q,%q", c.text, id, picked, why, c.want, c.reason)
+		}
+	}
+	// two members match: only the higher score (one bot) is picked
+	if id, _, _ := pickResponder("engineering design", members, bots); id != "3" {
+		t.Errorf("two matches = %q, want the higher scorer 3", id)
+	}
+	// the lead wins when it fits as well
+	bots["1"] = contracts.Bot{ID: "1", Name: "Chief", Handle: "chief", Instructions: "Fix bugs and review code."}
+	if id, _, _ := pickResponder("fix bugs and review code", members, bots); id != "1" {
+		t.Errorf("lead fits equally, got %q", id)
+	}
+	// single member: always the lead
+	if id, picked, _ := pickResponder("fix bugs", members[:1], bots); id != "1" || picked {
+		t.Errorf("single member got %q picked=%v", id, picked)
+	}
+}
+
+func TestMentionsMember(t *testing.T) {
+	h := map[string]string{"1": "chief", "2": "pip"}
+	for text, want := range map[string]bool{"@pip hi": true, "@everyone": true, "hi there": false, "@nobody": false, "a@pip.com": false} {
+		if got := mentionsMember(text, h); got != want {
+			t.Errorf("mentionsMember(%q)=%v want %v", text, got, want)
+		}
+	}
+}

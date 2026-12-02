@@ -96,6 +96,23 @@ export const botControlsApi = {
 		const r = await request<{ bots?: { id?: unknown; name?: unknown }[] }>('/api/bots');
 		return (r?.bots ?? []).filter((b) => b?.id).map((b) => ({ id: String(b.id), name: String(b.name ?? b.id) }));
 	},
+	/** a model-written first draft of a bot from its goal (POST /api/bots/draft); rejects when the hub cannot (503) */
+	draftBot: async (
+		goal: string,
+		signal?: AbortSignal
+	): Promise<{ name: string; label: string; instructions: string; shape: string; color: number }> => {
+		const r = await request<{ name?: unknown; label?: unknown; instructions?: unknown; shape?: unknown; color?: unknown }>(
+			'/api/bots/draft',
+			{ method: 'POST', body: { goal }, signal }
+		);
+		return {
+			name: String(r?.name ?? ''),
+			label: String(r?.label ?? ''),
+			instructions: String(r?.instructions ?? ''),
+			shape: String(r?.shape ?? ''),
+			color: Number(r?.color)
+		};
+	},
 	/** speech to text; the hub needs an OpenAI or Groq key (its 400 message says so) */
 	transcribe: async (audio: Blob, filename = 'voice.webm'): Promise<string> => {
 		const form = new FormData();

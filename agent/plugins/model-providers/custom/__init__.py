@@ -4,7 +4,7 @@ provider="custom" (Ollama, vLLM, llama.cpp, GLM-5.2 on ARK, …)."""
 from typing import Any
 from urllib.parse import urlparse
 
-from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, clamp_effort
+from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, clamp_effort, family_effort_policy
 from providers import register_provider
 from providers.base import ProviderProfile
 from utils import base_url_host_matches
@@ -81,6 +81,9 @@ class CustomProfile(ProviderProfile):
                 top_level["reasoning_effort"] = "default"
             elif effort:
                 top_level["reasoning_effort"] = clamp_effort(effort, OPENAI_COMPAT_WIRE_EFFORTS)
+                family = family_effort_policy(ctx.get("model"))
+                if family is not None:
+                    top_level["reasoning_effort"] = clamp_effort(effort, *family)
         return extra_body, top_level
 
     def fetch_models(

@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 type MockHooks = {
 	fastOnboard(): Promise<void>;
@@ -137,6 +138,7 @@ test.describe('projects and multiple servers', () => {
 
 		// ---- composer: Project picker (quick chat default) + Server picker (Auto default) ----
 		await page.getByRole('link', { name: 'New chat' }).first().click();
+		await openComposerOptions(page);
 		const projectPicker = page.getByTestId('project-picker');
 		await expect(projectPicker).toHaveAttribute('aria-label', 'Project: Quick chat');
 		const serverPicker = page.getByTestId('server-picker');

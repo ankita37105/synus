@@ -195,3 +195,31 @@ export function validConnectorKey(k: string): boolean {
 		return false;
 	}
 }
+
+// ---- plugins dialog (Marketplace / Yours) ----
+
+/** Well-known services shown first under "Featured" (only those present in the catalog). */
+const FEATURED_IDS = ['atlassian', 'linear', 'notion', 'slack', 'sentry', 'stripe', 'exa', 'github', 'google'];
+
+export const FEATURED = 'Featured';
+
+export function featuredOf(list: CatalogEntry[]): CatalogEntry[] {
+	const picked = list.filter((e) => FEATURED_IDS.some((f) => e.id === f || e.id.startsWith(`${f}-`) || e.id.startsWith(`${f}_`)));
+	return (picked.length >= 3 ? picked : list.slice(0, 8)).slice(0, 12);
+}
+
+/** Category list for the dialog's left rail: Featured first, then the catalog's own categories. */
+export function pluginCategories(list: CatalogEntry[]): string[] {
+	return list.length ? [FEATURED, ...categoriesOf(list)] : [];
+}
+
+/** Entries for one rail category; a search overrides the category. */
+export function pluginEntries(list: CatalogEntry[], query: string, category: string): CatalogEntry[] {
+	if (query.trim()) return filterCatalog(list, query, '');
+	return category === FEATURED || !category ? featuredOf(list) : filterCatalog(list, '', category);
+}
+
+/** Connected accounts of one service (several accounts per service are allowed). */
+export function accountsOf(connectors: Connector[], entry: Pick<CatalogEntry, 'id'>): Connector[] {
+	return connectors.filter((c) => c.catalog_id === entry.id || (!c.catalog_id && c.type === entry.id));
+}

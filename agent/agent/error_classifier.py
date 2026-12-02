@@ -600,7 +600,7 @@ UNSUPPORTED_PARAM_MARKERS = (
 # using this account" is route gating for the provider-fallback rung) nor the adjective in
 # "... not supported with reasoning models".
 _REASONING_FIELD_TOKEN = re.compile(
-    r"(?<![\w\-/])(?:reasoning_effort|thinking_config|thinking_budget|enable_thinking|thinkingconfig"
+    r"(?<![\w\-/])(?:reasoning_effort|chat_template_kwargs|thinking_config|thinking_budget|enable_thinking|thinkingconfig"
     r"|thinkingbudget|reasoning|thinking|think)(?![\w\-/])(?!\s+models?\b)"
 )
 
@@ -627,7 +627,11 @@ _REASONING_REQUIRED_MARKERS = (
 # only the disabled level is invalid, so the floor step-up (the weakest accepted level) is the
 # right recovery. Neither the strip rung nor its "unsupported" wording matches this message, so
 # without these markers the title lane fails outright instead of retrying at the floor.
-_REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
+_REASONING_LEVEL_REJECTION_MARKERS = (
+    "must be one of", "invalid value for",
+    # DeepSeek V4.1 relay: "reasoning_effort must be low, high, xhigh, max, or an integer ...".
+    "must be low", "must be minimal", "must be medium", "must be high",
+)
 
 
 def is_reasoning_level_rejection(error_msg: str) -> bool:

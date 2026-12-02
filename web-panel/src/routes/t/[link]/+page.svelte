@@ -13,6 +13,7 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import Logo from '$lib/components/Logo.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
+	import TemplateIncluded from '$lib/components/templates/TemplateIncluded.svelte';
 	import { prettyConnector, slugify } from '$lib/components/templates/templates';
 
 	const link = $derived(page.params.link ?? '');
@@ -116,6 +117,8 @@
 					>
 					{#if app.status !== 'authed'}<span class="text-meta text-subtle">You will be asked to log in first.</span>{/if}
 				</div>
+
+				<TemplateIncluded memories={m.memories?.length ?? 0} connectors={m.connectors?.length ?? 0} />
 
 				<p class="flex items-start gap-2 rounded-ctl bg-waiting-soft px-3 py-2 text-sm text-fg-2" data-testid="public-template-untrusted">
 					<Icon name="alert" size={15} class="mt-0.5 text-waiting" />

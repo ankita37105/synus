@@ -1,11 +1,12 @@
 import { test, expect } from '@playwright/test';
-import { showAllSteps } from './helpers';
+import { showAllSteps, openComposerOptions } from './helpers';
 
 test('subagent task shows steps, 2 subagents, an approval; approve -> done', async ({ page }) => {
 	await page.goto('/chat/new');
 	await expect(page.getByRole('heading', { level: 1 })).toContainText('Nova');
 
 	// Team is no longer a composer choice: subagents start on their own. Deep asks before publishing.
+	await openComposerOptions(page);
 	await page.getByRole('radio', { name: 'Deep' }).click();
 
 	await page.getByLabel('Message').fill('Create a mobile game inspired by Tetris');

@@ -414,3 +414,75 @@ func TestPostMessage_StampsBot(t *testing.T) {
 		t.Fatalf("messages = %v", msgs)
 	}
 }
+
+func TestBots_MakeMainBot(t *testing.T) {
+	b := newBotHarness(t)
+	tok := b.register("main@example.com")
+	other := b.register("main2@example.com")
+	uid := userOfTok(t, b, tok)
+	oldID := botsOf(b.must(200, b.call("GET", "/api/bots", tok, nil), "list"))[0]["id"].(string)
+	newID := b.must(201, b.call("POST", "/api/bots", tok, map[string]any{"name": "Researcher"}), "create")["bot"].(map[string]any)["id"].(string)
+	foreign := b.must(201, b.call("POST", "/api/bots", other, map[string]any{"name": "Theirs"}), "create other")["bot"].(map[string]any)["id"].(string)
+
+	// A legacy chat with no bot_id belongs to the (old) default bot.
+	legacy, err := b.st.CreateThread(context.Background(), uid, contracts.Thread{Title: "Legacy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.BotID != "" {
+		t.Fatalf("fixture thread has bot_id %q", legacy.BotID)
+	}
+	ownedBy := func(botID string) bool {
+		m := b.must(200, b.call("GET", "/api/bots/"+botID+"/threads", tok, nil), "bot threads")
+		for _, x := range m["threads"].([]any) {
+			if x.(map[string]any)["id"] == legacy.ID {
+				return true
+			}
+		}
+		return false
+	}
+	if !ownedBy(oldID) || ownedBy(newID) {
+		t.Fatal("legacy thread should start with the default bot")
+	}
+
+	// Foreign bot: not found. Own bot: switches.
+	b.wantErr(404, "not_found", b.call("PUT", "/api/bots/"+foreign+"/default", tok, nil), "foreign bot")
+	m := b.must(200, b.call("PUT", "/api/bots/"+newID+"/default", tok, nil), "make main")
+	if m["bot"].(map[string]any)["is_default"] != true {
+		t.Fatalf("not default: %v", m)
+	}
+	defaults := 0
+	for _, x := range botsOf(b.must(200, b.call("GET", "/api/bots", tok, nil), "list")) {
+		if x["is_default"] == true {
+			defaults++
+			if x["id"] != newID {
+				t.Fatalf("wrong default: %v", x)
+			}
+		}
+	}
+	if defaults != 1 {
+		t.Fatalf("defaults = %d", defaults)
+	}
+	// The legacy chat stayed with the old bot.
+	if !ownedBy(oldID) || ownedBy(newID) {
+		t.Fatal("legacy thread moved to the new main bot")
+	}
+	got, err := b.st.GetThread(context.Background(), uid, legacy.ID)
+	if err != nil || got.BotID != oldID {
+		t.Fatalf("thread bot_id = %q (%v), want %q", got.BotID, err, oldID)
+	}
+	// Repeat is a no-op.
+	b.must(200, b.call("PUT", "/api/bots/"+newID+"/default", tok, nil), "make main again")
+	// The legacy agent view follows the main bot.
+	if a := b.must(200, b.call("GET", "/api/agent", tok, nil), "agent"); a["name"] != "Researcher" && a["agent"] == nil {
+		t.Fatalf("agent view: %v", a)
+	}
+
+	// An archived bot cannot become main.
+	yes := true
+	third := b.must(201, b.call("POST", "/api/bots", tok, map[string]any{"name": "Old"}), "create third")["bot"].(map[string]any)["id"].(string)
+	if _, err := b.st.(contracts.BotStore).UpdateBot(context.Background(), uid, third, contracts.BotPatch{Archived: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	b.wantErr(409, "bot_archived", b.call("PUT", "/api/bots/"+third+"/default", tok, nil), "archived")
+}

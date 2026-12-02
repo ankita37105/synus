@@ -30,6 +30,7 @@
 	let findings = $state<Finding[]>([]);
 	let message = $state('');
 	let busy = $state(false);
+	let teamError = $state('');
 	let viewSource = $state<TemplateSource | null>(null);
 	let seq = 0;
 
@@ -72,6 +73,32 @@
 		try {
 			const l = await templatesApi.createLink(tpl.id);
 			tpl = { ...tpl, link_id: l.link_id, url: l.url };
+		} catch (e) {
+			toast.err(e);
+		} finally {
+			busy = false;
+		}
+	}
+	async function shareTeam(email: string) {
+		if (!tpl || busy) return;
+		busy = true;
+		teamError = '';
+		try {
+			// exclusive on the hub: sharing with a team turns the public link off
+			const r = await templatesApi.setVisibility(tpl.id, 'team', [email]);
+			tpl = { ...tpl, ...r.template, manifest: tpl.manifest };
+		} catch (e) {
+			teamError = e instanceof Error ? e.message : 'Could not share.';
+		} finally {
+			busy = false;
+		}
+	}
+	async function unshare(email: string) {
+		if (!tpl || busy) return;
+		busy = true;
+		try {
+			const r = await templatesApi.removeShare(tpl.id, email);
+			tpl = { ...tpl, ...r.template, manifest: tpl.manifest };
 		} catch (e) {
 			toast.err(e);
 		} finally {
@@ -134,6 +161,10 @@
 				memories={tpl.manifest.memories?.length ?? 0}
 				connectors={tpl.manifest.connectors?.length ?? 0}
 				{busy}
+				sharedWith={tpl.shared_with ?? []}
+				{teamError}
+				onshareteam={shareTeam}
+				onunshare={unshare}
 				onview={() => (viewSource = { manifest: tpl!.manifest, source: 'file' })}
 				oncreatelink={createLink}
 				onstop={stop}

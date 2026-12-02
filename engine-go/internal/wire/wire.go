@@ -317,6 +317,9 @@ const (
 	// KindThreadRollover is hub -> browser: {thread_id, epoch}; a bot's DM rolled
 	// over to a fresh agent session (the web shows a "fresh context" line).
 	KindThreadRollover = "thread_rollover"
+	// KindReaction is hub -> browser: {thread_id, message_id, reactions:[{emoji,count,mine}]};
+	// the full reaction list of one message after a change.
+	KindReaction = "message_reaction"
 	// KindFile (file.go) is also a node event kind: NodeFileEvent node -> hub, the
 	// usual {task_id, file} sync event hub -> browser.
 )

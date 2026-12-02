@@ -6,6 +6,9 @@
 	/** helper faces on a finished run before "Show all N" */
 	export const INLINE_FACES = 8;
 
+	/** title prefix of a hub-started recovery turn (orch.RecoveryTitlePrefix) */
+	export const RECOVERY_PREFIX = 'Continuing after a model error: ';
+
 	/** "Mission · cycle 3" -> 3 (tasks the hub starts for a mission, docs/autonomy-contract.md 4.3) */
 	export function missionCycle(title: string | undefined): number | null {
 		const m = /^Mission\s*·\s*cycle\s+(\d+)/i.exec(title ?? '');
@@ -130,10 +133,26 @@
 		if (busyHelpers) return `Working · ${busyHelpers === 1 ? '1 helper' : `${busyHelpers} helpers`} on it…`;
 		return task?.status === 'queued' ? 'Starting…' : 'Thinking…';
 	});
+	// A failed Auto turn the hub resumed on another model (orch/autorecover.go) is not shown as
+	// an error: a later top-level task of the thread carries the recovery title prefix.
+	const recovered = $derived.by(() => {
+		if (task?.status !== 'failed' || !task.thread_id || task.parent_task_id) return false;
+		const end = ms(task.finished_at ?? task.started_at);
+		return Object.values(live.tasks).some(
+			(t) =>
+				t.thread_id === task.thread_id &&
+				t.id !== task.id &&
+				!t.parent_task_id &&
+				(t.title ?? '').startsWith(RECOVERY_PREFIX) &&
+				ms(t.started_at) >= end - 1000
+		);
+	});
 	const doneHeadline = $derived(
 		task?.status === 'stopped'
 			? `Stopped after ${duration(elapsed)}`
-			: task?.status === 'failed'
+			: recovered
+				? `Switched model after ${duration(elapsed)}`
+				: task?.status === 'failed'
 				? elapsed >= 1000
 					? `Failed after ${duration(elapsed)}`
 					: 'Task failed'
@@ -252,7 +271,7 @@
 			<FindingsCard
 				{taskId}
 				headline={doneHeadline}
-				status={task.status === 'stopped' ? 'stopped' : task.status === 'failed' ? 'failed' : 'done'}
+				status={task.status === 'stopped' || recovered ? 'stopped' : task.status === 'failed' ? 'failed' : 'done'}
 				{answer}
 				{files}
 				helpers={hermesAgents.slice(0, INLINE_FACES)}
@@ -325,7 +344,9 @@
 			<ApprovalCard {taskId} approval={a} />
 		{/each}
 
-		{#if task.status === 'failed' && task.error}
+		{#if recovered}
+			<p class="text-sm text-subtle" data-testid="task-recovered" title={task.error}>The model hit an error, so Synus moved this work to another model and kept going.</p>
+		{:else if task.status === 'failed' && task.error}
 			<p class="text-sm text-danger">{task.error}</p>
 		{/if}
 

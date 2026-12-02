@@ -1875,3 +1875,22 @@ func (a *anthropicOut) body(m llm.Message, u llm.Usage) any {
 		"content": content, "stop_reason": anStop(m), "stop_sequence": nil,
 		"usage": map[string]int{"input_tokens": u.InputTokens, "output_tokens": u.OutputTokens}}
 }
+
+// recoveryAllowed is orch.RecoverAllowed: an automatic recovery turn starts
+// only for a user who is not suspended and still has hub-LLM budget today
+// (read-only peek at the counter that spendLLMBudgetBot charges).
+func (s *server) recoveryAllowed(ctx context.Context, userID string) bool {
+	if s.acct != nil {
+		if fl, err := s.acct.UserFlags(ctx, userID); err != nil || fl.Suspended {
+			return false
+		}
+	}
+	bu, ok := any(s.deps.Store).(contracts.BotUsageStore)
+	if !ok || bu == nil {
+		return true
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	n, err := bu.AddBotLLMUsage(dctx, userID, "", time.Now().UTC().Format("2006-01-02"), 0, 0, 0)
+	return err != nil || n < int64(nodeLLMBudgetFn())
+}

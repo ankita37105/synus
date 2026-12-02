@@ -7,6 +7,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Modal from '$lib/components/Modal.svelte';
+	import TemplateIncluded from './TemplateIncluded.svelte';
 	import { ago } from '$lib/util/time';
 	import type { TemplateDetail } from './templates';
 
@@ -68,6 +69,8 @@
 				{#each notes as n, i (i)}<li>{n}</li>{/each}
 			</ul>
 		{/if}
+
+		<TemplateIncluded memories={t.memories.length} connectors={t.connections.length} />
 
 		<div class="flex flex-col divide-y divide-border rounded-card border border-border">
 			<div>
@@ -170,7 +173,7 @@
 		</p>
 		<Button variant="ghost" onclick={close}>Cancel</Button>
 		<span data-testid="template-review-add" class="contents">
-			<Button variant="primary" loading={adding} onclick={() => onadd?.(t)}>Add bot</Button>
+			<Button variant="primary" loading={adding} onclick={() => onadd?.(t)}>Add Bot</Button>
 		</span>
 	{/snippet}
 </Modal>

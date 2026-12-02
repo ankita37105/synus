@@ -9,6 +9,8 @@ trailing "Provider said:" / "Details:" line.
 
 from __future__ import annotations
 
+import os
+import re
 import time
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
@@ -21,6 +23,15 @@ SITE_FAILURE_CODES = frozenset({
     "context_overflow", "truncated", "invalid_response", "empty_response", "loop_error",
     "interpreter_shutdown", "session_busy", "gateway_connection", "host_error",
 })
+
+
+def synus_mode() -> bool:
+    """True when this agent runs as a Synus deployment (web chat, no CLI): the Synus brand is active AND
+    the process was launched by the Synus installer/link (``SYNUS_HOME``) or for a Synus task
+    (``SYNUS_TASK_ID``). Upstream and plain-CLI runs keep the CLI hints (``/retry``, ``/model``, ``hermes ...``)."""
+    from synus_brand import active
+
+    return active() and any(os.environ.get(k, "").strip() for k in ("SYNUS_HOME", "SYNUS_TASK_ID"))
 
 
 def launch_credentials_copy(error: Any) -> str:
@@ -110,11 +121,20 @@ def failed_turn_notice(turn_messages: Any) -> str:
     return FAILED_TURN_NOTICE
 
 
+# synus-link's per-task hub routes (``custom:synus-<hex of "tk_"+task id>``, bare ``synus-<hex>``, or the
+# node-level ``synus-hub``) are internal plumbing: users see one plain name, never the hex.
+SYNUS_ROUTE_LABEL = "your model keys via Synus"
+_INTERNAL_ROUTE_RE = re.compile(r"^(?:custom:)?synus-(?:hub|[0-9a-f]{6,})$", re.IGNORECASE)
+
+
 def provider_label_for(provider: Any) -> str:
     """Human-friendly provider name for chat copy (``"OpenRouter"``, ``"Nous Portal"``…)."""
     from hermes_cli.models import provider_label
 
-    return provider_label(str(provider or ""))
+    text = str(provider or "")
+    if _INTERNAL_ROUTE_RE.match(text.strip()):
+        return SYNUS_ROUTE_LABEL
+    return provider_label(text)
 
 
 # ---- turn_exit_reason → failure verdict (finalize_turn stamps these) --------------------------
@@ -282,6 +302,169 @@ CONTENT_POLICY_NEXT_STEPS = (
     "new chat with /new (in a Bot Chat, Archive it from its tab menu)."
 )
 
+# ---- Synus web-chat variants -----------------------------------------------------------------
+# Used instead of the CLI copy above when :func:`synus_mode` is true. Synus users talk to bots in a web
+# chat: there is no /retry, /model, /new, /compress or terminal, and no config file to edit. The
+# controls they do have are the Retry button on a failed turn, the model picker in the chat options,
+# and starting a new chat. Nothing here promises an automatic retry: by the time this copy shows, Hermes
+# has already retried/failed over; the hub's own Auto recovery (a different model for a cut-off Auto
+# turn) happens outside this process and is not claimed here.
+
+_SYNUS_NEXT_STEPS_RETRY = "Press Retry in a minute, or pick another model in the chat options."
+_SYNUS_NEXT_STEPS_LOOP = (
+    "Your message is saved. Say \"continue\" to try again, or start a new chat. "
+    "If it keeps happening, share the details below with support."
+)
+_SYNUS_NONRETRYABLE_COPY: dict[str, str] = {
+    FailoverReason.model_not_found.value: (
+        "Model '{model}' isn't available on {label}. Pick a different model in the chat options.{prefix_hint}"
+    ),
+    FailoverReason.format_error.value: (
+        "{label} rejected this request as malformed, so the model didn't answer. Start a new chat or "
+        "pick another model in the chat options; if it keeps happening, share the details below with support."
+    ),
+    FailoverReason.role_alternation.value: (
+        "{label} rejected the shape of this conversation, so the model didn't answer. Start a new chat "
+        "or pick another model in the chat options."
+    ),
+    FailoverReason.ssl_cert_verification.value: (
+        "Synus couldn't verify {label}'s security certificate, so the connection was refused. This is "
+        "usually a proxy or an outdated certificate store on your server. Pick another model in the chat "
+        "options, or share the details below with support."
+    ),
+    FailoverReason.provider_policy_blocked.value: (
+        "{label} refused this request because of a policy on your account (its data/privacy settings, "
+        "or a block the model's upstream provider placed on the account), so the model didn't answer "
+        "and retrying won't help. Check the account with the provider, or pick another model in the "
+        "chat options."
+    ),
+    FailoverReason.data_policy_denied.value: (
+        "This chat holds a result from a connected app that may only go to a model that does not train "
+        "on your data, and '{model}' on {label} can't promise that. Pick another model in the chat "
+        "options, or start a new chat. If you are on the free tier, no free model can take this "
+        "content: upgrade, or start a new chat."
+    ),
+    FailoverReason.upstream_blocked.value: (
+        "A firewall in front of {label} blocked the request before it reached the model, so your key is "
+        "probably fine. Pick another model in the chat options, or ask support to check the network rules."
+    ),
+}
+_SYNUS_NONRETRYABLE_DEFAULT_COPY = (
+    "{label} rejected the request and retrying won't help. Pick another model in the chat options, "
+    "or share the details below with support."
+)
+_SYNUS_AUTH_COPY: dict[str, str] = {
+    "oauth": "{label} rejected your sign-in, so the model can't be reached. Sign in to it again in your Synus settings.",
+    "api_key": (
+        "{label} rejected your API key, so the model can't be reached. Check the key in your Synus "
+        "settings, or pick another model in the chat options."
+    ),
+}
+_SYNUS_CONTENT_POLICY_NEXT_STEPS = (
+    "That message has been left out of this chat, so you're not stuck — just ask something else and "
+    "you can keep going. Rewording it, removing any sensitive attachments, or picking another model in "
+    "the chat options can also help. If a later message is refused too, start a new chat."
+)
+_SYNUS_SITE_COPY: dict[str, str] = {
+    "context_overflow": (
+        "This chat has grown too long for {model} to read, and Synus couldn't shrink it enough "
+        "automatically. Start a new chat to continue, or pick a model that can read more."
+    ),
+    "truncated": (
+        "The model's reply was cut off before it finished, so Synus didn't run the incomplete action. "
+        "Nothing was changed. Say \"continue\", or ask for the work in smaller steps."
+    ),
+    "invalid_response": (
+        "{label} sent back an empty or broken reply {attempts} times — it is probably overloaded or "
+        "rate-limiting you. " + _SYNUS_NEXT_STEPS_RETRY + "\n\nDetails: {detail}"
+    ),
+    "loop_error": (
+        "Something went wrong and Synus stopped this turn so it wouldn't keep retrying. "
+        + _SYNUS_NEXT_STEPS_LOOP + "\n\nDetails: {detail}"
+    ),
+    "interpreter_shutdown": (
+        "Synus was restarting and stopped this turn. Your chat is saved — send your message again."
+    ),
+    "payload_too_large": (
+        "This chat (including attachments) has grown too large to send to {model}, and Synus couldn't "
+        "shrink it enough automatically. Start a new chat to continue."
+    ),
+    "compression_disabled": (
+        "This chat is too long for {model} and automatic shrinking is turned off. Start a new chat, or "
+        "pick a model that can read more."
+    ),
+    "server_context_rejection": (
+        "The model server rejected this request as too large, but this chat is only about {tokens:,} "
+        "tokens — well under the {window:,}-token window Synus knows for {model} — so shrinking it would "
+        "not help. Another request on the same server was probably holding its capacity, or the server "
+        "runs {model} with a smaller window than Synus assumes. Wait a moment and press Retry."
+    ),
+    "truncated_unreported": (
+        "The model's action arrived cut off partway through, so Synus didn't run it. Nothing was changed. "
+        "This was most likely a dropped connection or a provider cutting the reply short. Press Retry; "
+        "if it keeps happening, ask for the work in smaller steps."
+    ),
+    "stream_dropped_tool_call": (
+        "The connection to {label} kept dropping while the model was writing a large action, so nothing "
+        "was run. Press Retry; asking for the file in smaller pieces also helps."
+    ),
+    "stream_closed_tool_call": (
+        "{label} kept closing the connection before the model finished writing its action, so nothing "
+        "was run. This is usually the provider cutting long replies short. Press Retry; asking for the "
+        "work in smaller steps also helps."
+    ),
+    "local_processing_error": (
+        "Something went wrong while Synus handled the model's reply, and it stopped this turn. "
+        + _SYNUS_NEXT_STEPS_LOOP + "\n\nDetails: {detail}"
+    ),
+    "max_iterations_no_summary": (
+        "I ran out of steps for this turn ({limit} tool calls) before finishing, and couldn't produce a "
+        "summary. Say \"continue\" to keep going."
+    ),
+    "nous_rate_limit": "Wait for the reset and press Retry, or pick another model in the chat options.",
+    # Terminal copy owned by turn_truncation (kept here so every Synus string lives in one place).
+    "preflight_timeout": (
+        "This chat is too long for the model and Synus ran out of time shrinking it, so nothing was sent. "
+        "Start a new chat to continue."
+    ),
+    "preflight_no_progress": (
+        "This chat is too long for the model and can't be shrunk any further, so nothing was sent. "
+        "Start a new chat to continue."
+    ),
+    "no_response_after_retries": (
+        "The model didn't answer after all retries. Press Retry, or pick another model in the chat options."
+    ),
+    "context_overflow_partial": (
+        "The request no longer fits the model's context window, so the partial response was not "
+        "continued. Start a new chat to continue."
+    ),
+    "thinking_exhausted": (
+        "⚠️ **The model ran out of room to answer**\n\nIt used all its output on thinking and had none "
+        "left for the actual reply. Ask again, or pick another model in the chat options."
+    ),
+    "ceiling_no_text": (
+        "⚠️ **No visible answer was produced.** The model hit its output limit on every attempt — its "
+        "thinking used the whole budget each time. Ask again, or pick another model in the chat options."
+    ),
+    "window_filled": (
+        "⚠️ **This chat is full.** It used {prompt:,} of this model's {ctx:,} tokens of reading room, "
+        "leaving none to answer in.\n\nStart a new chat, or pick a model that can read more."
+    ),
+    "repetition_stopped": (
+        "⚠️ **Response stopped — repetition detected**\n\nThe model fell into a repetition loop while "
+        "writing this response, {outcome}\n\nPick another model in the chat options, or send your "
+        "message again (your chat history is kept)."
+    ),
+}
+
+
+def synus_chat_copy(code: str, fallback: str, **fields: Any) -> str:
+    """The Synus web-chat wording of ``code`` when running under Synus, else the CLI ``fallback``."""
+    if synus_mode():
+        return _SYNUS_SITE_COPY[code].format_map(_Defaults(fields))
+    return fallback
+
+
 # ---- one reason → "what happened" gloss, shared by cron, subagent and chat notices ------------
 
 # FailoverReason / site code → one clause (no HTTP codes, no "provider" jargon). ``{subject}``
@@ -410,7 +593,8 @@ _SITE_COPY: dict[str, str] = {**_FAILURE_CODE_COPY, **_ONE_OFF_COPY}
 def site_copy(code: str, **fields: Any) -> str:
     """Chat copy for a failure code or one-off loop outcome; unknown fields default to empty strings."""
     fields.setdefault("home", display_hermes_home())
-    return _SITE_COPY[code].format_map(_Defaults(fields))
+    table = {**_SITE_COPY, **_SYNUS_SITE_COPY} if synus_mode() else _SITE_COPY
+    return table[code].format_map(_Defaults(fields))
 
 
 def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, reset_seconds: Optional[float] = None,
@@ -419,6 +603,10 @@ def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, rese
     limit whose reset window is known names it: an 8.6h plan quota is not "wait a minute" (#89401).
     A stream cut by ``agent.stream_max_lifetime`` names the setting: the provider was responding,
     so neither waiting nor a backup provider helps."""
+    synus = synus_mode()
+    if isinstance(error, StreamLifetimeExceeded) and synus:
+        return ("The response was still streaming after too long and was cut off, on all "
+                f"{attempts} attempts. " + _SYNUS_NEXT_STEPS_RETRY)
     if isinstance(error, StreamLifetimeExceeded):
         return (f"The response was still streaming when agent.stream_max_lifetime ({error.cap:g}s) cut it, "
                 f"on all {attempts} attempts. Raise agent.stream_max_lifetime, or set it to 0 to turn the "
@@ -430,9 +618,12 @@ def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, rese
     if reset_seconds is not None and (reset_seconds >= 120 or first_attempt and reset_seconds > 0):
         from agent.retry_utils import format_reset_window
         situation = (f"its usage limit resets in {format_reset_window(reset_seconds)}. "
-                     "Send /retry after that, or switch models with /model.")
+                     + ("Press Retry after that, or pick another model in the chat options." if synus
+                        else "Send /retry after that, or switch models with /model."))
     else:
-        situation = f"it looks temporarily unavailable. {_NEXT_STEPS_RETRY}"
+        situation = f"it looks temporarily unavailable. {_SYNUS_NEXT_STEPS_RETRY if synus else _NEXT_STEPS_RETRY}"
+    if synus:
+        return f"{lead} — {situation}\n\nProvider said: {summary}"
     return (
         f"{lead} — {situation} To avoid this in future, "
         f"add a backup provider with `hermes fallback add`.\n\nProvider said: {summary}"
@@ -496,10 +687,13 @@ def nonretryable_copy(
 ) -> str:
     """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx)."""
     label = provider_label_for(provider)
+    synus = synus_mode()
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 
-        template = _AUTH_COPY[auth_kind(str(provider or ""))]
+        template = (_SYNUS_AUTH_COPY if synus else _AUTH_COPY)[auth_kind(str(provider or ""))]
+    elif synus:
+        template = _SYNUS_NONRETRYABLE_COPY.get(classified.reason.value, _SYNUS_NONRETRYABLE_DEFAULT_COPY)
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)
     prefix_hint = (
@@ -512,10 +706,15 @@ def nonretryable_copy(
     return f"{body}\n\nProvider said: {summary}"
 
 
+def content_policy_next_steps() -> str:
+    """Recovery advice after a safety-filter refusal, worded for the active surface."""
+    return _SYNUS_CONTENT_POLICY_NEXT_STEPS if synus_mode() else CONTENT_POLICY_NEXT_STEPS
+
+
 def content_policy_copy(*, label: str, summary: str) -> str:
     return (
         f"{label}'s safety filter refused this request, so the model didn't answer. "
-        f"{CONTENT_POLICY_NEXT_STEPS}\n\nProvider said: {summary}"
+        f"{content_policy_next_steps()}\n\nProvider said: {summary}"
     )
 
 

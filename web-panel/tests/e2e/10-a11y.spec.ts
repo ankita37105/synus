@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 type MockHooks = { fastOnboard(): Promise<void> };
 async function hooks(page: Page) {
@@ -50,6 +51,7 @@ test.describe('accessibility', () => {
 		await expect.poll(() => wrapper.evaluate((e) => getComputedStyle(e).boxShadow)).toMatch(/0px 0px 0px 1px/);
 
 		// mode chips: a radio group with a roving tabindex and arrow-key selection
+		await openComposerOptions(page);
 		const group = page.getByRole('radiogroup', { name: 'Mode' });
 		const fast = group.getByRole('radio', { name: 'Fast' });
 		const deep = group.getByRole('radio', { name: 'Deep' });
@@ -133,6 +135,7 @@ test.describe('accessibility', () => {
 		await page.goto('/chat/new');
 
 		// the text label is hidden below 640px: the name must still be there
+		await openComposerOptions(page);
 		for (const name of ['Fast', 'Deep']) await expect(page.getByRole('radio', { name })).toBeVisible();
 
 		// drawer: on phones a bot's chat is a full screen with a back button; the menu lives on the other pages
@@ -176,11 +179,11 @@ test.describe('accessibility', () => {
 	test('light theme uses the accessible colour tokens', async ({ browser }) => {
 		const { ctx, page } = await signup(browser, 'a11y-light@example.com');
 		const token = (name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
-		expect(await token('--subtle')).toBe('#8e8b87'); // dark
+		expect(await token('--subtle')).toBe('#9a9793'); // dark
 		await page.getByRole('button', { name: 'Switch to light mode' }).click();
 		await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-		expect(await token('--subtle')).toBe('#6d6964');
-		expect(await token('--accent')).toBe('#b34d00');
+		expect(await token('--subtle')).toBe('#65615c');
+		expect(await token('--accent')).toBe('#a64700');
 		expect(await token('--ring')).toBe('#b34d00'); // solid focus ring, 3:1 or better on the page
 		expect(await token('--st-error')).toBe('#c2362b');
 		expect(await token('--st-waiting')).toBe('#a15c07');

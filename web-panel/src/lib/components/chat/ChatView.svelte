@@ -28,6 +28,7 @@
 	import { steerNote } from '$lib/util/steer';
 	import { buildTimeline } from '$lib/util/timeline';
 	import { ms } from '$lib/util/time';
+	import { stampsFor } from '$lib/util/timeLabel';
 	import PlanLanes from '$lib/components/PlanLanes.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
@@ -55,10 +56,12 @@
 	import PanelEmpty from '$lib/components/shell/PanelEmpty.svelte';
 	import ThreadsTab from '$lib/components/shell/ThreadsTab.svelte';
 	import RoutinesTab from '$lib/components/shell/RoutinesTab.svelte';
+	import OverviewTab from '$lib/components/shell/OverviewTab.svelte';
 	import BoardTab from '$lib/components/board/BoardTab.svelte';
 	import WorkLogTab from '$lib/components/board/WorkLogTab.svelte';
 	import BotSettingsPanel from '$lib/components/bots/BotSettingsPanel.svelte';
 	import BotAvatar from '$lib/components/bots/BotAvatar.svelte';
+	import CallWidget from '$lib/components/voice/CallWidget.svelte';
 	import { botHref, botLook } from '$lib/state/bots.svelte';
 	import { shellPanel, type ShellTab } from '$lib/state/panel.svelte';
 	import type { PanelTab } from '$lib/components/shell/panel';
@@ -310,6 +313,12 @@
 	);
 	/** messages and the reply-less runs, in time order; failed runs in a row fold into one line */
 	const timeline = $derived(buildTimeline(messages, orphanTasks));
+	/** centered "Today 1:55 PM" labels: above the first row and after a gap of 15+ minutes */
+	const stamps = $derived(
+		stampsFor(
+			timeline.map((it) => (it.kind === 'msg' ? ms(it.m.created_at) : it.kind === 'task' ? ms(it.t.started_at) : ms(it.tasks[0]?.started_at)))
+		)
+	);
 	/** a mission cycle's reply is shown by its compact TaskBlock (one line + report), in place, once */
 	const isCycleReply = (m: { task_id?: string | null }) => !!m.task_id && missionCycle(live.tasks[m.task_id]?.title) != null;
 	const lastAssistantId = $derived([...messages].reverse().find((m) => m.role === 'assistant')?.id);
@@ -321,9 +330,11 @@
 	});
 	function closePanel() {
 		if (shellPanel.tab === 'helpers' && agentsPanel.open) agentsPanel.close();
+		drilled = null;
 		shellPanel.close();
 	}
 	const panelTabs = $derived<PanelTab[]>([
+		{ id: 'overview', label: 'Overview' },
 		{ id: 'threads', label: 'Threads' },
 		{ id: 'helpers', label: 'Helpers', count: agentTotal || undefined },
 		{ id: 'files', label: 'Files', count: fileCount || undefined },
@@ -332,6 +343,19 @@
 		{ id: 'log', label: 'Work log' },
 		{ id: 'settings', label: 'Settings' }
 	]);
+	// "See all" in the Overview drills into a full tab with a ‹ Overview back button
+	let drilled = $state<string | null>(null);
+	let drillOpen = $state<string | undefined>(undefined);
+	function drillTo(tab: ShellTab, open?: string) {
+		drilled = tab;
+		drillOpen = open;
+		shellPanel.setTab(tab);
+	}
+	function backToOverview() {
+		drilled = null;
+		drillOpen = undefined;
+		shellPanel.setTab('overview');
+	}
 	let panelTab = $state<string>(shellPanel.tab);
 	$effect(() => {
 		panelTab = shellPanel.tab;
@@ -352,6 +376,8 @@
 	let notFound = $state(false);
 	let scroller = $state<HTMLDivElement | null>(null);
 	let stick = true;
+	/** new content arrived while the reader is scrolled up: shows the floating "New messages" pill */
+	let newBelow = $state(false);
 
 	async function load(threadId: string) {
 		loading = !live.messages[threadId];
@@ -377,6 +403,7 @@
 		const current = id;
 		if (current) untrack(() => void load(current));
 		stick = true;
+		newBelow = false;
 	});
 
 	/** smooth scrolling, unless the reader asked the OS for less motion */
@@ -388,17 +415,76 @@
 	);
 	$effect(() => {
 		void signature;
-		if (!stick) return;
+		if (!stick) {
+			if (!loading) newBelow = true;
+			return;
+		}
+		newBelow = false;
 		void tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight, behavior: scrollBehavior() }));
 	});
 	function onscroll() {
 		if (!scroller) return;
 		stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140;
+		if (stick) newBelow = false;
 	}
+	function jumpToNew() {
+		stick = true;
+		newBelow = false;
+		scroller?.scrollTo({ top: scroller.scrollHeight, behavior: scrollBehavior() });
+		// the pill unmounts: keep keyboard focus in the conversation instead of losing it to <body>
+		scroller?.focus({ preventScroll: true });
+	}
+
+	// Screen-reader status: "<Bot> replied" once per completed assistant message (never per streamed token).
+	const lastDoneId = $derived.by(() => {
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const m = messages[i]!;
+			if (m.role !== 'assistant' || !m.content.trim()) continue;
+			const t = m.task_id ? live.tasks[m.task_id] : undefined;
+			if (t && (t.status === 'running' || t.status === 'queued' || t.status === 'waiting')) continue;
+			return m.id;
+		}
+		return undefined;
+	});
+	let announced: { thread: string; id: string | undefined } | null = null;
+	let repliedNote = $state('');
+	$effect(() => {
+		const cur = lastDoneId;
+		const th = id;
+		if (loading) return;
+		if (!announced || announced.thread !== th) {
+			announced = { thread: th, id: cur };
+			repliedNote = '';
+			return;
+		}
+		if (cur && cur !== announced.id) repliedNote = `${botName} replied`;
+		announced = { thread: th, id: cur };
+	});
 
 	async function send(p: SendPayload) {
 		stick = true;
 		return sendInThread(id, p);
+	}
+	// ---- voice call (components/voice): same run choice as a retry, text from the transcript ----
+	let callOpen = $state(false);
+	let callBtn = $state<HTMLButtonElement>();
+	async function sendSpoken(text: string): Promise<boolean> {
+		const run = resolveRun({
+			models: app.models,
+			secrets: app.secrets,
+			nodes: app.nodes,
+			pinnedNodeId: project?.node_id ?? null,
+			threadNodeId,
+			serverPref: prefs.serverId,
+			secretId: prefs.secretId,
+			model: prefs.model
+		});
+		stick = true;
+		return sendInThread(id, { content: text, nodeId: run.nodeId, secretId: run.secretId, model: run.model, mode: 'fast' });
+	}
+	function endCall() {
+		callOpen = false;
+		void tick().then(() => callBtn?.focus());
 	}
 	async function stop() {
 		await Promise.all(
@@ -506,6 +592,12 @@
 		}
 	}
 
+	// header floats over the conversation unless a banner/mission bar sits under it
+	const floatTop = $derived(!bypass && !mission);
+	const runsOn = $derived(onCloud ? 'Synus cloud' : (node?.name ?? ''));
+	const headQuiet =
+		'pressable inline-flex h-8 coarse:h-11 coarse:min-w-11 items-center justify-center gap-1.5 rounded-full px-2 text-xs text-subtle hover:bg-hover hover:text-fg';
+
 	const headBtn =
 		'pressable inline-flex h-7 coarse:h-11 coarse:min-w-11 items-center justify-center gap-1.5 rounded-full border border-border px-2.5 text-xs text-muted hover:border-border-strong hover:bg-hover hover:text-fg';
 
@@ -550,21 +642,23 @@
 			{/key}
 		</div>
 	{:else}
-	<header class="flex h-12 shrink-0 items-center justify-between gap-3 px-3 md:px-6" data-testid="chat-header">
-		<div class="flex min-w-0 items-center gap-2">
-			<a href="/bots" class="pressable -ml-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg md:hidden" aria-label="All bots" data-testid="back-to-bots"><Icon name="chevron-left" size={18} /></a>
+	<header class="relative z-10 flex shrink-0 items-center justify-between gap-2 px-3 md:gap-3 md:px-6" style="height: calc(3.5rem + env(safe-area-inset-top)); padding-top: calc(0.25rem + env(safe-area-inset-top)); {floatTop ? 'margin-bottom: calc(-3.5rem - env(safe-area-inset-top))' : ''}" data-testid="chat-header">
+		<!-- content scrolls under a soft blurred top -->
+		{#if floatTop}<div class="pointer-events-none absolute inset-x-0 top-0 -z-10 bg-gradient-to-b from-bg from-40% to-transparent" style="height: calc(5rem + env(safe-area-inset-top)); -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); backdrop-filter: blur(10px)" aria-hidden="true"></div>{/if}
+		<a href="/bots" class="pressable flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-border bg-surface/80 text-fg shadow-sm backdrop-blur-md hover:bg-hover md:hidden" aria-label="All bots" data-testid="back-to-bots"><Icon name="chevron-left" size={18} /></a>
+		<div class="flex min-w-0 items-center gap-2 max-md:flex-1 max-md:justify-center md:absolute md:left-1/2 md:max-w-[40%] md:-translate-x-1/2">
 			{#if bot}
-				<button type="button" class="pressable flex min-w-0 items-center gap-2 rounded-full py-1 pr-2 coarse:min-h-11 hover:bg-hover" onclick={() => shellPanel.toggle('settings')} aria-label="{bot.name} settings" data-testid="chat-bot">
+				<button type="button" class="pressable flex min-w-0 items-center gap-2 rounded-full border border-border bg-bg/80 py-1.5 pl-1.5 pr-3.5 shadow-sm backdrop-blur-md hover:bg-hover coarse:min-h-11 md:h-[42px] md:py-1" onclick={() => shellPanel.toggle('settings')} aria-label={runsOn ? `${bot.name} settings. Runs on ${runsOn}` : `${bot.name} settings`} data-testid="chat-bot" title={runsOn ? `Runs on ${runsOn}` : undefined}>
 					<BotAvatar look={botLook(bot)} size="sm" />
 					<span class="truncate text-sm font-medium text-fg">{bot.name}</span>
 				</button>
 			{/if}
-			<h1 class="min-w-0 truncate text-label text-muted">{thread?.kind === 'dm' ? (bot ? '' : thread?.title) : thread?.title || 'Chat'}<span class="sr-only">{thread?.kind === 'dm' && bot ? `Chat with ${bot.name}` : ''}</span></h1>
+			<h1 class="min-w-0 truncate text-label text-muted {bot ? 'sr-only' : ''}">{thread?.kind === 'dm' ? (bot ? '' : thread?.title) : thread?.title || 'Chat'}<span class="sr-only">{thread?.kind === 'dm' && bot ? `Chat with ${bot.name}` : ''}</span></h1>
 		</div>
 		<span class="inline-flex shrink-0 items-center gap-1.5 text-xs text-subtle">
-			{#if project}<span class="hidden items-center gap-1.5 px-1 sm:inline-flex"><Icon name="folder" size={12} /> {project.name}</span>{/if}
+			{#if project}<span class="hidden items-center gap-1.5 px-1 xl:inline-flex"><Icon name="folder" size={12} /> {project.name}</span>{/if}
 			{#if onCloud}
-				<span class="hidden items-center gap-1.5 px-1 sm:inline-flex"><Icon name="globe" size={12} /> Synus cloud</span>
+				<span class="hidden items-center gap-1.5 px-1 xl:inline-flex"><Icon name="globe" size={12} /> Synus cloud</span>
 			{:else if node}
 				<span class="hidden items-center gap-1.5 px-1 sm:inline-flex">
 					<Dot state={node.status === 'online' ? 'done' : 'idle'} size={6} label={node.status === 'online' ? 'Server online:' : 'Server offline:'} />
@@ -580,21 +674,31 @@
 				aria-label={prefs.detail === 'all' ? 'All steps' : 'Key findings'}
 				onclick={() => prefs.setDetail(prefs.detail === 'all' ? 'key' : 'all')}
 			>
-				<Icon name="layers" size={12} /> <span class="hidden sm:inline">{prefs.detail === 'all' ? 'All steps' : 'Key findings'}</span>
+				<Icon name="layers" size={12} /> <span class="hidden xl:inline">{prefs.detail === 'all' ? 'All steps' : 'Key findings'}</span>
 			</button>
-			<button type="button" class={headBtn} data-testid="files-button" onclick={() => (filesOpen = true)}>
-				<Icon name="file" size={12} /> <span class="sr-only sm:not-sr-only">Files</span>{#if fileCount}<span class="text-subtle tabular-nums" data-testid="files-count">{fileCount}</span>{/if}
+			<button type="button" class="{headQuiet} max-[379px]:hidden" data-testid="files-button" onclick={() => (filesOpen = true)}>
+				<Icon name="file" size={12} /> <span class="sr-only xl:not-sr-only">Files</span>{#if fileCount}<span class="text-subtle tabular-nums" data-testid="files-count">{fileCount}</span>{/if}
 			</button>
 			{#if agentTotal}
-				<button type="button" class="{headBtn} {panelShown ? 'border-border-strong bg-raised !text-fg' : ''}" aria-pressed={panelShown} data-testid="agents-button" onclick={toggleAgents}>
-					{#if waitingAgents.length}<Dot state="waiting" size={6} />{:else}<Icon name="users" size={12} />{/if} <span class="sr-only sm:not-sr-only">Agents</span><span class="text-subtle tabular-nums">{agentTotal}</span>
+				<button type="button" class="{headQuiet} {panelShown ? 'bg-raised !text-fg' : ''}" aria-pressed={panelShown} data-testid="agents-button" onclick={toggleAgents}>
+					{#if waitingAgents.length}<Dot state="waiting" size={6} />{:else}<Icon name="users" size={12} />{/if} <span class="sr-only xl:not-sr-only">Agents</span><span class="text-subtle tabular-nums">{agentTotal}</span>
 				</button>
 			{/if}
-			<button type="button" class="{headBtn} {rightShown ? 'border-border-strong bg-raised !text-fg' : ''}" aria-pressed={rightShown} aria-label="Side panel" data-testid="panel-toggle" onclick={() => (rightShown ? closePanel() : shellPanel.show(shellPanel.tab))}>
-				<Icon name="sidebar-right" size={12} />
+			{#if bot}
+				<button type="button" bind:this={callBtn} class="{headBtn} h-9 w-9 bg-bg/80 shadow-sm backdrop-blur-md coarse:h-11 max-md:h-11 max-md:w-11 {callOpen ? 'border-border-strong bg-raised !text-fg' : ''}" aria-expanded={callOpen} aria-label={callOpen ? 'End voice chat' : 'Start voice chat'} title={callOpen ? 'End voice chat' : 'Start voice chat'} data-testid="voice-chat-start" onclick={() => (callOpen = !callOpen)}>
+					<Icon name="mic" size={16} />
+				</button>
+			{/if}
+			<button type="button" class="{headBtn} h-9 w-9 bg-bg/80 shadow-sm backdrop-blur-md coarse:h-11 max-md:h-11 max-md:w-11 {rightShown ? 'border-border-strong bg-raised !text-fg' : ''}" aria-pressed={rightShown} aria-label="Side panel" data-testid="panel-toggle" onclick={() => (rightShown ? closePanel() : shellPanel.show(shellPanel.tab))}>
+				<Icon name="sidebar-right" size={16} />
 			</button>
 		</span>
 	</header>
+	{#if callOpen && bot}
+		{#key id}
+			<CallWidget botName={bot.name} look={botLook(bot)} {messages} {running} send={sendSpoken} onend={endCall} onopenchat={jumpToNew} />
+		{/key}
+	{/if}
 	{#if bypass}
 		<div class="flex shrink-0 items-center justify-between gap-3 border-b border-waiting bg-waiting-soft px-5 py-1 text-xs md:px-6" role="status" data-testid="bypass-banner">
 			<span class="inline-flex min-w-0 items-start gap-2 text-fg"><Icon name="shield" size={12} class="mt-[2px] shrink-0" /><span class="min-w-0 break-words">Bypass is on: commands run without asking</span></span>
@@ -603,9 +707,11 @@
 	{/if}
 	{#if mission}<MissionBar threadId={id} {running} onreply={() => composer?.focus()} />{/if}
 
+	<div class="relative min-h-0 flex-1">
+	<div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="chat-announcer">{newBelow ? 'New messages' : repliedNote}</div>
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<div bind:this={scroller} {onscroll} tabindex="0" role="region" aria-label="Conversation" class="min-h-0 flex-1 overflow-y-auto">
-		<div class="mx-auto w-full max-w-col space-y-7 px-5 pb-10 pt-6">
+	<div bind:this={scroller} {onscroll} tabindex="0" role="region" aria-label="Conversation" class="h-full scroll-pt-20 overflow-y-auto">
+		<div class="mx-auto w-full max-w-col space-y-5 px-5 pb-10 {floatTop ? 'pt-20' : 'pt-6'}" style={floatTop ? 'padding-top: calc(5rem + env(safe-area-inset-top))' : undefined}>
 			{#if loading}
 				<div class="flex justify-center py-16 text-subtle"><Spinner size={18} /></div>
 			{:else if notFound}
@@ -624,7 +730,10 @@
 					</ul>
 				</div>
 			{:else}
-				{#each timeline as item (item.kind === 'msg' ? item.m.id : item.kind === 'task' ? 't:' + item.t.id : 'g:' + item.tasks[0]!.id)}
+				{#each timeline as item, idx (item.kind === 'msg' ? item.m.id : item.kind === 'task' ? 't:' + item.t.id : 'g:' + item.tasks[0]!.id)}
+					{#if stamps.get(idx)}
+						<p class="pt-1 text-center text-micro text-subtle" data-testid="time-stamp">{stamps.get(idx)}</p>
+					{/if}
 					{#if item.kind === 'task'}
 						<div data-task-anchor={item.t.id}><TaskBlock taskId={item.t.id} /></div>
 					{:else if item.kind === 'failed'}
@@ -662,6 +771,7 @@
 							message={m}
 							canRetry={m.id === lastAssistantId && !running}
 							onretry={retry}
+							onquote={(q) => composer?.quote(q)}
 						/>
 						{#if m.task_id && lastReplyOfTask.get(m.task_id) === m.id && (live.files[m.task_id]?.length ?? 0) > 0}
 							<div class="space-y-2" data-testid="file-cards">
@@ -679,6 +789,17 @@
 			<div bind:this={bottom} class="h-px" aria-hidden="true"></div>
 		</div>
 	</div>
+	{#if newBelow}
+		<button
+			type="button"
+			class="pressable absolute bottom-3 left-1/2 z-sticky inline-flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full bg-bubble-user px-3.5 text-sm font-medium text-on-bubble-user shadow-pop coarse:h-11"
+			data-testid="new-messages"
+			onclick={jumpToNew}
+		>
+			<Icon name="arrow-down" size={14} /> New messages
+		</button>
+	{/if}
+	</div>
 
 	<FilesPanel
 		open={filesOpen}
@@ -688,7 +809,7 @@
 		ondeleted={(fid) => (loadedFiles = loadedFiles.filter((f) => f.id !== fid))}
 	/>
 
-	<div class="shrink-0 px-5 pb-4 pt-2">
+	<div class="shrink-0 px-5 pb-4 pt-2" style="padding-bottom: calc(1rem + env(safe-area-inset-bottom))">
 		<div class="mx-auto w-full max-w-col">
 			{#if waitingAgents.length && !(panelShown && (agentsFull || agentsSide || agentsSheet))}
 				<div class="mb-2 space-y-1" role="status" data-testid="agents-needs-you">
@@ -728,9 +849,25 @@
 			title={bot ? bot.name : 'Side panel'}
 			onclose={closePanel}
 			wide={panelTab === 'helpers' && !!panelTaskId}
+			back={drilled && drilled === panelTab ? { label: 'Overview', onback: backToOverview } : undefined}
+			onsettings={panelTab === 'overview' ? () => drillTo('settings') : undefined}
 		>
 			{#snippet children(tab: string)}
-				{#if tab === 'threads'}
+				{#if tab === 'overview'}
+					{#if bot}
+						<OverviewTab
+							{bot}
+							{runsOn}
+							helpers={agentTasks[0] ? agents.list(agentTasks[0], 'active') : []}
+							helperTotal={agentTotal}
+							files={loadedFiles}
+							{fileCount}
+							ondrill={drillTo}
+						/>
+					{:else}
+						<PanelEmpty icon="users" line="Nothing to show yet." />
+					{/if}
+				{:else if tab === 'threads'}
 					{#if bot}<ThreadsTab {bot} threadId={id} onnavigate={() => (desktop ? null : shellPanel.close())} />{/if}
 				{:else if tab === 'helpers'}
 					{#if panelTaskId}
@@ -750,7 +887,7 @@
 						ondeleted={(fid) => (loadedFiles = loadedFiles.filter((f) => f.id !== fid))}
 					/>
 				{:else if tab === 'routines'}
-					{#if bot}<RoutinesTab {bot} />{/if}
+					{#if bot}<RoutinesTab {bot} initialOpen={drilled === 'routines' ? drillOpen : undefined} />{/if}
 				{:else if tab === 'board'}
 					{#if bot}{#key bot.id}<BoardTab boardId={bot.id} fullHref={`${botHref(bot)}/board`} />{/key}{/if}
 				{:else if tab === 'log'}

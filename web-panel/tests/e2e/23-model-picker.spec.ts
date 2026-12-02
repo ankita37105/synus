@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 // The composer's model picker: "Auto model" on a server chat, and keys grouped by who serves them.
 
@@ -26,6 +27,7 @@ test('Auto model is offered on a server chat, both before and after the chat is 
 	const { ctx, page } = await signup(browser, 'picker-auto@example.com');
 	await mock(page, (m) => m.fastOnboard()); // "Fast VPS" with a key stored on it
 	await page.goto('/chat/new');
+	await openComposerOptions(page);
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 
 	// new chat, server "Auto": the Auto row sits on top of the menu
@@ -42,6 +44,7 @@ test('Auto model is offered on a server chat, both before and after the chat is 
 	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 	await expect(page.getByTestId('server-picker')).toHaveAttribute('data-locked', 'true');
 	await expect(page.getByTestId('server-picker')).toContainText('Fast VPS');
+	await openComposerOptions(page);
 	await picker(page).click();
 	const auto = page.getByTestId('model-option-auto');
 	await expect(auto).toBeVisible();
@@ -87,6 +90,7 @@ test('model picker: groups are named after the provider, never "Custom (OpenAI-c
 	await page.getByTestId('settings-close').click();
 	await page.getByRole('link', { name: 'New chat' }).first().click();
 	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
+	await openComposerOptions(page);
 	await picker(page).click();
 	const menu = page.getByRole('menu');
 	await expect(menu).toBeVisible();

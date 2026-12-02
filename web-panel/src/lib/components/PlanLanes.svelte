@@ -14,6 +14,7 @@
 	import Badge from './Badge.svelte';
 	import Button from './Button.svelte';
 	import Dot from './Dot.svelte';
+	import PlanCard, { type PlanStep } from './cards/PlanCard.svelte';
 	import SubAgentCard from './SubAgentCard.svelte';
 	import VirtualList from './VirtualList.svelte';
 
@@ -78,6 +79,16 @@
 		if (!parent || !live_.tasks[parent]) return undefined;
 		return () => agentsPanel.show(parent, l.task_id);
 	}
+	// the same lanes as an in-chat plan: one numbered step per lane
+	function planSteps(p: FleetPlan): PlanStep[] {
+		return p.lanes.map((l) => ({
+			id: l.label,
+			title: l.label,
+			why: l.waiting || (l.status === 'failed' ? l.error : l.status === 'stopped' ? 'Stopped' : l.summary?.split(/\r?\n/)[0]?.slice(0, 140)) || undefined,
+			state: l.status === 'done' ? 'done' : l.status === 'running' || l.status === 'queued' ? 'running' : l.status === 'waiting' || l.waiting || l.status === 'failed' ? 'blocked' : 'pending',
+			priority: l.attempt > 1 ? `attempt ${l.attempt}` : server(l) || undefined
+		}));
+	}
 	function statusText(l: FleetLane) {
 		if (l.waiting) return 'Waiting';
 		return { pending: 'Queued', queued: 'Starting', running: 'Working', waiting: 'Needs approval', done: 'Done', failed: 'Failed', stopped: 'Stopped' }[l.status] ?? l.status;
@@ -137,6 +148,9 @@
 	{@const active = p.lanes.filter(live).length}
 	{@const rows = laneRows(p)}
 	<section class="rise space-y-2" aria-label="Work on {p.lanes.length} servers" data-testid="plan-lanes" data-plan={p.id}>
+		{#if p.lanes.length > 1 && p.lanes.length <= GROUP_AT}
+			<PlanCard title={p.lanes.length === 1 ? 'Plan' : `Plan: ${p.lanes.length} servers`} steps={planSteps(p)} collapsed={p.lanes.every((l) => !live(l))} />
+		{/if}
 		<div class="flex items-center justify-between gap-3">
 			<span class="eyebrow">
 				{p.lanes.length === 1 ? 'Running on a server' : `Running on ${p.lanes.length} servers`}

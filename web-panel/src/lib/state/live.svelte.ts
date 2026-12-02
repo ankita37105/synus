@@ -5,8 +5,10 @@ import type {
 	ApprovalPayload,
 	ClarifyPayload,
 	PrivilegedAction,
+	Reaction,
 	DeltaPayload,
 	MessageReadPayload,
+	ReactionPayload,
 	FileInfo,
 	FilePayload,
 	Message,
@@ -277,6 +279,11 @@ class Live {
 				this.hooks.bot?.(ev.kind, ev.payload);
 				break;
 			}
+			case 'message_reaction': {
+				const p = ev.payload as ReactionPayload;
+				if (p?.thread_id && p.message_id) this.setReactions(p.thread_id, p.message_id, p.reactions ?? []);
+				break;
+			}
 			case 'message_read': {
 				const p = ev.payload as MessageReadPayload;
 				const threadId = p?.thread_id || this.threadOf(ev, p?.task_id);
@@ -465,6 +472,13 @@ class Live {
 	}
 
 	/** a running agent read these messages mid-run */
+	/** replace one message's reactions (a message_reaction event or the answer of a toggle) */
+	setReactions(threadId: string, messageId: string, reactions: Reaction[]) {
+		const list = this.messages[threadId];
+		if (!list) return;
+		this.messages[threadId] = list.map((m) => (m.id === messageId ? { ...m, reactions } : m));
+	}
+
 	markRead(threadId: string, ids: string[], readAt: string | number) {
 		const list = this.messages[threadId];
 		if (!list) return;

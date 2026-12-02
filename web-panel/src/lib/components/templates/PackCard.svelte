@@ -64,4 +64,13 @@
 			</li>
 		{/if}
 	</ul>
+	<div class="flex justify-end">
+		<button
+			type="button"
+			class="pressable relative z-[1] inline-flex h-8 coarse:h-11 items-center rounded-full bg-fg px-3.5 text-sm font-medium text-bg hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+			aria-label="Use {p.name}"
+			data-testid="pack-use"
+			onclick={() => onopen?.(p)}>Use</button
+		>
+	</div>
 </article>

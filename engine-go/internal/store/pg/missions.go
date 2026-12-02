@@ -16,7 +16,7 @@ import (
 )
 
 const missionCols = `user_id, thread_id, node_id, goal, state, cycle, cycles_today, day,
-  daily_cap, next_wake_at, idle, last_report, needs, auto, created_at, updated_at`
+  daily_cap, next_wake_at, idle, last_report, needs, auto, plan, created_at, updated_at`
 
 func missionNeedsJSON(n []string) string {
 	if len(n) == 0 {
@@ -29,12 +29,23 @@ func missionNeedsJSON(n []string) string {
 	return string(b)
 }
 
+func missionPlanJSON(p []contracts.PlanStep) string {
+	if len(p) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
 func scanMission(r pgx.Row) (contracts.Mission, error) {
 	var m contracts.Mission
-	var needs []byte
+	var needs, plan []byte
 	err := r.Scan(&m.UserID, &m.ThreadID, &m.NodeID, &m.Goal, &m.State, &m.Cycle,
 		&m.CyclesToday, &m.Day, &m.DailyCap, &m.NextWakeAt, &m.Idle, &m.LastReport,
-		&needs, &m.Auto, &m.CreatedAt, &m.UpdatedAt)
+		&needs, &m.Auto, &plan, &m.CreatedAt, &m.UpdatedAt)
 	if err != nil {
 		return m, err
 	}
@@ -43,6 +54,13 @@ func scanMission(r pgx.Row) (contracts.Mission, error) {
 		_ = json.Unmarshal(needs, &m.Needs)
 		if m.Needs == nil {
 			m.Needs = []string{}
+		}
+	}
+	m.Plan = []contracts.PlanStep{}
+	if len(plan) > 0 {
+		_ = json.Unmarshal(plan, &m.Plan)
+		if m.Plan == nil {
+			m.Plan = []contracts.PlanStep{}
 		}
 	}
 	return m, nil
@@ -95,20 +113,20 @@ func (s *Store) putMission(ctx context.Context, m contracts.Mission, cond bool, 
 	where := ""
 	args := []any{m.UserID, m.ThreadID, m.NodeID, m.Goal, m.State, m.Cycle, m.CyclesToday, m.Day,
 		m.DailyCap, m.NextWakeAt, m.Idle, m.LastReport, missionNeedsJSON(m.Needs), m.Auto,
-		m.CreatedAt, m.UpdatedAt}
+		missionPlanJSON(m.Plan), m.CreatedAt, m.UpdatedAt}
 	if cond {
-		where = ` WHERE thread_missions.updated_at = $17`
+		where = ` WHERE thread_missions.updated_at = $18`
 		args = append(args, seen)
 	}
 	tag, err := s.pool.Exec(ctx,
 		`INSERT INTO thread_missions(`+missionCols+`)
-		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15::jsonb,$16,$17)
 		 ON CONFLICT (user_id, thread_id) DO UPDATE SET
 		   node_id = EXCLUDED.node_id, goal = EXCLUDED.goal, state = EXCLUDED.state,
 		   cycle = EXCLUDED.cycle, cycles_today = EXCLUDED.cycles_today, day = EXCLUDED.day,
 		   daily_cap = EXCLUDED.daily_cap, next_wake_at = EXCLUDED.next_wake_at,
 		   idle = EXCLUDED.idle, last_report = EXCLUDED.last_report, needs = EXCLUDED.needs,
-		   auto = EXCLUDED.auto, updated_at = EXCLUDED.updated_at`+where, args...)
+		   auto = EXCLUDED.auto, plan = EXCLUDED.plan, updated_at = EXCLUDED.updated_at`+where, args...)
 	if err != nil {
 		return false, mapErr("put mission", err)
 	}

@@ -343,6 +343,68 @@ func (s *Store) DefaultBot(ctx context.Context, userID string) (contracts.Bot, e
 	return created, err
 }
 
+var _ contracts.DefaultBotSwitcher = (*Store)(nil)
+
+// SetDefaultBot makes botID the user's default bot in one transaction: threads
+// and tasks with an empty bot_id are stamped with the old default's id first
+// (so they stay with it), then the flag moves (old cleared before new is set so
+// bots_user_default_idx holds) and agent_profiles mirrors the new default for
+// the legacy /api/agent view.
+func (s *Store) SetDefaultBot(ctx context.Context, userID, botID string) (contracts.Bot, error) {
+	if err := validateUserID(userID); err != nil {
+		return contracts.Bot{}, err
+	}
+	if _, err := s.DefaultBot(ctx, userID); err != nil { // make sure an old default exists
+		return contracts.Bot{}, err
+	}
+	var out contracts.Bot
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := lockUserBots(ctx, tx, userID); err != nil {
+			return err
+		}
+		nb, err := scanBot(tx.QueryRow(ctx,
+			`SELECT `+botCols+` FROM bots WHERE user_id = $1 AND id = $2 FOR UPDATE`, userID, botID))
+		if err != nil {
+			return err
+		}
+		if nb.IsDefault {
+			out = nb
+			return nil
+		}
+		if nb.ArchivedAt != nil {
+			return fmt.Errorf("%w: bot is archived", contracts.ErrConflict)
+		}
+		var oldID string
+		if err := tx.QueryRow(ctx, `SELECT id FROM bots WHERE user_id = $1 AND is_default`, userID).Scan(&oldID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE threads SET bot_id = $2 WHERE user_id = $1 AND bot_id = ''`, userID, oldID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE tasks SET bot_id = $2 WHERE user_id = $1 AND bot_id = ''`, userID, oldID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE bots SET is_default = false, updated_at = $2 WHERE user_id = $1 AND is_default`, userID, nowSec()); err != nil {
+			return err
+		}
+		if out, err = scanBot(tx.QueryRow(ctx,
+			`UPDATE bots SET is_default = true, updated_at = $3 WHERE user_id = $1 AND id = $2 RETURNING `+botCols,
+			userID, botID, nowSec())); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx,
+			`INSERT INTO agent_profiles(user_id, name, shape, color, updated_at) VALUES($1,$2,$3,$4,$5)
+			 ON CONFLICT (user_id) DO UPDATE SET
+			   name = EXCLUDED.name, shape = EXCLUDED.shape, color = EXCLUDED.color, updated_at = EXCLUDED.updated_at`,
+			userID, out.Name, out.Avatar.Shape, profileColor(out.Avatar), nowSec())
+		return err
+	})
+	if err != nil {
+		return contracts.Bot{}, mapErr("set default bot", err)
+	}
+	return out, nil
+}
+
 // ---- folders ----
 
 func scanBotFolder(r pgx.Row) (contracts.BotFolder, error) {

@@ -6,14 +6,17 @@ package orch
 // recovery turn on the same thread a few seconds later: Auto re-picks the
 // model (the failed key is cooling, so another provider is chosen) and the
 // agent continues the user's request where it stopped. At most
-// autoRecoverMax recoveries per thread within autoRecoverWindow; after that
-// the failure stays visible. Mission cycles have their own retry (failures.go).
+// autoRecoverMax recoveries per thread within autoRecoverWindow and
+// autoRecoverUserMax per user within autoRecoverUserWindow; after that the
+// failure stays visible. Bypass chats, suspended or over-budget users get no
+// unattended resume. Mission cycles have their own retry (failures.go).
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +29,12 @@ import (
 const (
 	autoRecoverMax    = 2
 	autoRecoverWindow = 30 * time.Minute
+	// autoRecoverUserMax caps recoveries per user across all threads per
+	// autoRecoverUserWindow, so many failing chats cannot burn the user's quota.
+	autoRecoverUserMax    = 6
+	autoRecoverUserWindow = time.Hour
+	// autoRecoverSweepEvery is how often old entries are dropped from recoverRT.
+	autoRecoverSweepEvery = time.Minute
 	// RecoveryTitlePrefix starts the title of a hub-started recovery turn.
 	RecoveryTitlePrefix = "Continuing after a model error: "
 	// recoveryMarker starts Task.Prompt of a recovery turn (IsRecoveryTask).
@@ -36,8 +45,10 @@ const (
 var autoRecoverDelays = []time.Duration{5 * time.Second, 30 * time.Second}
 
 type recoverState struct {
-	mu    sync.Mutex
-	tries map[string][]time.Time // thread key -> recent recovery starts
+	mu        sync.Mutex
+	tries     map[string][]time.Time // thread key -> recent recovery starts
+	userTries map[string][]time.Time // user -> recent recovery starts, all threads
+	lastSweep time.Time
 }
 
 var recoverRT recoverState
@@ -47,20 +58,132 @@ func IsRecoveryTask(t contracts.Task) bool {
 	return t.ParentTaskID == "" && strings.HasPrefix(t.Prompt, recoveryMarker)
 }
 
-// recoverableFailure: the error came from the model or its provider, not from
-// the user (stop), the server (offline, deleted chat) or the hub.
+// recoverExcluded: errors that are never the model's fault, even when they
+// also look like a provider failure (a stop, a dead server, a spent cap).
+var recoverExcluded = []string{"stopped", "cancel", "offline", "chat was deleted", "could not save",
+	"no model key", "choose a model", "budget", "spending limit", "suspended",
+	"daily model limit"}
+
+// recoverAllowed: substrings (lower case) of the failure classes another
+// model can get past.
+var recoverAllowed = []string{
+	// rate limit, quota
+	"rate limit", "rate-limit", "rate_limit", "ratelimit", "quota", "too many requests",
+	"request limit", "usage limit", "limit reached", "resource_exhausted", "resource exhausted",
+	// server side, timeouts
+	"server error", "internal error", "internal server", "overloaded", "unavailable", "bad gateway",
+	"gateway timeout", "timeout", "timed out", "deadline", "temporarily", "upstream", "service error",
+	// empty or broken reply
+	"empty response", "empty reply", "empty or broken", "no content", "no response", "didn't answer",
+	"did not answer", "invalid response", "returned nothing",
+	// provider 400/422 about the model or its parameters
+	"reasoning", "effort", "thinking", "chat_template_kwargs", "unsupported parameter", "unsupported value",
+	"unknown parameter", "unrecognized request argument", "model not found", "model_not_found",
+	"model does not exist", "isn't available on", "context length", "context_length", "context window",
+	"maximum context", "max_tokens", "max_completion_tokens",
+	// transport to the provider
+	"connection reset", "connection refused", "connection closed", "connection error", "connection aborted",
+	"unexpected eof", "broken pipe", "econnreset", "stream closed", "stream dropped", "stream ended",
+	"tls handshake", "no such host",
+	// the provider's content filter
+	"content filter", "content_filter", "content policy", "content_policy", "usage policy", "safety filter",
+	"safety system", "moderation", "refused this request",
+}
+
+var (
+	// recoverStatusRE: an HTTP 429 or 5xx status as a whole number.
+	recoverStatusRE = regexp.MustCompile(`\b(429|50[0-9]|52[0-9]|53[0-9])\b`)
+	recoverEOFRE    = regexp.MustCompile(`\beof\b`)
+	// recoverTooBigRE: "too long"/"too large" about the prompt, not a name or a file.
+	recoverTooBigRE = regexp.MustCompile(`(too long|too large|too big|exceed).*(context|token|prompt|conversation|input)|(context|token|prompt|conversation|input).*(too long|too large|too big|exceed)`)
+)
+
+// recoverableFailure: the error came from the model or its provider (an
+// allow-list of failure classes), not from the user (stop), the server
+// (offline, deleted chat), the account (budget, suspension) or the hub.
 func recoverableFailure(msg string) bool {
 	m := strings.ToLower(strings.TrimSpace(msg))
 	if m == "" {
 		return false
 	}
-	for _, p := range []string{"stopped", "cancel", "offline", "chat was deleted", "could not save", "not found",
-		"no model key", "choose a model", "budget", "spending limit", "suspended"} {
+	for _, p := range recoverExcluded {
 		if strings.Contains(m, p) {
 			return false
 		}
 	}
-	return true
+	for _, p := range recoverAllowed {
+		if strings.Contains(m, p) {
+			return true
+		}
+	}
+	return recoverStatusRE.MatchString(m) || recoverEOFRE.MatchString(m) || recoverTooBigRE.MatchString(m)
+}
+
+// sweepLocked drops entries older than their window (at most once per
+// autoRecoverSweepEvery), so abandoned threads do not leak. recoverRT.mu must be held.
+func (r *recoverState) sweepLocked(now time.Time) {
+	if now.Sub(r.lastSweep) < autoRecoverSweepEvery {
+		return
+	}
+	r.lastSweep = now
+	for k, ts := range r.tries {
+		if kept := within(ts, now, autoRecoverWindow); len(kept) == 0 {
+			delete(r.tries, k)
+		} else {
+			r.tries[k] = kept
+		}
+	}
+	for k, ts := range r.userTries {
+		if kept := within(ts, now, autoRecoverUserWindow); len(kept) == 0 {
+			delete(r.userTries, k)
+		} else {
+			r.userTries[k] = kept
+		}
+	}
+}
+
+// within returns the times of ts that are younger than window.
+func within(ts []time.Time, now time.Time, window time.Duration) []time.Time {
+	var out []time.Time
+	for _, at := range ts {
+		if now.Sub(at) < window {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
+// reserveRecovery books a recovery for the thread and the user; n is the
+// number of earlier recoveries on the thread in the window. ok=false: a cap
+// is reached and nothing is booked.
+func reserveRecovery(userID, key string, now time.Time) (n int, ok bool) {
+	recoverRT.mu.Lock()
+	defer recoverRT.mu.Unlock()
+	if recoverRT.tries == nil {
+		recoverRT.tries = map[string][]time.Time{}
+	}
+	if recoverRT.userTries == nil {
+		recoverRT.userTries = map[string][]time.Time{}
+	}
+	recoverRT.sweepLocked(now)
+	recent := within(recoverRT.tries[key], now, autoRecoverWindow)
+	userRecent := within(recoverRT.userTries[userID], now, autoRecoverUserWindow)
+	if len(recent) >= autoRecoverMax || len(userRecent) >= autoRecoverUserMax {
+		return len(recent), false
+	}
+	recoverRT.tries[key] = append(recent, now)
+	recoverRT.userTries[userID] = append(userRecent, now)
+	return len(recent), true
+}
+
+// recoveryBlocked: the thread or account must not get an unattended resume.
+// Bypass chats run side effects (messages, payments, deploys) without asking,
+// so a blind resume could repeat one; a suspended or over-budget user gets none.
+func (o *Orch) recoveryBlocked(ctx context.Context, t contracts.Task) bool {
+	if o.ThreadApprovals(ctx, t.UserID, t.ThreadID) == wire.ApprovalsBypass {
+		return true
+	}
+	return o.RecoverAllowed != nil && !o.RecoverAllowed(ctx, t.UserID)
 }
 
 // maybeAutoRecover runs after a top-level task finished. wasAuto: its run
@@ -70,9 +193,11 @@ func (o *Orch) maybeAutoRecover(ctx context.Context, t contracts.Task, wasAuto b
 		return
 	}
 	key := threadKey(t.UserID, t.ThreadID)
+	now := time.Now()
 	if t.Status == contracts.TaskDone {
 		recoverRT.mu.Lock()
 		delete(recoverRT.tries, key)
+		recoverRT.sweepLocked(now)
 		recoverRT.mu.Unlock()
 		return
 	}
@@ -85,25 +210,13 @@ func (o *Orch) maybeAutoRecover(ctx context.Context, t contracts.Task, wasAuto b
 	if o.MissionActive(ctx, t.UserID, t.ThreadID) {
 		return // the mission retries on its own
 	}
-	now := time.Now()
-	recoverRT.mu.Lock()
-	if recoverRT.tries == nil {
-		recoverRT.tries = map[string][]time.Time{}
-	}
-	recent := recoverRT.tries[key][:0:0]
-	for _, at := range recoverRT.tries[key] {
-		if now.Sub(at) < autoRecoverWindow {
-			recent = append(recent, at)
-		}
-	}
-	n := len(recent)
-	if n >= autoRecoverMax {
-		recoverRT.tries[key] = recent
-		recoverRT.mu.Unlock()
+	if o.recoveryBlocked(ctx, t) {
 		return
 	}
-	recoverRT.tries[key] = append(recent, now)
-	recoverRT.mu.Unlock()
+	n, ok := reserveRecovery(t.UserID, key, now)
+	if !ok {
+		return
+	}
 	delay := autoRecoverDelays[min(n, len(autoRecoverDelays)-1)]
 	if o.RecoverDelay != nil {
 		delay = o.RecoverDelay(n)
@@ -125,6 +238,9 @@ func (o *Orch) launchRecovery(ctx context.Context, t contracts.Task) {
 	}
 	if last, ok := o.lastThreadTask(lctx, t.UserID, t.ThreadID, ""); ok && last.ID != t.ID {
 		return // a newer turn exists; do not resume an old one
+	}
+	if o.recoveryBlocked(lctx, t) {
+		return // Bypass was switched on, or the account was suspended / used up its budget meanwhile
 	}
 	thread, err := o.st.GetThread(lctx, t.UserID, t.ThreadID)
 	if err != nil {
@@ -163,6 +279,9 @@ func (o *Orch) launchRecovery(ctx context.Context, t contracts.Task) {
 // recoveryPrompt is the user turn of a recovery run (no bubble is stored).
 func recoveryPrompt(errMsg string) string {
 	return fmt.Sprintf("%sYour previous turn was cut off by a model provider error (%s). Synus has switched you to another model. "+
-		"Continue the user's last request from exactly where you stopped: check what is already done, do not redo finished work, "+
-		"and do not mention this error unless it still blocks you.", recoveryMarker, clip(strings.TrimSpace(errMsg), 300))
+		"Continue the user's last request from where you stopped. FIRST check what already happened (the conversation, files, "+
+		"and the state of anything external) before doing anything. Never repeat an action that may already have taken effect "+
+		"(a message or email sent, a payment, a deploy, a delete, a booking) unless you have confirmed it did not happen; "+
+		"if you cannot confirm, ask the user. Do not redo finished work, and do not mention this error unless it still blocks you.",
+		recoveryMarker, clip(strings.TrimSpace(errMsg), 300))
 }

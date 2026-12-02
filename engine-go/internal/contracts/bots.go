@@ -134,6 +134,16 @@ type BotFolder struct {
 	Collapsed bool
 }
 
+// DefaultBotSwitcher is OPTIONAL (like BotRuleStore): stores that implement it
+// let the user pick which bot is the main (default) one.
+type DefaultBotSwitcher interface {
+	// SetDefaultBot makes botID the user's default bot and returns it. Threads
+	// and tasks with an empty bot_id are first stamped with the OLD default's id
+	// so they stay with it. ErrNotFound for an unknown bot; ErrConflict for an
+	// archived one. Switching to the current default is a no-op.
+	SetDefaultBot(ctx context.Context, userID, botID string) (Bot, error)
+}
+
 // BotStore persists bots and folders. Implemented by both stores
 // (store/pg and store); conformance tests in store/storetest/bots.go.
 type BotStore interface {

@@ -34,6 +34,14 @@ CREATE TABLE IF NOT EXISTS templates(
 CREATE INDEX IF NOT EXISTS idx_templates_user ON templates(user_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_templates_link ON templates(link_id) WHERE link_id <> '';
 
+CREATE TABLE IF NOT EXISTS template_shares(
+  template_id TEXT NOT NULL,
+  email       TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY(template_id, email)
+);
+CREATE INDEX IF NOT EXISTS idx_template_shares_email ON template_shares(email);
+
 CREATE TABLE IF NOT EXISTS template_installs(
   id         TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL,
@@ -190,6 +198,7 @@ func (s *Store) DeleteTemplate(ctx context.Context, userID, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	_, _ = db.ExecContext(ctx, `DELETE FROM template_shares WHERE template_id = ?`, id)
 	return nil
 }
 

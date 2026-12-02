@@ -5,10 +5,12 @@
 
 	interface Props {
 		bot: Bot;
+		/** a routine id (or 'new') to open in the editor straight away */
+		initialOpen?: string;
 	}
-	let { bot }: Props = $props();
+	let { bot, initialOpen }: Props = $props();
 </script>
 
 <div data-testid="routines-tab">
-	{#key bot.id}<Routines botId={bot.id} botName={bot.name} />{/key}
+	{#key bot.id}<Routines botId={bot.id} botName={bot.name} {initialOpen} />{/key}
 </div>

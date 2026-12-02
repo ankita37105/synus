@@ -10,6 +10,7 @@ import { runTask } from './run';
 import { runCloudTask } from './cloudRun';
 import { defaultBot, messageOut, threadBotId, threadOut } from './bots';
 import { channelSend } from './channels';
+import { reactionsOf } from './reactions';
 import type { Message, SynusNode, Task, Thread } from '../types';
 
 /** every body POSTed to /api/threads/{id}/messages, for tests to check the node_id the panel sends */
@@ -53,7 +54,10 @@ export function registerThreadRoutes() {
 	route('GET', '/api/threads/([^/]+)/messages', true, ({ uid, m }) => {
 		const t = S.threads.find((x) => x.id === m[1] && x.user_id === uid);
 		if (!t) return fail(404, 'not_found', 'Chat not found.');
-		return json(200, { messages: S.messages.filter((x) => x.thread_id === t.id).map(messageOut) });
+		return json(200, { messages: S.messages.filter((x) => x.thread_id === t.id).map((x) => {
+			const reactions = reactionsOf(uid, x.id);
+			return reactions.length ? { ...messageOut(x), reactions } : messageOut(x);
+		}) });
 	});
 	route('POST', '/api/threads/([^/]+)/messages', true, ({ uid, body, m }) => {
 		sendLog.push({ thread_id: m[1], ...body });

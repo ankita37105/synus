@@ -192,7 +192,7 @@
 	<button
 		type="button"
 		onclick={onopen}
-		class="pressable relative flex w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-card border border-border bg-transparent px-3 py-2 text-left hover:bg-surface {cls}"
+		class="pressable relative flex w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-card bg-bubble-bot px-3 py-2 text-left hover:bg-hover {cls}"
 		data-testid="work-card"
 		data-variant="compact"
 		data-state={item.state}
@@ -202,7 +202,7 @@
 	</button>
 {:else if compact}
 	<div
-		class="relative flex w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-card border border-border px-3 py-2 {cls}"
+		class="relative flex w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-card bg-bubble-bot px-3 py-2 {cls}"
 		data-testid="work-card"
 		data-variant="compact"
 		data-state={item.state}
@@ -211,10 +211,7 @@
 	</div>
 {:else}
 	<article
-		class="relative flex min-w-0 flex-col gap-2 overflow-hidden rounded-card border bg-surface p-3.5 {item.state ===
-		'waiting'
-			? 'border-[color:var(--st-waiting)]'
-			: 'border-border'} {cls}"
+		class="relative flex min-w-0 flex-col gap-2 overflow-hidden rounded-[20px] bg-bubble-bot p-4 {cls}"
 		data-testid="work-card"
 		data-variant="default"
 		data-state={item.state}

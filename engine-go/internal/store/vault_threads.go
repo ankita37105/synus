@@ -119,6 +119,10 @@ func (s *Store) DeleteThread(ctx context.Context, userID, threadID string) error
 	}
 	// A channel's roster (control.db), same rule.
 	s.dropChannelMembers(ctx, userID, threadID)
+	// Emoji reactions on the thread's messages (control.db), same rule.
+	if err := s.deleteThreadReactions(ctx, userID, threadID); err != nil {
+		log.Printf("store: delete reactions of thread %s: %v", threadID, err)
+	}
 	return nil
 }
 

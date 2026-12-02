@@ -464,6 +464,14 @@ def _reset_foreground_exit_fence():
 
 
 @pytest.fixture(autouse=True)
+def _reset_reasoning_rejections():
+    """The per-process "this model rejects reasoning fields" memory must not leak between tests."""
+    yield
+    if (re_mod := sys.modules.get("agent.reasoning_effort")) is not None:
+        re_mod._REASONING_REJECTED_MODELS.clear()
+
+
+@pytest.fixture(autouse=True)
 def _neutralize_kanban_memory_guard(request, monkeypatch):
     """Pin the kanban dispatcher's memory guard to "no data" for every test.
 

@@ -58,6 +58,8 @@ export interface BotDetail extends BotSummary {
 	rules?: string;
 	allow?: string[];
 	block?: string[];
+	/** ISO time of the last settings change */
+	updatedAt?: string;
 }
 
 export interface RoutineSchedule {
@@ -176,7 +178,9 @@ export type SystemLineKind =
 	/** Phase 3: removed from the channel */
 	| 'left'
 	/** Phase 3: now leads the channel */
-	| 'lead';
+	| 'lead'
+	/** a bot was auto-picked to answer an unaddressed channel message (`text` says why) */
+	| 'picked';
 
 export interface BotTemplate {
 	id: string;

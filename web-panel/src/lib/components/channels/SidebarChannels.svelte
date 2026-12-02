@@ -8,6 +8,7 @@
 	import { live } from '$lib/state/live.svelte';
 	import { unread } from '$lib/state/unread.svelte';
 	import { channels } from '$lib/state/channels.svelte';
+	import { bots } from '$lib/state/bots.svelte';
 	import { channelHref, channelRows } from '$lib/channels/rows';
 	import ChannelListItem from '$lib/components/bots/ChannelListItem.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -15,8 +16,10 @@
 
 	interface Props {
 		onnavigate?: () => void;
+		/** collapsed rail: stacked-avatar buttons only */
+		compact?: boolean;
 	}
-	let { onnavigate }: Props = $props();
+	let { onnavigate, compact = false }: Props = $props();
 
 	// (re)load when the account data is in and whenever the set of channel threads changes
 	const channelIds = $derived(
@@ -40,7 +43,13 @@
 					.filter((t) => t.thread_id === id && (t.status === 'running' || t.status === 'queued'))
 					.map((t) => (t as { bot_id?: string }).bot_id ?? '')
 					.filter(Boolean),
-			preview: (id) => [...(live.messages[id] ?? [])].reverse().find((m) => m.role !== 'system' && m.content.trim())?.content
+			preview: (id) => {
+				const m = [...(live.messages[id] ?? [])].reverse().find((x) => x.role !== 'system' && x.content.trim());
+				if (!m) return undefined;
+				// "<Bot>: last message", as the speaker leads the line in a group
+				const who = m.role === 'user' ? 'You' : bots.byId(m.author_bot_id)?.name;
+				return who ? `${who}: ${m.content}` : m.content;
+			}
 		})
 	);
 
@@ -48,23 +57,30 @@
 	let creating = $state(false);
 </script>
 
-{#if channels.loaded}
+{#if channels.loaded && compact}
+	<div class="flex w-full flex-col items-center gap-1 border-t border-border pt-2" data-testid="sidebar-channels">
+		{#each rows as c (c.id)}
+			<ChannelListItem compact channel={c} href={channelHref(c.id)} selected={page.params.id === c.id} onclick={onnavigate} />
+		{/each}
+	</div>
+{:else if channels.loaded}
 	<div class="mt-2 flex flex-col border-t border-border pt-2" data-testid="sidebar-channels">
-		<h2 class="eyebrow flex items-center gap-1 px-2 pb-1">
+		<h2 class="flex items-center gap-1 pr-1 text-meta font-medium text-muted">
 			<button
 				type="button"
-				class="pressable flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2.5 py-0.5 coarse:min-h-11 text-left hover:text-fg"
-				style="font:inherit;letter-spacing:inherit;text-transform:inherit"
+				class="pressable flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-ctl px-2 text-left hover:text-fg coarse:min-h-11"
+				style="font:inherit"
 				aria-expanded={open}
 				aria-controls="sb-channels-body"
 				onclick={() => (open = !open)}
 			>
-				<Icon name="chevron-right" size={10} class="shrink-0 transition-transform {open ? 'rotate-90' : ''}" />
+				<Icon name="chevron-down" size={14} class="shrink-0 text-subtle transition-transform motion-reduce:transition-none {open ? '' : '-rotate-90'}" />
 				Channels
+				<span class="tabular-nums text-subtle">{rows.length}</span>
 			</button>
 			<button
 				type="button"
-				class="pressable grid h-6 w-6 coarse:h-11 coarse:w-11 shrink-0 place-items-center rounded-md text-subtle hover:bg-hover hover:text-fg"
+				class="pressable grid h-7 w-7 coarse:h-11 coarse:w-11 shrink-0 place-items-center rounded-full text-subtle hover:bg-hover hover:text-fg"
 				aria-label="New channel"
 				data-testid="new-channel-open"
 				onclick={() => (creating = true)}

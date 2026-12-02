@@ -44,6 +44,8 @@ import { registerAdminRoutes, registerReleaseRoutes } from './admin';
 import { registerBotControlsMock } from './botControls';
 import { registerGatewayBotsMock } from './gatewayBots';
 import { registerBoardRoutes } from './board';
+import { registerReactionRoutes } from './reactions';
+import { registerSearchRoutes } from './search';
 import { installTestHooks } from './testHooks';
 
 export { MockSocket } from './socket';
@@ -68,6 +70,8 @@ registerRoutinesMock(); // routines, triggers, bot usage, move-to-routine
 registerAccountRoutes(); // sessions, password, account delete, announcements
 registerAdminRoutes();
 registerReleaseRoutes();
+registerReactionRoutes(); // emoji reactions on messages
+registerSearchRoutes(); // palette message search
 registerBoardRoutes(); // Phase 6: boards, work log, brief, Inbox
 registerGatewayBotsMock(); // Phase 7: which bot answers on Telegram / Discord / Slack
 registerBotControlsMock(); // bot rules / connector access / reviews / transcribe (Phase 4); keep last

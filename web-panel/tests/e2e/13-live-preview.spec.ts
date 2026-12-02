@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 /** A fresh user with one OpenAI key stored on Synus (no server): runs go to Synus cloud. */
 async function setup(browser: Browser, email: string, viewport = { width: 1280, height: 800 }) {
@@ -22,14 +23,15 @@ async function setup(browser: Browser, email: string, viewport = { width: 1280, 
 	await expect(page.getByText('Key saved on Synus.')).toBeVisible();
 	await page.getByTestId('settings-close').click(); // the overlay is modal: close it before navigating
 	// client-side navigation: the mock keeps the key's model list in memory only
-	// phones have no sidebar on a bot's chat (it is a full screen): use the new-thread shortcut there
+	// phones have no sidebar on a bot's chat (it is a full screen): use the new-chat shortcut there
 	const newChat = page.getByRole('link', { name: 'New chat' }).filter({ visible: true });
 	if (await newChat.count()) await newChat.first().click();
 	else {
-		await page.keyboard.press('ControlOrMeta+k');
+		await page.keyboard.press('ControlOrMeta+n'); // new chat with the bot on screen (Ctrl+K is the command palette)
 		await expect(page).toHaveURL(/\/b\/[^/]+\/new$/); // wait for the new page before typing
 	}
 	await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
+	await openComposerOptions(page);
 	return { ctx, page };
 }
 

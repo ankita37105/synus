@@ -274,6 +274,27 @@ export function registerBotRoutes() {
 		emit(uid, 'bot_update', strip(b));
 		return json(204);
 	});
+	route('PUT', '/api/bots/([^/]+)/default', true, ({ uid, m }) => {
+		const b = ownBot(uid, m[1]!);
+		if (!b) return fail(404, 'not_found', 'Bot not found.');
+		if (b.archived_at) return fail(409, 'bot_archived', 'An archived bot can’t be the main bot.');
+		if (b.is_default) return json(200, { bot: strip(b) });
+		const old = defaultBot(uid);
+		// chats without a bot_id belonged to the old main bot: keep them there
+		for (const t of mine(S.threads, uid)) if (!t.bot_id) t.bot_id = old.id;
+		old.is_default = false;
+		old.updated_at = now();
+		b.is_default = true;
+		b.updated_at = now();
+		S.agents[uid] = {
+			name: b.name,
+			avatar: { shape: (['orb', 'square', 'blob', 'spark'].includes(b.avatar.shape) ? b.avatar.shape : 'orb') as 'orb', color: S.agents[uid]?.avatar?.color ?? '#2f7bff' }
+		};
+		save();
+		emit(uid, 'bot_update', strip(old));
+		emit(uid, 'bot_update', strip(b));
+		return json(200, { bot: strip(b) });
+	});
 	route('POST', '/api/bots/([^/]+)/dm', true, ({ uid, m }) => {
 		const b = ownBot(uid, m[1]!);
 		if (!b) return fail(404, 'not_found', 'Bot not found.');

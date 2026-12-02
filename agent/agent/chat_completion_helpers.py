@@ -1303,7 +1303,8 @@ def _reasoning_config_for_wire(agent):
     """
     cfg = agent.reasoning_config
     ephemeral_off = _consume_ephemeral_reasoning_off(agent)
-    if getattr(agent, "_reasoning_effort_rejected", False):
+    from agent.reasoning_effort import is_reasoning_rejected
+    if getattr(agent, "_reasoning_effort_rejected", False) or is_reasoning_rejected(getattr(agent, "model", None)):
         # The route rejected the configured reasoning LEVEL itself (#100536: ``reasoning.effort:
         # max`` on an enabled config). Omit the reasoning fields until the route changes —
         # the route default — as the auxiliary ladder does; resending would 400 identically.

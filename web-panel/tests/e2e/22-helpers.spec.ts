@@ -1,4 +1,5 @@
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 // The SEO demo (a prompt with the word "seo" makes the mock spawn ten helpers) end to end:
 // the transcript keeps file cards short, a helper opens findings-first (Result, Files, Activity
@@ -32,6 +33,7 @@ test.beforeAll(async ({ browser }) => {
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await mock(page, (m) => m.fastOnboard());
 	await page.goto('/chat/new');
+	await openComposerOptions(page);
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 
 	// Bypass on (confirm once), then ask for the SEO work

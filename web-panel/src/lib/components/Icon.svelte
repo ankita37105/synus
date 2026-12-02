@@ -25,6 +25,7 @@
 		check: '<path d="M20 6 9 17l-5-5"/>',
 		copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
 		retry: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+		reply: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v4"/>',
 		server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
 		activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
 		clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -57,7 +58,18 @@
 		more: '<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>',
 		eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
 		monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
-		phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>'
+		phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
+		mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/>',
+		'mic-off': '<path d="M9 9v2a3 3 0 0 0 5 2.2M15 9.3V6a3 3 0 0 0-5.7-1.3M5 11a7 7 0 0 0 11.2 5.6M19 11a7 7 0 0 1-.6 2.8M12 18v3M9 21h6M3 3l18 18"/>',
+		'phone-off': '<path d="M4 15c4-4 12-4 16 0l-1.5 2.5-3-1.2v-2.6a9 9 0 0 0-7 0v2.6l-3 1.2z"/><path d="M3 3l18 18"/>',
+		smile: '<circle cx="12" cy="12" r="9"/><path d="M8 14a5 5 0 0 0 8 0M9 9.5h.01M15 9.5h.01"/>',
+		pin: '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>',
+		'pin-off': '<path d="M9 4h6l-1 6 3 3h-4M10 10l-3 3h5"/><path d="M12 13v7M3 3l18 18"/>',
+		'eye-off': '<path d="M9.9 5.2A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.8M6.5 6.8C3.8 8.6 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 4-.9M10 10a3 3 0 0 0 4 4M3 3l18 18"/>',
+		'arrow-down': '<path d="M12 5v14M5 12l7 7 7-7"/>',
+		waveform: '<path d="M3 12h2M7 8v8M11 4v16M15 8v8M19 10v4"/>',
+		play: '<path d="M7 4.5v15l12-7.5z"/>',
+		pause: '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'
 	} as const;
 	export type IconName = keyof typeof ICONS;
 </script>

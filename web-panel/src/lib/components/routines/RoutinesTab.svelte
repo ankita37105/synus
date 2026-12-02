@@ -22,8 +22,10 @@
 		botName?: string;
 		/** viewer timezone for schedule text; the browser's when omitted */
 		tz?: string;
+		/** open straight into a routine's editor ('new' = a blank one); used by the panel Overview */
+		initialOpen?: string;
 	}
-	let { botId, botName, tz }: Props = $props();
+	let { botId, botName, tz, initialOpen }: Props = $props();
 
 	let routines = $state<Routine[]>([]);
 	let triggers = $state<Record<string, RoutineTrigger[]>>({});
@@ -192,7 +194,14 @@
 	}
 
 	onMount(() => {
-		void loadAll();
+		void loadAll().then(() => {
+			if (!initialOpen || loadError) return;
+			if (initialOpen === 'new') add();
+			else {
+				const r = routines.find((x) => x.id === initialOpen);
+				if (r) void openRoutine(r);
+			}
+		});
 		return routinesLive.subscribe(onLive);
 	});
 </script>

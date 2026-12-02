@@ -127,4 +127,10 @@ describe('WorkCard', () => {
 		expect(elapsedText(65_000)).toBe('1m 05s');
 		expect(elapsedText(3_900_000)).toBe('1h 05m');
 	});
+
+	it('is a quiet bubble: no border', () => {
+		const c = show({ item: item({ state: 'done' }) });
+		expect(c.className).toContain('bg-bubble-bot');
+		expect(c.className).not.toMatch(/border/);
+	});
 });

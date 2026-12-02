@@ -2,11 +2,29 @@
 // Contract: docs/autonomy-contract.md sections 4.2 and 5. Folded from GET/PUT and from the
 // `mission_updated` sync event (live.svelte.ts forwards it here).
 import { api } from '$lib/api';
-import type { Mission, MissionBody, MissionUpdatedPayload } from '$lib/api/types';
+import type { Mission, MissionBody, MissionPlanStep, MissionUpdatedPayload } from '$lib/api/types';
 import type { StoredEvent } from '$lib/sync/types';
 import { toast } from './toast.svelte';
 
 const MAX_GOAL = 8000;
+
+const PLAN_STATES = ['pending', 'running', 'done', 'blocked'] as const;
+
+/** a plan from the wire: only well-formed steps, at most 12 */
+export function normPlan(raw: unknown): MissionPlanStep[] {
+	if (!Array.isArray(raw)) return [];
+	const out: MissionPlanStep[] = [];
+	for (const s of raw) {
+		if (!s || typeof s !== 'object') continue;
+		const r = s as Partial<MissionPlanStep>;
+		const title = typeof r.title === 'string' ? r.title.trim() : '';
+		if (!title) continue;
+		const state = PLAN_STATES.find((x) => x === r.state) ?? 'pending';
+		out.push({ title, state, ...(typeof r.note === 'string' && r.note.trim() ? { note: r.note.trim() } : {}) });
+		if (out.length === 12) break;
+	}
+	return out;
+}
 
 /** fill what a partial source left out (an older hub, a sloppy event) */
 export function normMission(raw: unknown, threadId: string): Mission | null {
@@ -25,6 +43,7 @@ export function normMission(raw: unknown, threadId: string): Mission | null {
 		idle: num(r.idle),
 		last_report: typeof r.last_report === 'string' ? r.last_report : '',
 		needs: Array.isArray(r.needs) ? r.needs.map(String) : [],
+		plan: normPlan(r.plan),
 		updated_at: num(r.updated_at),
 		...(r.created_at ? { created_at: num(r.created_at) } : {})
 	};

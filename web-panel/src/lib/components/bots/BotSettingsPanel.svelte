@@ -35,7 +35,8 @@
 			instructions: b.instructions,
 			notify: b.notify,
 			memoryPolicy: b.memory_policy === 'private' ? 'private' : 'shared+private',
-			reviewer: 'off'
+			reviewer: 'off',
+			updatedAt: b.updated_at ? new Date(b.updated_at * 1000).toISOString() : undefined
 		};
 	}
 

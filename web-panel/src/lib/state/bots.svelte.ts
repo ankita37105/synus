@@ -65,7 +65,7 @@ class BotsState {
 	threadsOf(botId: string): Thread[] {
 		const def = this.default?.id;
 		return this.threadsRef()
-			.filter((t) => (t.bot_id || def) === botId && t.kind !== 'routine')
+			.filter((t) => (t.bot_id || def) === botId && t.kind !== 'routine' && t.kind !== 'channel') // channels are listed on their own
 			.sort((a, b) => (a.kind === 'dm' ? -1 : b.kind === 'dm' ? 1 : ms(b.updated_at) - ms(a.updated_at)));
 	}
 	/** unread finished tasks across all chats of a bot */
@@ -172,6 +172,12 @@ class BotsState {
 		await api.archiveBot(id);
 		const b = this.byId(id);
 		if (b) this.upsert({ ...b, archived_at: Math.floor(Date.now() / 1000) });
+	}
+	/** make this bot the main one; the old main bot loses the flag locally right away */
+	async makeMain(id: string): Promise<Bot> {
+		const bot = await api.makeMainBot(id);
+		this.list = this.list.map((x) => (x.id === bot.id ? { ...x, ...bot } : x.is_default ? { ...x, is_default: false } : x));
+		return bot;
 	}
 	/** bring an archived bot back (PATCH archived:false) */
 	async restore(id: string): Promise<Bot> {

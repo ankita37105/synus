@@ -130,8 +130,17 @@ export function mentionedMembers(uid: string, threadId: string, content: string)
 	const rows = C.members[threadId] ?? [];
 	const out: HubBot[] = [];
 	for (const m of content.matchAll(/(^|[\s([{"'])@([A-Za-z0-9_.-]+)/g)) {
-		const b = botByHandle(uid, m[2]!.replace(/[.,]+$/, ''));
-		if (b && rows.some((r) => r.bot_id === b.id) && !out.some((x) => x.id === b.id)) out.push(b);
+		const h = m[2]!.replace(/[.,]+$/, '');
+		const b = botByHandle(uid, h);
+		if (b && rows.some((r) => r.bot_id === b.id)) {
+			if (!out.some((x) => x.id === b.id)) out.push(b);
+		} else if (/^(everyone|all)$/i.test(h)) {
+			// @everyone / @all: every member, lead first (the hub's addressedBots)
+			for (const r of [...rows].sort((x, y) => Number(!!y.lead) - Number(!!x.lead))) {
+				const mb = botById(uid, r.bot_id);
+				if (mb && !out.some((x) => x.id === mb.id) && out.length < CAP) out.push(mb);
+			}
+		}
 		if (out.length >= CAP) break;
 	}
 	return out;
@@ -348,6 +357,18 @@ export function registerChannelRoutes() {
 			systemLine(uid, t.id, `@${botById(uid, id)?.handle ?? 'bot'} now leads the channel`, { line: 'lead', bots: [id] });
 		}
 		return json(200, { channel: view(uid, t) });
+	});
+	// every link between two bots, either direction, oldest first (the pair view)
+	route('GET', '/api/bots/([^/]+)/links', true, ({ uid, m, q }) => {
+		const a = decodeURIComponent(m[1]!);
+		const b = q.get('with') ?? '';
+		if (!b || a === b) return fail(400, 'invalid_request', 'Pick another bot.');
+		if (!botById(uid, a) || !botById(uid, b)) return fail(404, 'not_found', 'Bot not found.');
+		const links = C.links
+			.filter((x) => x.user_id === uid && ((x.from_bot_id === a && x.to_bot_id === b) || (x.from_bot_id === b && x.to_bot_id === a)))
+			.sort((x, y) => Number(x.created_at) - Number(y.created_at))
+			.map(({ user_id: _u, root: _r, ...rest }) => rest);
+		return json(200, { links });
 	});
 	route('GET', '/api/bot-links/([^/]+)/exchange', true, ({ uid, m }) => {
 		const l = C.links.find((x) => x.id === m[1] && x.user_id === uid);

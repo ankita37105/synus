@@ -78,6 +78,9 @@ type MissionReport struct {
 	Kind   string   `json:"kind"` // report | block | done
 	Text   string   `json:"text"`
 	Needs  []string `json:"needs,omitempty"`
+	// Plan, when set, replaces the mission's plan (<= contracts.MaxPlanSteps).
+	// Alternatively the Text may carry a fenced ```plan block (orch.ParsePlan).
+	Plan []contracts.PlanStep `json:"plan,omitempty"`
 }
 
 // MissionUpdated is the mission_updated sync payload. Mission is nil when the

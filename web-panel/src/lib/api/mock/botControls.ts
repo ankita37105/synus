@@ -140,6 +140,20 @@ export function registerBotControlsMock() {
 		return json(200, { text: 'Please summarise this week pull requests.' });
 	});
 
+	route('POST', '/api/bots/draft', true, ({ body }) => {
+		const goal = typeof body.goal === 'string' ? body.goal.trim() : '';
+		if (!goal) return json(400, { error: 'describe what the bot should do' });
+		const label = /inbox|email|mail/i.test(goal) ? 'Inbox' : /research|sources?/i.test(goal) ? 'Research' : /pull request|code/i.test(goal) ? 'Engineering' : 'Helper';
+		const job = goal.replace(/[.!?\s]+$/, '').replace(/^./, (c) => c.toLowerCase());
+		return json(200, {
+			name: 'Juniper',
+			label,
+			instructions: `You are Juniper. Your main job: ${job}.\n\nKeep replies short and plain. Ask before doing anything that cannot be undone, and say what you did when you finish.`,
+			shape: 'hex',
+			color: 5
+		});
+	});
+
 	// names for pickers (the bot mock, if there is one, answers first)
 	if (!routes.some((r) => r.method === 'GET' && r.re.source === '^/api/bots$'))
 		route('GET', '/api/bots', true, () => json(200, { bots: MOCK_BOTS, folders: [] }));

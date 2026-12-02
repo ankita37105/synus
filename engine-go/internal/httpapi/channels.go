@@ -14,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,7 @@ func (s *server) registerChannels(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/channels/{id}/members/{bot_id}", h(s.handleRemoveChannelMember))
 	mux.Handle("PUT /api/channels/{id}/lead", h(s.handleSetChannelLead))
 	mux.Handle("GET /api/bot-links/{id}/exchange", h(s.handleBotLinkExchange))
+	mux.Handle("GET /api/bots/{id}/links", h(s.handleBotPairLinks))
 
 	mux.Handle("POST /api/node/bots/message", s.botNodeAuth(s.handleNodeBotMessage))
 	mux.Handle("GET /api/node/bots/list", s.botNodeAuth(s.handleNodeBotList))
@@ -127,6 +129,18 @@ func (s *server) channelLine(ctx context.Context, userID, threadID, line string,
 		return
 	}
 	s.orch.EmitLine(ctx, userID, threadID, contracts.SystemLine{Line: line, Bots: botIDs}, line)
+}
+
+// channelPickedLine says in the channel that a non-lead bot took an unaddressed message.
+func (s *server) channelPickedLine(ctx context.Context, userID, threadID string, b contracts.Bot, reason string) {
+	if s.orch == nil {
+		return
+	}
+	text := b.Name + " picked this up"
+	if reason != "" {
+		text += " — matches its " + reason
+	}
+	s.orch.EmitLine(ctx, userID, threadID, contracts.SystemLine{Line: contracts.LinePicked, Bots: []string{b.ID}, Text: text}, text)
 }
 
 // ---- routes ----
@@ -457,6 +471,58 @@ func (s *server) handleBotLinkExchange(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"links": out})
 }
 
+// GET /api/bots/{id}/links?with=<other>[&limit=n]: every message between two of the
+// user's bots, both directions, oldest first (the bot-to-bot pair view).
+func (s *server) handleBotPairLinks(w http.ResponseWriter, r *http.Request) {
+	bs, ms, ok := s.needChannels(w)
+	if !ok {
+		return
+	}
+	userID := userIDFrom(r.Context())
+	a, b := r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("with"))
+	if b == "" || a == b {
+		writeErrCode(w, http.StatusBadRequest, "invalid_request", "pick another bot with ?with=")
+		return
+	}
+	limit := 500
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 500 {
+			writeErrCode(w, http.StatusBadRequest, "invalid_request", "limit must be 1 to 500")
+			return
+		}
+		limit = n
+	}
+	for _, id := range []string{a, b} {
+		if _, err := bs.GetBot(r.Context(), userID, id); errors.Is(err, contracts.ErrNotFound) {
+			writeErrCode(w, http.StatusNotFound, "not_found", "bot not found")
+			return
+		} else if err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not load the conversation")
+			return
+		}
+	}
+	links, err := ms.ListBotLinksBetween(r.Context(), userID, a, b, limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load the conversation")
+		return
+	}
+	type linkView struct {
+		ID        string `json:"id"`
+		FromBotID string `json:"from_bot_id"`
+		ToBotID   string `json:"to_bot_id"`
+		Kind      string `json:"kind"`
+		Text      string `json:"text"`
+		Status    string `json:"status"`
+		CreatedAt int64  `json:"created_at"`
+	}
+	out := make([]linkView, 0, len(links))
+	for _, l := range links {
+		out = append(out, linkView{l.ID, l.FromBotID, l.ToBotID, l.Kind, l.Text, l.Status, l.CreatedAt.Unix()})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"links": out})
+}
+
 // ---- messages in a channel ----
 
 var mentionRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_@.-])@([A-Za-z0-9][A-Za-z0-9-]{0,39})`)
@@ -539,6 +605,12 @@ func (s *server) postChannelMessage(w http.ResponseWriter, r *http.Request, thre
 		}
 	}
 	addressed := addressedBots(c.content, members, handles)
+	var pickedBot, pickedReason string
+	if !mentionsMember(c.content, handles) {
+		if id, ok, why := pickResponder(c.content, members, bots); ok {
+			addressed, pickedBot, pickedReason = []string{id}, id, why
+		}
+	}
 	s.ensureAutoSource()
 
 	msg := contracts.Message{ID: randomHex(16), ThreadID: thread.ID, Role: "user", Content: c.content, CreatedAt: time.Now().UTC(), AuthorKind: contracts.AuthorUser}
@@ -636,6 +708,9 @@ func (s *server) postChannelMessage(w http.ResponseWriter, r *http.Request, thre
 		}
 		writeErr(w, http.StatusInternalServerError, "could not save message")
 		return
+	}
+	if pickedBot != "" && saved && len(pending) > 0 {
+		s.channelPickedLine(ctx, userID, thread.ID, bots[pickedBot], pickedReason)
 	}
 	for _, t := range pending {
 		s.deps.Link.Emit(ctx, userID, thread.ID, wire.KindTaskUpdate, wire.TaskOf(t))

@@ -58,13 +58,33 @@
 <Modal {open} title="New channel" description="A group chat with up to {CHANNEL_CAP} bots. The first bot you pick answers when nobody is named." {onclose}>
 	<form id="new-channel-form" class="space-y-4" onsubmit={create} data-testid="new-channel">
 		<Input label="Name" placeholder="Launch week" bind:value={name} />
-		<fieldset>
-			<legend class="text-label text-fg">Bots</legend>
-			<p class="mt-0.5 text-sm {atCap ? 'text-waiting' : 'text-muted'}" id="new-channel-cap" data-testid="new-channel-cap">
+		<fieldset aria-describedby="new-channel-cap">
+			<legend class="text-label text-fg">To:</legend>
+			<div class="mt-1.5 flex min-h-11 flex-wrap items-center gap-1.5 rounded-ctl border border-[var(--input-border)] px-2 py-1.5" data-testid="new-channel-to">
+				{#each picked as pid, i (pid)}
+					{@const b = botDirectory.byId(pid)}
+					{#if b}
+						<span class="inline-flex h-8 items-center gap-1.5 rounded-full bg-raised pl-1 pr-1 text-sm text-fg coarse:h-11">
+							<BotAvatar look={b.look} size={20} />
+							<span class="max-w-[9rem] truncate">{b.name}</span>
+							{#if i === 0}<span class="text-micro font-medium text-accent">Lead</span>{/if}
+							<button
+								type="button"
+								class="pressable grid h-6 w-6 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg coarse:h-11 coarse:w-11"
+								aria-label="Remove {b.name}"
+								onclick={() => toggle(pid)}>×</button
+							>
+						</span>
+					{/if}
+				{:else}
+					<span class="px-1 text-sm text-subtle">Pick bots below</span>
+				{/each}
+			</div>
+			<p class="mt-1.5 text-sm {atCap ? 'text-waiting' : 'text-muted'}" id="new-channel-cap" role="status" data-testid="new-channel-cap">
 				{atCap ? `That's the most a channel can hold (${CHANNEL_CAP}).` : `Pick up to ${CHANNEL_CAP}.`}
 				<span class="tabular-nums">{picked.length}/{CHANNEL_CAP}</span>
 			</p>
-			<ul class="mt-2 max-h-72 space-y-0.5 overflow-y-auto" aria-describedby="new-channel-cap">
+			<ul class="mt-2 max-h-72 space-y-0.5 overflow-y-auto">
 				{#each botDirectory.list as b (b.id)}
 					{@const on = picked.includes(b.id)}
 					<li>
@@ -77,7 +97,7 @@
 							<BotAvatar look={b.look} size="sm" />
 							<span class="min-w-0 flex-1 truncate font-medium text-fg">{b.name}</span>
 							<span class="shrink-0 font-mono text-micro text-muted">@{b.handle}</span>
-							{#if picked[0] === b.id}<span class="shrink-0 text-micro text-accent">Lead</span>{/if}
+							{#if picked[0] === b.id}<span class="shrink-0 text-micro font-medium text-accent">Lead</span>{/if}
 						</label>
 					</li>
 				{:else}

@@ -47,6 +47,9 @@ describe('channels mock', () => {
 
 		const handles = bots.map((b) => b.handle);
 		expect(mentionedMembers(UID, c.id, `hi @${handles[3]} and @${handles[0]}, @${handles[3]}`).map((b) => b.id)).toEqual([ids[3]]);
+		const all = mentionedMembers(UID, c.id, '@everyone status please').map((b) => b.id);
+		expect(all[0]).toBe(ids[4]); // lead first
+		expect(all).toHaveLength(5);
 
 		const list = await call('GET', '/api/channels');
 		expect(list.data.channels.map((x: { id: string }) => x.id)).toContain(c.id);

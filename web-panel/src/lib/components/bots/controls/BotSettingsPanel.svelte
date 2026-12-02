@@ -141,6 +141,7 @@
 			onsave={save}
 			{onarchive}
 			{onshare}
+			updatedAt={bot.updatedAt}
 		/>
 	{/if}
 	{#if showConnectors || showReviewed}

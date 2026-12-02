@@ -11,6 +11,7 @@ async function newBot(page: Page, name: string, label = '') {
 	await page.getByRole('menuitem', { name: 'New bot' }).click();
 	const dlg = page.getByRole('dialog', { name: 'New bot' });
 	await expect(dlg).toBeVisible();
+	await dlg.getByTestId('new-bot-manual').click();
 	await dlg.getByLabel('Name').fill(name);
 	if (label) await dlg.getByLabel('Label').fill(label);
 	await dlg.getByLabel('Instructions').fill(`You are ${name}. Keep answers short.`);

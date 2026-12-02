@@ -300,9 +300,11 @@ func (s *server) registerBots(mux *http.ServeMux) {
 	h := func(f http.HandlerFunc) http.Handler { return s.auth(f) }
 	mux.Handle("GET /api/bots", h(s.handleListBots))
 	mux.Handle("POST /api/bots", h(s.handleCreateBot))
+	s.registerBotDraft(mux) // botdraft.go: POST /api/bots/draft
 	mux.Handle("GET /api/bots/{id}", h(s.handleGetBot))
 	mux.Handle("PATCH /api/bots/{id}", h(s.handlePatchBot))
 	mux.Handle("DELETE /api/bots/{id}", h(s.handleArchiveBot))
+	mux.Handle("PUT /api/bots/{id}/default", h(s.handleSetDefaultBot))
 	mux.Handle("POST /api/bots/{id}/dm", h(s.handleBotDM))
 	mux.Handle("GET /api/bots/{id}/threads", h(s.handleBotThreads))
 
@@ -613,6 +615,62 @@ func (s *server) handleArchiveBot(w http.ResponseWriter, r *http.Request) {
 	s.emitBot(r.Context(), userID, b)
 	s.pushGatewayBots(r.Context(), userID) // a chat app that used this bot answers as the default bot again
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// PUT /api/bots/{id}/default makes the bot the user's main bot. Bots are scoped
+// to their user, so only the owner can reach one. Chats without a bot_id stay
+// with the old main bot (the store stamps them before switching).
+func (s *server) handleSetDefaultBot(w http.ResponseWriter, r *http.Request) {
+	bs, ok := s.needBots(w)
+	if !ok {
+		return
+	}
+	sw, ok := s.deps.Store.(contracts.DefaultBotSwitcher)
+	if !ok {
+		writeErrCode(w, http.StatusNotImplemented, "not_implemented", "switching the main bot is not available on this hub")
+		return
+	}
+	userID := userIDFrom(r.Context())
+	cur, err := bs.GetBot(r.Context(), userID, r.PathValue("id"))
+	if err != nil {
+		s.botErr(w, err)
+		return
+	}
+	if cur.ArchivedAt != nil {
+		writeErrCode(w, http.StatusConflict, "bot_archived", "an archived bot cannot be the main bot")
+		return
+	}
+	if cur.IsDefault {
+		writeJSON(w, http.StatusOK, map[string]any{"bot": toBotView(cur)})
+		return
+	}
+	old, _ := bs.DefaultBot(r.Context(), userID)
+	b, err := sw.SetDefaultBot(r.Context(), userID, cur.ID)
+	if err != nil {
+		switch {
+		case errors.Is(err, contracts.ErrNotFound):
+			s.botErr(w, err)
+		case errors.Is(err, contracts.ErrConflict):
+			writeErrCode(w, http.StatusConflict, "bot_archived", "an archived bot cannot be the main bot")
+		default:
+			log.Printf("httpapi: set default bot: %v", err)
+			writeErr(w, http.StatusInternalServerError, "could not change the main bot")
+		}
+		return
+	}
+	log.Printf("audit: main bot changed user=%s bot=%s", userID, b.ID)
+	if old.ID != "" {
+		if ob, err := bs.GetBot(r.Context(), userID, old.ID); err == nil {
+			s.emitBot(r.Context(), userID, ob)
+		}
+	}
+	s.emitBot(r.Context(), userID, b)
+	if s.deps.Link != nil {
+		// Nodes are configured with the default bot's name/avatar (agent profile).
+		s.deps.Link.PushConfig(r.Context(), userID)
+	}
+	s.pushGatewayBots(r.Context(), userID)
+	writeJSON(w, http.StatusOK, map[string]any{"bot": toBotView(b)})
 }
 
 // POST /api/bots/{id}/dm returns the bot's main chat, creating it on first use.

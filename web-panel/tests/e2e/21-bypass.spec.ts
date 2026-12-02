@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 // Per-chat Bypass: the chat runs commands without asking (dangerous ones stay blocked).
 // Composer toggle -> one-time confirm -> amber banner above the chat -> "Turn off".
@@ -19,6 +20,7 @@ async function setup(browser: Browser, email: string) {
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await mock(page, (m) => m.fastOnboard());
 	await page.goto('/chat/new');
+	await openComposerOptions(page);
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 	return { ctx, page };
 }
@@ -63,6 +65,7 @@ test.describe('Bypass', () => {
 		await page.getByRole('button', { name: 'Send' }).click();
 		await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
 		await expect(banner(page)).toBeVisible();
+		await openComposerOptions(page);
 		await expect(banner(page)).toContainText('Bypass is on: commands run without asking');
 		await expect(toggle(page)).toHaveAttribute('aria-pressed', 'true');
 
@@ -95,6 +98,7 @@ test.describe('Bypass', () => {
 		await page.getByRole('link', { name: 'New chat' }).first().click();
 		await expect(page).toHaveURL(/\/b\/[^/]+(\/new)?$/);
 		await expect(toggle(page)).toHaveAttribute('aria-pressed', 'false');
+		await openComposerOptions(page);
 		await expect(banner(page)).toHaveCount(0);
 		await ctx.close();
 	});

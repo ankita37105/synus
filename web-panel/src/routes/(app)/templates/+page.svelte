@@ -4,7 +4,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { connectorsApi } from '$lib/api';
-	import { templatesApi, type Manifest, type Pack, type PackSource, type TemplateSource } from '$lib/api/templates';
+	import { templatesApi, type SharedTemplateView, type Manifest, type Pack, type PackSource, type TemplateSource } from '$lib/api/templates';
 	import { toast } from '$lib/state/toast.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import Button from '$lib/components/Button.svelte';
@@ -36,6 +36,9 @@
 	let linkError = $state('');
 	let fileInput = $state<HTMLInputElement | null>(null);
 
+	// Templates teammates shared with this account (the Team allow-list); empty on an older hub.
+	let shared = $state<SharedTemplateView[]>([]);
+
 	let packs = $state<Pack[]>([]);
 	let packSource = $state<PackSource | null>(null);
 	let addedPacks = $state<string[]>([]);
@@ -50,6 +53,11 @@
 				packs = await templatesApi.packs();
 			} catch {
 				/* an older hub has no packs: the section stays hidden */
+			}
+			try {
+				shared = await templatesApi.sharedWithMe();
+			} catch {
+				/* an older hub has no team sharing: the section stays hidden */
 			}
 			try {
 				manifests = await templatesApi.gallery();
@@ -150,6 +158,26 @@
 	{:else if failed}
 		<div class="rounded-card border border-dashed border-border"><EmptyState icon="alert" title="Could not load templates" body={failed} /></div>
 	{:else}
+		{#if shared.length}
+			<section class="mb-8" aria-labelledby="shared-title" data-testid="shared-section">
+				<h2 id="shared-title" class="text-label">Shared with you</h2>
+				<p class="mb-3 text-sm text-muted">Templates other people on Synus shared with your account. You review everything before it is added.</p>
+				<ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Shared with you">
+					{#each shared as t (t.id)}
+						<li class="min-w-0">
+							<div class="flex h-full flex-col gap-2 rounded-card border border-border bg-surface p-4" data-testid="shared-template" data-id={t.id}>
+								<p class="truncate text-label">{t.name}</p>
+								<p class="text-meta text-subtle">From {t.owner_name || 'a teammate'}</p>
+								{#if t.manifest?.description}<p class="line-clamp-2 text-sm text-fg-2">{t.manifest.description}</p>{/if}
+								<div class="mt-auto pt-1">
+									<Button size="sm" variant="secondary" onclick={() => (source = { shared_id: t.id })}>Review and add</Button>
+								</div>
+							</div>
+						</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
 		{#if packCards.length}
 			<section class="mb-8" aria-labelledby="packs-title" data-testid="pack-section">
 				<h2 id="packs-title" class="text-label">Setup packs</h2>

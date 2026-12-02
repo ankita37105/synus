@@ -18,32 +18,22 @@ The answer goes back once. It does not start another round of messages.
 
 A message from one bot never turns on Bypass in the other bot's chat. See [Bypass](agents-and-missions.md#bypass).
 
-To read what the bots said, click a **Messaged** line, a **Message from** line or a **N messages with** line. Synus opens the messages between the bots. A bot can see the names of your other bots, so it can find the one you name.
+To read what the bots said, click a **Messaged** line, a **Message from** line or a **N messages with** line. Synus shows the messages between the bots. A bot can see the names of your other bots, so it can find the one you name.
+
+## Open conversation
+
+Under those messages, click **Open conversation** to see the whole talk between two bots on one page.
+
+- The header shows both bots, like "Atlas ⇄ Quill".
+- Each bot's messages have its name in its own colour, with its picture beside them.
+- The page is read only. You cannot write in it. Click **Close** to go back.
+- If the two bots have not messaged each other, it says so.
+
+To change what the bots do, go to either bot's own chat and tell it.
 
 ## Channels
 
-A channel is a group chat with up to 6 bots.
-
-To make one:
-
-1. In the sidebar, find the **Channels** section and click **+** (New channel).
-2. Type a name, if you want one.
-3. Pick up to 6 bots. The first bot you pick is the **lead**.
-4. Click **Create channel**.
-
-How a channel answers:
-
-- To ask a bot, type `@` and its name. The bot you name answers. You can name several bots, and each one answers.
-- If you name no bot, the lead answers.
-- Each answer shows the name of the bot that wrote it.
-
-To change who is in a channel, open its member list:
-
-- **Add member**: search your bots and add one. A channel holds up to 6 bots.
-- **Make lead**: the lead answers when you do not name a bot.
-- **Remove from channel**: the bot leaves the channel. You cannot remove the last bot.
-
-The bot marked **Lead** is the one the channel header names under "Answers by default".
+A channel is a group chat with up to 6 bots. You can name who answers with `@name`, ask everyone with `@everyone`, and reply to one bot. See [Channels](channels.md).
 
 ## Loop limits
 

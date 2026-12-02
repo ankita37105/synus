@@ -57,22 +57,19 @@
 		type="button"
 		class="pressable relative z-[1] inline-flex h-8 coarse:h-11 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:cursor-not-allowed {added
 			? 'border border-transparent bg-done-soft text-done'
-			: 'border border-border-strong text-fg hover:bg-hover'}"
+			: 'bg-fg text-bg hover:opacity-90'}"
 		disabled={added || adding}
-		aria-label={added ? `${t.name} added` : `Add ${t.name}`}
+		aria-label={added ? `${t.name} added` : `Use ${t.name}`}
 		data-testid="template-add"
 		data-state={added ? 'added' : adding ? 'adding' : 'idle'}
 		onclick={() => onadd?.(t)}
 	>
-		{#if adding}<Spinner size={13} />Adding{:else if added}<Icon name="check" size={14} />Added{:else}<Icon
-				name="plus"
-				size={14}
-			/>Add{/if}
+		{#if adding}<Spinner size={13} />Adding{:else if added}<Icon name="check" size={14} />Added{:else}Use{/if}
 	</button>
 {/snippet}
 
 <article
-	class="group relative flex rounded-card border border-border bg-surface transition-colors duration-fast hover:border-border-strong {list
+	class="group relative flex rounded-card border border-border bg-surface transition-colors duration-fast hover:border-border-strong hover:shadow-sm {list
 		? 'items-center gap-3 px-3 py-2.5'
 		: 'h-full flex-col gap-3 p-4'} {cls}"
 	aria-labelledby="{uid}-name"

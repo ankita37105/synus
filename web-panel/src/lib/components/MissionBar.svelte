@@ -31,6 +31,7 @@
 	import Icon from './Icon.svelte';
 	import { needConnector } from '$lib/util/needs';
 	import TeamNotes from './memory/TeamNotes.svelte';
+	import PlanCard, { type PlanStep } from './cards/PlanCard.svelte';
 
 	interface Props {
 		threadId: string;
@@ -57,6 +58,8 @@
 		return parts.filter(Boolean).join(' · ');
 	});
 	let open = $state(false);
+	/** the mission plan as PlanCard steps (the note is the grey "why" line) */
+	const planSteps = $derived<PlanStep[]>((m?.plan ?? []).map((s, i) => ({ id: `p${i}`, title: s.title, state: s.state, why: s.note })));
 
 	const btn =
 		'pressable inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-50';
@@ -108,6 +111,11 @@
 					</li>
 				{/each}
 			</ul>
+		{/if}
+		{#if planSteps.length}
+			<div class="mx-auto w-full max-w-col pb-2" data-testid="mission-plan">
+				<PlanCard title="Plan" steps={planSteps} collapsed />
+			</div>
 		{/if}
 		<TeamNotes board={threadId} />
 		{#if open && m.last_report}

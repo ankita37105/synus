@@ -58,6 +58,17 @@ If every try fails, Synus keeps the text it already got and marks the task as fa
 
 Long answers that hit the model's length limit are continued automatically, so they do not stop half way.
 
+## When a model fails under Auto
+
+With **Auto model**, a model sometimes fails: it is busy, you hit its limit, or the provider is down. Synus does not leave you with the error.
+
+- The task ends with **Switched model after ...** and a line: "The model hit an error, so Synus moved this work to another model and kept going."
+- Synus then starts a new turn in the same chat, a few seconds later, on another model, and carries on with your request.
+- It does this up to 2 times in 30 minutes for one chat. If it still fails after that, you see the error and can send the message again.
+- On Synus cloud, Auto moves to another model while the answer is being made, so you usually see no error at all. The **Switched model** step shows when work on your own server was moved.
+- It only applies to Auto. If you picked one model yourself, you see that model's error.
+- It does not apply when you stopped the task, the server is offline, or a spending limit was reached.
+
 ## Skills
 
 Synus has a library of about 330 skills. You do not need to pick one. Before a task such as making a web page, a document or a spreadsheet, the agent looks for the skills that fit and follows them. You can see which skill it loaded in the task's steps. See [Files and tools](files-and-tools.md#skills).

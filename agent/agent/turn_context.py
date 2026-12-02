@@ -452,11 +452,13 @@ def _fail_closed_after_preflight_timeout(agent, request_tokens: int) -> None:
             f"{request_tokens:,}", f"{agent.context_compressor.context_length:,}",
         )
         return
-    raise PreflightCompressionTimedOut(
+    from agent.turn_failure_copy import synus_chat_copy
+
+    raise PreflightCompressionTimedOut(synus_chat_copy("preflight_timeout", (
         "Context compression timed out before it could commit while the request "
         f"was still approximately {request_tokens:,} tokens. The provider call "
         "was not sent. Run /compress and wait for it to finish, then retry."
-    )
+    )))
 
 
 def _fail_closed_on_insufficient_progress(agent, request_tokens: int) -> None:
@@ -478,11 +480,13 @@ def _fail_closed_on_insufficient_progress(agent, request_tokens: int) -> None:
     if compression_blocked_transiently(agent):
         return
     window = agent.context_compressor.context_length
-    raise PreflightCompressionTimedOut(
+    from agent.turn_failure_copy import synus_chat_copy
+
+    raise PreflightCompressionTimedOut(synus_chat_copy("preflight_no_progress", (
         "Context compression could not bring this session under the model's context window "
         f"(~{request_tokens:,} tokens vs {window:,}). The provider call was not "
         "sent. Start a new session with /new; this session is too large to compress further."
-    )
+    )))
 
 
 def _review_fork_first_request_pending(agent: Any) -> bool:

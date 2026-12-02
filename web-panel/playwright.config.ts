@@ -43,7 +43,9 @@ export default defineConfig({
 	},
 	projects: [
 		// Signs up + onboards once (it is itself the onboarding test) and saves the session.
-		{ name: 'onboarding', testMatch: /01-onboarding\.spec\.ts/ },
+		// Loads the app once so the first real spec does not pay for a cold Vite compile.
+		{ name: 'warmup', testMatch: /00-warmup\.setup\.ts/ },
+		{ name: 'onboarding', testMatch: /01-onboarding\.spec\.ts/, dependencies: ['warmup'] },
 		{
 			name: 'app',
 			testMatch: /(?!01-)\d\d-.*\.spec\.ts/,

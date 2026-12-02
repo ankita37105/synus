@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 type Hooks = {
 	fastOnboard(): Promise<void>;
@@ -23,6 +24,7 @@ async function setup(browser: Browser, email: string, opts: { cloudKey?: boolean
 	await page.waitForFunction(() => !!(window as unknown as { __synusMock?: unknown }).__synusMock);
 	await mock(page, (m) => m.fastOnboard());
 	await page.goto('/chat/new');
+	await openComposerOptions(page);
 	await expect(page.getByTestId('server-picker')).toContainText('Auto');
 	if (opts.cloudKey) {
 		// a key stored on Synus: lets "Run in Synus cloud this time" be offered
@@ -229,6 +231,7 @@ test.describe('server not ready (409 no_server_ready)', () => {
 		const { ctx, page } = await setup(browser, 'badges@example.com');
 		await mock(page, (m) => m.setNodeReadiness(m.nodes()[0]!.id, { agent_ok: false }));
 		await page.goto('/chat/new');
+		await openComposerOptions(page);
 		await page.getByTestId('server-picker').click();
 		const row = page.getByTestId('server-option').filter({ hasText: 'Fast VPS' });
 		await expect(row).toHaveAttribute('data-ready', 'agent_down');
@@ -237,6 +240,7 @@ test.describe('server not ready (409 no_server_ready)', () => {
 
 		await mock(page, (m) => m.setNodeReadiness(m.nodes()[0]!.id, { agent_ok: true, install_phase: 'installing_deps' }));
 		await page.goto('/chat/new');
+		await openComposerOptions(page);
 		await page.getByTestId('server-picker').click();
 		await expect(page.getByTestId('server-option').filter({ hasText: 'Fast VPS' }).getByTestId('server-badge')).toHaveText('Installing');
 		await ctx.close();

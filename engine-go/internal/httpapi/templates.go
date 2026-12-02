@@ -51,6 +51,7 @@ func (s *server) registerTemplates(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/templates/{id}", h(s.handleDeleteTemplate))
 	mux.Handle("POST /api/templates/{id}/link", h(s.handleTemplateLink))
 	mux.Handle("DELETE /api/templates/{id}/link", h(s.handleRevokeTemplateLink))
+	s.registerTemplateTeam(mux, h)
 	mux.Handle("POST /api/templates/preview", h(s.handleTemplatePreview))
 	mux.Handle("POST /api/templates/install", h(s.handleTemplateInstall))
 	mux.Handle("POST /api/templates/propose", h(s.handleTemplatePropose))
@@ -195,6 +196,10 @@ type savedTemplateView struct {
 	Manifest  json.RawMessage `json:"manifest"`
 	CreatedAt time.Time       `json:"created_at"`
 	UpdatedAt time.Time       `json:"updated_at"`
+	// Visibility is "private", "team" (shared with the accounts in SharedWith)
+	// or "link" (unlisted public link). Filled by the list/get/visibility handlers.
+	Visibility string      `json:"visibility"`
+	SharedWith []shareView `json:"shared_with"`
 }
 
 func (s *server) templateURL(link string) string {
@@ -202,13 +207,14 @@ func (s *server) templateURL(link string) string {
 }
 
 func (s *server) toTemplateView(t contracts.SavedTemplate) savedTemplateView {
-	v := savedTemplateView{ID: t.ID, BotID: t.BotID, Name: t.Name, Manifest: json.RawMessage(t.Manifest), CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
+	v := savedTemplateView{Visibility: "private", SharedWith: []shareView{}, ID: t.ID, BotID: t.BotID, Name: t.Name, Manifest: json.RawMessage(t.Manifest), CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
 	if len(v.Manifest) == 0 || !json.Valid(v.Manifest) {
 		v.Manifest = json.RawMessage("null")
 	}
 	if t.LinkID != "" {
 		l, u := t.LinkID, s.templateURL(t.LinkID)
 		v.LinkID, v.URL = &l, &u
+		v.Visibility = "link"
 	}
 	return v
 }
@@ -276,7 +282,7 @@ func (s *server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]savedTemplateView, 0, len(list))
 	for _, t := range list {
-		out = append(out, s.toTemplateView(t))
+		out = append(out, s.fullTemplateView(r.Context(), userIDFrom(r.Context()), t))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"templates": out})
 }
@@ -292,7 +298,7 @@ func (s *server) handleGetTemplate(w http.ResponseWriter, r *http.Request) {
 		s.templateErr(w, err, "template")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.toTemplateView(t))
+	writeJSON(w, http.StatusOK, s.fullTemplateView(r.Context(), userIDFrom(r.Context()), t))
 }
 
 // DELETE /api/templates/{id}
@@ -338,7 +344,7 @@ func (s *server) handleTemplateLink(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"link_id": t.LinkID, "url": s.templateURL(t.LinkID), "template": s.toTemplateView(t)})
+	writeJSON(w, http.StatusOK, map[string]any{"link_id": t.LinkID, "url": s.templateURL(t.LinkID), "template": s.fullTemplateView(r.Context(), userID, t)})
 }
 
 // DELETE /api/templates/{id}/link — stop sharing.
@@ -352,12 +358,13 @@ func (s *server) handleRevokeTemplateLink(w http.ResponseWriter, r *http.Request
 		s.templateErr(w, err, "template")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"template": s.toTemplateView(t)})
+	writeJSON(w, http.StatusOK, map[string]any{"template": s.fullTemplateView(r.Context(), userIDFrom(r.Context()), t)})
 }
 
 type templateSourceRequest struct {
 	Slug     string          `json:"slug"`
 	LinkID   string          `json:"link_id"`
+	SharedID string          `json:"shared_id"` // a template a teammate shared with the caller
 	Manifest json.RawMessage `json:"manifest"`
 	Source   string          `json:"source"`
 	Name     string          `json:"name"`
@@ -379,7 +386,7 @@ func linkFrom(s string) string {
 // resolveSource loads the manifest a preview / install refers to.
 func (s *server) resolveSource(w http.ResponseWriter, r *http.Request, svc *templates.Service, in templateSourceRequest) (templates.Manifest, string, string, bool) {
 	n := 0
-	for _, set := range []bool{in.Slug != "", in.LinkID != "", len(in.Manifest) > 0 && string(in.Manifest) != "null"} {
+	for _, set := range []bool{in.Slug != "", in.LinkID != "", in.SharedID != "", len(in.Manifest) > 0 && string(in.Manifest) != "null"} {
 		if set {
 			n++
 		}
@@ -396,6 +403,23 @@ func (s *server) resolveSource(w http.ResponseWriter, r *http.Request, svc *temp
 			return templates.Manifest{}, "", "", false
 		}
 		return m, contracts.TemplateSourceGallery, m.Slug, true
+	case in.SharedID != "":
+		st, ok := s.deps.Store.(contracts.TemplateShareStore)
+		if !ok {
+			writeErrCode(w, http.StatusNotImplemented, "not_implemented", "team sharing is not available on this hub")
+			return templates.Manifest{}, "", "", false
+		}
+		sh, err := st.SharedTemplateFor(r.Context(), userIDFrom(r.Context()), in.SharedID)
+		if err != nil {
+			s.templateErr(w, err, "shared template")
+			return templates.Manifest{}, "", "", false
+		}
+		m, err := templates.Parse(sh.Template.Manifest)
+		if err != nil {
+			s.templateErr(w, err, "shared template")
+			return templates.Manifest{}, "", "", false
+		}
+		return m, contracts.TemplateSourceTeam, sh.Template.ID, true
 	case in.LinkID != "":
 		link := linkFrom(in.LinkID)
 		t, err := svc.Templates.TemplateByLink(r.Context(), link)

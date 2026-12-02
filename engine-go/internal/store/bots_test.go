@@ -262,3 +262,65 @@ func TestBotsCRUDAndProfileShim(t *testing.T) {
 		t.Fatalf("task round trip: %+v", g)
 	}
 }
+
+func TestBotsSetDefaultKeepsThreadOwnership(t *testing.T) {
+	needFTS5(t)
+	ctx := context.Background()
+	s := newTestStore(t)
+	const uid = "u9"
+	if _, err := s.control.Exec(`INSERT INTO users(id, email, name, pw_hash, created_at) VALUES(?,?,?,?,?)`, uid, "u9@x", "", "x", 1); err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.DefaultBot(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nb, err := s.CreateBot(ctx, contracts.Bot{UserID: uid, Name: "Second"})
+	if err != nil || nb.IsDefault {
+		t.Fatalf("second: %+v %v", nb, err)
+	}
+	th, err := s.CreateThread(ctx, uid, contracts.Thread{Title: "legacy"})
+	if err != nil || th.BotID != "" {
+		t.Fatalf("thread: %+v %v", th, err)
+	}
+	got, err := s.SetDefaultBot(ctx, uid, nb.ID)
+	if err != nil || !got.IsDefault || got.ID != nb.ID {
+		t.Fatalf("switch: %+v %v", got, err)
+	}
+	if d, _ := s.DefaultBot(ctx, uid); d.ID != nb.ID {
+		t.Fatalf("default = %s", d.ID)
+	}
+	if o, _ := s.GetBot(ctx, uid, old.ID); o.IsDefault {
+		t.Fatal("old bot still default")
+	}
+	if tt, err := s.GetThread(ctx, uid, th.ID); err != nil || tt.BotID != old.ID {
+		t.Fatalf("thread owner = %q (%v), want %q", tt.BotID, err, old.ID)
+	}
+	// A thread created now (empty bot_id) belongs to the new default.
+	th2, _ := s.CreateThread(ctx, uid, contracts.Thread{Title: "new"})
+	if _, err := s.DefaultBot(ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	if tt, _ := s.GetThread(ctx, uid, th2.ID); tt.BotID != "" && tt.BotID != nb.ID { // "" resolves to the default
+		t.Fatalf("new thread owner = %q, want %q", tt.BotID, nb.ID)
+	}
+	// Archived bots are refused; unknown ids are not found.
+	yes := true
+	arch, _ := s.CreateBot(ctx, contracts.Bot{UserID: uid, Name: "Gone"})
+	if _, err := s.UpdateBot(ctx, uid, arch.ID, contracts.BotPatch{Archived: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetDefaultBot(ctx, uid, arch.ID); !errors.Is(err, contracts.ErrConflict) {
+		t.Fatalf("archived: %v", err)
+	}
+	if _, err := s.SetDefaultBot(ctx, uid, "nope"); !errors.Is(err, contracts.ErrNotFound) {
+		t.Fatalf("unknown: %v", err)
+	}
+	if d, _ := s.DefaultBot(ctx, uid); d.ID != nb.ID {
+		t.Fatalf("default changed after refusals: %s", d.ID)
+	}
+	// The legacy profile view follows the new default.
+	if p, _ := s.GetAgentProfile(ctx, uid); p.Name != "Second" {
+		t.Fatalf("profile = %+v", p)
+	}
+}

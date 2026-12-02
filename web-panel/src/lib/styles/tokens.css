@@ -17,7 +17,7 @@
 	--text: #ffffff;
 	--text-2: #d4d4d4; /* neutral-300: body copy under a heading */
 	--muted: #a3a3a3; /* neutral-400: secondary text */
-	--subtle: #8e8b87; /* hints, timestamps (4.5:1 on --bg) */
+	--subtle: #9a9793; /* hints, timestamps (4.5:1 on --bg) */
 	--input-border: #6e6b67; /* form control outlines: 3:1 against the page */
 	--input-border-hover: #8e8b87;
 	/* the one accent */
@@ -75,10 +75,10 @@
 	--text: #191817;
 	--text-2: #3d3a37;
 	--muted: #5f5b57;
-	--subtle: #6d6964;
+	--subtle: #65615c;
 	--input-border: #8c8782;
 	--input-border-hover: #6d6964;
-	--accent: #b34d00; /* darker orange: 4.7:1 as text on the light page */
+	--accent: #a64700; /* darker orange: 4.7:1 as text on the light page */
 	--accent-hover: #9c4300;
 	--accent-soft: rgba(250, 117, 0, 0.12);
 	--on-accent: #ffffff;

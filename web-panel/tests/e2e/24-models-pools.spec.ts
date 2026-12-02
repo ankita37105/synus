@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { openComposerOptions } from './helpers';
 
 /** A fresh user. The mock treats a key containing "limited" as rate limited and "bad" as rejected. */
 async function signup(browser: Browser, email: string, viewport = { width: 1280, height: 900 }) {
@@ -92,6 +93,7 @@ test('providers are grouped, a group is created, tested, shows health, joins the
 	// the composer picker lists the group under "Load-balanced" with a pool badge
 	await page.getByTestId('settings-close').click();
 	await page.getByRole('link', { name: 'New chat' }).first().click();
+	await openComposerOptions(page);
 	await page.getByRole('button', { name: /^Model:/ }).click();
 	const menu = page.getByRole('menu');
 	await expect(menu.getByText('Load-balanced')).toBeVisible();
@@ -119,6 +121,7 @@ test('providers are grouped, a group is created, tested, shows health, joins the
 	await expect(page.locator('li', { hasText: 'Primary' })).toHaveCount(1); // the keys stay
 
 	await page.getByTestId('settings-close').click();
+	await openComposerOptions(page);
 	await page.getByRole('button', { name: /^Model:/ }).click();
 	await expect(page.locator('[data-testid="model-option"][data-model="smart"]')).toHaveCount(0);
 	await ctx.close();

@@ -1,14 +1,15 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { goto } from '$app/navigation';
-	import { page } from '$app/state';
-	import { bots, botHref } from '$lib/state/bots.svelte';
+		import { page } from '$app/state';
+	import { bots } from '$lib/state/bots.svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { dur, focusables, trapTab } from '$lib/util/a11y';
 	import BotSidebar from '$lib/components/shell/BotSidebar.svelte';
+	import { sidebarRail } from '$lib/state/sidebarRail.svelte';
 	import AnnouncementBanner from '$lib/components/AnnouncementBanner.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Logo from '$lib/components/Logo.svelte';
+	import CommandPalette from '$lib/components/shell/CommandPalette.svelte';
 	import SettingsOverlay from '$lib/components/settings/SettingsOverlay.svelte';
 	import { settingsLinkClick, settingsShortcut } from '$lib/state/settings.svelte';
 
@@ -40,19 +41,12 @@
 		mainEl?.focus();
 	}
 
-	// Cmd/Ctrl+K: a new thread with the bot on screen (the default bot elsewhere).
-	async function onkey(e: KeyboardEvent) {
+	// Cmd/Ctrl+K and the other shortcuts live in CommandPalette.
+	function onkey(e: KeyboardEvent) {
 		// Cmd/Ctrl+,: open Settings
 		if (settingsShortcut(e)) {
 			drawer = false;
 			return;
-		}
-		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-			e.preventDefault();
-			drawer = false;
-			const b = bots.current ?? bots.default;
-			await goto(b ? `${botHref(b)}/new` : '/chat/new');
-			window.dispatchEvent(new CustomEvent('synus:new-chat'));
 		}
 		if (e.key === 'Escape') drawer = false;
 		if (drawer) trapTab(e, drawerEl);
@@ -71,8 +65,8 @@
 <div class="flex h-dvh flex-col overflow-hidden">
 <div inert={drawer}><AnnouncementBanner /></div>
 <div class="flex min-h-0 flex-1 overflow-hidden">
-	<aside class="hidden w-sidebar2 shrink-0 border-r border-border md:block" inert={drawer}>
-		<BotSidebar />
+	<aside class="hidden {sidebarRail.on ? 'w-16' : 'w-sidebar2'} shrink-0 border-r border-border md:block" inert={drawer}>
+		<BotSidebar railable />
 	</aside>
 
 	{#if drawer}
@@ -122,3 +116,4 @@
 </div>
 
 <SettingsOverlay />
+<CommandPalette />

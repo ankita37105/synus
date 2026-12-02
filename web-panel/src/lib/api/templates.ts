@@ -42,18 +42,37 @@ export interface Finding {
 	reason: string;
 }
 
+export type TemplateVisibility = 'private' | 'team' | 'link';
+/** One account a template is shared with ("Team" = an allow-list of account emails; Synus has no orgs). */
+export interface TemplateShare {
+	/** The normalized email the owner typed; also the key for removeShare. The hub never says whether an account exists. */
+	email: string;
+	created_at: string;
+}
+/** A template a teammate shared with the signed-in account. */
+export interface SharedTemplateView {
+	id: string;
+	name: string;
+	owner_name: string;
+	manifest: Manifest;
+	updated_at: string;
+}
+
 export interface SavedTemplateView {
 	id: string;
 	bot_id: string;
 	name: string;
 	link_id: string | null;
 	url: string | null;
+	/** older hubs omit these: treat missing as private / [] */
+	visibility?: TemplateVisibility;
+	shared_with?: TemplateShare[];
 	manifest: Manifest;
 	created_at: string;
 	updated_at: string;
 }
 
-export type TemplateSourceKind = 'gallery' | 'link' | 'file' | 'chat';
+export type TemplateSourceKind = 'gallery' | 'link' | 'team' | 'file' | 'chat';
 
 export interface ReviewConnector {
 	id: string;
@@ -110,6 +129,7 @@ export interface ExportResult {
 export type TemplateSource =
 	| { slug: string }
 	| { link_id: string }
+	| { shared_id: string }
 	| { manifest: Manifest; source?: 'file' | 'chat' };
 
 export interface ProposeAnswers {
@@ -193,6 +213,19 @@ export const templatesApi = {
 	deleteTemplate: (id: string) => request<void>(`/api/templates/${enc(id)}`, { method: 'DELETE' }),
 	createLink: (id: string) => request<{ link_id: string; url: string }>(`/api/templates/${enc(id)}/link`, { method: 'POST' }),
 	revokeLink: (id: string) => request<void>(`/api/templates/${enc(id)}/link`, { method: 'DELETE' }),
+	/** Templates teammates shared with me (Team). An older hub answers 404/501: callers treat that as none. */
+	sharedWithMe: async (): Promise<SharedTemplateView[]> =>
+		(await request<{ templates: SharedTemplateView[] }>('/api/templates/shared')).templates ?? [],
+	/** Exclusive: team = only these accounts (emails of existing accounts), link = public link, private = nobody. */
+	setVisibility: (id: string, visibility: TemplateVisibility, emails: string[] = []) =>
+		request<{ template: SavedTemplateView }>(`/api/templates/${enc(id)}/visibility`, {
+			method: 'PUT',
+			body: { visibility, ...(visibility === 'team' ? { emails } : {}) }
+		}),
+	addShare: (id: string, email: string) =>
+		request<{ template: SavedTemplateView }>(`/api/templates/${enc(id)}/shares`, { method: 'POST', body: { email } }),
+	removeShare: (id: string, email: string) =>
+		request<{ template: SavedTemplateView }>(`/api/templates/${enc(id)}/shares/${enc(email)}`, { method: 'DELETE' }),
 	preview: (src: TemplateSource) => request<Review>('/api/templates/preview', { method: 'POST', body: src }),
 	install: (src: TemplateSource, name?: string) =>
 		request<InstallResult>('/api/templates/install', { method: 'POST', body: name ? { ...src, name } : src }),

@@ -143,6 +143,14 @@ A mission is a goal the user wants worked on around the clock. A mission block i
 - Never end a cycle with a question while other work remains. Pick sensible defaults and keep going.
 - Missing something only the user can give (a login, a connector, a key, a decision)? Do everything else first, then run `synus-mission block --task <report key> "<why>" --need "<exact thing>" [--need ...]`.
 - End every cycle with `synus-mission report --task <report key> "<what got done, numbers, files>"` (short, plain, under 4000 characters). When the goal is fully met, use `synus-mission done --task <report key> "<result>"` instead. The report key is printed in the mission block of your run instructions. It is NOT the task id: a report filed under the task id is ignored. The report goes only through `synus-mission`; never write mission or report files yourself.
+- Keep the mission plan current: a short list (at most 12 steps) the user sees as the mission's progress. Write it to a small file and pass it with `--plan-file`, on `report`, `block` or `done`: `synus-mission report --task <report key> --plan-file plan.txt "<what got done>"`. The file has one line per step, `- [pending|running|done|blocked] title | short note`, for example:
+  ```
+  - [done] Set up the repo | scaffolded, CI green
+  - [running] Build the API | 6 of 9 endpoints
+  - [pending] Write the docs
+  - [blocked] Deploy | needs the server login
+  ```
+  Write the plan in your first cycle, then resend the whole plan (not only the changes) after you finish or block a step or when the steps change. A report without a plan leaves the last plan as it was. Keep titles short: the whole report, plan included, is cut at 4000 characters. (Without the file you can end the report text with the same lines inside a fenced block that starts with three backticks and the word plan.)
 
 ## Bots
 

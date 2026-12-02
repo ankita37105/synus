@@ -20,7 +20,7 @@ from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.repetition_guard import is_repetition_dominated
 from agent.turn_api_call import stop_thinking_spinner
-from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
+from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure, synus_chat_copy
 from agent.turn_retry_state import TurnRetryState
 from agent.usage_pricing import normalize_usage
 from hermes_constants import PARTIAL_STREAM_STUB_ID
@@ -112,11 +112,14 @@ _THINKING_EXHAUSTED = (
 def repetition_copy(stopping: str, outcome: str, refusal: str) -> tuple[str, str, str]:
     """(log line, user copy, error) for a repetition-dominated abort; only the clauses naming
     where the turn stopped differ between the length path and the stop path."""
-    return (
-        f"🔁 Response dominated by repeated text — stopping {stopping}.",
+    cli_copy = (
         "⚠️ **Response Stopped — Repetition Detected**\n\nThe model fell into a repetition loop while "
         f"writing this response, {outcome}\n\n→ Switch to a different model with `/model`\n"
-        "→ Or resend your message (your conversation history is preserved)",
+        "→ Or resend your message (your conversation history is preserved)"
+    )
+    return (
+        f"🔁 Response dominated by repeated text — stopping {stopping}.",
+        synus_chat_copy("repetition_stopped", cli_copy, outcome=outcome),
         f"Model output entered a repetition loop{refusal} degenerate response.",
     )
 
@@ -262,7 +265,7 @@ def _abort_reason(agent: Any, content: Any, has_tool_calls: bool) -> Optional[tu
     if has_tool_calls:
         return None
     if content and _THINK_TAG_RE.search(content) and not agent._has_content_after_think_block(content):
-        return _THINKING_EXHAUSTED
+        return (_THINKING_EXHAUSTED[0], synus_chat_copy("thinking_exhausted", _THINKING_EXHAUSTED[1]), _THINKING_EXHAUSTED[2])
     visible = agent._strip_think_blocks(content) if isinstance(content, str) else content
     if visible and is_repetition_dominated(visible):
         return _REPETITION_DOMINATED
@@ -367,13 +370,14 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         force=True, diagnostic=True,
     )
     if filled is not None:
-        notice = _WINDOW_FILLED.format(prompt=filled[0], ctx=filled[1])
+        notice = synus_chat_copy("window_filled", "", prompt=filled[0], ctx=filled[1]) or _WINDOW_FILLED.format(
+            prompt=filled[0], ctx=filled[1])
         return st.end_turn(
             f"{partial_response}\n\n{notice}" if partial_response else notice,
             f"Prompt used {filled[0]} of {filled[1]} context tokens; no room to answer",
         )
     return st.end_turn(
-        partial_response or _CEILING_NO_TEXT,
+        partial_response or synus_chat_copy("ceiling_no_text", _CEILING_NO_TEXT),
         "Response remained truncated after 4 continuation attempts",
     )
 
@@ -443,7 +447,7 @@ def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict
             f"{agent.log_prefix}⚠️  Truncated tool call response detected again — refusing to execute incomplete tool arguments.",
             force=True, diagnostic=True,
         )
-        _final_response = _TRUNCATED_FINAL
+        _final_response = site_copy("truncated")
     agent._cleanup_task_resources(st.effective_task_id)
     # Prior tool batches can leave a tool-result tail; this path never reaches finalize_turn.
     close_interrupted_tool_sequence(st.messages, _final_response)
@@ -508,13 +512,14 @@ def recover_from_truncation(
         )
         # Prior tool batches can leave a tool-result tail; this path never reaches
         # finalize_turn (same as the truncated-tool-call terminal above).
-        close_interrupted_tool_sequence(st.messages, _CONTEXT_OVERFLOW_PARTIAL_FINAL)
+        _partial_final = synus_chat_copy("context_overflow_partial", _CONTEXT_OVERFLOW_PARTIAL_FINAL)
+        close_interrupted_tool_sequence(st.messages, _partial_final)
         # Carry the #98722 typed exhaustion bit so the gateway resets/moves future
         # input to a clean session instead of leaving this bloated one authoritative
         # for the next turn.
         return st.end_turn(
-            _CONTEXT_OVERFLOW_PARTIAL_FINAL,
-            error=_CONTEXT_OVERFLOW_PARTIAL_FINAL,
+            _partial_final,
+            error=_partial_final,
             failed=True,
             compression_exhausted=True,
             failure=("context_overflow", False),
@@ -542,12 +547,12 @@ def recover_from_truncation(
     if len(messages) > 1:
         agent._vprint(f"{agent.log_prefix}   ⏪ Rolling back to last complete assistant turn", diagnostic=True)
         return st.end_turn(
-            _TRUNCATED_FINAL, result_messages=agent._get_messages_up_to_last_assistant(messages)
+            site_copy("truncated"), result_messages=agent._get_messages_up_to_last_assistant(messages)
         )
     # First message was truncated - mark as failed
     agent._flush_status_buffer()
     agent._vprint(f"{agent.log_prefix}❌ First response truncated - cannot recover", force=True, diagnostic=True)
-    return st.end_turn(_FIRST_TRUNCATED_FINAL, cleanup=False, failed=True)
+    return st.end_turn(site_copy("truncated"), cleanup=False, failed=True)
 
 
 _CODEX_REPLAY_KEYS = (

@@ -13,7 +13,8 @@
 		note: 'activity',
 		guard: 'shield',
 		left: 'x',
-		lead: 'user'
+		lead: 'user',
+		picked: 'user'
 	};
 </script>
 

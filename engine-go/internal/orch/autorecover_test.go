@@ -1,6 +1,7 @@
 package orch
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,7 @@ func recoveryTasks(e *env, thread string) []contracts.Task {
 // An Auto turn cut off by a model error continues by itself on another
 // model: a recovery turn starts and tells the agent to pick up where it stopped.
 func TestAutoRecover_FailedAutoTurnContinues(t *testing.T) {
+	resetRecoverRT()
 	e, n, th := recoveryEnv(t)
 	first := startTurn(t, e, n, th, true)
 	failTurn(t, e, first.ID, "DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100] in chat_template_kwargs")
@@ -105,6 +107,7 @@ func TestAutoRecover_FailedAutoTurnContinues(t *testing.T) {
 // A turn on a model the user picked, a user stop, or a newer message is
 // never resumed by the hub.
 func TestAutoRecover_OnlyAutoAndModelErrors(t *testing.T) {
+	resetRecoverRT()
 	e, n, th := recoveryEnv(t)
 	fixed := startTurn(t, e, n, th, false)
 	failTurn(t, e, fixed.ID, "HTTP 500: boom")
@@ -114,7 +117,141 @@ func TestAutoRecover_OnlyAutoAndModelErrors(t *testing.T) {
 	if got := recoveryTasks(e, th.ID); len(got) != 0 {
 		t.Fatalf("unexpected recovery: %+v", got)
 	}
-	if recoverableFailure("the server is offline") || !recoverableFailure("HTTP 429: Request limit reached") {
-		t.Fatal("recoverableFailure")
+}
+
+func resetRecoverRT() {
+	recoverRT.mu.Lock()
+	recoverRT.tries, recoverRT.userTries, recoverRT.lastSweep = nil, nil, time.Time{}
+	recoverRT.mu.Unlock()
+}
+
+func TestRecoverableFailure_Table(t *testing.T) {
+	yes := []string{
+		"HTTP 429: Request limit reached",
+		"rate-limited every one of 3 attempts",
+		"You exceeded your current quota",
+		"Too Many Requests",
+		"HTTP 503: service unavailable",
+		"HTTP 500: boom",
+		"502 Bad Gateway",
+		"the model is overloaded",
+		"upstream request timeout",
+		"context deadline exceeded",
+		"the AI model service did not respond in time: timed out",
+		"empty response from the model",
+		"model returned no content",
+		"DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100] in chat_template_kwargs",
+		"HTTP 400: unsupported parameter: thinking",
+		"HTTP 404: model not found",
+		"Model 'x' isn't available on OpenRouter",
+		"maximum context length is 8192 tokens",
+		"the prompt is too long for this model",
+		"read tcp: connection reset by peer",
+		"dial tcp: connection refused",
+		"unexpected EOF",
+		"EOF",
+		"Provider said: content filter triggered",
+		"OpenAI's safety filter refused this request",
+	}
+	no := []string{
+		"", "   ",
+		"stopped by the user", "task canceled", "the server is offline", "chat was deleted",
+		"could not save the reply", "no model key on this server", "choose a model first",
+		"daily budget exceeded", "spending limit reached", "account suspended",
+		"Daily model limit reached for hub keys. Add your own key",
+		"permission denied writing /etc/hosts", "syntax error in main.go", "port 5000 in use",
+		"429 budget exceeded", "HTTP 401: invalid api key",
+	}
+	for _, m := range yes {
+		if !recoverableFailure(m) {
+			t.Errorf("recoverableFailure(%q) = false, want true", m)
+		}
+	}
+	for _, m := range no {
+		if recoverableFailure(m) {
+			t.Errorf("recoverableFailure(%q) = true, want false", m)
+		}
+	}
+}
+
+func TestReserveRecovery_ThreadAndUserCaps(t *testing.T) {
+	resetRecoverRT()
+	now := time.Now()
+	for i := 0; i < autoRecoverMax; i++ {
+		if n, ok := reserveRecovery("u", "u/t0", now); !ok || n != i {
+			t.Fatalf("reserve %d = %d, %v", i, n, ok)
+		}
+	}
+	if _, ok := reserveRecovery("u", "u/t0", now); ok {
+		t.Fatal("thread cap not enforced")
+	}
+	// Other threads of the same user: 6 per hour in total (2 used above).
+	for i := 1; i <= 2; i++ {
+		for j := 0; j < 2; j++ {
+			if _, ok := reserveRecovery("u", "u/t"+string(rune('0'+i)), now); !ok {
+				t.Fatalf("thread %d try %d refused early", i, j)
+			}
+		}
+	}
+	if _, ok := reserveRecovery("u", "u/t9", now); ok {
+		t.Fatal("per-user cap not enforced")
+	}
+	if _, ok := reserveRecovery("other", "other/t", now); !ok {
+		t.Fatal("another user must not be capped")
+	}
+	// The thread window passes first, the user window later.
+	if _, ok := reserveRecovery("u", "u/t0", now.Add(autoRecoverWindow+time.Second)); ok {
+		t.Fatal("thread window reopened but the user cap (1h) still holds")
+	}
+	if _, ok := reserveRecovery("u", "u/t7", now.Add(autoRecoverUserWindow+time.Second)); !ok {
+		t.Fatal("user window did not reopen")
+	}
+}
+
+func TestReserveRecovery_SweepsAbandonedThreads(t *testing.T) {
+	resetRecoverRT()
+	now := time.Now()
+	for i := 0; i < 5; i++ {
+		reserveRecovery("u"+string(rune('a'+i)), "k"+string(rune('a'+i)), now)
+	}
+	later := now.Add(autoRecoverUserWindow + autoRecoverSweepEvery)
+	reserveRecovery("z", "kz", later)
+	recoverRT.mu.Lock()
+	defer recoverRT.mu.Unlock()
+	if len(recoverRT.tries) != 1 || len(recoverRT.userTries) != 1 {
+		t.Fatalf("after sweep: %d thread keys, %d user keys, want 1 and 1", len(recoverRT.tries), len(recoverRT.userTries))
+	}
+}
+
+func TestAutoRecover_SkippedInBypassAndWhenGateRefuses(t *testing.T) {
+	resetRecoverRT()
+	e, n, th := recoveryEnv(t)
+	if err := e.st.PutThreadSettings(e.ctx, contracts.ThreadSettings{UserID: e.user, ThreadID: th.ID, Bypass: true}); err != nil {
+		t.Fatal(err)
+	}
+	first := startTurn(t, e, n, th, true)
+	failTurn(t, e, first.ID, "HTTP 500: boom")
+	time.Sleep(200 * time.Millisecond)
+	if got := recoveryTasks(e, th.ID); len(got) != 0 {
+		t.Fatalf("recovery in a Bypass chat: %+v", got)
+	}
+
+	resetRecoverRT()
+	e2, n2, th2 := recoveryEnv(t)
+	e2.o.RecoverAllowed = func(context.Context, string) bool { return false }
+	t2 := startTurn(t, e2, n2, th2, true)
+	failTurn(t, e2, t2.ID, "HTTP 500: boom")
+	time.Sleep(200 * time.Millisecond)
+	if got := recoveryTasks(e2, th2.ID); len(got) != 0 {
+		t.Fatalf("recovery for a refused user: %+v", got)
+	}
+}
+
+func TestRecoveryPrompt_ChecksBeforeRepeating(t *testing.T) {
+	p := recoveryPrompt("HTTP 500")
+	for _, want := range []string{"FIRST check what already happened", "Never repeat an action", "payment", "deploy"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
 	}
 }

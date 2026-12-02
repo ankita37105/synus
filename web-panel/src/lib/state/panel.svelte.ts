@@ -1,11 +1,11 @@
 // The bot-first shell's right panel: shown or not, and which tab (docs/DESIGN-SYSTEM.md "Layout").
 // One per page; the chat header buttons and the sidebar open it on a tab.
-export type ShellTab = 'routines' | 'threads' | 'helpers' | 'files' | 'board' | 'log' | 'settings';
+export type ShellTab = 'overview' | 'routines' | 'threads' | 'helpers' | 'files' | 'board' | 'log' | 'settings';
 const KEY = 'synus.panel';
 
 class ShellPanel {
 	open = $state(false);
-	tab = $state<ShellTab>('threads');
+	tab = $state<ShellTab>('overview');
 
 	constructor() {
 		try {

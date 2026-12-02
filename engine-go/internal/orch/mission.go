@@ -542,6 +542,7 @@ func missionInput(m contracts.Mission, taskID string) string {
 	// so the task id is deliberately not offered here.
 	_ = taskID
 	b.WriteString("Use the exact synus-mission commands from the mission block of your run instructions: their --task value is this run's report key, not the task id.\n")
+	b.WriteString("Keep a short plan (at most 12 steps) in your report: end the report text with a fenced block ```plan with one line per step, \"- [pending|running|done|blocked] title | short note\", and update it each cycle.\n")
 	b.WriteString("If only the user can unblock you, or this cycle cannot make progress, run synus-mission block with the reason; never end silently. If the whole goal is done, run synus-mission done. Otherwise end with synus-mission report.")
 	return b.String()
 }
@@ -566,7 +567,12 @@ func (o *Orch) MissionRunFor(ctx context.Context, t contracts.Task) (rm *wire.Ru
 		}
 		input = ""
 	}
-	return &wire.RunMission{Goal: m.Goal, Cycle: m.Cycle, LastReport: clip(m.LastReport, wire.MaxMissionReportChars), Tracker: MissionTracker,
+	last := clip(m.LastReport, wire.MaxMissionReportChars)
+	if pl := planForPrompt(m.Plan); pl != "" {
+		// Part of the agent's own notes (fenced as data by the link).
+		last = clip(last, wire.MaxMissionReportChars-len(pl)-40) + "\n\nYour plan so far:\n" + pl
+	}
+	return &wire.RunMission{Goal: m.Goal, Cycle: m.Cycle, LastReport: last, Tracker: MissionTracker,
 		FreshSession: !IsMissionTurn(t), Notes: o.missionNotesSummary(ctx, t.UserID, t.ThreadID)}, input, true
 }
 
@@ -841,6 +847,16 @@ func (o *Orch) MissionReport(ctx context.Context, userID string, t contracts.Tas
 	}
 	rep.TaskID = t.ID
 	rep.Text = clip(rep.Text, wire.MaxMissionReportChars)
+	// Plan: the structured field wins; else a fenced ```plan block in the text.
+	if rest, plan, found := ParsePlan(rep.Text); found {
+		rep.Text = rest
+		if rep.Plan == nil {
+			rep.Plan = plan
+		}
+	}
+	if rep.Plan != nil {
+		rep.Plan = CleanPlan(rep.Plan)
+	}
 	rep.Needs = cleanNeeds(rep.Needs)
 	rt := o.mrt()
 	rt.mu.Lock()
@@ -950,6 +966,9 @@ func (o *Orch) applyFinish(ctx context.Context, userID string, t contracts.Task,
 	_, saved := o.updateMission(ctx, userID, t.ThreadID, func(m *contracts.Mission) bool {
 		if m.State != contracts.MissionActive {
 			return false
+		}
+		if rep != nil && rep.Plan != nil {
+			m.Plan = rep.Plan
 		}
 		switch {
 		case kind == wire.MissionReportBlock:
@@ -1084,14 +1103,20 @@ func (o *Orch) applyLateReport(ctx context.Context, userID string, t contracts.T
 		if m.State != contracts.MissionActive {
 			return false
 		}
+		if rep.Plan != nil {
+			m.Plan = rep.Plan
+		}
 		switch rep.Kind {
 		case wire.MissionReportBlock:
 			m.State, m.NextWakeAt, m.Needs = contracts.MissionBlocked, 0, rep.Needs
 		case wire.MissionReportDone:
 			m.State, m.NextWakeAt = contracts.MissionDone, 0
 		default:
-			if rep.Text == "" || rep.Text == m.LastReport {
+			if (rep.Text == "" || rep.Text == m.LastReport) && rep.Plan == nil {
 				return false
+			}
+			if rep.Text == "" || rep.Text == m.LastReport {
+				return true
 			}
 			if worked && normReport(rep.Text) != normReport(m.LastReport) {
 				m.Idle = 0

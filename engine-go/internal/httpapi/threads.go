@@ -64,6 +64,8 @@ type messageView struct {
 	AuthorBotID string `json:"author_bot_id,omitempty"`
 	// Meta (Phase 3): timeline-line JSON of system lines and bot-to-bot messages.
 	Meta json.RawMessage `json:"meta,omitempty"`
+	// Reactions are the user's emoji reactions (reactions.go); absent when none.
+	Reactions []contracts.Reaction `json:"reactions,omitempty"`
 }
 
 // messageAuthorKind is m.AuthorKind, derived from Role when unset.
@@ -233,9 +235,13 @@ func (s *server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not load messages")
 		return
 	}
+	var reacts map[string][]contracts.Reaction
+	if rs, ok := s.deps.Store.(contracts.ReactionStore); ok {
+		reacts, _ = rs.ListReactions(r.Context(), userIDFrom(r.Context()), r.PathValue("id"))
+	}
 	out := make([]messageView, 0, len(ms))
 	for _, m := range ms {
-		out = append(out, messageView{
+		out = append(out, messageView{Reactions: reacts[m.ID],
 			ID: m.ID, ThreadID: m.ThreadID, Role: m.Role, Content: m.Content,
 			TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix(),
 			AuthorKind: messageAuthorKind(m), AuthorBotID: m.AuthorBotID, Meta: wire.MessageOf(m).Meta,

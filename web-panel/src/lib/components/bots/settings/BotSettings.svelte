@@ -136,6 +136,8 @@
 		onsave?: (bot: BotDetail) => void;
 		onarchive?: () => void;
 		onshare?: () => void;
+		/** ISO time the bot was last saved; shows "Last updated …" above the footer buttons */
+		updatedAt?: string;
 		saving?: boolean;
 		error?: string;
 		class?: string;
@@ -148,6 +150,7 @@
 		onsave,
 		onarchive,
 		onshare,
+		updatedAt,
 		saving = false,
 		error = '',
 		class: cls = ''
@@ -291,6 +294,11 @@
 	);
 
 	const usageLine = $derived(usageText(usage));
+	const updatedLabel = $derived.by(() => {
+		const t = updatedAt ? Date.parse(updatedAt) : NaN;
+		if (Number.isNaN(t)) return '';
+		return new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+	});
 
 	const optionCls =
 		'pressable flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 coarse:min-h-11 text-left text-sm hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-40';
@@ -380,6 +388,14 @@
 				<p class="text-sm text-subtle" id={ids.instrHint}>
 					Write it like a job description: what it owns, what good looks like, when to stop and ask you.
 				</p>
+			</div>
+
+			<div class="flex items-start justify-between gap-4 rounded-card border border-border px-3 py-3" data-testid="bot-notify">
+				<div class="min-w-0">
+					<p id={ids.notify} class="text-sm text-fg">Notifications</p>
+					<p class="text-sm text-subtle">Tell me when this bot finishes or needs me</p>
+				</div>
+				<Switch checked={draft.notify} label="Tell me when this bot finishes or needs me" onchange={(v) => (draft.notify = v)} />
 			</div>
 		</div>
 	</section>
@@ -543,14 +559,6 @@
 					<p class="text-sm text-waiting">This server is offline. Work waits until it is back.</p>
 				{/if}
 			</div>
-
-			<div class="flex items-start justify-between gap-4 rounded-card border border-border px-3 py-3" data-testid="bot-notify">
-				<div class="min-w-0">
-					<p id={ids.notify} class="text-sm text-fg">Notifications</p>
-					<p class="text-sm text-subtle">Tell me when this bot finishes or needs me</p>
-				</div>
-				<Switch checked={draft.notify} label="Tell me when this bot finishes or needs me" onchange={(v) => (draft.notify = v)} />
-			</div>
 		</div>
 	</section>
 
@@ -668,7 +676,10 @@
 	</section>
 
 	<!-- Footer -->
-	<div class="flex flex-wrap items-center gap-2 border-t border-border px-4 py-4">
+	{#if updatedLabel}
+		<p class="px-4 pt-4 text-meta text-subtle" data-testid="bot-updated">Last updated {updatedLabel}</p>
+	{/if}
+	<div class="flex flex-wrap items-center gap-2 px-4 py-4 {updatedLabel ? '' : 'border-t border-border'}">
 		<span class="contents" data-testid="bot-share">
 			<Button variant="secondary" size="sm" onclick={() => onshare?.()}>
 				<Icon name="link" size={14} /> Share as template

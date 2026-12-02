@@ -1,11 +1,13 @@
 <script lang="ts">
-	// The message composer: a floating island with the field, + attach, and a chips row (project,
-	// server, model, Fast/Deep, Keep working, Bypass) and a round send. While a task runs Stop sits
+	// The message composer: a calm single row (+ attach, options, the field, and mic when empty / Send
+	// when there is text). Project, server, model, Fast/Deep, Keep working and Bypass live in the options
+	// panel (the sliders button); whatever differs from the default shows as a small removable chip above
+	// the field, so nothing is hidden silently. While a task runs Stop sits
 	// next to Send: a new message is handed to the running task, which picks it up at its next turn.
 	// Attachments are uploaded to /api/files by the page right before the message is sent.
 	// Keep working sends keep_working (a mission on this chat, docs/autonomy-contract.md); Bypass is a
 	// per-chat setting (PUT /api/threads/{id}/settings), so it only shows on an existing chat.
-	import { tick, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { prefill } from '$lib/state/prefill';
@@ -27,6 +29,7 @@
 	import MentionMenu from './composer/MentionMenu.svelte';
 	import MicButton from './composer/MicButton.svelte';
 	import { voiceFile, type RecorderEnv } from './composer/recorder';
+	import { formatMemoText } from './cards/voiceMemo';
 	import { api } from '$lib/api';
 	import { errMessage } from '$lib/api/client';
 	import { activeMention, insertMention } from './composer/mentions';
@@ -138,6 +141,33 @@
 	}
 
 	let text = $state(untrack(() => initial));
+	// the options panel (project / server / model / mode / Keep working / Bypass) is closed by default
+	// per device: restored as open only if the user left it open (key synus.composer.options)
+	const OPTIONS_KEY = 'synus.composer.options';
+	let optionsOpen = $state(false);
+	onMount(() => {
+		try {
+			if (globalThis.localStorage?.getItem(OPTIONS_KEY) === 'open') optionsOpen = true;
+		} catch {
+			/* ignore */
+		}
+	});
+	function toggleOptions() {
+		optionsOpen = !optionsOpen;
+		try {
+			if (optionsOpen) globalThis.localStorage?.setItem(OPTIONS_KEY, 'open');
+			else globalThis.localStorage?.removeItem(OPTIONS_KEY);
+		} catch {
+			/* ignore */
+		}
+	}
+	const optionsId = `composer-options-${Math.random().toString(36).slice(2, 8)}`;
+	let optionsBtn = $state<HTMLButtonElement | null>(null);
+	let sendBtn = $state<HTMLButtonElement | null>(null);
+	/** A removable chip unmounts itself: keep keyboard focus on the options button instead of dropping it. */
+	function afterChip() {
+		void tick().then(() => optionsBtn?.focus());
+	}
 	let el = $state<HTMLTextAreaElement | null>(null);
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let attachments = $state<File[]>([]);
@@ -173,7 +203,38 @@
 	let transcribing = $state(false);
 	let micNote = $state<string | null>(null);
 	let micErr = $state<string | null>(null);
+	// "voice memo" mode (small toggle by the mic): a recording is sent as it is, with its transcript
+	let memoMode = $state(false);
+	async function sendMemo(blob: Blob) {
+		transcribing = true;
+		micNote = null;
+		let said = '';
+		try {
+			said = (await transcribe(blob)).trim();
+		} catch {
+			/* no transcript (older hub, or it failed): the memo still goes out with its audio */
+		}
+		transcribing = false;
+		sending = true;
+		try {
+			await onsend({
+				content: formatMemoText(said),
+				nodeId: target.nodeId,
+				projectId: (projectLocked ? projectId : projectSel) || null,
+				secretId: target.secretId,
+				model: target.model,
+				mode: prefs.mode,
+				...(!threadId ? { bypass: bypassNew } : {}),
+				files: [voiceFile(blob)]
+			});
+		} catch (err) {
+			toast.warn(err instanceof Error && err.message ? err.message : 'Could not send the voice memo. Try again.');
+		} finally {
+			sending = false;
+		}
+	}
 	async function onRecorded(blob: Blob) {
+		if (memoMode) return sendMemo(blob);
 		transcribing = true;
 		micNote = null;
 		try {
@@ -237,6 +298,25 @@
 
 	export function focus() {
 		el?.focus();
+	}
+	/** Channels: answer one bot — "@handle " goes in front of the draft (replacing a leading mention). */
+	export function replyTo(handle: string) {
+		const rest = text.replace(/^(\s*@[A-Za-z0-9][A-Za-z0-9-]*\s*)+/, '');
+		text = `@${handle} ${rest}`;
+		queueMicrotask(() => {
+			resize();
+			el?.focus();
+			el?.setSelectionRange(text.length, text.length);
+		});
+	}
+	/** Quote a message: the quoted lines go in front of the draft, caret ends after them. */
+	export function quote(q: string) {
+		text = text.trim() ? q + String.fromCharCode(10) + text : q;
+		queueMicrotask(() => {
+			resize();
+			el?.focus();
+			el?.setSelectionRange(text.length, text.length);
+		});
 	}
 	export function setText(t: string) {
 		text = t;
@@ -309,6 +389,11 @@
 					: { text: 'No model key is ready for this choice.', href: '/settings/models', cta: 'Add a model key' }
 	);
 	const canSend = $derived((text.trim().length > 0 || attachments.length > 0) && !sending);
+	// Send replaces the mic once there is something to send, and stays next to Stop during a run (a message mid-run joins it)
+	const showSend = $derived(running || text.trim().length > 0 || attachments.length > 0 || sending);
+	// non-default choices, shown as chips above the field (removable where that makes sense)
+	const chipServer = $derived(!pinnedNode ? (chosenNode ? chosenNode.name : cloudPicked ? 'Synus cloud' : '') : '');
+	const chipProject = $derived(!projectLocked && project ? project.name : '');
 
 	function resize() {
 		if (!el) return;
@@ -325,6 +410,8 @@
 
 	async function submit() {
 		if (!canSend) return;
+		// the Send button is swapped for the mic once the field is empty: keep focus in the field
+		const refocus = typeof document !== 'undefined' && !!sendBtn && document.activeElement === sendBtn;
 		const content = text.trim();
 		sending = true;
 		try {
@@ -359,6 +446,7 @@
 			toast.warn(err instanceof Error && err.message ? err.message : 'Could not send the message. Try again.');
 		} finally {
 			sending = false;
+			if (refocus) void tick().then(() => el?.focus());
 		}
 	}
 
@@ -399,7 +487,7 @@
 		</p>
 	{/if}
 	<div
-		class="composer-island island relative z-panel transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong {bypassOn ? 'is-bypass' : ''} {large ? 'p-2' : 'p-1.5'}"
+		class="composer-island island relative z-panel transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong {bypassOn ? 'is-bypass' : ''} rounded-[28px] {large ? 'p-2' : 'p-1.5'}"
 		data-testid="composer"
 	>
 		{#if bypassAsk}
@@ -432,51 +520,123 @@
 				<MentionMenu bind:this={mentionMenu} bind:activeId={mentionActive} id={mentionListId} query={mention.query} bots={mentionBots} onselect={pickMention} onclose={() => (mentionDismissed = mention?.start ?? null)} />
 			</div>
 		{/if}
-		<textarea
-			bind:this={el}
-			bind:value={text}
-			rows={large ? 2 : 1}
-			placeholder={placeholder ?? 'Message Synus'}
-			aria-label="Message"
-			role={mentionBots.length ? 'combobox' : undefined}
-			aria-autocomplete={mentionBots.length ? 'list' : undefined}
-			aria-expanded={mentionBots.length ? mentionOpen : undefined}
-			aria-controls={mentionOpen ? mentionListId : undefined}
-			aria-activedescendant={mentionOpen ? mentionActive : undefined}
-			{onkeydown}
-			oninput={() => {
-				resize();
-				syncCaret();
-			}}
-			onkeyup={syncCaret}
-			onclick={syncCaret}
-			onfocus={() => {
-				focused = true;
-				syncCaret();
-			}}
-			onblur={() => setTimeout(() => (focused = false), 150)}
-			class="block w-full resize-none bg-transparent px-3.5 text-[16px] text-fg md:text-base placeholder:text-subtle focus:outline-none {large ? 'min-h-[68px] pt-3' : 'pt-2.5 coarse:min-h-11'}"
-		></textarea>
-
-		<div class="flex flex-wrap items-center gap-1.5 px-1 pb-1 pt-1">
-			<input bind:this={fileInput} type="file" multiple class="hidden" onchange={onfiles} data-testid="attach-input" />
-			<button
-				type="button"
-				class="pressable flex h-8 w-8 coarse:h-11 coarse:w-11 items-center justify-center rounded-full border border-border text-muted hover:bg-hover hover:text-fg"
-				aria-label="Attach a file"
-				title="Attach a file"
-				onclick={() => fileInput?.click()}><Icon name="plus" size={16} /></button
-			>
-
-			<!-- project picker -->
-			{#if projectLocked}
-				{#if project}
-					<span class="inline-flex h-8 coarse:h-11 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title="This chat belongs to this project" data-testid="project-chip">
-						<Icon name="folder" size={15} />
+		{#if prefs.mode !== 'fast' || bypassOn || keepOn || !auto || chipServer || chipProject || pinnedNode || (projectLocked && project)}
+			<div class="flex flex-wrap gap-1.5 px-2.5 pt-1.5" data-testid="composer-chips" aria-label="Options in use" role="group">
+				{#if projectLocked && project}
+					<span class="inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted" title="This chat belongs to this project" data-testid="project-chip">
+						<Icon name="folder" size={13} />
 						<span class="max-w-[9rem] truncate">{project.name}</span>
 					</span>
 				{/if}
-			{:else}
+				{#if pinnedNode}
+					<span class="inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted" title={projectNode ? "This project is pinned to this server" : "This chat runs on this server"} data-testid="server-picker" data-locked="true">
+						<Dot state={pinnedState === 'ready' ? 'done' : 'idle'} size={7} label={pinnedState === 'ready' ? 'Online:' : 'Not ready:'} />
+						{pinnedNode.name}
+						{#if pinnedState !== 'ready'}<span class="rounded-full border border-border px-1.5 text-xs text-subtle" data-testid="server-badge">{READINESS_LABEL[pinnedState]}</span>{/if}
+					</span>
+				{/if}
+				{#if bypassOn}
+					<button type="button" data-testid="chip-bypass" aria-label="Bypass on, turn off" title="Runs every command without asking. Click to turn off." disabled={bypassBusy} class="pressable inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full border border-waiting bg-waiting-soft px-2.5 text-xs text-fg" onclick={() => { toggleBypass(); afterChip(); }}>
+						<Icon name="shield" size={13} class="text-waiting" /> Bypass on <Icon name="x" size={12} class="text-muted" />
+					</button>
+				{/if}
+				{#if keepOn}
+					<button type="button" data-testid="chip-keep" aria-label="Keep working, on. Turn off" title="Keeps going on its own until done or paused. Click to turn off." class="pressable inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full border border-waiting bg-waiting-soft px-2.5 text-xs text-fg" onclick={() => { toggleKeep(); afterChip(); }}>
+						<Icon name="retry" size={13} class="text-waiting" /> Keep working <Icon name="x" size={12} class="text-muted" />
+					</button>
+				{/if}
+				{#if prefs.mode !== 'fast'}
+					<button type="button" data-testid="chip-mode" aria-label="Deep, back to Fast" title="Click to go back to Fast" class="pressable inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full border border-border bg-raised px-2.5 text-xs text-fg hover:bg-hover" onclick={() => { prefs.mode = 'fast'; prefs.save(); afterChip(); }}>
+						<Icon name="layers" size={13} class="text-muted" /> Deep <Icon name="x" size={12} class="text-muted" />
+					</button>
+				{/if}
+				{#if !auto}
+					<button type="button" data-testid="chip-model" aria-label="{modelChip || model?.label || 'Model'}, back to Auto" title="Click to go back to Auto" class="pressable inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full border border-border bg-raised px-2.5 text-xs text-fg hover:bg-hover" onclick={() => { pickAuto(); afterChip(); }}>
+						<Icon name="cpu" size={13} class="text-muted" /> <span class="max-w-[10rem] truncate">{modelChip || model?.label || 'Model'}</span> <Icon name="x" size={12} class="text-muted" />
+					</button>
+				{/if}
+				{#if chipServer}
+					<button type="button" data-testid="chip-server" aria-label="{chipServer}, back to Auto" title="Click to go back to Auto" class="pressable inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full border border-border bg-raised px-2.5 text-xs text-fg hover:bg-hover" onclick={() => { prefs.serverId = 'auto'; prefs.save(); afterChip(); }}>
+						<Icon name={cloudPicked ? 'globe' : 'server'} size={13} class="text-muted" /> <span class="max-w-[10rem] truncate">{chipServer}</span> <Icon name="x" size={12} class="text-muted" />
+					</button>
+				{/if}
+				{#if chipProject}
+					<button type="button" data-testid="chip-project" aria-label="{chipProject}, remove" title="Click for a quick chat with no project" class="pressable inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full border border-border bg-raised px-2.5 text-xs text-fg hover:bg-hover" onclick={() => { projectSel = ''; afterChip(); }}>
+						<Icon name="folder" size={13} class="text-muted" /> <span class="max-w-[10rem] truncate">{chipProject}</span> <Icon name="x" size={12} class="text-muted" />
+					</button>
+				{/if}
+			</div>
+		{/if}
+		<div class="flex items-end gap-1.5">
+			<input bind:this={fileInput} type="file" multiple class="hidden" onchange={onfiles} data-testid="attach-input" />
+			<button
+				type="button"
+				class="pressable flex h-9 w-9 coarse:h-11 coarse:w-11 shrink-0 items-center justify-center rounded-full bg-raised text-muted hover:bg-hover hover:text-fg"
+				aria-label="Attach a file"
+				title="Attach a file"
+				onclick={() => fileInput?.click()}><Icon name="plus" size={18} /></button
+			>
+			<button
+				type="button"
+				class="pressable flex h-9 w-9 coarse:h-11 coarse:w-11 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg {optionsOpen ? 'bg-hover !text-fg' : ''}"
+				aria-label="Options: project, server, model, mode"
+				aria-expanded={optionsOpen}
+				aria-controls={optionsOpen ? optionsId : undefined}
+				bind:this={optionsBtn}
+				title="Project, server, model, Fast or Deep, Keep working, Bypass"
+				data-testid="composer-options"
+				onclick={toggleOptions}><Icon name="sliders" size={17} /></button
+			>
+			<textarea
+				bind:this={el}
+				bind:value={text}
+				rows={large ? 2 : 1}
+				placeholder={placeholder ?? 'Message Synus'}
+				aria-label="Message"
+				role={mentionBots.length ? 'combobox' : undefined}
+				aria-autocomplete={mentionBots.length ? 'list' : undefined}
+				aria-expanded={mentionBots.length ? mentionOpen : undefined}
+				aria-controls={mentionOpen ? mentionListId : undefined}
+				aria-activedescendant={mentionOpen ? mentionActive : undefined}
+				{onkeydown}
+				oninput={() => {
+					resize();
+					syncCaret();
+				}}
+				onkeyup={syncCaret}
+				onclick={syncCaret}
+				onfocus={() => {
+					focused = true;
+					syncCaret();
+				}}
+				onblur={() => setTimeout(() => (focused = false), 150)}
+				class="block min-w-0 flex-1 resize-none self-stretch bg-transparent px-1 text-[16px] text-fg md:text-base placeholder:text-subtle focus:outline-none {large ? 'min-h-[68px] pt-2' : 'py-2 coarse:min-h-11'}"
+			></textarea>
+			<div class="flex shrink-0 items-center gap-1">
+				{#if running}
+					<button type="button" class="pressable flex h-9 w-9 coarse:h-11 coarse:w-11 items-center justify-center rounded-full border border-border-strong text-fg hover:bg-hover" aria-label="Stop" title="Stop" onclick={() => onstop?.()}>
+						<Icon name="stop" size={15} />
+					</button>
+				{/if}
+				<button type="button" class="pressable flex h-8 w-8 coarse:h-11 coarse:w-11 items-center justify-center rounded-full text-subtle hover:bg-hover hover:text-fg {memoMode ? 'bg-hover !text-fg' : ''}" aria-pressed={memoMode} aria-label="Voice memo mode" title={memoMode ? 'Voice memo: the mic sends your recording (click to go back to dictation)' : 'Send as voice memo instead of dictating'} data-testid="mic-memo-toggle" onclick={() => (memoMode = !memoMode)}>
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" /></svg>
+				</button>
+				{#if showSend}
+					<button type="button" bind:this={sendBtn} class="pressable flex h-9 w-9 coarse:h-11 coarse:w-11 items-center justify-center rounded-full bg-inverse text-on-inverse hover:opacity-85 disabled:opacity-25" aria-label="Send" title={running ? 'Send (Enter): the running task picks it up' : 'Send (Enter)'} disabled={!canSend} onclick={submit}>
+						<Icon name="arrow-up" size={17} />
+					</button>
+				{:else}
+					<MicButton env={micEnv} inlineMessage={false} idleLabel={memoMode ? 'Record a voice memo to send' : 'Dictate with your voice'} unavailableLabel="Voice input unavailable" disabled={transcribing} onrecorded={onRecorded} onerror={(m) => (micErr = m)} />
+				{/if}
+			</div>
+		</div>
+
+		{#if optionsOpen}
+		<div id={optionsId} role="group" aria-label="Chat options" data-testid="composer-options-panel" class="mt-1 flex flex-wrap items-center gap-1 border-t border-border px-2 pb-1 pt-1.5">
+
+
+			<!-- project picker -->
+			{#if !projectLocked}
 				<Menu bind:open={projectMenu} direction="up" width="w-64">
 					{#snippet trigger({ toggle, controls })}
 						<button type="button" class="pressable flex h-8 coarse:h-11 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={projectMenu} aria-controls={projectMenu ? controls : undefined} aria-label="Project: {project?.name ?? 'Quick chat'}" data-testid="project-picker" onclick={toggle}>
@@ -511,13 +671,7 @@
 			{/if}
 
 			<!-- server picker -->
-			{#if pinnedNode}
-				<span class="inline-flex h-8 coarse:h-11 items-center gap-2 rounded-full px-2.5 text-sm text-muted" title={projectNode ? "This project is pinned to this server" : "This chat runs on this server"} data-testid="server-picker" data-locked="true">
-					<Dot state={pinnedState === 'ready' ? 'done' : 'idle'} size={7} label={pinnedState === 'ready' ? 'Online:' : 'Not ready:'} />
-					{pinnedNode.name}
-					{#if pinnedState !== 'ready'}<span class="rounded-full border border-border px-1.5 text-xs text-subtle" data-testid="server-badge">{READINESS_LABEL[pinnedState]}</span>{/if}
-				</span>
-			{:else}
+			{#if !pinnedNode}
 				<Menu bind:open={nodeMenu} direction="up" width="w-64">
 					{#snippet trigger({ toggle, controls })}
 						<button type="button" class="pressable flex h-8 coarse:h-11 items-center gap-2 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg" aria-haspopup="menu" aria-expanded={nodeMenu} aria-controls={nodeMenu ? controls : undefined} aria-label="Server: {chosenNode?.name ?? (cloudPicked ? 'Synus cloud' : 'Auto (best available)')}" data-testid="server-picker" onclick={toggle}>
@@ -673,18 +827,8 @@
 					</button>
 				</div>
 
-			<div class="ml-auto flex items-center gap-1.5">
-				{#if running}
-					<button type="button" class="pressable flex h-9 w-9 coarse:h-11 coarse:w-11 items-center justify-center rounded-full border border-border-strong text-fg hover:bg-hover" aria-label="Stop" title="Stop" onclick={() => onstop?.()}>
-						<Icon name="stop" size={15} />
-					</button>
-				{/if}
-				<MicButton env={micEnv} inlineMessage={false} idleLabel="Dictate with your voice" unavailableLabel="Voice input unavailable" disabled={transcribing} onrecorded={onRecorded} onerror={(m) => (micErr = m)} />
-				<button type="button" class="pressable flex h-9 w-9 coarse:h-11 coarse:w-11 items-center justify-center rounded-full bg-inverse text-on-inverse hover:opacity-85 disabled:opacity-25" aria-label="Send" title={running ? 'Send (Enter): the running task picks it up' : 'Send (Enter)'} disabled={!canSend} onclick={submit}>
-					<Icon name="arrow-up" size={17} />
-				</button>
-			</div>
 		</div>
+		{/if}
 		{#if transcribing}
 			<p class="px-3.5 pb-1 text-micro text-muted" role="status" data-testid="composer-transcribing">Transcribing…</p>
 		{:else if micNote || micErr}

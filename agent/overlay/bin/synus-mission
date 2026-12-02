@@ -5,6 +5,10 @@
     synus-mission block  --task <report key> "<why>" --need "Connect Gmail" [--need ...]
     synus-mission done   --task <report key> "<final result>"
 
+Any kind accepts --plan-file <path> (or "-" for stdin): the file holds the mission plan, one line per
+step ("- [pending|running|done|blocked] title | short note", at most 12). It is appended to the text
+as a fenced ```plan block, which the hub reads and shows as the mission's plan.
+
 The report key is printed in the mission block of the run instructions (task id plus a nonce);
 it is not the bare task id. Writes ~/.synus/missions/<report key>.json (atomically) with
 {"task_id", "kind", "text", "needs"}. synus-link reads it when the run ends and sends it to the hub.
@@ -27,6 +31,7 @@ TASK_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 MAX_TEXT = 4000
 MAX_NEED = 200
 MAX_NEEDS = 20
+MAX_PLAN = 2400
 KINDS = ("report", "block", "done")
 
 
@@ -43,6 +48,13 @@ def fail(msg: str) -> int:
 def clip(text: str, limit: int) -> str:
     text = text.strip()
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def plan_block(source: str) -> str:
+    """Fenced ```plan block for the plan file `source` ("-" = stdin); "" when it has no lines."""
+    raw = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+    body = "\n".join(ln.rstrip() for ln in raw.replace("```", "").splitlines() if ln.strip())
+    return "```plan\n" + clip(body, MAX_PLAN) + "\n```" if body else ""
 
 
 def existing_kind(path: Path) -> str:
@@ -86,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         help="the report key from the mission block of your run instructions (not the task id)",
     )
     parser.add_argument("--need", action="append", default=[], help="something only the user can give (repeatable)")
+    parser.add_argument("--plan-file", help='mission plan lines to append as a ```plan block ("-" = stdin)')
     try:
         args = parser.parse_intermixed_args(argv)  # text may come before or after --task/--need
     except SystemExit as exc:
@@ -97,10 +110,22 @@ def main(argv: list[str] | None = None) -> int:
     if not TASK_RE.match(task):
         return fail("invalid task id (allowed: letters, digits, _ . : -, up to 128 chars)")
 
+    plan = ""
+    if args.plan_file:
+        try:
+            plan = plan_block(args.plan_file)
+        except (OSError, UnicodeDecodeError) as exc:
+            return fail("cannot read --plan-file: %s" % exc)
+
+    # The node and hub cut the whole report at MAX_TEXT, so the plan block (at the end) gets its room first.
     text = " ".join(args.text)
-    if len(text.strip()) > MAX_TEXT:
-        print("synus-mission: text is longer than %d characters, shortened" % MAX_TEXT, file=sys.stderr)
-    text = clip(text, MAX_TEXT)
+    room = MAX_TEXT - (len(plan) + 2 if plan else 0)
+    if len(text.strip()) > room:
+        print("synus-mission: text is longer than %d characters, shortened" % room, file=sys.stderr)
+    text = clip(text, room)
+    has_text = bool(text)
+    if plan:
+        text = (text + "\n\n" if text else "") + plan
 
     needs: list[str] = []
     for need in args.need:
@@ -110,9 +135,9 @@ def main(argv: list[str] | None = None) -> int:
     if len(needs) > MAX_NEEDS:
         return fail("at most %d --need values" % MAX_NEEDS)
 
-    if args.kind == "report" and not text:
+    if args.kind == "report" and not has_text:
         return fail("report needs a text: what got done this cycle")
-    if args.kind == "block" and not (text or needs):
+    if args.kind == "block" and not (has_text or needs):
         return fail("block needs a text or at least one --need")
 
     path = missions_dir() / (task + ".json")
