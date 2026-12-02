@@ -132,6 +132,9 @@ type Orch struct {
 
 	delegateMu sync.Mutex // serialises child-limit check + create
 
+	helpers helperGate             // helper slots (helpers.go)
+	retries map[string]helperRetry // re-run helper id -> original (guarded by mu)
+
 	// files, when set, resolves message attachments into run.attachments.
 	files files.Store
 
@@ -144,7 +147,7 @@ type Orch struct {
 
 	// autoSource, when set, lists the user's hub-stored models for the Auto
 	// model on server runs (httpapi: the GET /api/models listing).
-	autoSource AutoSource
+	autoSource  AutoSource
 	autoCooling AutoCooling
 
 	// updateHold, when set, holds mission cycles while the server has an update pending.
@@ -694,6 +697,9 @@ func (o *Orch) TaskFinished(_ context.Context, _ string, t contracts.Task) {
 // lock, report to a delegating parent, stop orphaned children.
 func (o *Orch) afterTerminal(t contracts.Task, pump bool) {
 	wasAuto := len(o.runOptions(t.ID).Models) > 0
+	if t.ParentTaskID != "" {
+		o.helpers.release(t.ID, o.helperLimit())
+	}
 	o.dropRunOptions(t.ID)
 	o.async(func(ctx context.Context) {
 		if pump && t.ProjectID != "" {

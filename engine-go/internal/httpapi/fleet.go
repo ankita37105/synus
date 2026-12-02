@@ -9,6 +9,7 @@ import (
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/orch"
+	"github.com/synus/hub/internal/usererr"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -118,6 +119,7 @@ func (s *server) planView(ctx context.Context, f *orch.Fleet, userID string, p c
 	}
 	for i := range lanes {
 		lanes[i].Waiting = f.Note(p.ID, lanes[i].Label)
+		scrubLane(&lanes[i])
 		if lanes[i].Summary != "" {
 			lanes[i].Summary = fleetClip(lanes[i].Summary, 2048)
 		}
@@ -217,4 +219,12 @@ func (s *server) handleFleetClaims(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"claims": cl})
+}
+
+// scrubLane replaces a model/provider error in a lane with a calm sentence.
+func scrubLane(l *contracts.PlanLane) {
+	l.Error = usererr.SafeNeutral(l.Error)
+	if l.Status == contracts.TaskFailed { // a failed lane's summary is its error text
+		l.Summary = usererr.SafeNeutral(l.Summary)
+	}
 }

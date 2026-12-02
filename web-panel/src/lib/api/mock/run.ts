@@ -2,8 +2,9 @@
 // Gmail connector flow, the default Tetris build with cross-server delegation, subagents, an
 // nginx publish approval and answers to messages sent mid-run. Cloud runs are in ./cloudRun.ts.
 import { runAgentsDemo } from './agents';
-import { S, save, sleep, rid, emit, strip, ctxs, inboxes, svc, type Ctx, type Owned } from './state';
-import type { Message, Task } from '../types';
+import { S, save, sleep, rid, emit, strip, ctxs, inboxes, svc, fileData, type Ctx, type Owned } from './state';
+import { mockPng } from './files';
+import type { FileInfo, Message, Task } from '../types';
 
 /** Like the hub's loop draining its inbox: answer every message that arrived during the run. */
 export async function answerInbox(uid: string, task: Owned<Task>, ctx: Ctx): Promise<boolean> {
@@ -27,6 +28,40 @@ export async function answerInbox(uid: string, task: Owned<Task>, ctx: Ctx): Pro
 	inboxes.delete(task.id);
 	return true;
 }
+
+/** A file the agent made: stored like an upload and announced with a `file` event (images show in the live view). */
+function emitFile(uid: string, task: Owned<Task>, name: string, mime: string, data: string | Blob): void {
+	const blob = typeof data === 'string' ? new Blob([data], { type: mime }) : data;
+	const file: Owned<FileInfo> = {
+		id: rid('fil'), user_id: uid, name, mime, size: blob.size,
+		created_at: new Date().toISOString(), task_id: task.id, thread_id: task.thread_id
+	};
+	fileData.set(file.id, blob);
+	S.files.push(file);
+	save();
+	emit(uid, 'file', { task_id: task.id, file: strip(file) }, task.thread_id);
+}
+
+const PIECES_TS = `export type Cell = 0 | 1;
+export interface Piece { name: string; cells: Cell[][] }
+
+export const PIECES: Piece[] = [
+  { name: 'I', cells: [[1, 1, 1, 1]] },
+  { name: 'O', cells: [[1, 1], [1, 1]] },
+  { name: 'T', cells: [[0, 1, 0], [1, 1, 1]] },
+  { name: 'S', cells: [[0, 1, 1], [1, 1, 0]] },
+  { name: 'Z', cells: [[1, 1, 0], [0, 1, 1]] },
+  { name: 'J', cells: [[1, 0, 0], [1, 1, 1]] },
+  { name: 'L', cells: [[0, 0, 1], [1, 1, 1]] }
+];
+
+export function rotate(p: Piece): Piece {
+  const h = p.cells.length;
+  const w = p.cells[0]!.length;
+  const cells: Cell[][] = Array.from({ length: w }, (_, x) => Array.from({ length: h }, (_, y) => p.cells[h - 1 - y]![x]!));
+  return { ...p, cells };
+}
+`;
 
 export async function wait(ctx: Ctx, n: number) {
 	await sleep(n);
@@ -180,12 +215,13 @@ export async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 		title: string,
 		tool: string,
 		detail: string,
-		dur: number
+		dur: number,
+		result?: string
 	): Promise<boolean> => {
 		emit(uid, 'step', { task_id: task.id, step_id: id, title, state: 'running', tool, detail, elapsed_ms: 0 }, tid);
 		if (!(await wait(ctx, dur))) return false;
 		task.steps_done += 1;
-		emit(uid, 'step', { task_id: task.id, step_id: id, title, state: 'done', tool, detail, elapsed_ms: dur }, tid);
+		emit(uid, 'step', { task_id: task.id, step_id: id, title, state: 'done', tool, detail, elapsed_ms: dur, ...(result ? { result } : {}) }, tid);
 		emit(uid, 'task_update', strip(task), tid);
 		return true;
 	};
@@ -200,8 +236,21 @@ export async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 
 	if (!(await step('s1', 'Reading your request and planning the work', 'plan', `Goal: ${prompt.slice(0, 120)}`, 1400)))
 		return stop();
-	if (!(await step('s2', 'Creating the project folder', 'terminal', '$ mkdir -p ~/synus/projects/tetris-mobile && cd ~/synus/projects/tetris-mobile\n$ npm create vite@latest . -- --template vanilla-ts', 1800)))
+	if (!(await step('s2', 'Creating the project folder', 'terminal', JSON.stringify({ command: 'mkdir -p ~/synus/projects/tetris-mobile && cd ~/synus/projects/tetris-mobile && npm create vite@latest . -- --template vanilla-ts' }), 1800, 'Scaffolding project in ~/synus/projects/tetris-mobile...\n\nDone. Now run:\n\n  npm install\n  npm run dev')))
 		return stop();
+
+	// What the live work view shows: tool steps with their arguments and results, files, a screenshot.
+	// The files and the screenshot are made in richer modes, or when the prompt mentions live / watch / screenshot / file.
+	const rich = task.mode !== 'fast' || /live|watch|screenshot|file/i.test(prompt);
+	if (!(await step('r1', 'Reading the project setup', 'read_file', JSON.stringify({ path: 'package.json' }), 250, '{"name":"tetris-mobile","private":true,"version":"0.0.0","type":"module","scripts":{"dev":"vite","build":"tsc && vite build","test":"vitest run"}}'))) return stop();
+	if (!(await step('r2', 'Looking up how pieces rotate', 'web_search', JSON.stringify({ query: 'tetris super rotation system wall kicks' }), 350, '5 results: tetris.wiki Super Rotation System, harddrop.com SRS, Wikipedia Tetris, ...'))) return stop();
+	if (!(await step('r3', 'Reading the rotation rules', 'fetch_url', JSON.stringify({ url: 'https://tetris.wiki/Super_Rotation_System' }), 350, 'Super Rotation System: pieces rotate around a fixed centre; when blocked, up to four wall-kick offsets are tried.'))) return stop();
+	if (!(await step('f1', 'Writing the pieces', 'write_file', JSON.stringify({ path: 'src/pieces.ts', content: PIECES_TS }), 300, `Wrote ${PIECES_TS.split('\n').length - 1} lines`))) return stop();
+	if (rich) emitFile(uid, task, 'pieces.ts', 'text/plain', PIECES_TS);
+	if (!(await step('f2', 'Fixing the rotation', 'patch', JSON.stringify({ path: 'src/pieces.ts', old_string: '  const cells: Cell[][] = Array.from({ length: w }, (_, x) => Array.from({ length: h }, (_, y) => p.cells[y]![x]!));', new_string: '  const cells: Cell[][] = Array.from({ length: w }, (_, x) => Array.from({ length: h }, (_, y) => p.cells[h - 1 - y]![x]!));' }), 250, 'Patched src/pieces.ts'))) return stop();
+	if (!(await step('b1', 'Opening the game in the browser', 'browser_navigate', JSON.stringify({ url: 'http://localhost:5173' }), 300, 'Loaded "Tetris" (200)'))) return stop();
+	if (!(await step('b2', 'Taking a screenshot', 'browser_vision', JSON.stringify({ question: 'Does the board render?' }), 350, 'The 10x20 board renders and the first piece is falling.'))) return stop();
+	if (rich) emitFile(uid, task, 'screenshot.png', 'image/png', await mockPng());
 
 	// Cross-server delegation: the agent hands a sub-task to another of the user's servers.
 	if (/delegate/i.test(prompt)) {
@@ -231,6 +280,7 @@ export async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 			{ id: 'a1', goal: 'Game engine: tetromino movement, rotation, line clears', lines: ['Defining the 7 tetrominoes and rotation tables. ', 'Implementing collision checks against the board. ', 'Line clear and scoring: 100 / 300 / 500 / 800. '] },
 			{ id: 'a2', goal: 'Mobile UI: swipe and tap controls, responsive canvas', lines: ['Setting up a 10x20 canvas that scales to the screen. ', 'Swipe left/right to move, tap to rotate, swipe down to drop. ', 'Adding haptic feedback and a pause button. '] }
 		];
+		if (!(await step('d1', 'Splitting the work between two helpers', 'delegate_task', JSON.stringify({ tasks: subs.map((x) => ({ goal: x.goal })) }), 250))) return stop();
 		for (const s of subs) emit(uid, 'subagent_delta', { task_id: task.id, subagent_id: s.id, goal: s.goal, state: 'running' }, tid);
 		for (let i = 0; i < 3; i++) {
 			for (const s of subs) {
@@ -243,7 +293,7 @@ export async function runTask(uid: string, task: Owned<Task>, prompt: string) {
 		if (!(await step('s3', 'Implementing the game loop and pieces', 'editor', 'Wrote src/game.ts (212 lines), src/pieces.ts (64 lines)', 2200))) return stop();
 	}
 
-	if (!(await step('s4', 'Installing dependencies and running the tests', 'terminal', '$ npm install\nadded 41 packages in 6s\n$ npm test\n 12 passed', 2000)))
+	if (!(await step('s4', 'Installing dependencies and running the tests', 'terminal', JSON.stringify({ command: 'npm install && npm test' }), 2000, 'added 41 packages in 6s\n\n> tetris-mobile@0.1.0 test\n> vitest run\n\n ✓ src/pieces.test.ts (8)\n ✓ src/board.test.ts (4)\n\n Test Files  2 passed (2)\n      Tests  12 passed (12)')))
 		return stop();
 
 	if (task.mode !== 'fast' && bypassed(uid, task, ctx, 'Publish the game with nginx')) {

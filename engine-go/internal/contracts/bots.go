@@ -89,6 +89,7 @@ type Bot struct {
 	Instructions string // the job description, <= 8000 chars
 	Avatar       BotAvatar
 	FolderID     string // "" = Unassigned
+	ProjectID    string // "" = not in a project; the main bot never belongs to one
 	Pinned       bool
 	Hidden       bool
 	Sort         int
@@ -112,6 +113,7 @@ type BotPatch struct {
 	Instructions *string
 	Avatar       *BotAvatar
 	FolderID     *string
+	ProjectID    *string
 	Pinned       *bool
 	Hidden       *bool
 	Sort         *int

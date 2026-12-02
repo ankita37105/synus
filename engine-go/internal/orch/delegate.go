@@ -130,7 +130,7 @@ func (o *Orch) delegate(ctx context.Context, userID, nodeID, frameID string, d w
 	// Ack first so the node knows the child id before any result can follow.
 	o.sendAck(ctx, nodeID, wire.DelegateAckData{RefID: frameID, TaskID: parent.ID, ChildTaskID: child.ID, NodeID: child.NodeID, OK: true})
 	o.link.Emit(ctx, userID, child.ThreadID, wire.KindTaskUpdate, wire.TaskOf(child))
-	if _, err := o.Launch(ctx, child); err != nil {
+	if _, err := o.launchHelper(ctx, child); err != nil {
 		log.Printf("orch: launch child %s on %s: %v", child.ID, child.NodeID, err)
 	}
 }
@@ -283,6 +283,9 @@ func (o *Orch) childFinished(t contracts.Task) {
 			return
 		}
 	}
+	if o.retryHelper(t) {
+		return // a provider failure: the helper runs again after a backoff
+	}
 	o.deliverChildResult(t.UserID, t.ID)
 }
 
@@ -381,7 +384,7 @@ func (o *Orch) sendChildResult(ctx context.Context, userID, childID string, _ bo
 		summary = "The delegated task " + child.Status + " without a summary."
 	}
 	err = o.link.Send(ctx, parent.NodeID, wire.FrameDelegateResult, wire.DelegateResultData{
-		TaskID: parent.ID, ChildTaskID: child.ID, Status: child.Status, Summary: clip(summary, MaxSummaryChars),
+		TaskID: parent.ID, ChildTaskID: o.retryInfo(child.ID).orig, Status: child.Status, Summary: clip(summary, MaxSummaryChars),
 	})
 	if err != nil {
 		log.Printf("orch: delegate_result to %s: %v", parent.NodeID, err)

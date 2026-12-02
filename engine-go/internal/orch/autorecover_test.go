@@ -127,6 +127,7 @@ func resetRecoverRT() {
 
 func TestRecoverableFailure_Table(t *testing.T) {
 	yes := []string{
+		"Concurrency limit exceeded for account, please retry later",
 		"HTTP 429: Request limit reached",
 		"rate-limited every one of 3 attempts",
 		"You exceeded your current quota",

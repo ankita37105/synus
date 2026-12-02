@@ -45,14 +45,16 @@
 	/** the wire body for bots.create from the form values */
 	export function newBotBody(
 		v: { name: string; label: string; instructions: string; look: BotLook },
-		folderId?: string | null
+		folderId?: string | null,
+		projectId?: string | null
 	) {
 		return {
 			name: v.name.trim(),
 			label: v.label.trim(),
 			instructions: v.instructions.trim(),
 			avatar: { shape: v.look.shape, color: v.look.color },
-			folder_id: folderId ?? null
+			folder_id: folderId ?? null,
+			...(projectId ? { project_id: projectId } : {})
 		};
 	}
 </script>
@@ -76,6 +78,8 @@
 	interface Props {
 		open?: boolean;
 		folderId?: string | null;
+		/** the bot is made inside this project */
+		projectId?: string | null;
 		onclose?: () => void;
 		/** speech to text; default api.transcribe */
 		transcribe?: (audio: Blob) => Promise<string>;
@@ -87,6 +91,7 @@
 	let {
 		open = $bindable(false),
 		folderId = null,
+		projectId = null,
 		onclose,
 		transcribe = (b: Blob) => api.transcribe(b),
 		micEnv,
@@ -245,7 +250,7 @@
 		if (problem) return;
 		saving = true;
 		try {
-			const bot = await bots.create(newBotBody({ name, label, instructions, look }, folderId));
+			const bot = await bots.create(newBotBody({ name, label, instructions, look }, folderId, projectId));
 			close();
 			await goto(botHref(bot));
 		} catch (err) {

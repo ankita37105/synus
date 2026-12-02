@@ -183,6 +183,18 @@ class BotsState {
 	async restore(id: string): Promise<Bot> {
 		return this.patch(id, { archived: false });
 	}
+	/** put a bot into a project (null: out of any project); the main bot cannot join one */
+	async moveToProject(id: string, projectId: string | null): Promise<Bot> {
+		return this.patch(id, { project_id: projectId });
+	}
+	/** bots of one project (live, not hidden), in sidebar order */
+	inProject(projectId: string): Bot[] {
+		return this.visible.filter((b) => !b.is_default && b.project_id === projectId);
+	}
+	/** bots that sit in no (known) project and are not the main bot: the "Other bots" group */
+	outsideProjects(projectIds: Set<string>): Bot[] {
+		return this.visible.filter((b) => !b.is_default && !(b.project_id && projectIds.has(b.project_id)));
+	}
 	/** move a bot into a folder (null: out of any folder) */
 	async moveToFolder(id: string, folderId: string | null): Promise<Bot> {
 		return this.patch(id, { folder_id: folderId });

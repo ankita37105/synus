@@ -16,13 +16,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/llm"
+	"github.com/synus/hub/internal/usererr"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -58,92 +58,16 @@ func IsRecoveryTask(t contracts.Task) bool {
 	return t.ParentTaskID == "" && strings.HasPrefix(t.Prompt, recoveryMarker)
 }
 
-// recoverExcluded: errors that are never the model's fault, even when they
-// also look like a provider failure (a stop, a dead server, a spent cap).
-var recoverExcluded = []string{"stopped", "cancel", "offline", "chat was deleted", "could not save",
-	"no model key", "choose a model", "budget", "spending limit", "suspended",
-	"daily model limit"}
-
-// recoverStrong: substrings (lower case) that identify a model or provider
-// failure by themselves (provider vocabulary a shell or an app does not use).
-var recoverStrong = []string{
-	// rate limit, quota
-	"rate limit", "rate-limit", "rate_limit", "ratelimit", "quota", "too many requests",
-	"request limit", "usage limit", "limit reached", "resource_exhausted", "resource exhausted",
-	// overload and gateways of the provider
-	"overloaded", "bad gateway", "gateway timeout",
-	// empty or broken reply (Hermes: "<label> didn't answer after N attempts")
-	"empty response", "empty reply", "empty or broken", "didn't answer", "did not answer", "invalid response",
-	// provider 400/422 about the model or its parameters
-	"chat_template_kwargs", "reasoning_effort", "unsupported parameter", "unsupported value",
-	"unknown parameter", "unrecognized request argument", "model not found", "model_not_found",
-	"model does not exist", "isn't available on", "context length", "context_length", "context window",
-	"maximum context", "max_tokens", "max_completion_tokens",
-	// transport cut mid-reply
-	"connection reset", "connection aborted", "unexpected eof", "econnreset", "stream closed",
-	"stream dropped", "stream ended",
-	// the provider's content filter
-	"content filter", "content_filter", "content policy", "content_policy", "usage policy", "safety filter",
-	"safety system", "refused this request",
-	// the label Hermes and the hub use for the Auto route
-	"your model keys",
-}
-
-// recoverWeak: generic words that also appear in tool and shell failures
-// ("command timed out", "app unavailable"). They count only next to a
-// model/provider phrase (recoverModelCtxRE).
-var recoverWeak = []string{
-	"server error", "internal error", "internal server", "unavailable", "timeout", "timed out", "deadline",
-	"temporarily", "upstream", "service error", "no content", "no response", "returned nothing",
-	"reasoning", "effort", "thinking", "moderation",
-	"connection refused", "connection closed", "connection error", "broken pipe", "tls handshake", "no such host",
-}
-
-var (
-	// recoverModelCtxRE: the message names the model or its provider.
-	recoverModelCtxRE = regexp.MustCompile(`\b(models?|providers?|llm|openai|anthropic|openrouter|gemini|deepseek|mistral|groq|xai|synus|ai service|rate-limited)\b`)
-	// recoverHTTPRE: the hub/Hermes status form "HTTP 429: ..." / "HTTP 503 ..." at the start.
-	recoverHTTPRE = regexp.MustCompile(`^http[ /]?(429|50[0-9]|52[0-9]|53[0-9])\b`)
-	// recoverStatusRE: an HTTP 429 or 5xx status as a whole number (needs the model context).
-	recoverStatusRE = regexp.MustCompile(`\b(429|50[0-9]|52[0-9]|53[0-9])\b`)
-	recoverEOFRE    = regexp.MustCompile(`\beof\b`)
-	// recoverTooBigRE: "too long"/"too large" about the prompt, not a name or a file.
-	recoverTooBigRE = regexp.MustCompile(`(too long|too large|too big|exceed).*(context|token|prompt|conversation|input)|(context|token|prompt|conversation|input).*(too long|too large|too big|exceed)`)
-)
-
 // recoverableFailure: the error came from the model or its provider, not from
 // the user (stop), the server (offline, deleted chat), the account (budget,
 // suspension), a tool or command the agent ran, or the hub. Task carries no
 // structured failure code, so the text is matched: provider-only vocabulary
 // alone, generic words only together with a model/provider phrase.
-func recoverableFailure(msg string) bool {
-	m := strings.ToLower(strings.TrimSpace(msg))
-	if m == "" {
-		return false
-	}
-	for _, p := range recoverExcluded {
-		if strings.Contains(m, p) {
-			return false
-		}
-	}
-	for _, p := range recoverStrong {
-		if strings.Contains(m, p) {
-			return true
-		}
-	}
-	if m == "eof" || recoverHTTPRE.MatchString(m) {
-		return true
-	}
-	if !recoverModelCtxRE.MatchString(m) {
-		return false
-	}
-	for _, p := range recoverWeak {
-		if strings.Contains(m, p) {
-			return true
-		}
-	}
-	return recoverStatusRE.MatchString(m) || recoverEOFRE.MatchString(m) || recoverTooBigRE.MatchString(m)
-}
+func recoverableFailure(msg string) bool { return ModelFailure(msg) }
+
+// ModelFailure is the one definition of "this error came from the model or its
+// provider"; it lives in usererr so the wire layer can use it without an import cycle.
+func ModelFailure(msg string) bool { return usererr.ModelFailure(msg) }
 
 // sweepLocked drops entries older than their window (at most once per
 // autoRecoverSweepEvery), so abandoned threads do not leak. recoverRT.mu must be held.

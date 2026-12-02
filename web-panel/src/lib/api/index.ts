@@ -364,6 +364,15 @@ export const api = {
 	tasks: async (status?: string) =>
 		(await request<{ tasks: Task[] }>(`/api/tasks${status ? `?status=${status}` : ''}`)).tasks ?? [],
 	stopTask: (id: string) => request<void>(`/api/tasks/${id}/stop`, { method: 'POST', body: {} }),
+	/** clear one finished helper task from the sidebar agents tree (its history stays in the chat) */
+	dismissTask: (id: string) =>
+		request<{ dismissed: number; task_ids: string[] }>(`/api/tasks/${encodeURIComponent(id)}/dismiss`, { method: 'POST', body: {} }),
+	/** clear the finished helpers of a chat from the tree: failed, done, or all */
+	dismissHelpers: (threadId: string, status: 'failed' | 'done' | 'all') =>
+		request<{ dismissed: number; task_ids: string[] }>(`/api/threads/${encodeURIComponent(threadId)}/helpers/dismiss?status=${status}`, {
+			method: 'POST',
+			body: {}
+		}),
 	respond: (id: string, b: { approval_id: string; decision: 'approve' | 'deny' | 'answer'; choice?: ApprovalChoice; text?: string }) =>
 		request<void>(`/api/tasks/${id}/respond`, { method: 'POST', body: b }),
 	// agent panel: subagents of a task (docs/agent-panel-contract.md section 3)

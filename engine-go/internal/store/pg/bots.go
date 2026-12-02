@@ -18,7 +18,7 @@ var _ contracts.BotStore = (*Store)(nil)
 
 const botCols = `id, user_id, handle, name, label, instructions, avatar_shape, avatar_color, avatar_legacy_color,
 	folder_id, pinned, hidden, sort, model, model_secret_id, pool_id, node_id, notify, is_default,
-	dm_thread_id, memory_policy, created_at, updated_at, archived_at`
+	dm_thread_id, memory_policy, created_at, updated_at, archived_at, project_id`
 
 const botFolderCols = `id, user_id, name, sort, collapsed`
 
@@ -31,7 +31,7 @@ func scanBot(r pgx.Row) (contracts.Bot, error) {
 	if err := r.Scan(&b.ID, &b.UserID, &b.Handle, &b.Name, &b.Label, &b.Instructions,
 		&b.Avatar.Shape, &b.Avatar.Color, &b.Avatar.LegacyColor,
 		&b.FolderID, &b.Pinned, &b.Hidden, &b.Sort, &b.Model, &b.ModelSecret, &b.PoolID, &b.NodeID,
-		&b.Notify, &b.IsDefault, &b.DMThreadID, &b.MemoryPolicy, &cr, &upd, &arch); err != nil {
+		&b.Notify, &b.IsDefault, &b.DMThreadID, &b.MemoryPolicy, &cr, &upd, &arch, &b.ProjectID); err != nil {
 		return contracts.Bot{}, mapErr("scan bot", err)
 	}
 	b.CreatedAt, b.UpdatedAt = cr.UTC(), upd.UTC()
@@ -204,11 +204,11 @@ func (s *Store) createBot(ctx context.Context, b contracts.Bot, forceDefault boo
 			b.Handle = base + "-" + strconv.Itoa(n)
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO bots(`+botCols+`)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
 			b.ID, b.UserID, b.Handle, b.Name, b.Label, b.Instructions,
 			b.Avatar.Shape, b.Avatar.Color, b.Avatar.LegacyColor,
 			b.FolderID, b.Pinned, b.Hidden, b.Sort, b.Model, b.ModelSecret, b.PoolID, b.NodeID,
-			b.Notify, b.IsDefault, b.DMThreadID, b.MemoryPolicy, b.CreatedAt, b.UpdatedAt, nil)
+			b.Notify, b.IsDefault, b.DMThreadID, b.MemoryPolicy, b.CreatedAt, b.UpdatedAt, nil, b.ProjectID)
 		return err
 	})
 	if err != nil {
@@ -257,6 +257,7 @@ func (s *Store) UpdateBot(ctx context.Context, userID, botID string, p contracts
 			sl.add("avatar_legacy_color", a.LegacyColor)
 		}
 		str("folder_id", p.FolderID)
+		str("project_id", p.ProjectID)
 		boolean("pinned", p.Pinned)
 		boolean("hidden", p.Hidden)
 		if p.Sort != nil {
@@ -391,7 +392,7 @@ func (s *Store) SetDefaultBot(ctx context.Context, userID, botID string) (contra
 			return err
 		}
 		if out, err = scanBot(tx.QueryRow(ctx,
-			`UPDATE bots SET is_default = true, updated_at = $3 WHERE user_id = $1 AND id = $2 RETURNING `+botCols,
+			`UPDATE bots SET is_default = true, project_id = '', updated_at = $3 WHERE user_id = $1 AND id = $2 RETURNING `+botCols,
 			userID, botID, nowSec())); err != nil {
 			return err
 		}

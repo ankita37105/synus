@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/usererr"
 )
 
 // Routines (Phase 2 of the bot-first plan): hub-scheduled runs of a bot.
@@ -123,7 +124,7 @@ func RoutineOf(r contracts.Routine) Routine {
 // RoutineRunOf converts a stored run; threadID is the routine's hidden thread.
 func RoutineRunOf(x contracts.RoutineRun, threadID string) RoutineRun {
 	return RoutineRun{ID: x.ID, RoutineID: x.RoutineID, BotID: x.BotID, Kind: x.Kind, State: x.State,
-		Outcome: x.Outcome, Summary: x.Summary, TaskID: x.TaskID, ThreadID: threadID, TriggerID: x.TriggerID,
+		Outcome: x.Outcome, Summary: runSummary(x), TaskID: x.TaskID, ThreadID: threadID, TriggerID: x.TriggerID,
 		StartedAt: msTime(x.StartedAt), FinishedAt: msTimePtr(x.FinishedAt)}
 }
 
@@ -136,4 +137,14 @@ func TriggerOf(t contracts.Trigger) Trigger {
 	return Trigger{ID: t.ID, RoutineID: t.RoutineID, Kind: t.Kind, Name: t.Name, TokenHint: t.TokenHint,
 		HasSecret: t.Secret != "", Enabled: t.Enabled, PerHour: per, LastFiredAt: msTimePtr(t.LastFiredAt),
 		CreatedAt: msTime(t.CreatedAt)}
+}
+
+// runSummary is the run text for the browser: a failed or skipped run keeps its
+// reason unless that reason is a model/provider error (then a calm sentence).
+// A finished run's own result text is never rewritten.
+func runSummary(x contracts.RoutineRun) string {
+	if x.Outcome == contracts.OutcomeFailed || x.Outcome == contracts.OutcomeSkipped {
+		return usererr.SafeNeutral(x.Summary)
+	}
+	return x.Summary
 }

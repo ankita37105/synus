@@ -209,7 +209,10 @@ func TestFleet_ReassignOnlyOnceAndOnlyWhenServerLost(t *testing.T) {
 	}
 }
 
-func TestFleet_ModelFailureIsNotRetried(t *testing.T) {
+// A provider failure (rate limit, concurrency limit) is retried on the same
+// server after a backoff; the lane fails only when the retries are used up.
+func TestFleet_ModelFailureIsRetriedThenFails(t *testing.T) {
+	setHelperLimits(t, 6, []time.Duration{time.Millisecond, time.Millisecond})
 	e := newFleetEnv(t)
 	a := e.node("a", nodeOpt{cpu: 1})
 	b := e.node("b", nodeOpt{cpu: 2})
@@ -221,11 +224,29 @@ func TestFleet_ModelFailureIsNotRetried(t *testing.T) {
 		return outcome{status: contracts.TaskFailed, errMsg: "the model returned an error: rate limit"}
 	})
 	_, out, err := e.f.Run(e.ctx, e.parent, []contracts.FleetLaneIn{{Tag: "web", Goal: "g"}}, 1, true)
-	if err != nil || out[0].Status != contracts.TaskFailed || out[0].Attempt != 1 || calls.Load() != 1 {
-		t.Fatalf("%+v calls=%d err=%v", out, calls.Load(), err)
+	if err != nil || out[0].Status != contracts.TaskFailed || calls.Load() != 3 {
+		t.Fatalf("%+v calls=%d err=%v (want failed after 1 run + 2 retries)", out, calls.Load(), err)
 	}
 	if !strings.Contains(out[0].Error, "rate limit") {
 		t.Fatalf("error lost: %+v", out[0])
+	}
+}
+
+func TestFleet_ModelFailureThenSuccess(t *testing.T) {
+	setHelperLimits(t, 6, []time.Duration{time.Millisecond, time.Millisecond})
+	e := newFleetEnv(t)
+	a := e.node("a", nodeOpt{cpu: 1})
+	e.tag(a, "", "web")
+	var calls atomic.Int32
+	e.drive(func(tk contracts.Task) outcome {
+		if calls.Add(1) == 1 {
+			return outcome{status: contracts.TaskFailed, errMsg: "HTTP 429: Concurrency limit exceeded for account, please retry later"}
+		}
+		return outcome{status: contracts.TaskDone, summary: "ok"}
+	})
+	_, out, err := e.f.Run(e.ctx, e.parent, []contracts.FleetLaneIn{{Tag: "web", Goal: "g"}}, 1, true)
+	if err != nil || out[0].Status != contracts.TaskDone || calls.Load() != 2 {
+		t.Fatalf("%+v calls=%d err=%v", out, calls.Load(), err)
 	}
 }
 

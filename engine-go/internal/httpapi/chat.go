@@ -302,8 +302,18 @@ func (s *server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not load tasks")
 		return
 	}
+	// Helpers the user cleared from the agents tree stay in the chat history only.
+	gone, err := s.dismissedTaskSet(r, userIDFrom(r.Context()))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load tasks")
+		return
+	}
+	all := r.URL.Query().Get("include_dismissed") != ""
 	out := make([]wire.Task, 0, len(ts))
 	for _, t := range ts {
+		if gone[t.ID] && !all {
+			continue
+		}
 		out = append(out, wire.TaskOf(t))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})

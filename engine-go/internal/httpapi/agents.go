@@ -19,6 +19,7 @@ import (
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/orch"
+	"github.com/synus/hub/internal/usererr"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -225,6 +226,7 @@ func (s *server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	if final {
 		list = closeAgents(list)
 	}
+	list = scrubAgents(list)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"agents": list, "supported": supported, "all_paused": !final && s.deps.Link.AgentsPaused(t.ID),
 	})
@@ -358,7 +360,7 @@ func (s *server) writeNewAgent(w http.ResponseWriter, t contracts.Task, rep wire
 	m["task_id"], _ = json.Marshal(t.ID)
 	raw, _ := json.Marshal(m)
 	s.deps.Link.PutAgent(t.ID, raw)
-	writeJSON(w, http.StatusAccepted, map[string]any{"agent": json.RawMessage(raw)})
+	writeJSON(w, http.StatusAccepted, map[string]any{"agent": scrubAgent(raw)})
 }
 
 // ---- per-agent controls ----
@@ -645,4 +647,25 @@ func (s *server) handleFollowupAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"task_id": nt.ID})
+}
+
+// scrubAgent hides a model/provider error in one agent object (the hub keeps the
+// raw text in its book; the browser gets a calm sentence).
+func scrubAgent(raw json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil || !usererr.ScrubErrorField(m) {
+		return raw
+	}
+	if b, err := json.Marshal(m); err == nil {
+		return b
+	}
+	return raw
+}
+
+func scrubAgents(list []json.RawMessage) []json.RawMessage {
+	out := make([]json.RawMessage, len(list))
+	for i, raw := range list {
+		out[i] = scrubAgent(raw)
+	}
+	return out
 }

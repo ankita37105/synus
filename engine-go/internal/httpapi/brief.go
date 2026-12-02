@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/orch"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -94,6 +95,86 @@ func capBrief(items []briefItem) []briefItem {
 	return items
 }
 
+const (
+	briefRetryTitleClip = 60
+	briefRetryText      = "didn't finish — the model service was busy. Say “retry” and I'll pick it up."
+)
+
+// briefRetryWords: titles that only ask to redo the previous request.
+var briefRetryWords = map[string]bool{"retry": true, "try again": true, "again": true, "continue": true, "go on": true, "resume": true}
+
+func briefNormTitle(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// briefTaskItems turns the top-level tasks into brief items. Failures that
+// came from the model or its provider (orch.ModelFailure) never show their raw
+// text: a request that never completed is listed once, calmly, as "task_retry".
+// A model failure is dropped when a later turn of the same chat finished, when it
+// is a hub-started recovery turn, or when it repeats another failure of the same
+// request; a bare "retry" folds into the failed request of its chat.
+func briefTaskItems(tasks []contracts.Task, def string, since time.Time) (happened, needs []briefItem) {
+	lastDone := map[string]time.Time{} // thread -> latest finish of a done turn
+	for _, t := range tasks {
+		if t.ParentTaskID == "" && t.Status == contracts.TaskDone && t.ThreadID != "" && t.FinishedAt.After(lastDone[t.ThreadID]) {
+			lastDone[t.ThreadID] = t.FinishedAt
+		}
+	}
+	type key struct{ thread, title string }
+	retry := map[key]contracts.Task{} // newest model failure per request
+	realFail := map[key]bool{}
+	for _, t := range tasks {
+		if t.ParentTaskID != "" {
+			continue
+		}
+		bot := briefBotID(t, def)
+		switch {
+		case t.Status == contracts.TaskDone && !t.FinishedAt.Before(since):
+			happened = append(happened, briefItem{Kind: "task_done", Title: t.Title, Text: clipText(t.Summary, briefTextClip),
+				BotID: bot, ThreadID: t.ThreadID, TaskID: t.ID, At: t.FinishedAt.Unix()})
+		case t.Status == contracts.TaskFailed && !t.FinishedAt.Before(since):
+			if orch.ModelFailure(t.Error) {
+				if orch.IsRecoveryTask(t) || t.FinishedAt.Before(lastDone[t.ThreadID]) {
+					continue
+				}
+				k := key{t.ThreadID, briefNormTitle(t.Title)}
+				if old, ok := retry[k]; !ok || t.FinishedAt.After(old.FinishedAt) {
+					retry[k] = t
+				}
+				continue
+			}
+			k := key{t.ThreadID, briefNormTitle(t.Title)}
+			if realFail[k] {
+				continue
+			}
+			realFail[k] = true
+			needs = append(needs, briefItem{Kind: "task_failed", Title: t.Title, Text: clipText(t.Error, briefTextClip),
+				BotID: bot, ThreadID: t.ThreadID, TaskID: t.ID, At: t.FinishedAt.Unix()})
+		case t.Status == contracts.TaskWaiting && !t.StartedAt.Before(since):
+			needs = append(needs, briefItem{Kind: "approval", Title: t.Title, Text: "Waiting for your OK",
+				BotID: bot, ThreadID: t.ThreadID, TaskID: t.ID, At: t.StartedAt.Unix()})
+		}
+	}
+	real := map[string]bool{} // threads with a model failure that is not a bare retry
+	for k := range retry {
+		if !briefRetryWords[k.title] {
+			real[k.thread] = true
+		}
+	}
+	for k, t := range retry {
+		if briefRetryWords[k.title] && real[k.thread] {
+			continue
+		}
+		title := strings.TrimSpace(strings.Join(strings.Fields(t.Title), " "))
+		if r := []rune(title); len(r) > briefRetryTitleClip {
+			title = strings.TrimSpace(string(r[:briefRetryTitleClip])) + "…"
+		}
+		needs = append(needs, briefItem{Kind: "task_retry", Title: "“" + title + "”", Text: briefRetryText,
+			BotID: briefBotID(t, def), ThreadID: t.ThreadID, TaskID: t.ID, At: t.FinishedAt.Unix()})
+	}
+	return happened, needs
+}
+
 // buildBrief collects what is new for the user since `since`: finished work
 // (happened), things waiting for an OK or failed runs (needs_you) and board
 // items that became blocked (blocked). Things that were already open before
@@ -105,23 +186,7 @@ func (s *server) buildBrief(ctx context.Context, userID string, since, now time.
 	if err != nil {
 		return briefResult{}, err
 	}
-	for _, t := range tasks {
-		if t.ParentTaskID != "" {
-			continue
-		}
-		bot := briefBotID(t, def)
-		switch {
-		case t.Status == contracts.TaskDone && !t.FinishedAt.Before(since):
-			sec.Happened = append(sec.Happened, briefItem{Kind: "task_done", Title: t.Title, Text: clipText(t.Summary, briefTextClip),
-				BotID: bot, ThreadID: t.ThreadID, TaskID: t.ID, At: t.FinishedAt.Unix()})
-		case t.Status == contracts.TaskFailed && !t.FinishedAt.Before(since):
-			sec.NeedsYou = append(sec.NeedsYou, briefItem{Kind: "task_failed", Title: t.Title, Text: clipText(t.Error, briefTextClip),
-				BotID: bot, ThreadID: t.ThreadID, TaskID: t.ID, At: t.FinishedAt.Unix()})
-		case t.Status == contracts.TaskWaiting && !t.StartedAt.Before(since):
-			sec.NeedsYou = append(sec.NeedsYou, briefItem{Kind: "approval", Title: t.Title, Text: "Waiting for your OK",
-				BotID: bot, ThreadID: t.ThreadID, TaskID: t.ID, At: t.StartedAt.Unix()})
-		}
-	}
+	sec.Happened, sec.NeedsYou = briefTaskItems(tasks, def, since)
 	if bd, ok := s.boardStore(); ok {
 		items, err := bd.ListBoardItems(ctx, userID, contracts.BoardQuery{UpdatedSince: since})
 		if err != nil {
@@ -165,7 +230,11 @@ func (b briefResult) markdown() string {
 		for _, it := range items {
 			sb.WriteString("- " + it.Title)
 			if it.Text != "" {
-				sb.WriteString(" — " + strings.ReplaceAll(it.Text, "\n", " "))
+				sep := " — "
+				if it.Kind == "task_retry" {
+					sep = " " // the text starts with its own dash
+				}
+				sb.WriteString(sep + strings.ReplaceAll(it.Text, "\n", " "))
 			}
 			sb.WriteString("\n")
 		}
@@ -385,4 +454,14 @@ func (s *server) sendBrief(ctx context.Context, bs contracts.BriefStore, userID 
 		s.emitThread(ctx, userID, t.ID, wire.KindMessage, wire.MessageOf(msg))
 	}
 	return bs.MarkBriefSent(ctx, userID, now)
+}
+
+// userFailText is the failure text a person sees for a failed turn: model and
+// provider errors never show raw (owner rule: under Auto they fail over silently);
+// anything else is the clipped error, which the user can act on.
+func userFailText(errText string) string {
+	if orch.ModelFailure(errText) {
+		return "The model service was busy. Say “retry” and it will be picked up."
+	}
+	return clipText(errText, briefTextClip)
 }

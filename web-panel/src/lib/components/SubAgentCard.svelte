@@ -12,8 +12,10 @@
 		sub: SubagentRow;
 		/** open this agent in the agent panel; no button when absent */
 		onopen?: () => void;
+		/** live work view of this helper; a "Watch live" link shows while it runs */
+		watchHref?: string;
 	}
-	let { sub, onopen }: Props = $props();
+	let { sub, onopen, watchHref = '' }: Props = $props();
 	const running = $derived(sub.state === 'running');
 	const ws = $derived<WorkState>(sub.state === 'error' || sub.state === 'failed' ? 'failed' : running ? 'running' : 'done');
 	let open = $state(false);
@@ -38,6 +40,9 @@
 			</button>
 		{/if}
 	</div>
+	{#if running && watchHref}
+		<a href={watchHref} class="pressable mt-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-subtle hover:bg-hover hover:text-fg" data-testid="watch-live-helper" aria-label="Watch {sub.goal} live"><Icon name="activity" size={11} /> Watch live</a>
+	{/if}
 	{#if tail && (open || running)}
 		<pre
 			class="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded-card border border-border px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-muted"

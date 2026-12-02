@@ -61,6 +61,7 @@ export function registerProjectRoutes() {
 		if (!S.projects.some((x) => x.id === m[1] && x.user_id === uid)) return fail(404, 'not_found', 'Project not found.');
 		S.projects = S.projects.filter((x) => x.id !== m[1]);
 		for (const t of S.threads) if (t.project_id === m[1]) t.project_id = null;
+		for (const b of S.bots) if (b.project_id === m[1]) b.project_id = null;
 		save();
 		return json(204);
 	});

@@ -388,6 +388,19 @@ func botFolders(t *testing.T, st BotsStore, a, b string) {
 	if l, _ := st.ListBotFolders(ctx, a); len(l) != 1 || l[0].ID != home.ID {
 		t.Fatalf("folders after delete = %+v", l)
 	}
+	// a bot can live in a project; making it the main bot takes it out again
+	pb := mustBot(t, st, contracts.Bot{UserID: a, Name: "Projected", ProjectID: "proj-1"})
+	if pb.ProjectID != "proj-1" {
+		t.Fatalf("created project_id = %q", pb.ProjectID)
+	}
+	none := ""
+	if g, err := st.UpdateBot(ctx, a, pb.ID, contracts.BotPatch{ProjectID: &none}); err != nil || g.ProjectID != "" {
+		t.Fatalf("clear project_id = %+v %v", g, err)
+	}
+	pid := "proj-2"
+	if g, err := st.UpdateBot(ctx, a, pb.ID, contracts.BotPatch{ProjectID: &pid}); err != nil || g.ProjectID != pid {
+		t.Fatalf("set project_id = %+v %v", g, err)
+	}
 }
 
 // botFields: the Phase 1 columns on threads, messages and tasks round-trip.

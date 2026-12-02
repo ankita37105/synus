@@ -100,7 +100,7 @@ test('mobile: the bot list is the root, a chat is pushed with a back button', as
 	await expect(page.getByTestId('bots-root')).toBeVisible();
 });
 
-test('an archived bot can be restored from the sidebar', async ({ page }) => {
+test('an archived bot can be restored from Settings > Bots', async ({ page }) => {
 	await page.goto('/chat');
 	const name = `Ivy ${Date.now() % 10000}`;
 	await newBot(page, name);
@@ -108,14 +108,16 @@ test('an archived bot can be restored from the sidebar', async ({ page }) => {
 	await page.getByTestId('bot-settings-panel').getByTestId('archive-bot').click();
 	await page.getByRole('dialog').getByRole('button', { name: /Archive/ }).click();
 	await expect(row(page, name)).toHaveCount(0);
+	// archived bots are no longer listed in the sidebar
+	await expect(sidebar(page).getByTestId('archived-bots')).toHaveCount(0);
 
-	const archived = sidebar(page).getByTestId('archived-bots');
-	await archived.getByTestId('folder-toggle').click();
+	await page.goto('/chat?settings=bots');
+	const archived = page.getByTestId('settings-overlay').getByTestId('archived-bots');
 	const item = archived.getByTestId('archived-bot-row').filter({ hasText: name });
 	await expect(item).toBeVisible();
 	await item.getByTestId('restore-bot').click();
-	await expect(row(page, name)).toBeVisible();
 	await expect(archived.getByTestId('archived-bot-row').filter({ hasText: name })).toHaveCount(0);
+	await expect(row(page, name)).toBeVisible();
 });
 
 test('move a bot into a folder, rename the folder, delete it', async ({ page }) => {
@@ -149,9 +151,9 @@ test('move a bot into a folder, rename the folder, delete it', async ({ page }) 
 	await openMenu(header.getByTestId('folder-menu'), page.getByTestId('folder-rename'));
 	await page.getByTestId('folder-rename').click();
 	const dlg = page.getByRole('dialog', { name: 'Rename folder' });
-	await dlg.getByLabel('Name').fill('Projects');
+	await dlg.getByLabel('Name').fill('Clients');
 	await dlg.getByRole('button', { name: 'Save' }).click();
-	const renamedHeader = sidebar(page).getByTestId('folder-header').filter({ hasText: 'Projects' });
+	const renamedHeader = sidebar(page).getByTestId('folder-header').filter({ hasText: 'Clients' });
 	await expect(renamedHeader).toBeVisible();
 
 	await openMenu(renamedHeader.getByTestId('folder-menu'), page.getByTestId('folder-delete'));

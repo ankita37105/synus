@@ -15,6 +15,7 @@ import (
 
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/orch/botrun"
+	"github.com/synus/hub/internal/usererr"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -412,6 +413,10 @@ func (h *Hub) relayEvent(ctx context.Context, c *conn, task contracts.Task, kind
 	}
 	id, _ := json.Marshal(task.ID)
 	m["task_id"] = id
+	switch kind {
+	case wire.KindAgentSpawned, wire.KindAgentUpdated, wire.KindAgentFinished:
+		usererr.ScrubAgentFields(m) // the browser never sees a raw model/provider error
+	}
 	if kind == wire.KindApproval {
 		h.notePrivileged(task.ID, m)
 	}

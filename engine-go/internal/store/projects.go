@@ -237,6 +237,9 @@ func (s *Store) PinProjectNode(ctx context.Context, userID, projectID, nodeID st
 func (s *Store) DeleteProject(ctx context.Context, userID, projectID string) error {
 	// One control.db transaction: delete the project, stop the tasks still
 	// waiting for its lock (they could never start), detach the rest.
+	// the bots schema is applied before the transaction (control.db may allow one connection)
+	_, berr := s.bdb(ctx)
+	botsReady := berr == nil
 	tx, err := s.control.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -257,6 +260,12 @@ func (s *Store) DeleteProject(ctx context.Context, userID, projectID string) err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET project_id = '' WHERE user_id = ? AND project_id = ?`, userID, projectID); err != nil {
 		return fmt.Errorf("store: detach tasks: %w", err)
+	}
+	// bots made inside the project become plain bots
+	if botsReady {
+		if _, err := tx.ExecContext(ctx, `UPDATE bots SET project_id = '' WHERE user_id = ? AND project_id = ?`, userID, projectID); err != nil {
+			return fmt.Errorf("store: detach bots: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err

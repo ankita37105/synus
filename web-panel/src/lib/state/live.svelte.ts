@@ -17,11 +17,13 @@ import type {
 	StepPayload,
 	SubagentPayload,
 	SynusNode,
+	TaskDismissedPayload,
 	Task
 } from '$lib/api/types';
 import { ms } from '$lib/util/time';
 import type { ConnectionStatus, StoredEvent } from '$lib/sync/types';
 import { agents } from './agents.svelte';
+import { helpers } from './helpers.svelte';
 import { missions, threadSettings } from './missions.svelte';
 import { routinesLive } from './routines.svelte';
 import { board } from './board.svelte';
@@ -115,6 +117,7 @@ class Live {
 		this.acks = {};
 		this.status = 'idle';
 		agents.reset();
+		helpers.reset();
 		missions.reset();
 		board.reset();
 		threadSettings.reset();
@@ -282,6 +285,11 @@ class Live {
 			case 'message_reaction': {
 				const p = ev.payload as ReactionPayload;
 				if (p?.thread_id && p.message_id) this.setReactions(p.thread_id, p.message_id, p.reactions ?? []);
+				break;
+			}
+			case 'task_dismissed': {
+				const p = ev.payload as TaskDismissedPayload;
+				if (Array.isArray(p?.task_ids)) helpers.markDismissed(p.task_ids);
 				break;
 			}
 			case 'message_read': {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/usererr"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -650,7 +651,7 @@ func (o *Orch) botAnswerText(ctx context.Context, t contracts.Task) string {
 	switch t.Status {
 	case contracts.TaskFailed:
 		if t.Error != "" {
-			return "My task failed: " + clip(t.Error, 300)
+			return "My task failed: " + clip(usererr.SafeNeutral(t.Error), 300)
 		}
 		return "My task failed."
 	case contracts.TaskStopped:

@@ -73,6 +73,7 @@ type botView struct {
 	Instructions string        `json:"instructions"`
 	Avatar       botAvatarJSON `json:"avatar"`
 	FolderID     *string       `json:"folder_id"`
+	ProjectID    *string       `json:"project_id"`
 	Pinned       bool          `json:"pinned"`
 	Hidden       bool          `json:"hidden"`
 	Sort         int           `json:"sort"`
@@ -98,7 +99,7 @@ func toBotView(b contracts.Bot) botView {
 	v := botView{
 		ID: b.ID, Handle: b.Handle, Name: b.Name, Label: b.Label, Instructions: b.Instructions,
 		Avatar:   botAvatarJSON{Shape: b.Avatar.Shape, Color: b.Avatar.Color, LegacyColor: b.Avatar.LegacyColor},
-		FolderID: strPtr(b.FolderID), Pinned: b.Pinned, Hidden: b.Hidden, Sort: b.Sort,
+		FolderID: strPtr(b.FolderID), ProjectID: strPtr(b.ProjectID), Pinned: b.Pinned, Hidden: b.Hidden, Sort: b.Sort,
 		Model: b.Model, NodeID: b.NodeID, Notify: b.Notify, IsDefault: b.IsDefault,
 		DMThreadID: strPtr(b.DMThreadID), MemoryPolicy: b.MemoryPolicy,
 		CreatedAt: b.CreatedAt.Unix(), UpdatedAt: b.UpdatedAt.Unix(),
@@ -228,6 +229,22 @@ func (s *server) checkBotFolder(w http.ResponseWriter, r *http.Request, bs contr
 	}
 	writeErrCode(w, http.StatusBadRequest, "invalid_folder_id", "no such folder")
 	return false
+}
+
+// checkBotProject accepts "" or the id of one of the user's projects.
+func (s *server) checkBotProject(w http.ResponseWriter, r *http.Request, userID, projectID string) bool {
+	if projectID == "" {
+		return true
+	}
+	if _, err := s.deps.Store.GetProject(r.Context(), userID, projectID); err != nil {
+		if errors.Is(err, contracts.ErrNotFound) {
+			writeErrCode(w, http.StatusBadRequest, "invalid_project_id", "no such project")
+		} else {
+			writeErr(w, http.StatusInternalServerError, "could not load project")
+		}
+		return false
+	}
+	return true
 }
 
 func validateBotText(w http.ResponseWriter, name, label, instructions *string) bool {
@@ -363,6 +380,7 @@ type createBotRequest struct {
 	Notify       *bool        `json:"notify"`
 	MemoryPolicy string       `json:"memory_policy"`
 	FolderID     string       `json:"folder_id"`
+	ProjectID    string       `json:"project_id"`
 	Pinned       bool         `json:"pinned"`
 }
 
@@ -390,7 +408,7 @@ func (s *server) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_memory_policy", "memory_policy must be shared+private or private")
 		return
 	}
-	if !s.checkBotNode(w, r, userID, in.NodeID) || !s.checkBotFolder(w, r, bs, userID, in.FolderID) {
+	if !s.checkBotNode(w, r, userID, in.NodeID) || !s.checkBotFolder(w, r, bs, userID, in.FolderID) || !s.checkBotProject(w, r, userID, in.ProjectID) {
 		return
 	}
 	// The default bot first, so a user's first created bot never becomes the
@@ -422,7 +440,7 @@ func (s *server) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := bs.CreateBot(r.Context(), contracts.Bot{
 		UserID: userID, Name: in.Name, Label: in.Label, Instructions: in.Instructions, Avatar: av,
-		FolderID: in.FolderID, Pinned: in.Pinned, Model: in.Model, NodeID: in.NodeID,
+		FolderID: in.FolderID, ProjectID: in.ProjectID, Pinned: in.Pinned, Model: in.Model, NodeID: in.NodeID,
 		Notify: notify, MemoryPolicy: mp,
 	})
 	if err != nil {
@@ -455,6 +473,7 @@ type patchBotRequest struct {
 	Instructions *string      `json:"instructions"`
 	Avatar       *botAvatarIn `json:"avatar"`
 	FolderID     *string      `json:"folder_id"`
+	ProjectID    *string      `json:"project_id"`
 	Pinned       *bool        `json:"pinned"`
 	Hidden       *bool        `json:"hidden"`
 	Sort         *int         `json:"sort"`
@@ -506,7 +525,7 @@ func (s *server) handlePatchBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := contracts.BotPatch{
-		Name: in.Name, Label: in.Label, Instructions: in.Instructions, FolderID: in.FolderID,
+		Name: in.Name, Label: in.Label, Instructions: in.Instructions, FolderID: in.FolderID, ProjectID: in.ProjectID,
 		Pinned: in.Pinned, Hidden: in.Hidden, Sort: in.Sort, Notify: in.Notify, Archived: in.Archived,
 	}
 	if in.Avatar != nil {
@@ -541,6 +560,15 @@ func (s *server) handlePatchBot(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.FolderID != nil && !s.checkBotFolder(w, r, bs, userID, *in.FolderID) {
 		return
+	}
+	if in.ProjectID != nil && *in.ProjectID != "" {
+		if cur.IsDefault {
+			writeErrCode(w, http.StatusConflict, "default_bot", "the main bot cannot belong to a project")
+			return
+		}
+		if !s.checkBotProject(w, r, userID, *in.ProjectID) {
+			return
+		}
 	}
 	if in.Archived != nil && *in.Archived && cur.ArchivedAt == nil {
 		code, msg, err := archiveRefusal(r.Context(), bs, userID, cur)

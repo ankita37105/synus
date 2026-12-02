@@ -43,6 +43,7 @@ export function defaultBot(uid: string): Owned<Bot> {
 			...(legacy ? { legacy_color: legacy } : {})
 		},
 		folder_id: null,
+		project_id: null,
 		pinned: false,
 		hidden: false,
 		sort: 0,
@@ -121,6 +122,8 @@ function invalid(uid: string, body: Record<string, any>, create: boolean): Respo
 		return fail(400, 'invalid_node_id', 'That server does not exist.');
 	if (body.folder_id !== undefined && body.folder_id && !S.botFolders.some((f) => f.user_id === uid && f.id === body.folder_id))
 		return fail(400, 'invalid_folder_id', 'That folder does not exist.');
+	if (body.project_id && !S.projects.some((p) => p.user_id === uid && p.id === body.project_id))
+		return fail(400, 'invalid_project_id', 'That project does not exist.');
 	if (body.memory_policy !== undefined && !['shared+private', 'private'].includes(body.memory_policy))
 		return fail(400, 'invalid_memory_policy', 'Unknown memory setting.');
 	return null;
@@ -163,6 +166,7 @@ export function addInstalledBot(
 		instructions: p.instructions,
 		avatar: p.avatar,
 		folder_id: p.folder_id || null,
+		project_id: null,
 		pinned: false,
 		hidden: false,
 		sort: Math.max(0, ...mine(S.bots, uid).map((x) => x.sort)) + 1,
@@ -206,6 +210,7 @@ export function registerBotRoutes() {
 			instructions: String(body.instructions ?? ''),
 			avatar: body.avatar ? { shape: body.avatar.shape, color: body.avatar.color } : { shape: 'orb', color: 1 + (mine(S.bots, uid).length % 10) },
 			folder_id: body.folder_id || null,
+			project_id: body.project_id || null,
 			pinned: !!body.pinned,
 			hidden: false,
 			sort: Math.max(0, ...mine(S.bots, uid).map((x) => x.sort)) + 1,
@@ -241,6 +246,10 @@ export function registerBotRoutes() {
 		if (body.instructions !== undefined) b.instructions = String(body.instructions);
 		if (body.avatar !== undefined) b.avatar = { shape: body.avatar.shape, color: body.avatar.color };
 		if (body.folder_id !== undefined) b.folder_id = body.folder_id || null;
+		if (body.project_id !== undefined) {
+			if (body.project_id && b.is_default) return fail(409, 'default_bot', 'The main bot cannot belong to a project.');
+			b.project_id = body.project_id || null;
+		}
 		for (const k of ['pinned', 'hidden', 'notify'] as const) if (body[k] !== undefined) b[k] = !!body[k];
 		if (body.sort !== undefined) b.sort = Number(body.sort) || 0;
 		if (body.model !== undefined) b.model = String(body.model);
@@ -285,6 +294,7 @@ export function registerBotRoutes() {
 		old.is_default = false;
 		old.updated_at = now();
 		b.is_default = true;
+		b.project_id = null;
 		b.updated_at = now();
 		S.agents[uid] = {
 			name: b.name,

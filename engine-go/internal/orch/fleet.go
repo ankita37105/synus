@@ -37,7 +37,6 @@ const (
 	MaxFleetLanes        = 128
 	MaxLaneResources     = 8
 	MaxResourceChars     = 128
-	defaultMaxParallel   = 16
 	MaxFleetParallel     = 128 // max_parallel clamp (also bounded by MaxActiveChildren)
 	defaultFleetPoll     = time.Second
 	defaultClaimTTL      = 90 * time.Second
@@ -288,8 +287,8 @@ func (f *Fleet) Run(ctx context.Context, parent contracts.Task, lanes []contract
 	if depth+1 > MaxDelegationDepth {
 		return "", nil, fmt.Errorf("delegation depth limit (%d) reached", MaxDelegationDepth)
 	}
-	if maxParallel <= 0 {
-		maxParallel = defaultMaxParallel
+	if maxParallel <= 0 || maxParallel > HelperParallel {
+		maxParallel = HelperParallel // the per-run cap (SYNUS_HELPER_PARALLEL, default 6); extra lanes queue
 	}
 	if maxParallel > MaxFleetParallel {
 		maxParallel = MaxFleetParallel
@@ -483,8 +482,17 @@ func (f *Fleet) runLane(ctx context.Context, l *laneRun) {
 	userID := l.parent.UserID
 	tried := map[string]bool{}
 	var origTags []string
-	for attempt := 1; attempt <= 1+maxFleetReassignment; attempt++ {
-		node, why := f.chooseNode(ctx, l, tried, origTags, attempt)
+	var same *contracts.Node // set: run again on this server (the provider refused the model call)
+	reassign, provRetries := 0, 0
+	for attempt := 1; ; attempt++ {
+		var node *contracts.Node
+		var why string
+		if same != nil {
+			node, same = same, nil
+			f.reserve(node.ID)
+		} else {
+			node, why = f.chooseNode(ctx, l, tried, origTags, reassign+1)
+		}
 		if node == nil {
 			if ctx.Err() != nil {
 				l.set(func(o *contracts.FleetLaneOut) { o.Status, o.Note = contracts.TaskStopped, "stopped" })
@@ -502,16 +510,35 @@ func (f *Fleet) runLane(ctx context.Context, l *laneRun) {
 				origTags = m.Tags
 			}
 		}
-		lost, finished := f.runAttempt(ctx, l, *node, attempt)
-		if finished && !lost {
+		lost, _ := f.runAttempt(ctx, l, *node, attempt)
+		if ctx.Err() != nil {
 			return
 		}
 		if !lost {
+			// The model provider refused the helper (concurrency limit, 429,
+			// overload): wait and run it again; fail only when retries are used up.
+			out := l.snapshot()
+			if out.Status == contracts.TaskFailed && ModelFailure(out.Error) && provRetries < len(helperRetryDelays) {
+				wait := helperRetryWait(out.Error, provRetries)
+				provRetries++
+				l.set(func(o *contracts.FleetLaneOut) {
+					o.Note = fmt.Sprintf("the model provider is busy; trying again in %ds (try %d of %d)", int(wait.Seconds()), provRetries, len(helperRetryDelays))
+				})
+				select {
+				case <-time.After(wait):
+				case <-ctx.Done():
+					return
+				}
+				n := *node
+				same = &n
+				continue
+			}
 			return
 		}
-		if attempt > maxFleetReassignment || ctx.Err() != nil {
+		if reassign >= maxFleetReassignment {
 			return
 		}
+		reassign++
 		l.set(func(o *contracts.FleetLaneOut) {
 			o.Note = "server " + node.Name + " was lost; moving to another server"
 		})
@@ -736,7 +763,8 @@ func (f *Fleet) runAttempt(ctx context.Context, l *laneRun, node contracts.Node,
 		l.set(func(o *contracts.FleetLaneOut) { o.Status, o.Note = cur.Status, "" })
 		return false, true
 	}
-	if _, err := f.o.Launch(ctx, child); err != nil {
+	waiting, err := f.o.launchHelper(ctx, child)
+	if err != nil {
 		cur, gerr := f.o.st.GetTask(ctx, userID, child.ID)
 		msg := failMessage(err)
 		if gerr == nil && cur.Error != "" {
@@ -745,7 +773,11 @@ func (f *Fleet) runAttempt(ctx context.Context, l *laneRun, node contracts.Node,
 		fail(contracts.TaskFailed, clip(msg, 600))
 		return errors.Is(err, linkhub.ErrOffline) || nodeLost(msg), false
 	}
-	l.set(func(o *contracts.FleetLaneOut) { o.Status = contracts.TaskRunning })
+	if waiting {
+		l.set(func(o *contracts.FleetLaneOut) { o.Note = WaitingNote })
+	} else {
+		l.set(func(o *contracts.FleetLaneOut) { o.Status = contracts.TaskRunning })
+	}
 
 	// 4. wait for the end, keeping the claims alive
 	for {
@@ -764,6 +796,9 @@ func (f *Fleet) runAttempt(ctx context.Context, l *laneRun, node contracts.Node,
 			l.set(func(o *contracts.FleetLaneOut) {
 				if !contracts.TaskTerminal(t.Status) {
 					o.Status = t.Status
+					if t.Status != contracts.TaskQueued && o.Note == WaitingNote {
+						o.Note = ""
+					}
 				}
 			})
 			if contracts.TaskTerminal(t.Status) {

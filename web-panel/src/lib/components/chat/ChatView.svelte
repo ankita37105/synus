@@ -66,6 +66,8 @@
 	import { botHref, botLook } from '$lib/state/bots.svelte';
 	import { shellPanel, type ShellTab } from '$lib/state/panel.svelte';
 	import type { PanelTab } from '$lib/components/shell/panel';
+	import AgentLiveView from '$lib/components/live/AgentLiveView.svelte';
+	import { liveRoute } from '$lib/components/live/watch';
 
 	interface Props {
 		threadId: string;
@@ -334,6 +336,11 @@
 		drilled = null;
 		shellPanel.close();
 	}
+	// the run the Live tab watches: the newest running top-level task of this chat, else (while the tab is open) the newest one
+	const liveTaskId = $derived.by(() => {
+		const top = tasks.filter((t) => !t.parent_task_id).sort((a, b) => Number(b.started_at) - Number(a.started_at));
+		return (top.find((t) => activeTasks.includes(t)) ?? (shellPanel.tab === 'live' ? top[0] : undefined))?.id;
+	});
 	const panelTabs = $derived<PanelTab[]>([
 		{ id: 'overview', label: 'Overview' },
 		{ id: 'threads', label: 'Threads' },
@@ -342,7 +349,9 @@
 		{ id: 'routines', label: 'Routines' },
 		{ id: 'board', label: 'Board' },
 		{ id: 'log', label: 'Work log' },
-		{ id: 'settings', label: 'Settings' }
+		{ id: 'settings', label: 'Settings' },
+		// the live work view: only while this chat has a run going (stays while you are looking at it)
+		...(liveTaskId ? [{ id: 'live', label: 'Live' }] : [])
 	]);
 	// "See all" in the Overview drills into a full tab with a ‹ Overview back button
 	let drilled = $state<string | null>(null);
@@ -904,6 +913,12 @@
 					{#if bot}{#key bot.id}<WorkLogTab botId={bot.id} />{/key}{/if}
 				{:else if tab === 'settings'}
 					{#if bot}{#key bot.id}<BotSettingsPanel {bot} />{/key}{:else}<PanelEmpty icon="sliders" line="Bot settings need a newer hub." />{/if}
+				{:else if tab === 'live'}
+					{#if liveTaskId}
+						<div class="h-full min-h-0" data-testid="live-side">
+							{#key liveTaskId}<AgentLiveView taskId={liveTaskId} embedded fullHref={bot ? liveRoute(bot.id, liveTaskId) : ''} />{/key}
+						</div>
+					{/if}
 				{/if}
 			{/snippet}
 		</RightPanel>

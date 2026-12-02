@@ -180,6 +180,9 @@ func (s *Store) DeleteProject(ctx context.Context, userID, projectID string) err
 		if _, err := tx.Exec(ctx, `UPDATE threads SET project_id = '' WHERE user_id = $1 AND project_id = $2`, userID, projectID); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `UPDATE bots SET project_id = '' WHERE user_id = $1 AND project_id = $2`, userID, projectID); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `UPDATE tasks SET project_id = '' WHERE user_id = $1 AND project_id = $2`, userID, projectID)
 		return err
 	})

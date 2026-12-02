@@ -6,6 +6,7 @@ import type { IconName } from '../Icon.svelte';
 export const SECTION_IDS = [
 	'general',
 	'security',
+	'bots',
 	'models',
 	'servers',
 	'connectors',
@@ -41,6 +42,14 @@ export const SECTIONS: SectionDef[] = [
 		icon: 'shield',
 		group: 'Account',
 		load: () => import('./sections/SecuritySection.svelte')
+	},
+	{
+		id: 'bots',
+		label: 'Bots',
+		blurb: 'Archived bots and how to bring them back.',
+		icon: 'bot',
+		group: 'Bots',
+		load: () => import('./sections/BotsSection.svelte')
 	},
 	{
 		id: 'models',

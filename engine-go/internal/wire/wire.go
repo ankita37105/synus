@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/usererr"
 )
 
 // Resources is node.resources.
@@ -113,13 +114,15 @@ type Task struct {
 	// Bots (Phase 1).
 	BotID  string `json:"bot_id,omitempty"`
 	Origin string `json:"origin,omitempty"`
+	// Note is a live, unstored status line ("Waiting for a free slot").
+	Note string `json:"note,omitempty"`
 }
 
 // TaskOf converts a stored task.
 func TaskOf(t contracts.Task) Task {
 	v := Task{
 		ID: t.ID, ThreadID: t.ThreadID, NodeID: t.NodeID, Title: t.Title, Status: t.Status,
-		Mode: t.Mode, Model: t.Model, StartedAt: t.StartedAt.Unix(), StepsDone: t.StepsDone, Error: t.Error,
+		Mode: t.Mode, Model: t.Model, StartedAt: t.StartedAt.Unix(), StepsDone: t.StepsDone, Error: usererr.SafeNeutral(t.Error),
 		ProjectID: t.ProjectID, ParentTaskID: t.ParentTaskID, Summary: t.Summary,
 		BotID: t.BotID, Origin: t.Origin,
 	}
@@ -320,6 +323,9 @@ const (
 	// KindReaction is hub -> browser: {thread_id, message_id, reactions:[{emoji,count,mine}]};
 	// the full reaction list of one message after a change.
 	KindReaction = "message_reaction"
+	// KindTaskDismissed is hub -> browser: {thread_id, task_ids}; helper tasks the user
+	// cleared from the sidebar agents tree (other tabs drop them too).
+	KindTaskDismissed = "task_dismissed"
 	// KindFile (file.go) is also a node event kind: NodeFileEvent node -> hub, the
 	// usual {task_id, file} sync event hub -> browser.
 )

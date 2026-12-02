@@ -42,6 +42,8 @@ export interface Bot {
 	instructions: string;
 	avatar: BotAvatarWire;
 	folder_id: string | null;
+	/** the project this bot works in; null = none. The main bot never has one. */
+	project_id?: string | null;
 	pinned: boolean;
 	hidden: boolean;
 	sort: number;
@@ -73,10 +75,11 @@ export interface CreateBotBody {
 	notify?: boolean;
 	memory_policy?: MemoryPolicy;
 	folder_id?: string | null;
+	project_id?: string | null;
 	pinned?: boolean;
 }
 export type BotPatch = Partial<
-	Pick<Bot, 'name' | 'label' | 'instructions' | 'folder_id' | 'pinned' | 'hidden' | 'sort' | 'model' | 'node_id' | 'notify' | 'memory_policy'>
+	Pick<Bot, 'name' | 'label' | 'instructions' | 'folder_id' | 'project_id' | 'pinned' | 'hidden' | 'sort' | 'model' | 'node_id' | 'notify' | 'memory_policy'>
 > & { avatar?: { shape: BotAvatarShape; color: number }; archived?: boolean };
 export type ThreadKind = 'dm' | 'topic' | 'routine' | 'channel';
 export type AuthorKind = 'user' | 'bot' | 'system';
@@ -342,6 +345,12 @@ export interface MessageHit {
 	created_at: string | number;
 }
 
+/** hub event `task_dismissed`: helper tasks the user cleared from the sidebar agents tree */
+export interface TaskDismissedPayload {
+	thread_id: string;
+	task_ids: string[];
+}
+
 /** hub event `message_reaction`: the message's full reaction list after a change */
 export interface ReactionPayload {
 	thread_id: string;
@@ -545,6 +554,7 @@ export type SyncKind =
 	| 'message'
 	| 'message_read'
 	| 'message_reaction'
+	| 'task_dismissed'
 	| 'delta'
 	| 'step'
 	| 'subagent_delta'

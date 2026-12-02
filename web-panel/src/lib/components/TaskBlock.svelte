@@ -65,6 +65,7 @@
 	import type { WorkItem, WorkState } from '$lib/bots/types';
 	import type { SubAgent } from '$lib/api/types';
 	import AgentsChip from './agents/AgentsChip.svelte';
+	import { watchHref } from './live/watch';
 	import { plainStatus } from './agents/meta';
 	import TaskBlock from './TaskBlock.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
@@ -173,6 +174,7 @@
 		return best?.text ?? '';
 	});
 	const files = $derived(live.files[taskId] ?? []);
+	const liveHref = $derived(watchHref(taskId));
 	const report = $derived(cycle != null ? reportText(answer) : '');
 
 	/** a helper as a compact WorkCard row: name, plain status line, state pill */
@@ -196,6 +198,9 @@
 		<span class="inline-flex min-w-0 shrink items-center gap-1 rounded-full border border-border px-2 py-px text-xs font-normal text-subtle" data-testid="task-model" title="Auto model picked {autoModel} for this task"><Icon name="bolt" size={11} /> <span class="truncate">Auto · {autoModel}</span></span>
 	{/if}
 	<AgentsChip {taskId} />
+	{#if (active || waiting) && !nested && liveHref}
+		<a href={liveHref} class="pressable inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-px text-xs font-normal text-subtle hover:bg-hover hover:text-fg" data-testid="watch-live" title="Watch what the agent is doing, step by step"><Icon name="activity" size={11} /> Watch live</a>
+	{/if}
 {/snippet}
 
 {#snippet stepList()}
@@ -320,6 +325,9 @@
 						<!-- one compact WorkCard per helper (design system v2); the full roster lives in the left sidebar -->
 						<div class="min-w-0 rounded-card {on ? 'ring-1 ring-accent' : ''}" data-testid="agent-pill" data-agent-id={a.id} data-status={a.status} title={a.goal || a.name}>
 							<WorkCard compact item={helperItem(a)} onopen={() => agentsPanel.talk(taskId, a.id)} />
+							{#if a.status === 'running' && watchHref(taskId, a.id)}
+								<a href={watchHref(taskId, a.id)} class="pressable mb-1 ml-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-subtle hover:bg-hover hover:text-fg" data-testid="watch-live-helper" aria-label="Watch {a.name} live"><Icon name="activity" size={11} /> Watch live</a>
+							{/if}
 						</div>
 					{/each}
 					{#if allAgents.length > inlineAgents.length}
@@ -335,7 +343,7 @@
 				</div>
 			{:else if legacySubs.length}
 				<div class="grid gap-2 sm:grid-cols-2">
-					{#each legacySubs as sub (sub.id)}<SubAgentCard {sub} />{/each}
+					{#each legacySubs as sub (sub.id)}<SubAgentCard {sub} watchHref={sub.state === 'running' ? watchHref(taskId, sub.id) : ''} />{/each}
 				</div>
 			{/if}
 		{/if}

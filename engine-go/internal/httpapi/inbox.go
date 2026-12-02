@@ -85,7 +85,7 @@ func (s *server) inboxData(ctx context.Context, userID string) ([]inboxItem, map
 			if i, ok := failedRow[key]; ok {
 				if items[i].At < t.FinishedAt.Unix() { // keep the newest as the face of the row
 					items[i].ID, items[i].TaskID, items[i].At = id, t.ID, t.FinishedAt.Unix()
-					items[i].Text = clipText(t.Error, briefTextClip)
+					items[i].Text = userFailText(t.Error)
 				}
 				items[i].Count++
 				items[i].IDs = append(items[i].IDs, id)
@@ -93,7 +93,7 @@ func (s *server) inboxData(ctx context.Context, userID string) ([]inboxItem, map
 			}
 			counts["failed"]++
 			failedRow[key] = len(items)
-			items = append(items, inboxItem{ID: id, Kind: "failed_run", Title: t.Title, Text: clipText(t.Error, briefTextClip),
+			items = append(items, inboxItem{ID: id, Kind: "failed_run", Title: t.Title, Text: userFailText(t.Error),
 				BotID: bot, ThreadID: t.ThreadID, TaskID: t.ID, At: t.FinishedAt.Unix(), Count: 1, IDs: []string{id}, Dismissable: true})
 		case t.ParentTaskID == "" && t.Status == contracts.TaskDone && t.Origin == contracts.OriginRoutine &&
 			t.Summary != "" && t.FinishedAt.After(cutoff):

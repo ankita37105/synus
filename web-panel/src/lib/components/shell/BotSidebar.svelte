@@ -1,13 +1,18 @@
 <script lang="ts">
-	// The bot-first sidebar: pinned tiles, bots by folder, hidden bots, then Inbox / Connectors and
-	// the account menu. Chats of a bot live in the right panel, not here.
+	// The bot-first sidebar: the main bot and its chats, then Projects (each with its bots and
+	// chats), then any other bots (pinned tiles, folders, hidden), Channels, Inbox / Connectors and
+	// the account menu. Helper agents show up under the bot or project they work for, only while
+	// they run. Archived bots are in Settings > Bots.
 	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { Bot, BotFolder } from '$lib/api/types';
+	import type { Bot, BotFolder, Project, Thread } from '$lib/api/types';
 	import type { BotSummary } from '$lib/bots/types';
 	import { app } from '$lib/state/app.svelte';
-	import { bots, botHref, botLook } from '$lib/state/bots.svelte';
+	import { bots, botHref, threadHref } from '$lib/state/bots.svelte';
+	import { sidebarProjects } from '$lib/state/sidebarProjects.svelte';
+	import { api } from '$lib/api';
+	import { ms } from '$lib/util/time';
 	import { live } from '$lib/state/live.svelte';
 	import { theme } from '$lib/state/theme.svelte';
 	import { prefs } from '$lib/state/prefs.svelte';
@@ -22,17 +27,17 @@
 	import Logo from '../Logo.svelte';
 	import Menu from '../Menu.svelte';
 	import Modal from '../Modal.svelte';
-	import SidebarAgents from '../SidebarAgents.svelte';
+	import HelperTree from './HelperTree.svelte';
 	import SidebarChannels from '../channels/SidebarChannels.svelte';
 	import NewChannelModal from '../channels/NewChannelModal.svelte';
 	import { sidebarRail } from '$lib/state/sidebarRail.svelte';
-	import BotAvatar from '../bots/BotAvatar.svelte';
 	import { channels } from '$lib/state/channels.svelte';
 	import { channelHref } from '$lib/channels/rows';
 	import { toast } from '$lib/state/toast.svelte';
 	import BotListItem from '../bots/BotListItem.svelte';
 	import BotTile from '../bots/BotTile.svelte';
 	import FolderHeader from '../bots/FolderHeader.svelte';
+	import ProjectSection from './ProjectSection.svelte';
 	import NewBotDialog from '../bots/NewBotDialog.svelte';
 	import type { SectionId } from '../settings/registry';
 
@@ -88,9 +93,37 @@
 		const s = summaryOf(b);
 		return [b.name, b.label, s.preview ?? ''].some((x) => (x ?? '').toLowerCase().includes(q));
 	}
-	const shown = $derived(bots.visible.filter(matches));
+	// the main bot sits on top; bots in a (live) project sit under it; the rest are "Other bots"
+	const mainBot = $derived(bots.default);
+	const projects = $derived(app.activeProjects);
+	const projectIds = $derived(new Set(projects.map((p) => p.id)));
+	const mainShown = $derived(!!mainBot && !mainBot.archived_at && matches(mainBot));
+	const shown = $derived(bots.outsideProjects(projectIds).filter(matches));
 	const shownHidden = $derived(bots.hidden.filter(matches));
-	const pinned = $derived(bots.pinned.filter(matches));
+	const pinned = $derived(shown.filter((b) => b.pinned));
+
+	const byRecent = (a: Thread, b: Thread) => ms(b.updated_at) - ms(a.updated_at);
+	const isChat = (t: Thread) => t.kind !== 'routine' && t.kind !== 'channel';
+	const chatMatches = (t: Thread) => !q || (t.title ?? '').toLowerCase().includes(q);
+	function chatsOfProject(p: Project): Thread[] {
+		return app.threads.filter((t) => t.project_id === p.id && isChat(t) && chatMatches(t)).sort(byRecent);
+	}
+	/** the main bot's own chats: its topics outside any project (its main chat is the row itself) */
+	const mainChats = $derived(
+		mainBot
+			? bots
+					.threadsOf(mainBot.id)
+					.filter((t) => t.kind !== 'dm' && !(t.project_id && projectIds.has(t.project_id)) && chatMatches(t))
+					.sort(byRecent)
+			: []
+	);
+	const projectRows = $derived(
+		projects
+			.map((p) => ({ project: p, items: bots.inProject(p.id).filter(matches), chats: chatsOfProject(p) }))
+			.filter((r) => !searching || r.items.length > 0 || r.chats.length > 0 || r.project.name.toLowerCase().includes(q))
+	);
+	const MAIN_CHATS = 5;
+	let mainChatsAll = $state(false);
 
 	const folderIds = $derived(new Set(bots.folders.map((f) => f.id)));
 	const sections = $derived.by(() => {
@@ -110,18 +143,23 @@
 	const isCollapsed = (f: BotFolder | null) => !searching && (f ? f.collapsed : hasFolders && !unassignedOpen);
 
 	// the helpers roster nests under the current bot's row; if that row is not on screen it goes last
-	const rowShown = $derived(
-		sections.some((s) => !isCollapsed(s.folder) && s.items.some((b) => b.id === bots.currentId)) ||
-			((hiddenOpen || searching) && shownHidden.some((b) => b.id === bots.currentId))
-	);
+	const projectsOpen = $derived(searching || sidebarProjects.isOpen('projects', true));
+	const otherOpen = $derived(searching || sidebarProjects.isOpen('other-bots', true));
+	/** a project opens by default when the bot or chat on screen belongs to it */
+	function projectHasCurrent(projectId: string): boolean {
+		if (bots.current?.project_id === projectId) return true;
+		const tid = page.params.id;
+		return !!tid && app.threads.some((t) => t.id === tid && t.project_id === projectId);
+	}
 
 	// ---- new bot / new folder ----
 	// the dialogs below hand focus back to whatever had it when they opened: put it on the + button first
 	let newBtn = $state<HTMLButtonElement | null>(null);
 	let newBotOpen = $state(false);
 	let newBotFolder = $state<string | null>(null);
-	function openNewBot(folderId: string | null = null) {
+	function openNewBot(folderId: string | null = null, projectId: string | null = null) {
 		newBotFolder = folderId;
+		newBotProject = projectId;
 		newBotOpen = true;
 	}
 	let folderOpen = $state(false);
@@ -193,6 +231,45 @@
 			toast.err(err);
 		} finally {
 			deleteBusy = false;
+		}
+	}
+
+	// ---- new project (name only; the full form is on /projects) ----
+	let newBotProject = $state<string | null>(null);
+	let projectOpen = $state(false);
+	let projectName = $state('');
+	let projectBusy = $state(false);
+	let projectErr = $state('');
+	function openNewProject() {
+		projectName = '';
+		projectErr = '';
+		projectOpen = true;
+	}
+	async function createProject(e?: Event) {
+		e?.preventDefault();
+		const name = projectName.trim();
+		if (!name) {
+			projectErr = 'Give the project a name.';
+			return;
+		}
+		projectBusy = true;
+		try {
+			const p = await api.createProject({ name });
+			await app.refreshProjects();
+			projectOpen = false;
+			sidebarProjects.open = { ...sidebarProjects.open, [`project:${p.id}`]: true };
+			toast.ok(`Project “${name}” created`);
+		} catch (err) {
+			projectErr = errMessage(err);
+		} finally {
+			projectBusy = false;
+		}
+	}
+	async function moveToProject(b: Bot, projectId: string | null) {
+		try {
+			await bots.moveToProject(b.id, projectId);
+		} catch (err) {
+			toast.err(err);
 		}
 	}
 
@@ -364,26 +441,6 @@
 		if (ctx && !(e.target as Element | null)?.closest('[data-testid="bot-ctx-menu"]')) closeCtx();
 	}
 
-	// ---- archived bots: loaded once the list is, restored from the group at the bottom ----
-	let archivedLoaded = false;
-	$effect(() => {
-		if (!bots.loaded || bots.unsupported || archivedLoaded) return;
-		archivedLoaded = true;
-		void bots.loadArchived();
-	});
-	let archivedOpen = $state(false);
-	let restoring = $state<string | null>(null);
-	async function restoreBot(b: Bot) {
-		restoring = b.id;
-		try {
-			await bots.restore(b.id);
-		} catch (err) {
-			toast.err(err);
-		} finally {
-			restoring = null;
-		}
-	}
-
 	// ---- new channel (the "+" menu; the Channels section has its own "+") ----
 	let newChannelOpen = $state(false);
 
@@ -489,6 +546,9 @@
 			<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); newBtn?.focus(); openNewFolder(); }}>
 				<Icon name="folder" size={14} /> New folder
 			</button>
+			<button type="button" role="menuitem" class={itemCls} data-testid="sidebar-new-project" onclick={() => { close(); newBtn?.focus(); openNewProject(); }}>
+				<Icon name="layers" size={14} /> New project
+			</button>
 		{/snippet}
 	</Menu>
 {/snippet}
@@ -518,17 +578,29 @@
 	<button type="button" role="menuitem" class={itemCls} data-testid="bot-rename" onclick={() => { close(); startBotRename(b); }}>
 		<Icon name="compose" size={14} class="text-muted" />Rename
 	</button>
-	{#each bots.folders.filter((f) => f.id !== b.folder_id) as f (f.id)}
+	{#if !b.is_default}
+		{#each projects.filter((x) => x.id !== b.project_id) as pr (pr.id)}
+			<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-to-project" data-project-id={pr.id} onclick={() => { close(); void moveToProject(b, pr.id); }}>
+				<Icon name="layers" size={14} class="text-muted" /><span class="truncate">Move to project {pr.name}</span>
+			</button>
+		{/each}
+		{#if b.project_id && projectIds.has(b.project_id)}
+			<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-out-project" onclick={() => { close(); void moveToProject(b, null); }}>
+				<Icon name="layers" size={14} class="text-muted" />Remove from project
+			</button>
+		{/if}
+	{/if}
+	{#each b.is_default ? [] : bots.folders.filter((f) => f.id !== b.folder_id) as f (f.id)}
 		<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-to" data-folder-id={f.id} onclick={() => { close(); void moveBot(b, f.id); }}>
 			<Icon name="folder" size={14} class="text-muted" /><span class="truncate">Move to {f.name}</span>
 		</button>
 	{/each}
-	{#if b.folder_id && folderIds.has(b.folder_id)}
+	{#if !b.is_default && b.folder_id && folderIds.has(b.folder_id)}
 		<button type="button" role="menuitem" class={itemCls} data-testid="bot-move-out" onclick={() => { close(); void moveBot(b, null); }}>
 			<Icon name="folder" size={14} class="text-muted" />Remove from folder
 		</button>
 	{/if}
-	{#if !bots.folders.length}
+	{#if !b.is_default && !bots.folders.length}
 		<button type="button" role="menuitem" class={itemCls} onclick={() => { close(); openNewFolder(); }}>
 			<Icon name="folder" size={14} class="text-muted" />New folder
 		</button>
@@ -580,7 +652,8 @@
 			</Menu>
 		</div>
 	</div>
-	{#if bots.currentId === b.id}<SidebarAgents {onnavigate} />{/if}
+	<!-- helpers of this bot: only while working, or failed and not cleared yet -->
+	<HelperTree botId={b.id} outsideProjects {onnavigate} />
 {/snippet}
 
 <div class="sb flex h-full w-full flex-col bg-sidebar" data-testid="bot-sidebar" data-rail={compact || undefined}>
@@ -665,77 +738,164 @@
 
 	<div class="relative min-h-0 flex-1">
 	<div class="sb-body h-full overflow-y-auto overscroll-auto px-2 pb-2" data-testid="sidebar-body" bind:this={bodyEl}>
-		{#if pinned.length}
-			<div class="mb-2 grid grid-cols-[repeat(auto-fill,minmax(66px,1fr))] justify-items-center gap-1" data-testid="pinned-bots">
-				{#each pinned as b (b.id)}
-					<div data-bot-id={b.id} use:ctxMenu class="group relative flex w-full justify-center [-webkit-touch-callout:none]">
-						<BotTile bot={summaryOf(b)} href={botHref(b)} selected={bots.currentId === b.id} onclick={onnavigate} />
-						<div class="absolute right-0 top-0">
-							<Menu align="end" width="w-56">
-								{#snippet trigger({ toggle, open, controls })}
-									<button
-										type="button"
-										class="pressable grid h-6 w-6 place-items-center rounded-full bg-sidebar text-subtle hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {open ? 'opacity-100' : 'opacity-0'}"
-										aria-label="Options for {b.name}"
-										aria-haspopup="menu"
-										aria-expanded={open}
-										aria-controls={open ? controls : undefined}
-										data-testid="bot-tile-menu"
-										onclick={toggle}><Icon name="more" size={12} /></button
-									>
-								{/snippet}
-								{#snippet children({ close })}
-									{@render botActions(b, close)}
-								{/snippet}
-							</Menu>
-						</div>
-					</div>
-				{/each}
+		<!-- the main bot: the one default bot, with its own chats under it -->
+		{#if mainBot && mainShown}
+			<div class="mb-1" data-testid="main-bot">
+				{@render botRow(mainBot)}
+				{#if mainChats.length}
+					{@const shownMain = mainChatsAll || searching ? mainChats : mainChats.slice(0, MAIN_CHATS)}
+					<ul role="list" class="ml-6 flex flex-col gap-px" data-testid="main-bot-chats">
+						{#each shownMain as t (t.id)}
+							{@const n = unread.count(t.id)}
+							<li>
+								<a
+									href={threadHref(mainBot.id, t.id)}
+									onclick={onnavigate}
+									class="sb-row pressable flex min-h-8 items-center gap-2 rounded-ctl px-2.5 text-[13px] text-muted hover:text-fg [@media(pointer:coarse)]:min-h-11"
+									data-testid="main-bot-chat"
+								>
+									<span class="min-w-0 flex-1 truncate">{t.title || 'New chat'}</span>
+									{#if n > 0}<span class="rounded-full bg-accent px-1.5 text-[10px] font-semibold text-on-accent">{n > 9 ? '9+' : n}<span class="sr-only"> unread</span></span>{/if}
+								</a>
+							</li>
+						{/each}
+					</ul>
+					{#if !searching && mainChats.length > MAIN_CHATS}
+						<button type="button" class="pressable ml-8 min-h-8 text-meta text-subtle hover:text-fg [@media(pointer:coarse)]:min-h-11" onclick={() => (mainChatsAll = !mainChatsAll)} data-testid="main-chats-more">
+							{mainChatsAll ? 'Show fewer' : `Show ${mainChats.length - MAIN_CHATS} more`}
+						</button>
+					{/if}
+				{/if}
 			</div>
 		{/if}
 
-		{#each sections as s (s.folder?.id ?? 'unassigned')}
-			{@const f = s.folder}
-			{@const collapsed = isCollapsed(f)}
-			{@const listId = `sb-list-${f?.id ?? 'unassigned'}`}
-			{#if f}
+		<!-- projects: each one lists its bots and chats -->
+		{#if !searching || projectRows.length}
+			<div class="mt-2 border-t border-border pt-2" data-testid="projects-group">
 				<FolderHeader
-					name={f.name}
-					count={s.total}
-					{collapsed}
-					controls={listId}
-					ontoggle={() => void bots.toggleFolder(f)}
-					onadd={() => openNewBot(f.id)}
-					addLabel="New bot in {f.name}"
-					menuLabel="Options for folder {f.name}"
-				>
-					{#snippet menu({ close })}
-						<button type="button" role="menuitem" class={itemCls} data-testid="folder-rename" onclick={() => { close(); openRename(f); }}>
-							<Icon name="compose" size={14} class="text-muted" />Rename folder
-						</button>
-						<button type="button" role="menuitem" class={itemCls} data-testid="folder-delete" onclick={() => { close(); deleteFor = f; }}>
-							<Icon name="trash" size={14} class="text-muted" />Delete folder
-						</button>
-					{/snippet}
-				</FolderHeader>
-			{:else if hasFolders}
-				<FolderHeader name="Unassigned" count={s.total} {collapsed} controls={listId} ontoggle={() => (unassignedOpen = !unassignedOpen)} />
-			{/if}
-			{#if !collapsed}
-				<ul id={listId} role="list" class="flex flex-col gap-px">
-					{#each s.items as b (b.id)}<li>{@render botRow(b)}</li>{/each}
-				</ul>
-			{/if}
-		{/each}
+					name="Projects"
+					count={projects.length}
+					collapsed={!projectsOpen}
+					controls="sb-projects"
+					ontoggle={() => sidebarProjects.toggle('projects', true)}
+					onadd={openNewProject}
+					addLabel="New project"
+				/>
+				{#if projectsOpen}
+					<div id="sb-projects" class="flex flex-col gap-0.5">
+						{#each projectRows as r (r.project.id)}
+							<ProjectSection
+								project={r.project}
+								items={r.items}
+								chats={r.chats}
+								{botRow}
+								{searching}
+								openByDefault={projectHasCurrent(r.project.id)}
+								onaddbot={() => openNewBot(null, r.project.id)}
+								{onnavigate}
+							>
+								{#snippet helpers()}
+									<HelperTree projectId={r.project.id} {onnavigate} />
+								{/snippet}
+							</ProjectSection>
+						{/each}
+						{#if !projects.length && !searching}
+							<button type="button" class="pressable ml-2 flex min-h-8 items-center gap-2 rounded-ctl px-2.5 text-[13px] text-muted hover:text-fg [@media(pointer:coarse)]:min-h-11" data-testid="new-project" onclick={openNewProject}>
+								<Icon name="plus" size={14} /> New project
+							</button>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
 
-		{#if searching && !shown.length && !shownHidden.length}
+		<!-- other bots: made before projects existed, or outside any project -->
+		{#if shown.length || (!searching && (hasFolders || bots.visible.some((b) => !b.is_default)))}
+			<div class="mt-2 border-t border-border pt-2" data-testid="other-bots">
+				<FolderHeader
+					name="Other bots"
+					count={shown.length}
+					collapsed={!otherOpen}
+					controls="sb-other-bots"
+					ontoggle={() => sidebarProjects.toggle('other-bots', true)}
+					onadd={() => openNewBot()}
+					addLabel="New bot"
+				/>
+				{#if otherOpen}
+					<div id="sb-other-bots">
+								{#if pinned.length}
+									<div class="mb-2 grid grid-cols-[repeat(auto-fill,minmax(66px,1fr))] justify-items-center gap-1" data-testid="pinned-bots">
+										{#each pinned as b (b.id)}
+											<div data-bot-id={b.id} use:ctxMenu class="group relative flex w-full justify-center [-webkit-touch-callout:none]">
+												<BotTile bot={summaryOf(b)} href={botHref(b)} selected={bots.currentId === b.id} onclick={onnavigate} />
+												<div class="absolute right-0 top-0">
+													<Menu align="end" width="w-56">
+														{#snippet trigger({ toggle, open, controls })}
+															<button
+																type="button"
+																class="pressable grid h-6 w-6 place-items-center rounded-full bg-sidebar text-subtle hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {open ? 'opacity-100' : 'opacity-0'}"
+																aria-label="Options for {b.name}"
+																aria-haspopup="menu"
+																aria-expanded={open}
+																aria-controls={open ? controls : undefined}
+																data-testid="bot-tile-menu"
+																onclick={toggle}><Icon name="more" size={12} /></button
+															>
+														{/snippet}
+														{#snippet children({ close })}
+															{@render botActions(b, close)}
+														{/snippet}
+													</Menu>
+												</div>
+											</div>
+										{/each}
+									</div>
+								{/if}
+								{#each sections as s (s.folder?.id ?? 'unassigned')}
+									{@const f = s.folder}
+									{@const collapsed = isCollapsed(f)}
+									{@const listId = `sb-list-${f?.id ?? 'unassigned'}`}
+									{#if f}
+										<FolderHeader
+											name={f.name}
+											count={s.total}
+											{collapsed}
+											controls={listId}
+											ontoggle={() => void bots.toggleFolder(f)}
+											onadd={() => openNewBot(f.id)}
+											addLabel="New bot in {f.name}"
+											menuLabel="Options for folder {f.name}"
+										>
+											{#snippet menu({ close })}
+												<button type="button" role="menuitem" class={itemCls} data-testid="folder-rename" onclick={() => { close(); openRename(f); }}>
+													<Icon name="compose" size={14} class="text-muted" />Rename folder
+												</button>
+												<button type="button" role="menuitem" class={itemCls} data-testid="folder-delete" onclick={() => { close(); deleteFor = f; }}>
+													<Icon name="trash" size={14} class="text-muted" />Delete folder
+												</button>
+											{/snippet}
+										</FolderHeader>
+									{:else if hasFolders}
+										<FolderHeader name="Unassigned" count={s.total} {collapsed} controls={listId} ontoggle={() => (unassignedOpen = !unassignedOpen)} />
+									{/if}
+									{#if !collapsed}
+										<ul id={listId} role="list" class="flex flex-col gap-px">
+											{#each s.items as b (b.id)}<li>{@render botRow(b)}</li>{/each}
+										</ul>
+									{/if}
+								{/each}
+					</div>
+				{/if}
+			</div>
+		{/if}
+
+		{#if searching && !mainShown && !shown.length && !shownHidden.length && !projectRows.length}
 			<p class="px-2.5 py-3 text-sm text-subtle">No bots match</p>
 		{/if}
 		{#if !searching && !bots.visible.length && !bots.hidden.length && bots.loaded}
 			<p class="px-2.5 py-3 text-sm text-subtle">No bots yet. Use + to make one.</p>
 		{/if}
 
-		{#if !rowShown && bots.currentId}<SidebarAgents {onnavigate} />{/if}
 
 		{#if bots.hidden.length && (!searching || shownHidden.length)}
 			<div class="mt-2 border-t border-border pt-2" data-testid="hidden-bots">
@@ -749,29 +909,6 @@
 				{#if searching || hiddenOpen}
 					<ul id="sb-list-hidden" role="list" class="flex flex-col gap-px">
 						{#each shownHidden as b (b.id)}<li>{@render botRow(b)}</li>{/each}
-					</ul>
-				{/if}
-			</div>
-		{/if}
-
-		{#if bots.archived.length && !searching}
-			<div class="mt-2 border-t border-border pt-2" data-testid="archived-bots">
-				<FolderHeader
-					name="Archived bots"
-					count={bots.archived.length}
-					collapsed={!archivedOpen}
-					controls="sb-list-archived"
-					ontoggle={() => (archivedOpen = !archivedOpen)}
-				/>
-				{#if archivedOpen}
-					<ul id="sb-list-archived" role="list" class="flex flex-col gap-px">
-						{#each bots.archived as b (b.id)}
-							<li class="flex items-center gap-2.5 rounded-card px-2 py-1.5" data-testid="archived-bot-row" data-bot-id={b.id}>
-								<BotAvatar look={botLook(b)} size="sm" class="shrink-0 opacity-60" />
-								<span class="min-w-0 flex-1 truncate text-sm text-muted">{b.name}</span>
-								<button type="button" class="pressable h-8 shrink-0 rounded-full px-3 text-sm text-accent hover:bg-hover disabled:opacity-50 [@media(pointer:coarse)]:h-11" disabled={restoring === b.id} aria-label="Restore {b.name}" data-testid="restore-bot" onclick={() => restoreBot(b)}>Restore</button>
-							</li>
-						{/each}
 					</ul>
 				{/if}
 			</div>
@@ -909,7 +1046,7 @@
 	{/snippet}
 </Modal>
 
-<NewBotDialog bind:open={newBotOpen} folderId={newBotFolder} />
+<NewBotDialog bind:open={newBotOpen} folderId={newBotFolder} projectId={newBotProject} />
 
 <NewChannelModal
 	open={newChannelOpen}
@@ -941,6 +1078,17 @@
 	{#snippet footer()}
 		<Button variant="ghost" onclick={() => (deleteFor = null)}>Cancel</Button>
 		<Button variant="danger" loading={deleteBusy} onclick={confirmDelete}>Delete folder</Button>
+	{/snippet}
+</Modal>
+
+<Modal open={projectOpen} title="New project" width="max-w-sm" onclose={() => (projectOpen = false)}>
+	<form onsubmit={createProject} novalidate>
+		<Input label="Name" bind:value={projectName} required autocomplete="off" placeholder="Website" error={projectErr || undefined} />
+		<button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">Create project</button>
+	</form>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (projectOpen = false)}>Cancel</Button>
+		<Button variant="primary" loading={projectBusy} onclick={() => createProject()}>Create project</Button>
 	{/snippet}
 </Modal>
 

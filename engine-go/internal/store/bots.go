@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS bots(
   memory_policy       TEXT NOT NULL DEFAULT 'shared+private',
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
-  archived_at         INTEGER NOT NULL DEFAULT 0
+  archived_at         INTEGER NOT NULL DEFAULT 0,
+  project_id          TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_handle ON bots(user_id, handle);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_default ON bots(user_id) WHERE is_default = 1;
@@ -77,7 +78,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_folders_user ON bot_folders(user_id, sort);
 
 const botCols = `id, user_id, handle, name, label, instructions, avatar_shape, avatar_color, avatar_legacy_color,
 	folder_id, pinned, hidden, sort, model, model_secret_id, pool_id, node_id, notify, is_default,
-	dm_thread_id, memory_policy, created_at, updated_at, archived_at`
+	dm_thread_id, memory_policy, created_at, updated_at, archived_at, project_id`
 
 var (
 	botsSchemaDone sync.Map // *Store -> struct{}
@@ -138,6 +139,10 @@ func (s *Store) bdb(ctx context.Context) (*sql.DB, error) {
 	}
 	if _, err := s.control.ExecContext(ctx, schemaBots); err != nil {
 		return nil, fmt.Errorf("store: apply bots schema: %w", err)
+	}
+	// bots made before projects had no project_id column
+	if err := ensureColumn(s.control, "bots", "project_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return nil, fmt.Errorf("store: bots project_id: %w", err)
 	}
 	botsSchemaDone.Store(s, struct{}{})
 	return s.control, nil
@@ -254,7 +259,7 @@ func scanBot(r rowScanner) (contracts.Bot, error) {
 	err := r.Scan(&b.ID, &b.UserID, &b.Handle, &b.Name, &b.Label, &b.Instructions,
 		&b.Avatar.Shape, &b.Avatar.Color, &b.Avatar.LegacyColor,
 		&b.FolderID, &pinned, &hidden, &b.Sort, &b.Model, &b.ModelSecret, &b.PoolID, &b.NodeID,
-		&notify, &isDef, &b.DMThreadID, &b.MemoryPolicy, &created, &updated, &archd)
+		&notify, &isDef, &b.DMThreadID, &b.MemoryPolicy, &created, &updated, &archd, &b.ProjectID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return contracts.Bot{}, ErrNotFound
 	}
@@ -371,12 +376,12 @@ func (s *Store) CreateBot(ctx context.Context, b contracts.Bot) (contracts.Bot, 
 		return contracts.Bot{}, err
 	}
 	b.IsDefault = hasDefault == 0
-	if _, err := tx.ExecContext(ctx, `INSERT INTO bots(`+botCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := tx.ExecContext(ctx, `INSERT INTO bots(`+botCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		b.ID, b.UserID, b.Handle, b.Name, b.Label, b.Instructions,
 		b.Avatar.Shape, b.Avatar.Color, b.Avatar.LegacyColor,
 		b.FolderID, b2i(b.Pinned), b2i(b.Hidden), b.Sort, b.Model, b.ModelSecret, b.PoolID, b.NodeID,
 		b2i(b.Notify), b2i(b.IsDefault), b.DMThreadID, b.MemoryPolicy,
-		b.CreatedAt.Unix(), b.UpdatedAt.Unix(), 0); err != nil {
+		b.CreatedAt.Unix(), b.UpdatedAt.Unix(), 0, b.ProjectID); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return contracts.Bot{}, fmt.Errorf("store: create bot: %w", contracts.ErrConflict)
 		}
@@ -427,6 +432,9 @@ func (s *Store) UpdateBot(ctx context.Context, userID, botID string, p contracts
 	}
 	if p.FolderID != nil {
 		add("folder_id", *p.FolderID)
+	}
+	if p.ProjectID != nil {
+		add("project_id", *p.ProjectID)
 	}
 	if p.Pinned != nil {
 		add("pinned", b2i(*p.Pinned))
@@ -628,7 +636,7 @@ func (s *Store) SetDefaultBot(ctx context.Context, userID, botID string) (contra
 		return contracts.Bot{}, contracts.Bot{}, fmt.Errorf("store: set default bot: %w", err)
 	}
 	res, err := tx.ExecContext(ctx,
-		`UPDATE bots SET is_default = 1, updated_at = ? WHERE id = ? AND user_id = ? AND archived_at = 0`, now, botID, userID)
+		`UPDATE bots SET is_default = 1, project_id = '', updated_at = ? WHERE id = ? AND user_id = ? AND archived_at = 0`, now, botID, userID)
 	if err != nil {
 		return contracts.Bot{}, contracts.Bot{}, fmt.Errorf("store: set default bot: %w", err)
 	}
