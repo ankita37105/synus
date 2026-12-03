@@ -322,3 +322,26 @@ func TestSchedulerManualRequestBypassesGate(t *testing.T) {
 		t.Fatalf("manual update must start: %v", err)
 	}
 }
+
+// A deleted canary that paused the release (or that is still flagged) must not hold it: forgetting
+// it lifts the pause it alone caused and drops it from every set.
+func TestSchedulerForgetNodeLiftsItsPause(t *testing.T) {
+	r, _, _ := rolloutRig(t)
+	if err := r.s.ConfigureRollout(60, []string{"n1", "n2"}); err != nil {
+		t.Fatal(err)
+	}
+	hello(r, "n1", "1.0")
+	hello(r, "n2", "1.0")
+	r.l.last("n1").done(linkhub.Ack{OK: false}, nil) // n1's update failed: paused
+	hello(r, "n1", "1.0")
+	if v := r.s.Rollout(); v.Phase != PhasePaused {
+		t.Fatalf("view = %+v", v)
+	}
+	r.s.ForgetNode("n1")
+	v := r.s.Rollout()
+	if v.Phase != PhaseCanary || v.PausedReason != "" || contains(v.CanaryNodes, "n1") || contains(v.Canaries, "n1") || contains(v.FailedNodes, "n1") {
+		t.Fatalf("after forget: %+v", v)
+	}
+	r.s.ForgetNode("n1") // again: nothing to do
+	r.s.ForgetNode("nope")
+}

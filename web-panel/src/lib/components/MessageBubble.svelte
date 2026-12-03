@@ -17,7 +17,6 @@
 	import BotAvatar from './bots/BotAvatar.svelte';
 	import { botDirectory } from '$lib/state/channels.svelte';
 	import { splitBubbles } from '$lib/util/bubbles';
-	import { staleFailure } from '$lib/util/chatFold';
 	import Menu from './Menu.svelte';
 	import ReactionBar from './ReactionBar.svelte';
 	import { page } from '$app/state';
@@ -32,8 +31,10 @@
 		replyName?: string;
 		/** "Quote in reply": hands "> first lines" to the composer */
 		onquote?: (text: string) => void;
+		/** the run's failure was cleared from the chat (ChatView, chatFold.ts) */
+		hideError?: boolean;
 	}
-	let { message, onretry, canRetry = false, onreply, replyName, onquote }: Props = $props();
+	let { message, onretry, canRetry = false, onreply, replyName, onquote, hideError = false }: Props = $props();
 	let copied = $state(false);
 	let moreOpen = $state(false);
 	let reactOpen = $state(false);
@@ -93,7 +94,7 @@
 	const empty = $derived(!message.content.trim());
 	const taskError = $derived.by(() => {
 		const t = message.task_id ? live.tasks[message.task_id] : undefined;
-		return t?.status === 'failed' && !staleFailure(t) ? (t.error ?? '') : '';
+		return t?.status === 'failed' && !hideError ? (t.error ?? '') : '';
 	});
 
 	// attachments are sent as "[Attached file: name (file_id: id)]" lines; show them as chips

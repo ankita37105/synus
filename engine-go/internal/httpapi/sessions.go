@@ -251,12 +251,15 @@ func (s *server) uninstallNodes(ctx context.Context, nodes []contracts.Node) {
 	wg.Wait()
 }
 
-// dropNodes closes any live link connections of the given nodes.
+// dropNodes closes any live link connections of the given nodes (an account being deleted) and
+// forgets them in the staged rollout: a deleted canary would hold every release.
 func (s *server) dropNodes(nodes []contracts.Node) {
-	if s.deps.Link == nil {
-		return
-	}
 	for _, n := range nodes {
-		s.deps.Link.Drop(n.ID)
+		if s.deps.Link != nil {
+			s.deps.Link.Drop(n.ID)
+		}
+		if s.updates != nil {
+			s.updates.ForgetNode(n.ID)
+		}
 	}
 }

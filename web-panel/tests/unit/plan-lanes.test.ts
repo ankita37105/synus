@@ -98,10 +98,11 @@ describe('PlanLanes', () => {
 		expect(document.querySelector('[data-testid="plan-lanes"]')).toBeNull();
 	});
 
-	it('drops a plan whose lanes never started, and a finished one after an hour', async () => {
+	it('keeps a fresh plan whose lanes never started (its error shows); drops finished ones after an hour', async () => {
 		const now = Math.floor(Date.now() / 1000);
 		vi.spyOn(api, 'fleetPlans').mockResolvedValue([
 			plan([lane({ task_id: '', node_id: '', status: 'failed', error: 'Could not start: server offline' })], { id: 'never', created_at: now }),
+			plan([lane({ task_id: '', node_id: '', status: 'failed', error: 'Could not start' })], { id: 'never-old', created_at: now - 7200 }),
 			plan([lane({ status: 'done' })], { id: 'old', created_at: now - 7200 }),
 			plan([lane({ status: 'done' })], { id: 'recent', created_at: now - 60 })
 		]);
@@ -109,7 +110,24 @@ describe('PlanLanes', () => {
 		flushSync();
 		await vi.waitFor(() => expect(document.querySelector('[data-testid="plan-lanes"]')).not.toBeNull());
 		const ids = [...document.querySelectorAll<HTMLElement>('[data-testid="plan-lanes"]')].map((e) => e.dataset.plan);
-		expect(ids).toEqual(['recent']);
+		expect(ids).toEqual(['never', 'recent']);
+	});
+
+	it('times a plan from the end of the run that started it, not from when it was created', async () => {
+		const now = Math.floor(Date.now() / 1000);
+		live.tasks['par-1'] = { id: 'par-1', status: 'done', finished_at: now - 120 } as never;
+		live.tasks['par-2'] = { id: 'par-2', status: 'running' } as never;
+		vi.spyOn(api, 'fleetPlans').mockResolvedValue([
+			plan([lane({ status: 'done' })], { id: 'long', created_at: now - 7200, parent_task_id: 'par-1' }),
+			plan([lane({ status: 'done' })], { id: 'busy', created_at: now - 9000, parent_task_id: 'par-2' })
+		]);
+		comp = mount(PlanLanes, { target: document.body, props: { threadId: 'th1', every: 20 } });
+		flushSync();
+		await vi.waitFor(() => expect(document.querySelector('[data-testid="plan-lanes"]')).not.toBeNull());
+		const ids = [...document.querySelectorAll<HTMLElement>('[data-testid="plan-lanes"]')].map((e) => e.dataset.plan);
+		expect(ids).toEqual(['long', 'busy']);
+		delete live.tasks['par-1'];
+		delete live.tasks['par-2'];
 	});
 });
 

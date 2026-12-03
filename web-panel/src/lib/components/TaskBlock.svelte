@@ -61,7 +61,6 @@
 	import { app } from '$lib/state/app.svelte';
 	import { prefs } from '$lib/state/prefs.svelte';
 	import { duration, ms } from '$lib/util/time';
-	import { staleFailure } from '$lib/util/chatFold';
 	import { stepView, summarizeSteps } from '$lib/util/steps';
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import SubAgentCard from './SubAgentCard.svelte';
@@ -81,8 +80,10 @@
 		taskId: string;
 		/** rendered inside a parent task (delegated child task) */
 		nested?: boolean;
+		/** a failure the user already got past: the chat clears it (ChatView decides, chatFold.ts) */
+		cleared?: boolean;
 	}
-	let { taskId, nested = false }: Props = $props();
+	let { taskId, nested = false, cleared: clearedProp = false }: Props = $props();
 
 	const task = $derived(live.tasks[taskId]);
 	const serverName = $derived(
@@ -195,7 +196,7 @@
 	const report = $derived(cycle != null ? reportText(answer.replace(URL_RE, '')).replace(/\s+([,.:;])/g, '$1').replace(/\(\s*\)/g, '') : '');
 	let linksOpen = $state(false);
 	/** a failure the user had an hour to see is cleared from the chat (chatFold.ts) */
-	const cleared = $derived(!nested && staleFailure(task));
+	const cleared = $derived(!nested && clearedProp && task?.status === 'failed');
 
 	/** a helper as a compact WorkCard row: name, plain status line, state pill */
 	const HELPER_STATE: Record<string, WorkState> = { running: 'running', waiting: 'waiting', queued: 'queued', done: 'done', failed: 'failed', stopped: 'stopped', paused: 'stopped' };

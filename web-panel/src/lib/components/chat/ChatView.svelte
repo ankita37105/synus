@@ -338,24 +338,68 @@
 	});
 	type TItem = (typeof timeline)[number];
 	const itemKey = (it: TItem) => (it.kind === 'msg' ? it.m.id : it.kind === 'task' ? 't:' + it.t.id : 'g:' + it.tasks[0]!.id);
-	const foldRows = $derived.by(() => {
+	/** when the user last wrote here (ms): a failure is only cleared once the user got past it */
+	const lastUserAt = $derived(
+		messages.reduce((at, m) => (m.role === 'user' && m.author_kind !== 'bot' ? Math.max(at, ms(m.created_at)) : at), 0)
+	);
+	/** failed runs cleared from the chat: older than an hour and the user wrote since (chatFold.ts) */
+	const clearedIds = $derived.by(() => {
 		const now = Date.now();
-		const out: { key: string; it: TItem; idx: number; user: boolean; cycle: boolean }[] = [];
+		const out = new Set<string>();
+		for (const t of tasks) if (!t.parent_task_id && staleFailure(t, lastUserAt, now)) out.add(t.id);
+		return out;
+	});
+	/** a run that is working or waits for the user (approval, question) is never folded away */
+	const needsEyes = (taskId: string | null | undefined): boolean => {
+		if (!taskId) return false;
+		const st = live.tasks[taskId]?.status;
+		return st === 'running' || st === 'queued' || st === 'waiting' || (live.approvals[taskId]?.length ?? 0) > 0;
+	};
+	const foldRows = $derived.by(() => {
+		const out: { key: string; it: TItem; idx: number; user: boolean; cycle: boolean; taskId: string | null; pinned: boolean }[] = [];
 		timeline.forEach((it, idx) => {
-			if (it.kind === 'task' && staleFailure(it.t, now)) return;
-			if (it.kind === 'failed' && it.tasks.every((t) => staleFailure(t, now))) return;
-			if (it.kind === 'msg' && it.m.role === 'assistant' && !it.m.content.trim() && it.m.task_id && staleFailure(live.tasks[it.m.task_id], now)) return;
+			if (it.kind === 'task' && clearedIds.has(it.t.id)) return;
+			if (it.kind === 'failed' && it.tasks.every((t) => clearedIds.has(t.id))) return;
+			if (it.kind === 'msg' && it.m.role === 'assistant' && !it.m.content.trim() && it.m.task_id && clearedIds.has(it.m.task_id)) return;
+			const taskId = it.kind === 'msg' ? (it.m.task_id ?? null) : it.kind === 'task' ? it.t.id : null;
 			out.push({
 				key: itemKey(it),
 				it,
 				idx,
 				user: it.kind === 'msg' && it.m.role === 'user' && it.m.author_kind !== 'bot',
-				cycle: (it.kind === 'msg' && isCycleReply(it.m)) || (it.kind === 'task' && missionCycle(it.t.title) != null)
+				cycle: (it.kind === 'msg' && isCycleReply(it.m)) || (it.kind === 'task' && missionCycle(it.t.title) != null),
+				taskId,
+				pinned: needsEyes(taskId)
 			});
 		});
 		return out;
 	});
-	const folded = $derived(foldChat(foldRows, openEarlier, openCycles));
+	// while the reader is scrolled up, the fold boundary must not move past what they are reading
+	let foldKeep = $state<string | null>(null);
+	const folded = $derived(foldChat(foldRows, openEarlier, openCycles, { keepFrom: foldKeep }));
+	$effect(() => {
+		if (stick) {
+			foldKeep = null;
+			return;
+		}
+		untrack(() => {
+			if (foldKeep) return;
+			const first = folded.find((e) => e.kind !== 'earlier');
+			foldKeep = first ? (first.kind === 'row' ? first.key : (first.rows[0]?.key ?? null)) : null;
+		});
+	});
+	/** open every fold, then find the element again (a link may point into a folded part) */
+	async function unfoldFor(find: () => Element | null): Promise<Element | null> {
+		let el = find();
+		if (el) return el;
+		openEarlier = true;
+		const keys = new Set(openCycles);
+		for (const r of foldRows) if (r.cycle) keys.add(`cycles:${r.key}`);
+		openCycles = keys;
+		await tick();
+		el = find();
+		return el;
+	}
 	const isCycleRow = (r: { it: TItem }) => (r.it.kind === 'msg' && isCycleReply(r.it.m)) || (r.it.kind === 'task' && missionCycle(r.it.t.title) != null);
 	function cycleCount(rows: { it: TItem }[]): number {
 		const ids = new Set<string>();
@@ -488,7 +532,19 @@
 		if (n === seenJump) return;
 		seenJump = n;
 		stick = false;
+		void landOn(deepLink.id);
 	});
+	$effect(() => {
+		const hash = page.url.hash;
+		if (loading || !isMessageHash(hash)) return;
+		untrack(() => void landOn(hash.slice(1)));
+	});
+	async function landOn(anchor: string) {
+		if (!anchor || document.getElementById(anchor)) return; // mounted: the bubble scrolls itself
+		if (!messages.some((m) => `m-${m.id}` === anchor)) return;
+		const el = await unfoldFor(() => document.getElementById(anchor));
+		el?.scrollIntoView?.({ block: 'center' });
+	}
 
 	/** smooth scrolling, unless the reader asked the OS for less motion */
 	const scrollBehavior = (): ScrollBehavior =>
@@ -668,12 +724,10 @@
 		io.observe(el);
 		return () => io.disconnect();
 	});
-	function openTask(taskId: string) {
-		const el = scroller?.querySelector(`[data-task-anchor="${CSS.escape(taskId)}"]`);
-		if (el) {
-			stick = false;
-			el.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
-		}
+	async function openTask(taskId: string) {
+		stick = false;
+		const el = await unfoldFor(() => scroller?.querySelector(`[data-task-anchor="${CSS.escape(taskId)}"]`) ?? null);
+		el?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
 	}
 
 	// header floats over the conversation unless a banner/mission bar sits under it
@@ -843,7 +897,7 @@
 							type="button"
 							class="pressable -ml-1 inline-flex items-center gap-2 rounded-full py-1 pl-1 pr-3 text-sm text-subtle hover:text-fg coarse:min-h-11"
 							data-testid="cycles-folded"
-							onclick={() => (openCycles = new Set([...openCycles, entry.key]))}
+							onclick={() => (openCycles = new Set([...openCycles, entry.key, ...entry.rows.map((r) => `cycles:${r.key}`)]))}
 						>
 							<Icon name="retry" size={13} class="shrink-0" />{n} earlier cycle{n === 1 ? '' : 's'} · show
 						</button>
@@ -854,9 +908,9 @@
 						<p class="pt-1 text-center text-micro text-subtle" data-testid="time-stamp">{stamps.get(idx)}</p>
 					{/if}
 					{#if item.kind === 'task'}
-						<div data-task-anchor={item.t.id}><TaskBlock taskId={item.t.id} /></div>
+						<div data-task-anchor={item.t.id}><TaskBlock taskId={item.t.id} cleared={clearedIds.has(item.t.id)} /></div>
 					{:else if item.kind === 'failed'}
-						<FailedRunsGroup tasks={item.tasks} />
+						<FailedRunsGroup tasks={item.tasks.filter((t) => !clearedIds.has(t.id))} />
 					{:else}
 					{@const m = item.m}
 					{#if m.role === 'user'}
@@ -868,7 +922,7 @@
 							</p>
 						{/if}
 						{#if m.task_id && firstUserOfTask.get(m.task_id) === m.id}
-							<div data-task-anchor={m.task_id}><TaskBlock taskId={m.task_id} /></div>
+							<div data-task-anchor={m.task_id}><TaskBlock taskId={m.task_id} cleared={clearedIds.has(m.task_id)} /></div>
 							<!-- no reply yet (still running, stopped or failed): show what was created so far -->
 							{#if !repliedTasks.has(m.task_id) && (live.files[m.task_id]?.length ?? 0) > 0}
 								<div class="space-y-2" data-testid="file-cards">
@@ -880,7 +934,7 @@
 						<SystemTimelineLine message={m} />
 					{:else if isCycleReply(m)}
 						{#if lastReplyOfTask.get(m.task_id!) === m.id}
-							<div data-task-anchor={m.task_id}><TaskBlock taskId={m.task_id!} /></div>
+							<div data-task-anchor={m.task_id}><TaskBlock taskId={m.task_id!} cleared={clearedIds.has(m.task_id!)} /></div>
 							{#if (live.files[m.task_id!]?.length ?? 0) > 0}
 								<div class="space-y-2" data-testid="file-cards">{@render fileStack(live.files[m.task_id!] ?? [])}</div>
 							{/if}
@@ -888,6 +942,7 @@
 					{:else}
 						<MessageBubble
 							message={m}
+							hideError={!!m.task_id && clearedIds.has(m.task_id)}
 							canRetry={m.id === lastAssistantId && !running}
 							onretry={retry}
 							onquote={(q) => composer?.quote(q)}

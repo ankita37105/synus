@@ -105,11 +105,13 @@ func (s *server) patchFleetMeta(w http.ResponseWriter, r *http.Request, n contra
 }
 
 type planView struct {
-	ID        string               `json:"id"`
-	ThreadID  string               `json:"thread_id"`
-	Status    string               `json:"status"`
-	CreatedAt int64                `json:"created_at"`
-	Lanes     []contracts.PlanLane `json:"lanes"`
+	ID        string `json:"id"`
+	ThreadID  string `json:"thread_id"`
+	Status    string `json:"status"`
+	CreatedAt int64  `json:"created_at"`
+	// ParentTaskID is the run that started the fan-out: the chat times the card from its end.
+	ParentTaskID string               `json:"parent_task_id,omitempty"`
+	Lanes        []contracts.PlanLane `json:"lanes"`
 }
 
 func (s *server) planView(ctx context.Context, f *orch.Fleet, userID string, p contracts.Plan) (planView, error) {
@@ -134,7 +136,7 @@ func (s *server) planView(ctx context.Context, f *orch.Fleet, userID string, p c
 			lanes[i].Summary = fleetClip(lanes[i].Summary, 2048)
 		}
 	}
-	return planView{ID: p.ID, ThreadID: p.ThreadID, Status: p.Status, CreatedAt: p.CreatedAt.Unix(), Lanes: lanes}, nil
+	return planView{ID: p.ID, ThreadID: p.ThreadID, Status: p.Status, CreatedAt: p.CreatedAt.Unix(), ParentTaskID: p.ParentTaskID, Lanes: lanes}, nil
 }
 
 func fleetClip(s string, n int) string {

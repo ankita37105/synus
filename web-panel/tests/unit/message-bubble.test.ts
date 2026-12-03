@@ -15,7 +15,7 @@ const msg = (over: Partial<Message> = {}): Message => ({
 	id: 'a1', thread_id: 't1', role: 'assistant', content: '', task_id: 'k1', created_at: 5, ...over
 });
 let comp: ReturnType<typeof mount> | undefined;
-function show(m: Message, props: { canRetry?: boolean; onretry?: () => void } = {}) {
+function show(m: Message, props: { canRetry?: boolean; onretry?: () => void; hideError?: boolean } = {}) {
 	comp = mount(MessageBubble, { target: document.body, props: { message: m, ...props } });
 	flushSync();
 }
@@ -41,10 +41,16 @@ describe('MessageBubble empty replies', () => {
 		expect(document.querySelector('[data-testid="no-response-error"]')?.textContent).toContain('declined');
 	});
 
-	it('clears an error the user had an hour to see', () => {
+	it('clears an error only when the chat says the user got past it (hideError)', () => {
+		live.tasks.k1 = { id: 'k1', thread_id: 't1', node_id: 'cloud', title: 'x', status: 'failed', mode: 'fast', model: 'm', started_at: 1, steps_done: 0, error: 'The model declined to answer' } as Task;
+		show(msg(), { hideError: true });
+		expect(document.querySelector('[data-testid="no-response-error"]')).toBeNull();
+	});
+
+	it('keeps an old error when nothing cleared it (the user never saw it)', () => {
 		live.tasks.k1 = { id: 'k1', thread_id: 't1', node_id: 'cloud', title: 'x', status: 'failed', mode: 'fast', model: 'm', started_at: 1, steps_done: 0, error: 'The model declined to answer' } as Task;
 		show(msg());
-		expect(document.querySelector('[data-testid="no-response-error"]')).toBeNull();
+		expect(document.querySelector('[data-testid="no-response-error"]')).not.toBeNull();
 	});
 
 	it('streaming with only thinking shows a collapsed, toggleable trace', () => {

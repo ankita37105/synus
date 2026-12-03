@@ -1033,6 +1033,8 @@ export interface FleetPlan {
 	thread_id: string;
 	status: 'running' | 'done' | 'stopped';
 	created_at: number;
+	/** the run that started the fan-out (the card is timed from its end) */
+	parent_task_id?: string;
 	lanes: FleetLane[];
 }
 

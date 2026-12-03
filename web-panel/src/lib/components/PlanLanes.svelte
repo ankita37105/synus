@@ -11,6 +11,7 @@
 	import { live as live_, type SubagentRow } from '$lib/state/live.svelte';
 	import { agentsPanel } from '$lib/state/agents.svelte';
 	import { toast } from '$lib/state/toast.svelte';
+	import { ms } from '$lib/util/time';
 	import Badge from './Badge.svelte';
 	import Button from './Button.svelte';
 	import Dot from './Dot.svelte';
@@ -34,12 +35,22 @@
 	const live = (l: FleetLane) => !FINAL.includes(l.status);
 	/** an hour after a fan-out finished it is history: the chat no longer shows its card */
 	const STALE_AFTER_S = 3600;
-	// A finished plan stays while it is recent; one whose lanes never started (their server was
-	// offline) or that finished long ago is dropped so old failures do not sit at the end of the chat.
+	// A finished plan (including one whose lanes never started: their server was offline) stays for
+	// an hour after the run that started it ended, so its results and "Could not start" errors are
+	// seen; then it is dropped so old failures do not sit at the end of the chat. Without a known
+	// parent run, the plan's own age counts (and only once nothing in it is live).
+	function endedAt(p: FleetPlan): number {
+		const parent = p.parent_task_id ? live_.tasks[p.parent_task_id] : undefined;
+		if (parent) {
+			if (!FINAL.includes(parent.status)) return 0;
+			return ms(parent.finished_at ?? null) / 1000;
+		}
+		return p.created_at > 1e9 ? p.created_at : 0;
+	}
 	function shown(p: FleetPlan): boolean {
 		if (p.lanes.some(live)) return true;
-		if (p.lanes.length && p.lanes.every((l) => !l.task_id)) return false;
-		return !(p.created_at > 1e9 && Date.now() / 1000 - p.created_at > STALE_AFTER_S);
+		const at = endedAt(p);
+		return !(at > 0 && Date.now() / 1000 - at > STALE_AFTER_S);
 	}
 	const visiblePlans = $derived(plans.filter(shown));
 

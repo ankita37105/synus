@@ -28,6 +28,7 @@ import (
 	"log"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
@@ -908,21 +909,70 @@ func (s *Scheduler) SkipRollout() error {
 
 // ForgetNode drops a deleted server from the flagged canaries (a server that no longer exists can
 // never get healthy and would hold every release at the canary stage).
+// It also forgets the server's progress in the current release (health, errors, failure) and lifts a
+// pause that only this server caused. When it was the only flagged canary and auto-pick is off,
+// the release waits for the admin to flag another one (Rollout shows the canary phase with none).
 func (s *Scheduler) ForgetNode(nodeID string) {
 	s.mu.Lock()
-	if s.rollout == nil || !contains(s.rollout.CanaryNodes, nodeID) {
+	st := s.rollout
+	if st == nil {
 		s.mu.Unlock()
 		return
 	}
-	keep := make([]string, 0, len(s.rollout.CanaryNodes))
-	for _, id := range s.rollout.CanaryNodes {
-		if id != nodeID {
-			keep = append(keep, id)
+	without := func(ids []string) ([]string, bool) {
+		if !contains(ids, nodeID) {
+			return ids, false
 		}
+		keep := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if id != nodeID {
+				keep = append(keep, id)
+			}
+		}
+		return keep, true
 	}
-	s.rollout.CanaryNodes = keep
+	changed := false
+	var c bool
+	if st.CanaryNodes, c = without(st.CanaryNodes); c {
+		changed = true
+	}
+	if st.Canaries, c = without(st.Canaries); c {
+		changed = true
+	}
+	if st.WaveNodes, c = without(st.WaveNodes); c {
+		changed = true
+	}
+	wasFailed := contains(st.FailedNodes, nodeID)
+	if st.FailedNodes, c = without(st.FailedNodes); c {
+		changed = true
+	}
+	if _, ok := st.Healthy[nodeID]; ok {
+		delete(st.Healthy, nodeID)
+		changed = true
+	}
+	if _, ok := st.NodeErrors[nodeID]; ok {
+		delete(st.NodeErrors, nodeID)
+		changed = true
+	}
+	if _, ok := st.Updated[nodeID]; ok {
+		delete(st.Updated, nodeID)
+		changed = true
+	}
+	// paused because of this server alone: carry on where the rollout was
+	if st.Phase == PhasePaused && wasFailed && len(st.FailedNodes) == 0 && strings.Contains(st.PausedReason, nodeID) {
+		st.Phase = st.PausedPhase
+		if st.Phase == "" {
+			st.Phase = PhaseCanary
+		}
+		st.PausedPhase, st.PausedReason, st.PausedAt = "", "", 0
+		changed = true
+	}
+	if !changed {
+		s.mu.Unlock()
+		return
+	}
 	s.rdirty = true
 	s.mu.Unlock()
 	s.RolloutTick()
-	s.persist()
+	s.persist() // RolloutTick does not save when there is no release
 }
