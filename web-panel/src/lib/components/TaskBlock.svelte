@@ -23,6 +23,9 @@
 		return `${Math.floor(m / 60)}h ${m % 60}m`;
 	}
 
+	/** http(s) URLs in a report */
+	export const URL_RE = /https?:\/\/[^\s)\]<>"']+/g;
+
 	/** a mission cycle's report as one short plain paragraph (headings and markdown marks dropped) */
 	export function reportText(md: string, max = 280): string {
 		const t = md
@@ -58,6 +61,7 @@
 	import { app } from '$lib/state/app.svelte';
 	import { prefs } from '$lib/state/prefs.svelte';
 	import { duration, ms } from '$lib/util/time';
+	import { staleFailure } from '$lib/util/chatFold';
 	import { stepView, summarizeSteps } from '$lib/util/steps';
 	import { agents, agentsPanel } from '$lib/state/agents.svelte';
 	import SubAgentCard from './SubAgentCard.svelte';
@@ -186,7 +190,12 @@
 	});
 	const files = $derived(live.files[taskId] ?? []);
 	const liveHref = $derived(watchHref(taskId));
-	const report = $derived(cycle != null ? reportText(answer) : '');
+	// a cycle report: plain text without the raw URLs (they get their own "N links" list)
+	const reportLinks = $derived(cycle != null ? [...new Set(answer.match(URL_RE) ?? [])].map((u) => u.replace(/[).,;]+$/, '')) : []);
+	const report = $derived(cycle != null ? reportText(answer.replace(URL_RE, '')).replace(/\s+([,.:;])/g, '$1').replace(/\(\s*\)/g, '') : '');
+	let linksOpen = $state(false);
+	/** a failure the user had an hour to see is cleared from the chat (chatFold.ts) */
+	const cleared = $derived(!nested && staleFailure(task));
 
 	/** a helper as a compact WorkCard row: name, plain status line, state pill */
 	const HELPER_STATE: Record<string, WorkState> = { running: 'running', waiting: 'waiting', queued: 'queued', done: 'done', failed: 'failed', stopped: 'stopped', paused: 'stopped' };
@@ -269,7 +278,7 @@
 	{/if}
 {/snippet}
 
-{#if task}
+{#if task && !cleared}
 	<div class="rise space-y-3" data-testid={nested ? 'child-task' : 'task'} data-mission-cycle={cycle ?? undefined}>
 		{#if nested}
 			<p class="flex items-center gap-1.5 text-xs text-subtle"><Icon name="layers" size={12} /> Delegated: <span class="truncate text-muted">{task.title}</span></p>
@@ -292,6 +301,20 @@
 					{#if hasBody}<Icon name="chevron-right" size={13} class="shrink-0 text-subtle transition-transform {open ? 'rotate-90' : ''}" />{/if}
 				</button>
 				{#if report}<p class="pl-6 text-sm text-fg/85" data-testid="mission-report">{report}</p>{/if}
+				{#if reportLinks.length}
+					<div class="pl-6">
+						<button type="button" class="pressable inline-flex items-center gap-1 rounded-full py-0.5 text-xs text-accent hover:underline" aria-expanded={linksOpen} onclick={() => (linksOpen = !linksOpen)} data-testid="mission-links-toggle">
+							<Icon name="link" size={11} />{reportLinks.length} link{reportLinks.length === 1 ? '' : 's'}<Icon name="chevron-right" size={11} class="transition-transform {linksOpen ? 'rotate-90' : ''}" />
+						</button>
+						{#if linksOpen}
+							<ul class="mt-1 space-y-0.5" data-testid="mission-links">
+								{#each reportLinks as u (u)}
+									<li class="truncate text-xs"><a href={u} target="_blank" rel="noopener noreferrer" class="text-muted hover:text-fg hover:underline">{u.replace(/^https?:\/\//, '')}</a></li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+				{/if}
 				{#if open && hasBody}{@render stepList()}{/if}
 			</div>
 		{:else if finished}

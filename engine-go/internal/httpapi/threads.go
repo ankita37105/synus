@@ -66,6 +66,8 @@ type messageView struct {
 	Meta json.RawMessage `json:"meta,omitempty"`
 	// Reactions are the user's emoji reactions (reactions.go); absent when none.
 	Reactions []contracts.Reaction `json:"reactions,omitempty"`
+	// ReadAt (unix seconds): when the agent read a message sent while it was working.
+	ReadAt int64 `json:"read_at,omitempty"`
 }
 
 // messageAuthorKind is m.AuthorKind, derived from Role when unset.
@@ -246,6 +248,9 @@ func (s *server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 			TaskID: m.TaskID, CreatedAt: m.CreatedAt.Unix(),
 			AuthorKind: messageAuthorKind(m), AuthorBotID: m.AuthorBotID, Meta: wire.MessageOf(m).Meta,
 		})
+		if m.ReadAt != nil {
+			out[len(out)-1].ReadAt = m.ReadAt.Unix()
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": out})
 }

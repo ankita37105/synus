@@ -44,6 +44,23 @@ func (s *server) handleAdminRolloutSet(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_request", "soak_minutes must be between 1 and 10080")
 		return
 	}
+	// A deleted server can never get healthy on a release: keeping it as a canary would hold
+	// every release forever. Only servers that still exist are kept (when the list is known).
+	if in.CanaryNodes != nil && len(*in.CanaryNodes) > 0 {
+		if nodes, _, truncated, err := s.fleetStoredNodes(r.Context()); err == nil && !truncated && len(nodes) > 0 {
+			exists := map[string]bool{}
+			for _, n := range nodes {
+				exists[n.ID] = true
+			}
+			keep := make([]string, 0, len(*in.CanaryNodes))
+			for _, id := range *in.CanaryNodes {
+				if exists[id] {
+					keep = append(keep, id)
+				}
+			}
+			in.CanaryNodes = &keep
+		}
+	}
 	err := s.updates.ConfigureRolloutPolicy(updates.RolloutPolicy{
 		SoakSeconds: in.SoakMinutes * 60, CanaryNodes: in.CanaryNodes, AutoPickCanary: in.AutoPickCanary,
 		Waves: in.Waves, ErrorThreshold: in.ErrorThreshold,

@@ -31,7 +31,7 @@
 	import Icon from './Icon.svelte';
 	import { needConnector } from '$lib/util/needs';
 	import TeamNotes from './memory/TeamNotes.svelte';
-	import PlanCard, { type PlanStep } from './cards/PlanCard.svelte';
+	import PlanCard, { planSummary, type PlanStep } from './cards/PlanCard.svelte';
 
 	interface Props {
 		threadId: string;
@@ -58,6 +58,8 @@
 		return parts.filter(Boolean).join(' · ');
 	});
 	let open = $state(false);
+	// the plan is one small chip in the bar; its steps open below on demand
+	let planOpen = $state(false);
 	/** the mission plan as PlanCard steps (the note is the grey "why" line) */
 	const planSteps = $derived<PlanStep[]>((m?.plan ?? []).map((s, i) => ({ id: `p${i}`, title: s.title, state: s.state, why: s.note })));
 
@@ -84,6 +86,17 @@
 				{m.goal || 'Keep working'}
 			</button>
 			{#if meta}<span class="shrink-0 text-xs text-subtle tabular-nums" data-testid="mission-meta">{meta}</span>{/if}
+			{#if planSteps.length}
+				<button
+					type="button"
+					class="pressable inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted hover:bg-hover hover:text-fg coarse:min-h-11"
+					aria-expanded={planOpen}
+					onclick={() => (planOpen = !planOpen)}
+					data-testid="mission-plan-chip"
+				>
+					Plan · {planSummary(planSteps)}<Icon name="chevron-right" size={11} class="transition-transform {planOpen ? 'rotate-90' : ''}" />
+				</button>
+			{/if}
 			<span class="inline-flex shrink-0 items-center gap-0.5">
 				{#if m.state === 'active'}
 					<button type="button" class={btn} disabled={busy} onclick={() => missions.pause(threadId)} data-testid="mission-pause">Pause</button>
@@ -112,9 +125,9 @@
 				{/each}
 			</ul>
 		{/if}
-		{#if planSteps.length}
+		{#if planSteps.length && planOpen}
 			<div class="mx-auto w-full max-w-col pb-2" data-testid="mission-plan">
-				<PlanCard title="Plan" steps={planSteps} collapsed />
+				<PlanCard title="Plan" steps={planSteps} />
 			</div>
 		{/if}
 		<TeamNotes board={threadId} />

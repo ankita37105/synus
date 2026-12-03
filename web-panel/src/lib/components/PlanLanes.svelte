@@ -32,6 +32,16 @@
 
 	const FINAL = ['done', 'failed', 'stopped'];
 	const live = (l: FleetLane) => !FINAL.includes(l.status);
+	/** an hour after a fan-out finished it is history: the chat no longer shows its card */
+	const STALE_AFTER_S = 3600;
+	// A finished plan stays while it is recent; one whose lanes never started (their server was
+	// offline) or that finished long ago is dropped so old failures do not sit at the end of the chat.
+	function shown(p: FleetPlan): boolean {
+		if (p.lanes.some(live)) return true;
+		if (p.lanes.length && p.lanes.every((l) => !l.task_id)) return false;
+		return !(p.created_at > 1e9 && Date.now() / 1000 - p.created_at > STALE_AFTER_S);
+	}
+	const visiblePlans = $derived(plans.filter(shown));
 
 	async function load() {
 		const mine = ++seq;
@@ -144,7 +154,7 @@
 	{/if}
 {/snippet}
 
-{#each plans as p (p.id)}
+{#each visiblePlans as p (p.id)}
 	{@const active = p.lanes.filter(live).length}
 	{@const rows = laneRows(p)}
 	<section class="rise space-y-2" aria-label="Work on {p.lanes.length} servers" data-testid="plan-lanes" data-plan={p.id}>

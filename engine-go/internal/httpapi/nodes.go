@@ -444,6 +444,9 @@ func (s *server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Link != nil {
 		s.deps.Link.Drop(n.ID)
 	}
+	if s.updates != nil {
+		s.updates.ForgetNode(n.ID) // a deleted canary must not hold releases
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

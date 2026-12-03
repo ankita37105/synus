@@ -29,14 +29,14 @@ describe('mission plan', () => {
 		expect(screen.queryByTestId('mission-plan')).toBeNull();
 	});
 
-	it('renders the plan collapsed, then expands', async () => {
+	it('shows the plan as a chip, then its steps', async () => {
 		missions.byThread = {
 			t1: normMission({ ...base, plan: [{ title: 'Scaffold', state: 'done' }, { title: 'Tests', state: 'running', note: 'half way' }] }, 't1')
 		};
 		render(MissionBar, { threadId: 't1' });
-		expect(screen.getByTestId('plan-summary').textContent).toBe('1 of 2 done');
-		expect(screen.queryByTestId('plan-steps')).toBeNull();
-		await fireEvent.click(screen.getByTestId('plan-toggle'));
+		expect(screen.getByTestId('mission-plan-chip').textContent).toContain('1 of 2 done');
+		expect(screen.queryByTestId('mission-plan')).toBeNull();
+		await fireEvent.click(screen.getByTestId('mission-plan-chip'));
 		expect(screen.getAllByTestId('plan-step')).toHaveLength(2);
 		expect(screen.getByText('half way')).toBeTruthy();
 	});

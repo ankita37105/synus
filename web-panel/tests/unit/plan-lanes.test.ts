@@ -97,6 +97,20 @@ describe('PlanLanes', () => {
 		await new Promise((r) => setTimeout(r, 40));
 		expect(document.querySelector('[data-testid="plan-lanes"]')).toBeNull();
 	});
+
+	it('drops a plan whose lanes never started, and a finished one after an hour', async () => {
+		const now = Math.floor(Date.now() / 1000);
+		vi.spyOn(api, 'fleetPlans').mockResolvedValue([
+			plan([lane({ task_id: '', node_id: '', status: 'failed', error: 'Could not start: server offline' })], { id: 'never', created_at: now }),
+			plan([lane({ status: 'done' })], { id: 'old', created_at: now - 7200 }),
+			plan([lane({ status: 'done' })], { id: 'recent', created_at: now - 60 })
+		]);
+		comp = mount(PlanLanes, { target: document.body, props: { threadId: 'th1', every: 20 } });
+		flushSync();
+		await vi.waitFor(() => expect(document.querySelector('[data-testid="plan-lanes"]')).not.toBeNull());
+		const ids = [...document.querySelectorAll<HTMLElement>('[data-testid="plan-lanes"]')].map((e) => e.dataset.plan);
+		expect(ids).toEqual(['recent']);
+	});
 });
 
 describe('ApprovalCard from a delegated task', () => {

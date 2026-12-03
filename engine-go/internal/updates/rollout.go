@@ -905,3 +905,24 @@ func (s *Scheduler) SkipRollout() error {
 	s.CheckAll()
 	return nil
 }
+
+// ForgetNode drops a deleted server from the flagged canaries (a server that no longer exists can
+// never get healthy and would hold every release at the canary stage).
+func (s *Scheduler) ForgetNode(nodeID string) {
+	s.mu.Lock()
+	if s.rollout == nil || !contains(s.rollout.CanaryNodes, nodeID) {
+		s.mu.Unlock()
+		return
+	}
+	keep := make([]string, 0, len(s.rollout.CanaryNodes))
+	for _, id := range s.rollout.CanaryNodes {
+		if id != nodeID {
+			keep = append(keep, id)
+		}
+	}
+	s.rollout.CanaryNodes = keep
+	s.rdirty = true
+	s.mu.Unlock()
+	s.RolloutTick()
+	s.persist()
+}

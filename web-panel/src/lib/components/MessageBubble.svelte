@@ -17,6 +17,7 @@
 	import BotAvatar from './bots/BotAvatar.svelte';
 	import { botDirectory } from '$lib/state/channels.svelte';
 	import { splitBubbles } from '$lib/util/bubbles';
+	import { staleFailure } from '$lib/util/chatFold';
 	import Menu from './Menu.svelte';
 	import ReactionBar from './ReactionBar.svelte';
 	import { page } from '$app/state';
@@ -92,7 +93,7 @@
 	const empty = $derived(!message.content.trim());
 	const taskError = $derived.by(() => {
 		const t = message.task_id ? live.tasks[message.task_id] : undefined;
-		return t?.status === 'failed' ? (t.error ?? '') : '';
+		return t?.status === 'failed' && !staleFailure(t) ? (t.error ?? '') : '';
 	});
 
 	// attachments are sent as "[Attached file: name (file_id: id)]" lines; show them as chips
@@ -215,7 +216,7 @@
 				{/if}
 			</div>
 		{:else if empty && message.streaming}
-			{#if !thinking && !ownedByTask}<span class="inline-block h-4 w-[2px] translate-y-[3px] bg-accent" style="animation: pulse-dot 1s ease-in-out infinite" aria-hidden="true"></span>{/if}
+			{#if !thinking && !message.task_id}<span class="inline-block h-4 w-[2px] translate-y-[3px] bg-accent" style="animation: pulse-dot 1s ease-in-out infinite" aria-hidden="true"></span>{/if}
 		{:else}
 			<div class="flex flex-col items-start gap-1.5" data-testid="reply-bubbles">
 				{#each bubbles as b, i (i)}

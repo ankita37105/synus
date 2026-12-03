@@ -34,10 +34,17 @@ describe('MessageBubble empty replies', () => {
 		expect(document.querySelector('[aria-label="Copy reply"]')).toBeNull();
 	});
 
-	it('shows the task error inline when the task failed', () => {
-		live.tasks.k1 = { id: 'k1', thread_id: 't1', node_id: 'cloud', title: 'x', status: 'failed', mode: 'fast', model: 'm', started_at: 1, steps_done: 0, error: 'The model declined to answer' } as Task;
+	it('shows the task error inline when the task failed recently', () => {
+		const now = Math.floor(Date.now() / 1000);
+		live.tasks.k1 = { id: 'k1', thread_id: 't1', node_id: 'cloud', title: 'x', status: 'failed', mode: 'fast', model: 'm', started_at: now - 60, finished_at: now - 30, steps_done: 0, error: 'The model declined to answer' } as Task;
 		show(msg());
 		expect(document.querySelector('[data-testid="no-response-error"]')?.textContent).toContain('declined');
+	});
+
+	it('clears an error the user had an hour to see', () => {
+		live.tasks.k1 = { id: 'k1', thread_id: 't1', node_id: 'cloud', title: 'x', status: 'failed', mode: 'fast', model: 'm', started_at: 1, steps_done: 0, error: 'The model declined to answer' } as Task;
+		show(msg());
+		expect(document.querySelector('[data-testid="no-response-error"]')).toBeNull();
 	});
 
 	it('streaming with only thinking shows a collapsed, toggleable trace', () => {

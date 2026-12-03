@@ -28,6 +28,7 @@
 	import FailedRunsGroup from '$lib/components/FailedRunsGroup.svelte';
 	import { steerNote } from '$lib/util/steer';
 	import { buildTimeline } from '$lib/util/timeline';
+	import { foldChat, staleFailure } from '$lib/util/chatFold';
 	import { ms } from '$lib/util/time';
 	import { stampsFor } from '$lib/util/timeLabel';
 	import PlanLanes from '$lib/components/PlanLanes.svelte';
@@ -62,7 +63,7 @@
 	import BotSettingsPanel from '$lib/components/bots/BotSettingsPanel.svelte';
 	import BotAvatar from '$lib/components/bots/BotAvatar.svelte';
 	import CallWidget from '$lib/components/voice/CallWidget.svelte';
-	import { botHref, botLook } from '$lib/state/bots.svelte';
+	import { botHref, botLook, plainPreview } from '$lib/state/bots.svelte';
 	import { shellPanel, type ShellTab } from '$lib/state/panel.svelte';
 	import type { PanelTab } from '$lib/components/shell/panel';
 	import AgentLiveView from '$lib/components/live/AgentLiveView.svelte';
@@ -323,6 +324,71 @@
 	);
 	/** a mission cycle's reply is shown by its compact TaskBlock (one line + report), in place, once */
 	const isCycleReply = (m: { task_id?: string | null }) => !!m.task_id && missionCycle(live.tasks[m.task_id]?.title) != null;
+
+	// ---- folding (chatFold.ts): the head of a long chat and long runs of mission cycles fold into
+	// one line each; failures older than an hour are cleared from the chat ----
+	let openEarlier = $state(false);
+	let openCycles = $state<Set<string>>(new Set());
+	$effect(() => {
+		void id;
+		untrack(() => {
+			openEarlier = false;
+			openCycles = new Set();
+		});
+	});
+	type TItem = (typeof timeline)[number];
+	const itemKey = (it: TItem) => (it.kind === 'msg' ? it.m.id : it.kind === 'task' ? 't:' + it.t.id : 'g:' + it.tasks[0]!.id);
+	const foldRows = $derived.by(() => {
+		const now = Date.now();
+		const out: { key: string; it: TItem; idx: number; user: boolean; cycle: boolean }[] = [];
+		timeline.forEach((it, idx) => {
+			if (it.kind === 'task' && staleFailure(it.t, now)) return;
+			if (it.kind === 'failed' && it.tasks.every((t) => staleFailure(t, now))) return;
+			if (it.kind === 'msg' && it.m.role === 'assistant' && !it.m.content.trim() && it.m.task_id && staleFailure(live.tasks[it.m.task_id], now)) return;
+			out.push({
+				key: itemKey(it),
+				it,
+				idx,
+				user: it.kind === 'msg' && it.m.role === 'user' && it.m.author_kind !== 'bot',
+				cycle: (it.kind === 'msg' && isCycleReply(it.m)) || (it.kind === 'task' && missionCycle(it.t.title) != null)
+			});
+		});
+		return out;
+	});
+	const folded = $derived(foldChat(foldRows, openEarlier, openCycles));
+	const isCycleRow = (r: { it: TItem }) => (r.it.kind === 'msg' && isCycleReply(r.it.m)) || (r.it.kind === 'task' && missionCycle(r.it.t.title) != null);
+	function cycleCount(rows: { it: TItem }[]): number {
+		const ids = new Set<string>();
+		for (const r of rows) {
+			if (r.it.kind === 'msg' && r.it.m.task_id) ids.add(r.it.m.task_id);
+			else if (r.it.kind === 'task') ids.add(r.it.t.id);
+		}
+		return ids.size;
+	}
+	const ATTACH_RE = /\[Attached file:[^\]]*\]/g;
+	/** the folded head in a few lines: what the user asked, how much ran, the latest result */
+	function earlierSummary(rows: { it: TItem; user: boolean }[]) {
+		const msgs = rows.flatMap((r) => (r.it.kind === 'msg' ? [r.it.m] : []));
+		const asks = rows
+			.flatMap((r) => (r.user && r.it.kind === 'msg' ? [plainPreview(r.it.m.content.replace(ATTACH_RE, ''))] : []))
+			.filter(Boolean)
+			.slice(-4)
+			.map((t) => (t.length > 110 ? `${t.slice(0, 109)}…` : t));
+		const latest = [...msgs].reverse().find((m) => m.role === 'assistant' && m.content.trim());
+		const latestText = latest ? plainPreview(latest.content) : '';
+		const times = rows
+			.map((r) => (r.it.kind === 'msg' ? ms(r.it.m.created_at) : r.it.kind === 'task' ? ms(r.it.t.started_at) : ms(r.it.tasks[0]?.started_at)))
+			.filter(Boolean);
+		return {
+			asks,
+			latest: latestText.length > 220 ? `${latestText.slice(0, 219)}…` : latestText,
+			messages: msgs.filter((m) => m.role !== 'system').length,
+			cycles: cycleCount(rows.filter(isCycleRow)),
+			from: times.length ? Math.min(...times) : 0,
+			to: times.length ? Math.max(...times) : 0
+		};
+	}
+	const shortWhen = (t: number) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 	const lastAssistantId = $derived([...messages].reverse().find((m) => m.role === 'assistant')?.id);
 	const lastUser = $derived([...messages].reverse().find((m) => m.role === 'user'));
 
@@ -748,7 +814,42 @@
 					</ul>
 				</div>
 			{:else}
-				{#each timeline as item, idx (item.kind === 'msg' ? item.m.id : item.kind === 'task' ? 't:' + item.t.id : 'g:' + item.tasks[0]!.id)}
+				{#each folded as entry (entry.key)}
+					{#if entry.kind === 'earlier'}
+						{@const sum = earlierSummary(entry.rows)}
+						<section class="rise rounded-[20px] border border-border px-4 py-3" data-testid="chat-earlier" aria-label="Earlier in this chat">
+							<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+								<span class="text-sm font-medium text-fg">Earlier in this chat</span>
+								<span class="text-xs text-subtle">
+									{sum.messages} message{sum.messages === 1 ? '' : 's'}{#if sum.cycles} · {sum.cycles} cycle{sum.cycles === 1 ? '' : 's'}{/if}{#if sum.from} · {shortWhen(sum.from)} – {shortWhen(sum.to)}{/if}
+								</span>
+								<span class="flex-1"></span>
+								<button type="button" class="pressable rounded-full px-2.5 py-1 text-xs text-muted hover:bg-hover hover:text-fg coarse:min-h-11" onclick={() => (openEarlier = true)} data-testid="chat-earlier-open">Show all</button>
+							</div>
+							{#if sum.asks.length}
+								<p class="mt-2 text-xs text-subtle">You asked</p>
+								<ul class="mt-0.5 space-y-0.5 text-sm text-muted">
+									{#each sum.asks as a, i (i)}<li class="truncate" title={a}>• {a}</li>{/each}
+								</ul>
+							{/if}
+							{#if sum.latest}
+								<p class="mt-2 text-xs text-subtle">Latest result</p>
+								<p class="mt-0.5 line-clamp-2 text-sm text-muted" title={sum.latest}>{sum.latest}</p>
+							{/if}
+						</section>
+					{:else if entry.kind === 'cycles'}
+						{@const n = cycleCount(entry.rows)}
+						<button
+							type="button"
+							class="pressable -ml-1 inline-flex items-center gap-2 rounded-full py-1 pl-1 pr-3 text-sm text-subtle hover:text-fg coarse:min-h-11"
+							data-testid="cycles-folded"
+							onclick={() => (openCycles = new Set([...openCycles, entry.key]))}
+						>
+							<Icon name="retry" size={13} class="shrink-0" />{n} earlier cycle{n === 1 ? '' : 's'} · show
+						</button>
+					{:else}
+					{@const item = entry.row.it}
+					{@const idx = entry.row.idx}
 					{#if stamps.get(idx)}
 						<p class="pt-1 text-center text-micro text-subtle" data-testid="time-stamp">{stamps.get(idx)}</p>
 					{/if}
@@ -796,6 +897,7 @@
 								{@render fileStack(live.files[m.task_id] ?? [])}
 							</div>
 						{/if}
+					{/if}
 					{/if}
 					{/if}
 				{/each}
