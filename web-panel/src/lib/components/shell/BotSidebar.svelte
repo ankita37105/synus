@@ -303,17 +303,28 @@
 	// it archived (its chats and memory stay) so Settings > Bots can still bring it back.
 	let deleteBotFor = $state<Bot | null>(null);
 	let deleteBotBusy = $state(false);
+	// deleting the main bot first needs a new main bot: the hub refuses to archive the default (409)
+	let successorId = $state('');
+	const successors = $derived(deleteBotFor?.is_default ? bots.active.filter((x) => x.id !== deleteBotFor?.id) : []);
+	function askDeleteBot(b: Bot) {
+		successorId = b.is_default ? (bots.active.find((x) => x.id !== b.id)?.id ?? '') : '';
+		deleteBotFor = b;
+	}
 	async function confirmDeleteBot() {
 		const b = deleteBotFor;
 		if (!b) return;
+		const next = b.is_default ? bots.active.find((x) => x.id === successorId) : undefined;
+		if (b.is_default && !next) return;
 		deleteBotBusy = true;
 		try {
+			const wasOnScreen = bots.currentId === b.id;
+			if (next) await bots.makeMain(next.id);
 			await bots.archive(b.id);
 			deleteBotFor = null;
-			toast.ok(`${b.name} deleted`);
-			if (bots.currentId === b.id) {
+			toast.ok(next ? `${b.name} deleted; ${next.name} is your main bot` : `${b.name} deleted`);
+			if (wasOnScreen) {
 				onnavigate?.();
-				void goto(botHref(bots.default ?? 'default'));
+				void goto(next ? botHref(next) : botHref(bots.default ?? 'default'));
 			}
 		} catch (err) {
 			toast.err(err);
@@ -468,7 +479,8 @@
 		onnavigate?.();
 		openSettings(section);
 	}
-	const accountLinks = $derived<{ href: string; label: string; icon: IconName }[]>([
+	const accountLinks = $derived<{ href: string; label: string; icon: IconName; badge?: number }[]>([
+		{ href: '/activity', label: 'Inbox', icon: 'activity', badge: app.waitingCount },
 		{ href: '/settings', label: 'Settings', icon: 'sliders' },
 		{ href: '/servers', label: 'Servers', icon: 'server' },
 		{ href: '/fleet', label: 'Fleet', icon: 'layers' },
@@ -577,7 +589,10 @@
 			data-testid="user-menu-{l.label.toLowerCase()}"
 			onclick={() => { close(); onnavigate?.(); }}
 		>
-			<Icon name={l.icon} size={14} class="text-muted" />{l.label}
+			<Icon name={l.icon} size={14} class="text-muted" /><span class="flex-1">{l.label}</span>
+			{#if l.badge && l.badge > 0}
+				<span class="flex h-4 min-w-4 items-center justify-center rounded-full bg-waiting px-1 text-[10px] font-semibold text-on-waiting">{l.badge}<span class="sr-only"> waiting for you</span></span>
+			{/if}
 		</a>
 	{/each}
 	<div class="my-1 border-t border-border"></div>
@@ -629,8 +644,19 @@
 		<button type="button" role="menuitem" class={itemCls} data-testid="bot-hide" onclick={() => { close(); void patchBot(b, { hidden: !b.hidden }); }}>
 			<Icon name={b.hidden ? 'eye' : 'eye-off'} size={14} class="text-muted" />{b.hidden ? 'Show in sidebar' : 'Hide'}
 		</button>
+	{/if}
+	{#if !b.archived_at}
+		{@const onlyBot = b.is_default && bots.active.filter((x) => x.id !== b.id).length === 0}
 		<div class="my-1 border-t border-border"></div>
-		<button type="button" role="menuitem" class="{itemCls} text-danger" data-testid="bot-delete" onclick={() => { close(); deleteBotFor = b; }}>
+		<button
+			type="button"
+			role="menuitem"
+			class="{itemCls} text-danger {onlyBot ? 'opacity-50' : ''}"
+			data-testid="bot-delete"
+			disabled={onlyBot}
+			title={onlyBot ? 'Make another bot first' : undefined}
+			onclick={() => { close(); askDeleteBot(b); }}
+		>
 			<Icon name="trash" size={14} />Delete bot
 		</button>
 	{/if}
@@ -752,23 +778,7 @@
 		</div>
 	</div>
 
-	<nav class="px-2 pb-1" aria-label="Main">
-		<a
-			href="/activity"
-			onclick={onnavigate}
-			aria-current={path.startsWith('/activity') ? 'page' : undefined}
-			class="{rowCls} {path.startsWith('/activity') ? 'is-on text-fg' : 'text-muted hover:text-fg'}"
-			data-testid="sidebar-inbox"
-		>
-			<Icon name="activity" size={15} />
-			<span class="flex-1">Inbox</span>
-			{#if app.waitingCount > 0}
-				<span class="flex h-4 min-w-4 items-center justify-center rounded-full bg-waiting px-1 text-[10px] font-semibold text-on-waiting">{app.waitingCount}<span class="sr-only"> waiting for you</span></span>
-			{/if}
-		</a>
-	</nav>
-
-	<div class="relative min-h-0 flex-1">
+	<div class="relative min-h-0 flex-1" role="navigation" aria-label="Main">
 	<div class="sb-body h-full overflow-y-auto overscroll-auto px-2 pb-2" data-testid="sidebar-body" bind:this={bodyEl}>
 		<!-- Bots: the main bot first, then every bot outside a project (pinned tiles, folders) -->
 		{#if mainShown || shown.length || !searching}
@@ -1106,9 +1116,20 @@
 	<p class="text-sm text-muted" data-testid="bot-delete-text">
 		{deleteBotFor?.name} leaves your sidebar and stops working: its routines and chat apps stop using it. Its chats stay saved, and you can restore it from Settings › Bots.
 	</p>
+	{#if deleteBotFor?.is_default}
+		<fieldset class="mt-3" data-testid="bot-delete-successor">
+			<legend class="mb-1 text-sm font-medium text-fg">Which bot becomes your main bot?</legend>
+			{#each successors as x (x.id)}
+				<label class="flex cursor-pointer items-center gap-2 py-1 text-sm text-fg">
+					<input type="radio" name="new-main-bot" value={x.id} bind:group={successorId} />
+					<span class="truncate">{x.name}</span>
+				</label>
+			{/each}
+		</fieldset>
+	{/if}
 	{#snippet footer()}
 		<Button variant="ghost" onclick={() => (deleteBotFor = null)}>Cancel</Button>
-		<Button variant="danger" loading={deleteBotBusy} onclick={confirmDeleteBot}>Delete bot</Button>
+		<Button variant="danger" loading={deleteBotBusy} disabled={!!deleteBotFor?.is_default && !successorId} onclick={confirmDeleteBot}>Delete bot</Button>
 	{/snippet}
 </Modal>
 

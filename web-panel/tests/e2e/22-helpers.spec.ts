@@ -54,20 +54,16 @@ test.afterAll(async () => {
 	await ctx?.close();
 });
 
-test('the transcript shows at most 3 file cards, then "+N more files"', async () => {
+test('the transcript shows one "N files" line, and the Files panel lists every file', async () => {
 	const stack = page.getByTestId('file-cards').last();
 	await expect(stack).toBeVisible();
-	const cards = stack.getByTestId('file-card');
-	expect(await cards.count()).toBeGreaterThan(0);
-	expect(await cards.count()).toBeLessThanOrEqual(3);
-	await expect(stack.getByTestId('more-files')).toHaveText(/^\+\d+ more files/);
-	const more = Number(/^\+(\d+)/.exec((await stack.getByTestId('more-files').textContent()) ?? '')?.[1]);
-	expect(more).toBeGreaterThanOrEqual(1);
-	// the rest sit behind the Files panel, which lists every file
+	await expect(stack.getByTestId('file-card')).toHaveCount(0);
+	await expect(stack.getByTestId('more-files')).toHaveText(/^\s*\d+ files · open Files/);
+	const total = Number(/(\d+) files/.exec((await stack.getByTestId('more-files').textContent()) ?? '')?.[1]);
+	expect(total).toBeGreaterThanOrEqual(2);
 	await stack.getByTestId('more-files').click();
 	await expect(page.getByTestId('files-list')).toBeVisible();
-	const shown = await cards.count();
-	await expect.poll(() => page.getByTestId('files-list').getByTestId('file-card').count()).toBeGreaterThan(shown);
+	await expect.poll(() => page.getByTestId('files-list').getByTestId('file-card').count()).toBeGreaterThanOrEqual(total);
 	await page.keyboard.press('Escape');
 });
 
@@ -141,7 +137,8 @@ test('the message box works after the helper finished; a follow-up starts a "Fol
 	await expect(page.getByText(/picking up where I left off/)).toBeVisible({ timeout: 30_000 });
 
 	// and it is a task of its own, titled "Follow-up · <helper>", listed under Activity
-	await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /Inbox/ }).click();
+	await page.getByTestId('user-menu').click();
+	await page.getByTestId('user-menu-inbox').click();
 	await expect(page).toHaveURL(/\/activity$/);
 	await expect(page.getByRole('button', { name: /^Done/ })).toBeVisible();
 	await page.getByRole('button', { name: /^Done/ }).click();

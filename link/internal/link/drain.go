@@ -273,7 +273,7 @@ func (h *Handler) resumeParked(t *taskState) {
 	t.mu.Unlock()
 	t.resuming.Store(false)
 	h.runs().putTask(&savedTask{TaskID: t.taskID, ThreadID: t.threadID, SessionKey: t.sessionKey, RunID: runID, LastSeq: -1, Mode: t.mode, Model: t.model,
-		MessageID: t.messageID, StartedAt: time.Now().Unix(), WorkDir: t.workDir, ReportKey: t.reportKey, RoutineKey: t.routineKey})
+		MessageID: t.messageID, StartedAt: time.Now().Unix(), WorkDir: t.workDir, ReportKey: t.reportKey, RoutineKey: t.routineKey, Bypass: t.bypass})
 	h.Log.Info("task continued after the update", "task_id", t.taskID, "run_id", runID)
 	h.sendStream(event(t, KindStep, map[string]any{
 		"step_id": "update-" + t.taskID, "title": "Server updated, continuing", "state": "done", "tool": "",

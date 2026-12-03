@@ -881,6 +881,19 @@ func (o *Orch) steerTask(ctx context.Context, userID string, task contracts.Task
 		o.IndexMessageAsync(userID, msg)
 	}
 	o.link.Emit(ctx, userID, msg.ThreadID, wire.KindMessage, wire.MessageOf(msg))
+	// The server passed it as the answer to the agent's open question: it was read right now
+	// (the link's own steer_read can arrive before the message is saved).
+	var acked struct {
+		Answered bool `json:"answered"`
+	}
+	if json.Unmarshal(res.ack.Raw, &acked) == nil && acked.Answered {
+		at := time.Now().UTC()
+		if marked, err := o.st.MarkMessagesRead(ctx, userID, msg.ThreadID, task.ID, []string{msg.ID}, at); err == nil && len(marked) > 0 {
+			o.link.Emit(ctx, userID, msg.ThreadID, wire.KindMessageRead, map[string]any{
+				"task_id": task.ID, "thread_id": msg.ThreadID, "message_ids": marked, "read_at": at.Unix(),
+			})
+		}
+	}
 	return true, nil
 }
 

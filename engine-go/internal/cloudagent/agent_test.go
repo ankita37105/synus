@@ -562,7 +562,7 @@ func TestCloseCancelsRuns(t *testing.T) {
 	<-c.started
 	h.agent.Close()
 	cur, _ := h.st.GetTask(context.Background(), h.user, tk.ID)
-	if cur.Status != contracts.TaskFailed || !strings.Contains(cur.Error, "restarted") {
+	if cur.Status != contracts.TaskRunning || cur.Error != InterruptedMarker { // left unfinished for the next hub process
 		t.Errorf("status=%s error=%q", cur.Status, cur.Error)
 	}
 	if err := h.start(h.task("late"), c); err == nil {

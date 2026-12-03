@@ -6,6 +6,8 @@
 	import type { AgentStatus, SubAgent } from '$lib/api/types';
 	import { agents } from '$lib/state/agents.svelte';
 	import { app } from '$lib/state/app.svelte';
+	import { live } from '$lib/state/live.svelte';
+	import { isHelperVisible } from '$lib/util/staleHelpers';
 	import { bots, botHref } from '$lib/state/bots.svelte';
 	import { helpers, type HelperRef } from '$lib/state/helpers.svelte';
 	import Icon from '../Icon.svelte';
@@ -45,8 +47,10 @@
 			const th = threads.get(threadId);
 			if (!th) continue;
 			const bot = botId ?? bots.botOf(th)?.id ?? def ?? '';
+			const st = live.tasks[taskId]?.status;
+			const taskRunning = st === 'running' || st === 'queued' || st === 'waiting';
 			for (const a of agents.list(taskId)) {
-				if (!SHOWN.includes(a.status) || helpers.isDismissed(keyOf(a))) continue;
+				if (!SHOWN.includes(a.status) || helpers.isDismissed(keyOf(a)) || !isHelperVisible(a, taskRunning)) continue;
 				const href =
 					a.kind === 'task'
 						? `${botHref(bot)}/live/${encodeURIComponent(a.id)}`

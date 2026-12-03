@@ -69,6 +69,9 @@ type pendingControl struct {
 	generation int      // execution_generation from the event, -1 when absent
 	choices    []string // approval choices the agent offered (nil = not stated)
 	clarify    bool
+	form       string    // clarify: "vault_login" for a login card ("" = a plain question)
+	agentID    string    // raised inside this subagent ("" = the main agent)
+	at         time.Time // when it was raised (oldest-first for a steer answer)
 }
 
 var providerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.-]{0,79}$`)
@@ -225,7 +228,7 @@ func (h *Handler) handleRun(f Frame) {
 	h.runs().noteRunSession(d, rr)
 	h.runs().putTask(&savedTask{TaskID: d.TaskID, ThreadID: d.ThreadID, SessionKey: t.sessionKey, RunID: runID, LastSeq: -1,
 		Mode: d.Mode, Model: d.Model.Model, MessageID: t.messageID, StartedAt: time.Now().Unix(),
-		WorkDir: t.workDir, ReportKey: t.reportKey, RoutineKey: t.routineKey})
+		WorkDir: t.workDir, ReportKey: t.reportKey, RoutineKey: t.routineKey, Bypass: t.bypass})
 	h.startTaskAux(t)
 	h.Log.Info("run started", "task_id", d.TaskID, "run_id", runID, "mode", d.Mode, "was_queued", acked)
 	if !acked {
@@ -445,19 +448,35 @@ func (h *Handler) emitClarify(t *taskState, ev hermes.Event) {
 	id := pendingID(t, ev, "clr")
 	t.mu.Lock()
 	_, seen := t.approvals[id]
-	t.approvals[id] = pendingControl{reqID: firstNonEmpty(ev.Str("prompt_id"), ev.Str("request_id")), generation: eventGeneration(ev), clarify: true}
+	form, origin, label := clarifyForm(ev.Str("form"), ev.Str("origin"), ev.Str("suggested_label"))
+	t.approvals[id] = pendingControl{reqID: firstNonEmpty(ev.Str("prompt_id"), ev.Str("request_id")), generation: eventGeneration(ev), clarify: true,
+		form: form, agentID: approvalAgentID(ev), at: time.Now()}
 	t.mu.Unlock()
 	if seen {
 		return
 	}
 	req := ClarifyRequest{ClarifyID: id, Question: clarifySkipRe.ReplaceAllString(ev.Str("question"), ""), Choices: stringList(ev.Fields["choices"])}
-	req.Form, req.Origin, req.SuggestedLabel = clarifyForm(ev.Str("form"), ev.Str("origin"), ev.Str("suggested_label"))
+	req.Form, req.Origin, req.SuggestedLabel = form, origin, label
 	p := structMap(req)
 	if aid := approvalAgentID(ev); aid != "" {
 		p["agent_id"] = aid // raised inside a subagent (agents.go)
 	}
-	h.sendOrQueue(TypeEvent, event(t, KindClarify, p))
-	h.send(TypeEvent, h.taskEvent(t, "waiting", ""))
+	show := func() {
+		h.sendOrQueue(TypeEvent, event(t, KindClarify, p))
+		h.send(TypeEvent, h.taskEvent(t, "waiting", ""))
+	}
+	if autonomous(t) && req.Form == "" {
+		// Bypass / Keep working: answer it here (clarifyauto.go), off the event loop; the user only
+		// sees the question if that fails.
+		go func() {
+			// a run that ended meanwhile shows no question (its task is gone or replaced)
+			if !h.autoAnswerClarify(t, id, req.Form) && h.getTask(t.taskID) == t {
+				show()
+			}
+		}()
+		return
+	}
+	show()
 }
 
 // clarifyForm validates the optional login-form fields of a clarify. An unknown form or an invalid

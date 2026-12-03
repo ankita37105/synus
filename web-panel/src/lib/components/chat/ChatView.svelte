@@ -35,7 +35,6 @@
 	import Spinner from '$lib/components/Spinner.svelte';
 	import Dot from '$lib/components/Dot.svelte';
 	import Icon from '$lib/components/Icon.svelte';
-	import FileCard from '$lib/components/FileCard.svelte';
 	import FilesPanel from '$lib/components/FilesPanel.svelte';
 	import TaskAnnouncer from '$lib/components/TaskAnnouncer.svelte';
 	import PreviewPanel from '$lib/components/PreviewPanel.svelte';
@@ -636,17 +635,17 @@
 
 <svelte:head><title>{thread?.title ?? 'Chat'} · Synus</title></svelte:head>
 
-<!-- files a run made: the first few as cards, the rest behind the Files panel (no wall of cards) -->
+<!-- files a run made: one compact line that opens the Files panel (no cards in the chat) -->
 {#snippet fileStack(files: FileInfo[])}
-	{#each files.slice(0, 3) as f (f.id)}<FileCard file={f} />{/each}
-	{#if files.length > 3}
+	{#if files.length}
 		<button
 			type="button"
-			class="label w-full rounded-card border border-border px-3.5 py-2 coarse:min-h-11 text-left text-muted transition-colors hover:bg-surface hover:text-fg"
+			class="label inline-flex items-center gap-2 rounded-full border border-border px-3.5 py-1.5 coarse:min-h-11 text-left text-muted transition-colors hover:bg-surface hover:text-fg"
 			data-testid="more-files"
 			onclick={() => (filesOpen = true)}
 		>
-			+{files.length - 3} more files · open Files
+			<Icon name="file" size={13} />
+			{files.length} {files.length === 1 ? 'file' : 'files'} · open Files
 		</button>
 	{/if}
 {/snippet}

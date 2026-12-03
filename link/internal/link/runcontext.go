@@ -212,6 +212,7 @@ func runInstructionsAt(d RunData, nodeID string, roster []rosterModel, agentHome
 	addMissionBlock(&sb, d.Mission, firstNonEmpty(d.reportKey, d.TaskID), dir)
 	addRoutineBlock(&sb, d.Routine, d.routineKey)
 	addFollowUpBlock(&sb, d.FollowUp)
+	addAutonomyBlock(&sb, d)
 	return strings.TrimRight(sb.String(), "\n")
 }
 
@@ -256,7 +257,22 @@ func addWorkFolderLine(sb *strings.Builder, dir string, isProject bool) {
 	if !isProject {
 		fmt.Fprintf(sb, "(This chat's own folder: `mkdir -p %s` if missing.)\n", dir)
 	}
-	sb.WriteString("\"The project folder\" in the user's words means this folder. Work there with absolute paths; do not search the filesystem for another one.")
+	sb.WriteString("\"The project folder\" in the user's words means this folder. Work there with absolute paths; do not search the filesystem for another one. " +
+		"Save every file you or your helpers make inside this one folder (subfolders are fine), never in other places like ~/synus/outputs, so the user finds all of it in one spot.")
+}
+
+// addAutonomyBlock tells a Bypass or Keep working run not to stop for questions (clarifyauto.go
+// answers any that slip through).
+func addAutonomyBlock(sb *strings.Builder, d RunData) {
+	if !bypassOn(d) && d.Mission == nil {
+		return
+	}
+	if sb.Len() > 0 {
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString("Work on your own: the user turned on Bypass / Keep working and does not want to be asked. Do not use clarify to ask questions or offer choices; " +
+		"decide yourself, take the best path you can carry out, and keep going. Only a CAPTCHA, a phone or SMS check, a payment or the user's own login needs them: " +
+		"skip that part, work around it, and list it at the end of your report.")
 }
 
 // addIDLines writes "Thread id: <id>" and "Task id: <id>", each on its own line (the agent's cron

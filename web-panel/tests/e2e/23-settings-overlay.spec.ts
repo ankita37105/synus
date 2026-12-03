@@ -75,7 +75,7 @@ test.describe('Settings overlay', () => {
 
 	test('links to /settings/* open the window in place', async ({ page }) => {
 		await page.goto('/chat/new');
-		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Connectors' }).click();
+		await page.locator('[data-testid="sidebar-connectors"]:visible').click();
 		await expect(title(page)).toHaveText('Connectors');
 		await expect(page).toHaveURL(/\/b\/[^?]+\?settings=connectors$/);
 	});

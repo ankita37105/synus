@@ -38,7 +38,7 @@ test.describe('connectors', () => {
 		const { ctx, page } = await signup(browser, 'browse@example.com');
 		await hooks(page);
 
-		await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Connectors' }).click();
+		await page.locator('[data-testid="sidebar-connectors"]:visible').click();
 		await expect(page).toHaveURL(/settings=connectors$/);
 		await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Connectors' })).toHaveAttribute('aria-current', 'page');
 		await expect(page.getByTestId('no-connectors')).toBeVisible();

@@ -22,7 +22,10 @@ async function setup(browser: Browser, email: string) {
 }
 
 const col = (page: Page, status: string) => page.locator(`[data-testid="board-column"][data-status="${status}"]`);
-const nav = (page: Page) => page.getByRole('navigation', { name: 'Main' });
+const openInbox = async (page: Page) => {
+	await page.getByTestId('user-menu').click();
+	await page.getByTestId('user-menu-inbox').click();
+};
 
 test.describe('board, Inbox, work log and brief', () => {
 	test('project board: add, move, Blocked needs a reason, drag and drop; the Inbox lists the blocked item', async ({ browser }) => {
@@ -75,7 +78,7 @@ test.describe('board, Inbox, work log and brief', () => {
 		await expect(col(page, 'done').getByTestId('board-card').filter({ hasText: 'Draft the launch checklist' })).toBeVisible();
 
 		// the Inbox (the Activity page) lists both blocked items with their reasons
-		await nav(page).getByRole('link', { name: /Inbox/ }).click();
+		await openInbox(page);
 		await expect(page).toHaveURL(/\/activity$/);
 		await expect(page.getByRole('heading', { level: 1, name: 'Inbox' })).toBeVisible();
 		const inbox = page.getByTestId('inbox-blocked');
@@ -128,7 +131,7 @@ test.describe('board, Inbox, work log and brief', () => {
 
 	test('the brief card shows its sections, then a quiet day', async ({ browser }) => {
 		const { ctx, page } = await setup(browser, 'brief@example.com');
-		await nav(page).getByRole('link', { name: /Inbox/ }).click();
+		await openInbox(page);
 		// nothing is blocked yet on a fresh account (no board opened): only "what happened"
 		const brief = page.getByTestId('inbox-brief').getByTestId('brief-card');
 		await expect(brief).toHaveAttribute('data-quiet', 'false');

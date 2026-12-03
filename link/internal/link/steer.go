@@ -50,6 +50,15 @@ func (h *Handler) handleSteer(f Frame) {
 		h.ack(f, errors.New("the run is not ready to take a message yet"), map[string]any{"code": CodeBusy})
 		return
 	}
+	// The run is stopped on a question it asked: the message is the answer, so it reaches the
+	// agent now instead of queueing behind the question (clarifyauto.go).
+	if h.answerOpenClarify(t, runID, text) {
+		if d.MessageID != "" {
+			h.sendStream(event(t, KindSteerRead, map[string]any{"message_ids": []string{d.MessageID}, "at": nowMS()}))
+		}
+		h.ack(f, nil, map[string]any{"message_id": d.MessageID, "answered": true})
+		return
+	}
 	ctx, cancel := context.WithTimeout(h.base(), 15*time.Second)
 	defer cancel()
 	err := h.Agent.Steer(ctx, runID, text, d.MessageID)

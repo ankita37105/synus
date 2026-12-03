@@ -33,8 +33,10 @@ test('subagent task shows steps, 2 subagents, an approval; approve -> done', asy
 	await expect(page.getByText('sudo nginx -s reload')).toBeVisible();
 	await expect(page.getByText('Waiting for you').first()).toBeVisible();
 
-	// the sidebar Activity badge reflects the waiting task
-	await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /Inbox/ })).toContainText('1');
+	// the account menu's Inbox item shows the waiting count
+	await page.getByTestId('user-menu').click();
+	await expect(page.getByTestId('user-menu-inbox')).toContainText('1');
+	await page.keyboard.press('Escape');
 	await page.getByRole('button', { name: 'Allow once' }).click();
 	await expect(page.getByText('Approved', { exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Allow once' })).toHaveCount(0);

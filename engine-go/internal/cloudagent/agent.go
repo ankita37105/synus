@@ -156,6 +156,9 @@ type Input struct {
 	// SkillHints is a ready-made list of skills relevant to this message
 	// (skills.Index.Hints), shown in the system prompt. May be empty.
 	SkillHints string
+	// Resumed: this run continues a task the previous hub process left unfinished (a redeploy
+	// or a crash). The model is told to pick up where it stopped instead of starting over.
+	Resumed bool
 }
 
 // Fallback is one alternative model for a run.
@@ -400,14 +403,27 @@ func (a *Agent) execute(ctx context.Context, r *run) {
 	defer r.clock.stop()
 
 	running := contracts.TaskRunning
-	if _, ok := a.patch(r, contracts.TaskPatch{Status: &running}); !ok {
+	startPatch := contracts.TaskPatch{Status: &running}
+	if r.in.Resumed {
+		none := "" // clear InterruptedMarker
+		startPatch.Error = &none
+	}
+	if _, ok := a.patch(r, startPatch); !ok {
 		return // stopped or deleted before it began
 	}
 
 	msgs, err := a.conversation(ctx, r)
 	if err != nil {
+		if ctx.Err() != nil {
+			a.ended(ctx, r, nil) // shutting down (or stopped) while loading: not a failure
+			return
+		}
 		a.fail(r, "", "could not load the conversation")
 		return
+	}
+	if r.in.Resumed && len(msgs) > 0 && msgs[0].Role == "system" {
+		msgs[0].Content += "\n" + resumeNote
+		a.step(r, t.ID+"-resumed", "Picked up where it left off after a Synus update", "done", "", "", time.Now())
 	}
 	var specs []llm.Tool
 	for _, s := range a.cfg.Tools.Specs() {
@@ -945,7 +961,14 @@ func (a *Agent) ended(ctx context.Context, r *run, b *bubble) {
 	case errors.Is(cause, errTimeout):
 		a.fail(r, "Time limit", fmt.Sprintf("stopped after %d minutes", int(MaxDuration/time.Minute)))
 	default:
-		a.finish(r, contracts.TaskFailed, "the hub restarted while the task was running")
+		// The hub is shutting down (a redeploy). The task stays unfinished on purpose: the next
+		// hub process continues it (httpapi resumeCloudTasks), so the user sees a pause, not a failure.
+		// The marker tells the next process this task is free to continue (a task without it may
+		// still be running in another hub process during a rolling deploy).
+		mark := InterruptedMarker
+		a.patch(r, contracts.TaskPatch{Error: &mark})
+		a.step(r, fmt.Sprintf("%s-pause-%d", r.in.Task.ID, time.Now().Unix()), "Synus is updating; this continues in a moment", "done", "",
+			"The work pauses while Synus restarts and picks up where it left off.", time.Now())
 	}
 }
 
@@ -1042,3 +1065,13 @@ func (a *Agent) Active(userID string) int {
 	defer a.mu.Unlock()
 	return a.perUsr[userID]
 }
+
+// resumeNote is added to the system prompt of a run that continues after a hub restart.
+const resumeNote = "Note: Synus was updated while you were working on the user's latest request, and your work was interrupted. " +
+	"Continue that same request now from where you stopped: your earlier reply text (if any) is in the history above, so do not repeat it " +
+	"or start over, and do not mention the interruption unless it matters. Tool results from before the update are gone: re-check only what you need, " +
+	"and never repeat an action that changes something outside Synus (sending a message or email, posting, buying, deleting) without first checking it did not already happen."
+
+// InterruptedMarker is the error text of a cloud task a hub shutdown paused (status stays
+// running): the next hub process continues exactly these (httpapi cloud_resume.go).
+const InterruptedMarker = "synus:interrupted-by-restart"

@@ -1,4 +1,4 @@
-import { test, expect, type Browser } from '@playwright/test';
+import { test, expect, type Browser, type Page } from '@playwright/test';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
@@ -63,22 +63,34 @@ test('image attachment: thumbnail in the message, lightbox with zoom, Escape, fo
 	await ctx.close();
 });
 
+// the chat shows one "N files" line; the cards are in the Files panel
+async function filesDialog(page: Page) {
+	await page.getByTestId('files-button').click();
+	return page.getByRole('dialog', { name: 'Files in this chat' });
+}
+
 test('file cards: Slides label, agent-created image thumbnail with Open, PDF with Open', async ({ browser }) => {
 	const { ctx, page } = await setup(browser, 'cards@example.com');
 	await page.getByLabel('Message').fill('Make me a slide deck about our launch');
 	await page.getByRole('button', { name: 'Send' }).click();
 	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
-	const pptx = page.getByTestId('file-card').filter({ hasText: 'deck.pptx' });
+	await expect(page.getByTestId('file-cards').getByTestId('more-files')).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByTestId('file-cards').getByTestId('file-card')).toHaveCount(0);
+	let dlg = await filesDialog(page);
+	const pptx = dlg.getByTestId('file-card').filter({ hasText: 'deck.pptx' });
 	await expect(pptx).toBeVisible({ timeout: 30_000 });
 	await expect(pptx.getByTestId('file-kind')).toContainText('Slides');
 	await expect(pptx.getByTestId('file-open')).toHaveCount(0); // only PDFs and images open in a tab
 	await expect(pptx.getByTestId('file-download')).toBeVisible();
+	await page.keyboard.press('Escape');
 
 	// a message sent during a run joins that run: wait for it to finish to start a new task
 	await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0, { timeout: 30_000 });
 	await page.getByLabel('Message').fill('Now draw a picture of a gradient');
 	await page.getByRole('button', { name: 'Send' }).click();
-	const pic = page.getByTestId('file-card').filter({ hasText: 'picture.png' });
+	await expect(page.getByTestId('file-cards').getByTestId('more-files')).toHaveCount(2, { timeout: 30_000 });
+	dlg = await filesDialog(page);
+	const pic = dlg.getByTestId('file-card').filter({ hasText: 'picture.png' });
 	await expect(pic).toBeVisible({ timeout: 30_000 });
 	const thumb = pic.getByRole('img', { name: 'picture.png' });
 	await expect(thumb).toBeVisible();
@@ -90,12 +102,15 @@ test('file cards: Slides label, agent-created image thumbnail with Open, PDF wit
 	await tab.waitForLoadState();
 	expect(tab.url().startsWith('blob:')).toBe(true);
 	await tab.close();
+	await page.keyboard.press('Escape');
 
 	// a message sent during a run joins that run: wait for it to finish to start a new task
 	await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0, { timeout: 30_000 });
 	await page.getByLabel('Message').fill('Write a pdf summary');
 	await page.getByRole('button', { name: 'Send' }).click();
-	const pdf = page.getByTestId('file-card').filter({ hasText: 'report.pdf' });
+	await expect(page.getByTestId('file-cards').getByTestId('more-files')).toHaveCount(3, { timeout: 30_000 });
+	dlg = await filesDialog(page);
+	const pdf = dlg.getByTestId('file-card').filter({ hasText: 'report.pdf' });
 	await expect(pdf).toBeVisible({ timeout: 30_000 });
 	await expect(pdf.getByTestId('file-kind')).toContainText('PDF');
 	await expect(pdf.getByTestId('file-open')).toBeVisible();

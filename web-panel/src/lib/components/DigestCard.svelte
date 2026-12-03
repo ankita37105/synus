@@ -1,6 +1,11 @@
 <script module lang="ts">
 	import type { DigestItem } from '$lib/api/types';
 
+	/** a task title without the "[Attached file: …]" markers a message carries (also a cut-off one) */
+	export function cleanTitle(t: string | undefined): string {
+		return (t ?? '').replace(/\s*\[Attached file:[^\]]*(\]|$)/g, '').trim();
+	}
+
 	/** one calm line for a finished task: its first real sentence, plain text, short */
 	export function digestLine(summary: string | undefined, max = 180): string {
 		if (!summary) return '';
@@ -94,9 +99,9 @@
 						<span class="mt-[7px]"><Dot state={dot(it.status)} size={7} /></span>
 						<div class="min-w-0 flex-1">
 							{#if onopen}
-								<button type="button" class="block max-w-full truncate text-left text-sm text-fg hover:underline" onclick={() => onopen?.(it.task_id)}>{it.title || 'Task'}</button>
+								<button type="button" class="block max-w-full truncate text-left text-sm text-fg hover:underline" onclick={() => onopen?.(it.task_id)}>{cleanTitle(it.title) || 'Task'}</button>
 							{:else}
-								<p class="truncate text-sm text-fg">{it.title || 'Task'}</p>
+								<p class="truncate text-sm text-fg">{cleanTitle(it.title) || 'Task'}</p>
 							{/if}
 							{#if line}<p class="text-sm text-muted">{line}</p>{/if}
 							{#if it.status === 'failed'}<p class="text-xs text-danger">Did not finish</p>{/if}

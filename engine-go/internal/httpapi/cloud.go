@@ -79,6 +79,7 @@ func (s *server) initCloud() {
 	s.orch.SetCloudRunner(s) // routine runs of cloud bots (cloud_routine.go)
 	s.orch.SetCloudBotStarter(s.startCloudBotTask)
 	s.orch.SetCloudInjector(s.cloud.Inject)
+	s.startCloudResume() // cloud tasks a redeploy interrupted continue (cloud_resume.go)
 	go func() {
 		<-s.deps.Link.Done()
 		s.cloud.Close()

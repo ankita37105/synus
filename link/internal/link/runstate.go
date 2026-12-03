@@ -45,6 +45,9 @@ type savedTask struct {
 	ReportKey  string `json:"report_key,omitempty"` // mission cycle report key (mission.go)
 	// RoutineKey is a routine run's synus-routine report key (routine.go).
 	RoutineKey string `json:"routine_key,omitempty"`
+	// Bypass: the run has Bypass permissions (kept so a re-attached run still answers its own
+	// questions, clarifyauto.go).
+	Bypass bool `json:"bypass,omitempty"`
 	// Resume is set while the task is parked for an update (drain.go): it is continued on the same
 	// session after the update, also when the link itself was replaced.
 	Resume *resumeIntent `json:"resume,omitempty"`
@@ -273,7 +276,7 @@ func (h *Handler) ResumeRuns() {
 			taskID: st.TaskID, threadID: st.ThreadID, sessionKey: st.SessionKey, mode: st.Mode, model: st.Model, runID: st.RunID,
 			messageID: firstNonEmpty(st.MessageID, "m_"+st.TaskID), lastSeq: st.LastSeq,
 			approvals: map[string]pendingControl{}, stepTitle: map[string]string{},
-			workDir: st.WorkDir, reportKey: st.ReportKey, routineKey: st.RoutineKey,
+			workDir: st.WorkDir, reportKey: st.ReportKey, routineKey: st.RoutineKey, bypass: st.Bypass,
 		}
 		h.mu.Lock()
 		if h.tasks == nil {

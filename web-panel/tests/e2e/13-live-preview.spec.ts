@@ -104,7 +104,9 @@ test('a message sent while the task runs joins it: Send next to Stop, Enter send
 	await expect(stop).toHaveCount(0, { timeout: 30_000 });
 	await expect(page.getByTestId('task')).toHaveCount(1);
 	// the Word file shows once, under the last reply
-	await expect(page.getByTestId('file-card').filter({ hasText: 'report.docx' })).toHaveCount(1);
+	await expect(page.getByTestId('more-files')).toHaveCount(1);
+	await page.getByTestId('files-button').click();
+	await expect(page.getByRole('dialog', { name: 'Files in this chat' }).getByTestId('file-card').filter({ hasText: 'report.docx' })).toHaveCount(1);
 	await ctx.close();
 });
 
@@ -158,18 +160,12 @@ test('a web page the agent makes opens in the preview panel: sandboxed frame, Co
 	await panel.getByTestId('preview-tab-preview').click();
 	await expect(frame).toBeVisible();
 
-	// close, then reopen from the file card's Preview pill
+	// close; the chat holds no file cards, only the "N files" line
 	await panel.getByTestId('preview-close').click();
 	await expect(panel).toHaveCount(0);
-	const card = page.getByTestId('file-card').filter({ hasText: 'landing.html' });
-	await expect(card).toBeVisible();
-	await card.getByTestId('file-preview').click();
-	await expect(page.getByTestId('preview-panel')).toBeVisible();
-	await expect(page.getByTestId('preview-frame')).toHaveAttribute('sandbox', 'allow-scripts');
-	await page.keyboard.press('Escape');
-	await expect(page.getByTestId('preview-panel')).toHaveCount(0);
+	await expect(page.getByTestId('file-cards').getByTestId('file-card')).toHaveCount(0);
 
-	// the Files dialog has the Preview pill too and closes itself when it opens the panel
+	// the Files dialog has the Preview pill and closes itself when it opens the panel
 	await page.getByTestId('files-button').click();
 	const dlg = page.getByRole('dialog', { name: 'Files in this chat' });
 	await dlg.getByTestId('file-card').filter({ hasText: 'landing.html' }).getByTestId('file-preview').click();
