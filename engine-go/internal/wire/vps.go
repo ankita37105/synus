@@ -31,6 +31,7 @@ const (
 	CapRoutines        = "routines"         // run.routine + routine_report events (synus-routine quiet, Phase 2)
 	CapChannels        = "channels"         // run.thread_kind + run.roster + run.bot_message understood (Phase 3)
 	CapGatewayBots     = "gateway_bots"     // agent_config synus.gateway_bots + platforms.slack.enabled understood (Phase 7)
+	CapLiveOutput      = "live_output"      // run.live_output understood; the node sends step_output events
 )
 
 // HasCap reports whether caps contains c.

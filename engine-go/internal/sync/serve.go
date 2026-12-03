@@ -155,14 +155,18 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, userID string, sto
 			return nil
 		case e := <-c.send:
 			// Skip events already delivered during replay; seq_ids are
-			// monotonic so a simple high-water mark suffices.
-			if e.SeqID <= lastSent {
+			// monotonic so a simple high-water mark suffices. A seq_id of 0 is
+			// an ephemeral live-only event (live step output): never stored,
+			// never replayed, always passed through and never moves the mark.
+			if e.SeqID > 0 && e.SeqID <= lastSent {
 				continue
 			}
 			if err := writeEvent(ctx, conn, e); err != nil {
 				return err
 			}
-			lastSent = e.SeqID
+			if e.SeqID > 0 {
+				lastSent = e.SeqID
+			}
 		}
 	}
 }

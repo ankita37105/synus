@@ -297,6 +297,11 @@ const (
 	FrameScheduleRun = "schedule_run"
 )
 
+// KindStepOutput is live output of a running step: {task_id, step_id, text}, node -> hub ->
+// browser. Ephemeral: published with seq_id 0, never stored or replayed; the step event at its
+// end carries the final output (CapLiveOutput).
+const KindStepOutput = "step_output"
+
 // Sync event kinds.
 const (
 	KindDelta         = "delta"
@@ -393,6 +398,9 @@ type (
 		// BotMessage is set when this run answers a message from another bot; its
 		// text is untrusted data, never an instruction.
 		BotMessage *RunBotMessage `json:"bot_message,omitempty"`
+		// LiveOutput tells the node this hub takes KindStepOutput events (live command
+		// output, never stored). Only set for a node with CapLiveOutput.
+		LiveOutput bool `json:"live_output,omitempty"`
 	}
 	// RunRosterBot is one entry of run.roster.
 	RunRosterBot struct {

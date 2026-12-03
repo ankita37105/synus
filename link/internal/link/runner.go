@@ -136,6 +136,9 @@ func (h *Handler) handleRun(f Frame) {
 		h.ack(f, errors.New("invalid run payload"), nil)
 		return
 	}
+	if d.LiveOutput {
+		h.liveOutput.Store(true) // liveout.go: this hub takes live command output
+	}
 	rr, err := h.runs().buildRunRequestFor(d) // fresh session for a scheduled mission cycle (cyclesession.go)
 	if err == nil {
 		err = h.ensureHubProvider(d) // hub-stored key: route through the hub LLM proxy (hubllm.go)
@@ -252,7 +255,8 @@ func (h *Handler) dropTask(id string) {
 	delete(h.tasks, id)
 	h.mu.Unlock()
 	if t != nil {
-		forgetAgents(t) // agents.go
+		forgetAgents(t)     // agents.go
+		forgetLiveOutput(t) // liveout.go
 		t.mu.Lock()
 		cancel := t.cancel
 		t.mu.Unlock()
@@ -356,7 +360,8 @@ func (h *Handler) streamRun(t *taskState) {
 			}
 			done = h.mapEvent(t, ev)
 			if !done {
-				store.seq(t.taskID, ev.Seq, ev.Name != "message.delta")
+				// high-volume stream events (text deltas, live command output) save the seq throttled
+				store.seq(t.taskID, ev.Seq, ev.Name != "message.delta" && ev.Name != "tool.output")
 			}
 			return !done
 		})
@@ -602,6 +607,7 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 		}))
 	case "tool.completed":
 		id := stepID(ev)
+		h.endLiveStep(t, id) // liveout.go: the final output replaces the live text
 		state := "done"
 		if ev.Bool("error") {
 			state = "error"
@@ -641,6 +647,7 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 		h.sendStream(event(t, KindSubagentDelta, p))
 	case "tool.failed":
 		id := stepID(ev)
+		h.endLiveStep(t, id)
 		t.mu.Lock()
 		title := firstNonEmpty(t.stepTitle[id], ev.Str("tool"), ev.Str("tool_name"))
 		t.stepsDone++
@@ -650,6 +657,8 @@ func (h *Handler) mapEvent(t *taskState, ev hermes.Event) bool {
 			"detail": firstNonEmpty(ev.Str("error"), ev.Str("preview")), "elapsed_ms": int64(ev.Num("duration") * 1000),
 		}))
 		h.onStepBoundary(t)
+	case "tool.output":
+		h.onToolOutput(t, ev) // liveout.go
 	case "tool.progress":
 		tool := firstNonEmpty(ev.Str("tool"), ev.Str("tool_name"))
 		if d := firstNonEmpty(ev.Str("delta"), ev.Str("preview")); d != "" {

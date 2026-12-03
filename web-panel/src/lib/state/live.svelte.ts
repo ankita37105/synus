@@ -15,6 +15,7 @@ import type {
 	NodeStatusPayload,
 	SecretAckPayload,
 	StepPayload,
+	StepOutputPayload,
 	SubagentPayload,
 	SynusNode,
 	TaskDismissedPayload,
@@ -38,8 +39,23 @@ export interface StepRow {
 	detail?: string;
 	/** preview of the tool's output, when the source sends it */
 	result?: string;
+	/** live output while the step runs (step_output events, newest LIVE_OUTPUT_MAX chars); dropped when it ends */
+	live?: string;
 	elapsed_ms: number;
 }
+
+/** how much live output one running step keeps (the newest part) */
+export const LIVE_OUTPUT_MAX = 64 * 1024;
+
+/** append a live output delta to what a running step has shown so far, keeping the newest LIVE_OUTPUT_MAX chars */
+export function appendLiveOutput(prev: string | undefined, text: string): string {
+	const next = (prev ?? '') + text;
+	if (next.length <= LIVE_OUTPUT_MAX) return next;
+	const cut = next.slice(-LIVE_OUTPUT_MAX);
+	const nl = cut.indexOf('\n');
+	return nl >= 0 && nl < 1024 ? cut.slice(nl + 1) : cut;
+}
+
 export interface SubagentRow {
 	id: string;
 	goal: string;
@@ -348,8 +364,24 @@ class Live {
 				};
 				const list = this.steps[p.task_id] ?? [];
 				const i = list.findIndex((s) => s.step_id === p.step_id);
-				this.steps[p.task_id] =
-					i >= 0 ? list.map((s, j) => (j === i ? { ...s, ...row } : s)) : [...list, row];
+				const merge = (s: StepRow): StepRow => {
+					const next: StepRow = { ...s, ...row };
+					// the step ended: its final output replaces the live text
+					if (row.state !== 'running') delete next.live;
+					return next;
+				};
+				this.steps[p.task_id] = i >= 0 ? list.map((s, j) => (j === i ? merge(s) : s)) : [...list, row];
+				break;
+			}
+			case 'step_output': {
+				// live command output: only onto a step that is still running (a late chunk never
+				// overwrites a finished step's final output)
+				const p = ev.payload as StepOutputPayload;
+				if (!p?.task_id || !p.step_id || !p.text) return;
+				const list = this.steps[p.task_id];
+				const i = list ? list.findIndex((s) => s.step_id === p.step_id) : -1;
+				if (!list || i < 0 || list[i]!.state !== 'running') return;
+				this.steps[p.task_id] = list.map((s, j) => (j === i ? { ...s, live: appendLiveOutput(s.live, p.text) } : s));
 				break;
 			}
 			case 'subagent_delta': {

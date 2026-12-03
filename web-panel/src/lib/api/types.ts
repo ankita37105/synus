@@ -496,6 +496,13 @@ export interface StepPayload {
 	result?: string;
 	elapsed_ms: number;
 }
+/** Live output of a running step (a command's output while it runs, <= 4 KB per event). Ephemeral:
+ * seq_id 0, never stored or replayed; the step's end event carries the final output. */
+export interface StepOutputPayload {
+	task_id: string;
+	step_id: string;
+	text: string;
+}
 export interface MessageReadPayload {
 	thread_id?: string;
 	task_id?: string;
@@ -557,6 +564,7 @@ export type SyncKind =
 	| 'task_dismissed'
 	| 'delta'
 	| 'step'
+	| 'step_output'
 	| 'subagent_delta'
 	| 'approval_request'
 	| 'clarify_request'

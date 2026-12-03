@@ -19,6 +19,7 @@ import {
 	prettyJson,
 	resultText,
 	statusInfo,
+	liveText,
 	terminalLines,
 	touchStat,
 	touchedFiles,
@@ -69,6 +70,26 @@ describe('statusInfo and clock', () => {
 		expect(clock(65_000)).toBe('1:05');
 		expect(clock(3_723_000)).toBe('1:02:03');
 		expect(clock(-5)).toBe('0:00');
+	});
+});
+
+describe('live output', () => {
+	it('shows what a running command printed so far after the command', () => {
+		const l = terminalLines({ detail: j({ command: 'npm install' }), result: undefined, live: 'fetching\nadded 3 packages\n' });
+		expect(l).toEqual([
+			{ kind: 'cmd', text: 'npm install' },
+			{ kind: 'out', text: 'fetching' },
+			{ kind: 'out', text: 'added 3 packages' }
+		]);
+	});
+	it('the final result wins over the live text', () => {
+		const l = terminalLines({ detail: j({ command: 'npm install' }), result: 'done', live: 'stale' });
+		expect(l.filter((x) => x.kind === 'out').map((x) => x.text)).toEqual(['done']);
+	});
+	it('a carriage return rewrites its line like a terminal', () => {
+		expect(liveText('a\r\nprogress 10%\rprogress 90%\rprogress 100%\nnext')).toBe('a\nprogress 100%\nnext');
+		expect(liveText('50%\r')).toBe('50%');
+		expect(liveText(undefined)).toBe('');
 	});
 });
 

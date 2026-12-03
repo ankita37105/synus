@@ -72,6 +72,25 @@ describe('AgentLiveView: the bot run', () => {
 		expect(document.body.textContent).not.toContain('hunter2');
 	});
 
+	it('streams a running command\'s output, then shows the final output when it ends', () => {
+		step('s1', { state: 'running', tool: 'terminal', detail: j({ command: 'npm install' }), elapsed_ms: 0 });
+		show({ taskId: 'k1' });
+		const out = (text: string) => live.apply({ seqId: 0, threadId: 't1', kind: 'step_output', payload: { task_id: 'k1', step_id: 's1', text }, createdAt: 1 });
+		out('fetching metadata\n');
+		flushSync();
+		let term = $('[data-testid="live-terminal"]')!;
+		expect(term.textContent).toContain('fetching metadata');
+		expect(term.textContent).not.toContain('Waiting for output');
+		out('added 120 packages\n');
+		flushSync();
+		expect($('[data-testid="live-terminal"]')!.textContent).toContain('added 120 packages');
+		step('s1', { state: 'done', tool: 'terminal', result: 'up to date in 2m' });
+		flushSync();
+		term = $('[data-testid="live-terminal"]')!;
+		expect(term.textContent).toContain('up to date in 2m');
+		expect(term.textContent).not.toContain('fetching metadata');
+	});
+
 	it('lists files touched, with the edit stat', () => {
 		step('s1', { tool: 'write_file', detail: j({ path: 'src/a.ts', content: 'a\nb\n' }) });
 		step('s2', { tool: 'patch', detail: j({ path: 'src/b.ts', old_string: 'x', new_string: 'y\nz' }) });

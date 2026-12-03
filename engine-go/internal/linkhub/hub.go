@@ -508,6 +508,9 @@ type conn struct {
 	dtimer *time.Timer
 	fmu    sync.Mutex            // serializes flushDeltas so emitted order matches arrival order
 	tcache map[string]cachedTask // task lookups for delta ingest (guarded by dmu)
+	// live step output rate window (liveout.go; guarded by dmu)
+	liveAt time.Time
+	liveN  int
 }
 
 // withMCP returns d with this connection's connector endpoint attached.
