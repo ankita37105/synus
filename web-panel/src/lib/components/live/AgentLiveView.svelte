@@ -285,7 +285,7 @@
 				<div bind:this={content} class="px-4 py-3">
 					{#if !steps.length}
 						<p class="flex items-center gap-2 py-6 text-sm text-muted" data-testid="live-empty">
-							{#if info.open}<Dot state="running" /> Waiting for the first step…{:else}No steps were recorded for this run.{/if}
+							{#if info.open}<Dot state="running" /> Waiting for the first step…{:else if !agent && !live.caughtUp}<Dot state="running" /> Loading this run's steps…{:else}No steps were recorded for this run.{/if}
 						</p>
 					{:else}
 						<ol class="relative ml-[7px] space-y-1 border-l border-border pl-4" aria-label="Steps" data-testid="live-steps">

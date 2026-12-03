@@ -23,6 +23,11 @@ export interface SyncClientOptions {
 	 * everything derived from it was dropped; the app should clear its in-memory state too.
 	 */
 	onReset?: () => void;
+	/**
+	 * The replay after connecting has delivered everything up to the hub's head (announced before
+	 * the replay), so views may say "nothing here" instead of "loading". Called once per connection.
+	 */
+	onCaughtUp?: () => void;
 	maxBackoffMs?: number;
 	/** first reconnect delay; doubles per failed attempt (default 500 ms) */
 	baseBackoffMs?: number;
@@ -68,6 +73,8 @@ export class SyncClient {
 	private readonly stable: number;
 	private stableTimer: ReturnType<typeof setTimeout> | null = null;
 	private resetting = false;
+	/** the hub's head for the current connection (null: not announced or already caught up) */
+	private head: number | null = null;
 	/** serialises frame handling so a reset cannot interleave with a persist */
 	private chain: Promise<void> = Promise.resolve();
 
@@ -111,6 +118,7 @@ export class SyncClient {
 			if (this.stableTimer) clearTimeout(this.stableTimer);
 			this.stableTimer = setTimeout(() => (this.attempt = 0), this.stable);
 			this.o.onStatus('open');
+			this.head = null;
 			ws.send(JSON.stringify({ last_seq_id: this.lastSeq }));
 		};
 		ws.onmessage = (ev) => {
@@ -153,6 +161,10 @@ export class SyncClient {
 			// a hub that announces its head: behind our watermark means its log was reset
 			const head = headOf(f);
 			if (head !== null && head < this.lastSeq) return void (await this.resetLocal());
+			if (head !== null) {
+				this.head = head;
+				if (head <= this.lastSeq) this.caughtUp();
+			}
 			const ev = normalizeEvent(f);
 			if (!ev) continue;
 			if (ev.seqId > 0) {
@@ -169,11 +181,17 @@ export class SyncClient {
 		}
 		if (fresh.length === 0) return;
 		this.o.onEvents(fresh);
+		if (this.head !== null && this.lastSeq >= this.head) this.caughtUp();
 		try {
 			await this.o.db.persist(fresh.filter((e) => e.seqId > 0));
 		} catch {
 			/* storage full or unavailable: live state still works */
 		}
+	}
+
+	private caughtUp(): void {
+		this.head = null;
+		this.o.onCaughtUp?.();
 	}
 
 	/** True when we have a different event stored under this seq_id (or none at all): not a replay duplicate. */

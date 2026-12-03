@@ -34,7 +34,11 @@ export class MockSocket {
 	}
 	send(data: string) {
 		const { last_seq_id = 0 } = JSON.parse(data) as { last_seq_id?: number };
-		const missed = events.filter((e) => e.user_id === this.userId && e.seq_id > last_seq_id);
+		const mine = events.filter((e) => e.user_id === this.userId);
+		// like the hub: announce the head first, then replay what the client missed
+		const head = mine.reduce((m, e) => Math.max(m, e.seq_id), 0);
+		this.onmessage?.({ data: JSON.stringify({ head_seq_id: head }) } as MessageEvent);
+		const missed = mine.filter((e) => e.seq_id > last_seq_id);
 		if (missed.length) this.deliver(missed);
 		const l = (e: MockEvent) => e.user_id === this.userId && this.deliver([e]);
 		listeners.add(l);

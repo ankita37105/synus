@@ -119,6 +119,8 @@ class Live {
 	thinking = $state<Record<string, string>>({});
 	acks = $state<Record<string, Record<string, { ok: boolean; error?: string }>>>({});
 	status = $state<ConnectionStatus>('idle');
+	/** the replay after sign-in reached the hub's head: an empty list now really means empty */
+	caughtUp = $state(false);
 	hooks: LiveHooks = {};
 
 	reset() {
@@ -132,6 +134,7 @@ class Live {
 		this.thinking = {};
 		this.acks = {};
 		this.status = 'idle';
+		this.caughtUp = false;
 		agents.reset();
 		helpers.reset();
 		missions.reset();

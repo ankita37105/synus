@@ -274,6 +274,7 @@ class App {
 			onDisconnect: () => void api.me().catch(() => {}), // a 401 here signs us out
 			onEvents: (evs) => live.applyEvents(evs),
 			onStatus: (s) => (live.status = s),
+			onCaughtUp: () => (live.caughtUp = true),
 			// the hub's log was reset or restored: drop what we derived from the old one and resync
 			onReset: () => {
 				const st = live.status;

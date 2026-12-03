@@ -263,6 +263,44 @@ describe('SyncClient: hub log behind the local watermark (DB reset or restore)',
 	});
 });
 
+describe('SyncClient: caught up', () => {
+	it('reports caught up once the replay reaches the announced head (once per connection)', async () => {
+		const db = new SynusDB(`test-caught-${++n}-${Math.random()}`);
+		let caught = 0;
+		const client = new SyncClient({ db, onEvents: () => {}, onStatus: () => {}, onCaughtUp: () => caught++ });
+		await client.open();
+		const ws = FakeWS.instances.at(-1)!;
+		ws.open();
+		ws.push({ head_seq_id: 3 });
+		ws.push([ev(1), ev(2)]);
+		await flush();
+		await flush();
+		expect(caught).toBe(0); // still replaying
+		ws.push([ev(3)]);
+		await flush();
+		await flush();
+		expect(caught).toBe(1);
+		ws.push([ev(4)]); // live events afterwards do not report again
+		await flush();
+		expect(caught).toBe(1);
+		client.close();
+	});
+
+	it('an empty log (head 0) is caught up right away', async () => {
+		const db = new SynusDB(`test-caught0-${++n}-${Math.random()}`);
+		let caught = 0;
+		const client = new SyncClient({ db, onEvents: () => {}, onStatus: () => {}, onCaughtUp: () => caught++ });
+		await client.open();
+		const ws = FakeWS.instances.at(-1)!;
+		ws.open();
+		ws.push({ head_seq_id: 0 });
+		await flush();
+		await flush();
+		expect(caught).toBe(1);
+		client.close();
+	});
+});
+
 describe('SyncClient: reconnect backoff', () => {
 	const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 	async function setupBackoff(stableMs: number) {
