@@ -161,6 +161,19 @@ def _tool_completed_preview(result: Any, redact_sensitive_text: Callable[..., st
     return preview if len(preview) <= limit else preview[: limit - 3] + "..."
 
 
+_TOOL_OUTPUT_DELTA_MAX_CHARS = 4096
+
+
+def _tool_output_delta(delta: Any, redact_sensitive_text: Callable[..., str]) -> str:
+    """One live-output chunk for the public run stream: secret-redacted (same redactor as the
+    completed preview) BEFORE the cap, and the cap keeps the newest text."""
+    if not delta:
+        return ""
+    text = redact_sensitive_text(str(delta), force=True)
+    limit = _TOOL_OUTPUT_DELTA_MAX_CHARS
+    return text if len(text) <= limit else text[-limit:]
+
+
 _RUN_STREAM_SUBSCRIBER_OVERFLOW = object()
 _RUN_STREAM_WRITE_TIMEOUT = 5.0
 
@@ -392,6 +405,12 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
                 event_fields["preview"] = _tool_completed_preview(
                     kwargs.get("result"), redact_sensitive_text)
             _push(_run_event(run_id, event_type, **event_fields))
+        elif event_type == "tool.output":
+            # SYNUS: live command output while the command runs, redacted like the completed
+            # preview; the link coalesces it further and the hub never stores it.
+            delta = _tool_output_delta(kwargs.get("delta"), redact_sensitive_text)
+            if delta:
+                _push(_run_event(run_id, event_type, tool=tool_name, delta=delta, **_call_id(kwargs)))
         else:
             _api_subagents.forward_subagent_event(
                 run_id, event_type, tool_name, preview, kwargs, push=_push, redact=redact_sensitive_text,
@@ -399,6 +418,8 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
 
     # Opt in to subagent control events sent past the child relay (tools/delegate_tool_pause.emit_extra).
     _callback.accepts_subagent_extras = True
+    # Opt in to live terminal output (agent/tool_progress_relay.py bound_tool_output).
+    _callback.accepts_tool_output = True
     return _callback
 
 

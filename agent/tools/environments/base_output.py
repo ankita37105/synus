@@ -48,6 +48,9 @@ class _BoundedOutputCollector:
         self._spill_fh: IO[str] | None = None
         self._spill_chars = 0
         self._spill_capped = False
+        # SYNUS: optional tee of every appended chunk (the live-output streamer of the foreground
+        # terminal tool, agent/tool_progress_relay.py); called outside the lock, never raises out.
+        self.listener: Callable[[str], None] | None = None
 
     def _maybe_spill(self, text: str) -> None:
         """Tee ``text`` to the spill file (opened lazily on first overflow)."""
@@ -101,6 +104,12 @@ class _BoundedOutputCollector:
     def append(self, text: str) -> None:
         if not text:
             return
+        listener = self.listener
+        if listener is not None:
+            try:
+                listener(text)
+            except Exception:  # health: allow BLE001 -- a live viewer must never break capture
+                self.listener = None
         with self._lock:
             text_len = len(text)
             # Spill tee activates at the first overflow, then mirrors every chunk.

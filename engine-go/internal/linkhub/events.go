@@ -324,6 +324,10 @@ func (h *Hub) handleEvent(ctx context.Context, c *conn, data json.RawMessage) {
 	if err := json.Unmarshal(data, &in); err != nil || in.TaskID == "" {
 		return
 	}
+	if in.Kind == wire.KindStepOutput {
+		h.handleStepOutput(ctx, c, in) // liveout.go: ephemeral, never stored
+		return
+	}
 	var task contracts.Task
 	var err error
 	if in.Kind == wire.KindDelta {

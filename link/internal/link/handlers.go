@@ -73,7 +73,9 @@ type Handler struct {
 	// Base bounds background work (runs, updates); it outlives any one connection.
 	Base context.Context
 
-	healthWatching  atomic.Bool
+	healthWatching atomic.Bool
+	// liveOutput: a run frame said the hub takes step_output events (liveout.go).
+	liveOutput      atomic.Bool
 	healthWatchKick atomic.Bool
 	mu              sync.Mutex
 	sess            Sender

@@ -617,3 +617,29 @@ func TestServeWSSendsHeadSeqBeforeReplay(t *testing.T) {
 		})
 	}
 }
+
+// A seq_id 0 event (live step output) is ephemeral: it always passes the replay high-water mark
+// and never moves it, so the next stored event still arrives.
+func TestServeWSEphemeralSeqZeroPassesThrough(t *testing.T) {
+	st := &fakeStore{events: map[string][]contracts.SyncEvent{"u1": {ev(5, "message")}}}
+	h := New()
+	srv := newServer(t, h, st, "u1", nil)
+	conn, ctx := dial(t, srv)
+	_ = wsjson.Write(ctx, conn, hello{LastSeqID: 0})
+	if got := readEv(t, ctx, conn); got.SeqID != 5 {
+		t.Fatalf("replay = %+v", got)
+	}
+	waitFor(t, "client registration", func() bool { return h.count("u1") == 1 })
+	h.Publish("u1", ev(0, "step_output"))
+	h.Publish("u1", ev(0, "step_output"))
+	h.Publish("u1", ev(6, "message"))
+	for i, want := range []struct {
+		seq  int64
+		kind string
+	}{{0, "step_output"}, {0, "step_output"}, {6, "message"}} {
+		got := readEv(t, ctx, conn)
+		if got.SeqID != want.seq || got.Kind != want.kind {
+			t.Fatalf("event %d = %+v, want %+v", i, got, want)
+		}
+	}
+}

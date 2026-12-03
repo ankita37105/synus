@@ -714,6 +714,12 @@ class BaseEnvironment(ABC):
         # The activity callback is thread-local and the wait runs on the
         # deadline worker, so copy it across or long commands look idle.
         parent_activity_cb = get_activity_callback()
+        # SYNUS: the foreground terminal tool streams what its command prints to the live work view
+        # (read here, on the tool thread that bound it; the wait runs on the deadline worker).
+        live_output = None
+        if bounded_capture:
+            from agent.tool_progress_relay import current_tool_output
+            live_output = current_tool_output()
         proc_holder: list = []
         output_holder: list = []
 
@@ -731,6 +737,8 @@ class BaseEnvironment(ABC):
             if fenced:  # the hard-exit kill may have stopped waiting for us before we registered
                 self._force_kill_process(spawned)
             output = _new_output_collector(spawned, bounded_capture)
+            if live_output is not None:
+                output.listener = live_output.feed
             output_holder.append(output)
             try:
                 return self._wait_for_process(

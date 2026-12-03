@@ -151,6 +151,9 @@ type RunData struct {
 	// BotMessage is set when this run answers a message another of the user's bots sent
 	// (message_bot); its text is untrusted and fenced (runcontext.go).
 	BotMessage *RunBotMessage `json:"bot_message,omitempty"`
+	// LiveOutput: the hub takes ephemeral step_output events (CapLiveOutput; liveout.go). An
+	// older hub never sets it, so the link never sends it a kind it does not know.
+	LiveOutput bool `json:"live_output,omitempty"`
 
 	// reportKey is set by the link (never sent by the hub): the --task value a mission cycle
 	// passes to synus-mission, the task id plus a per-run nonce (mission.go).
@@ -387,6 +390,7 @@ const (
 	CapRoutines        = "routines"     // run.routine understood, routine_report sent (Phase 2)
 	CapChannels        = "channels"     // run.thread_kind, run.roster, run.bot_message understood (Phase 3)
 	CapGatewayBots     = "gateway_bots" // agent_config synus.gateway_bots + platforms.slack.enabled (Phase 7)
+	CapLiveOutput      = "live_output"  // run.live_output understood, step_output events sent (liveout.go)
 )
 
 // Ack codes (ack.code).

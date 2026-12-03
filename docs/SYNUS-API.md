@@ -93,6 +93,7 @@ Event: `{seq_id, thread_id?, kind, payload, created_at}`. Kinds:
 - `message` — full message object
 - `delta` — `{task_id, message_id, text, reset?}` streamed assistant text. `reset:true` (cloud runs, before a retry after a dropped stream) means: drop the text accumulated so far for that `message_id`, then append `text` (usually "").
 - `step` — `{task_id, step_id, title, state:"running"|"done"|"error", tool?, detail?, elapsed_ms}`
+- `step_output` — `{task_id, step_id, text}` live output of a running step (a terminal command's output while it runs). Ephemeral: `seq_id` 0, never stored or replayed; append `text` to that step's live pane while it is `running` (keep the newest ~64 KB) and replace it with the step's final output when its end `step` arrives. Only from links that announce the `live_output` cap, which the hub tells per run (`run.live_output: true`); the agent coalesces to ~2 per second per step, <= 4 KB each, secret-redacted like the final preview; the link drops it while disconnected; the hub rate-limits it per node connection (40/s).
 - `subagent_delta` — `{task_id, subagent_id, goal, state, text?}`
 - `approval_request` — `{task_id, approval_id, summary, command?}`
 - `task_update` — task object

@@ -4,7 +4,8 @@
 //
 // What the hub sends today (see docs/SYNUS-API.md, the `step` and `agent_step` events): per step a
 // `tool`, a `detail` (the call's JSON arguments, cut at 2 KB, or plain text) when it starts, and a
-// `result` preview (<= 2 KB) when it ends. Command output is NOT streamed while a command runs.
+// `result` preview (<= 2 KB) when it ends. While a command runs, `step_output` events (links with
+// live_output) append its output to `live`, which the end event replaces with the final output.
 import type { IconName } from '$lib/components/Icon.svelte';
 import type { AgentFile, FileInfo } from '$lib/api/types';
 import { looseArgs, stepView } from '$lib/util/steps';
@@ -19,6 +20,8 @@ export interface LiveStep {
 	tool?: string | undefined;
 	detail?: string | undefined;
 	result?: string | undefined;
+	/** live output while the step runs (bot's own run only); gone once the step ends */
+	live?: string | undefined;
 	elapsed_ms: number;
 	/** unix ms; only helper agents carry it */
 	started_at?: number | undefined;
@@ -169,7 +172,7 @@ const looksJson = (t: string) => /^\s*[{[]/.test(t);
  * arguments give the command and `result` the output; plain text (older sources) is read line by
  * line: "$ cmd" lines are commands, everything else is output.
  */
-export function terminalLines(s: Pick<LiveStep, 'detail' | 'result'>): TermLine[] {
+export function terminalLines(s: Pick<LiveStep, 'detail' | 'result' | 'live'>): TermLine[] {
 	const out: TermLine[] = [];
 	const a = looseArgs(s.detail);
 	const cmd = str(a?.command) || str(a?.cmd) || str(a?.code) || str(a?.script);
@@ -184,8 +187,24 @@ export function terminalLines(s: Pick<LiveStep, 'detail' | 'result'>): TermLine[
 		}
 	}
 	const res = s.result && !looksJson(s.result) ? s.result : resultText(s.result);
-	if (res) for (const l of res.replace(/\s+$/, '').split('\n')) out.push({ kind: 'out', text: l });
+	// the final output wins; until it arrives, what the command has printed so far
+	const shown = res || liveText(s.live);
+	if (shown) for (const l of shown.replace(/\s+$/, '').split('\n')) out.push({ kind: 'out', text: l });
 	return out;
+}
+
+/** live output as a terminal shows it: a carriage return (progress bars) rewrites its line */
+export function liveText(live: string | undefined): string {
+	if (!live) return '';
+	return live
+		.replace(/\r\n/g, '\n')
+		.split('\n')
+		.map((l) => {
+			const parts = l.split('\r');
+			for (let i = parts.length - 1; i >= 0; i--) if (parts[i]) return parts[i]!;
+			return '';
+		})
+		.join('\n');
 }
 
 /** A JSON result ({"output": "...", "exit_code": 0}) reads as its output text; anything else as is. */

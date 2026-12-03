@@ -462,6 +462,9 @@ func (o *Orch) buildRun(ctx context.Context, t contracts.Task) (wire.RunData, er
 	bot, hasBot := botrun.Resolve(ctx, o.st, t.UserID, t.BotID, th.BotID)
 	node, nerr := o.st.GetNode(ctx, t.UserID, t.NodeID)
 	botsCap := nerr == nil && wire.HasCap(node.Caps, wire.CapBots)
+	// Live command output (CapLiveOutput): only a link that announces it is told this hub takes
+	// ephemeral step_output events; an older link never gets the field and never sends them.
+	run.LiveOutput = nerr == nil && wire.HasCap(node.Caps, wire.CapLiveOutput)
 	// Phase 3: bot-to-bot messages and channels (botmsg.go).
 	brc := o.newBotRunCtx(ctx, t, th, bot, nerr == nil && wire.HasCap(node.Caps, wire.CapChannels))
 	var freshSummary string
