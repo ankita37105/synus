@@ -62,6 +62,9 @@ function wsUrl(): string {
 	return `${proto}//${location.host}/api/sync`;
 }
 
+/** at most this many frames are handled (and persisted) in one go */
+const MAX_BATCH = 500;
+
 export class SyncClient {
 	private ws: WebSocket | null = null;
 	private closed = false;
@@ -77,6 +80,14 @@ export class SyncClient {
 	private head: number | null = null;
 	/** serialises frame handling so a reset cannot interleave with a persist */
 	private chain: Promise<void> = Promise.resolve();
+	/**
+	 * Frames received but not handled yet. The hub sends one frame per event, so the replay after
+	 * sign-in is thousands of frames: handling them one by one (an IndexedDB transaction and a UI
+	 * update each) made a fresh browser take minutes. Frames that arrive while a batch is being
+	 * handled are handled together in the next one.
+	 */
+	private queue: unknown[] = [];
+	private draining = false;
 
 	constructor(private readonly o: SyncClientOptions) {
 		this.max = o.maxBackoffMs ?? 15_000;
@@ -122,7 +133,10 @@ export class SyncClient {
 			ws.send(JSON.stringify({ last_seq_id: this.lastSeq }));
 		};
 		ws.onmessage = (ev) => {
-			this.chain = this.chain.then(() => this.onFrame(ev.data)).catch(() => {});
+			this.queue.push(ev.data);
+			if (this.draining) return;
+			this.draining = true;
+			this.chain = this.chain.then(() => this.drain()).catch(() => {});
 		};
 		ws.onerror = () => {
 			/* onclose drives reconnect */
@@ -147,16 +161,33 @@ export class SyncClient {
 		};
 	}
 
-	private async onFrame(data: unknown): Promise<void> {
-		if (this.resetting) return; // the log is being reset: everything resyncs on the next connection
-		let parsed: unknown;
+	/** handles queued frames in batches until the queue is empty */
+	private async drain(): Promise<void> {
 		try {
-			parsed = typeof data === 'string' ? JSON.parse(data) : data;
-		} catch {
-			return;
+			while (this.queue.length > 0) {
+				const batch = this.queue.splice(0, MAX_BATCH);
+				await this.onFrames(batch);
+			}
+		} finally {
+			this.draining = false;
 		}
-		const frames = Array.isArray(parsed) ? parsed : [parsed];
+	}
+
+	private async onFrames(datas: unknown[]): Promise<void> {
+		if (this.resetting) return; // the log is being reset: everything resyncs on the next connection
+		const frames: unknown[] = [];
+		for (const data of datas) {
+			try {
+				const parsed = typeof data === 'string' ? JSON.parse(data) : data;
+				if (Array.isArray(parsed)) frames.push(...parsed);
+				else frames.push(parsed);
+			} catch {
+				/* not JSON: skip it */
+			}
+		}
 		const fresh: StoredEvent[] = [];
+		/** events of this batch by seq_id: not persisted yet, but already ours (replay overlap) */
+		const inBatch = new Map<number, StoredEvent>();
 		for (const f of frames) {
 			// a hub that announces its head: behind our watermark means its log was reset
 			const head = headOf(f);
@@ -172,10 +203,11 @@ export class SyncClient {
 					// A conforming hub only sends seq_ids above our watermark, so a low one is either a
 					// harmless duplicate (we hold that very event) or proof the hub restarted its log.
 					const stamped = !!f && typeof f === 'object' && (f as { created_at?: unknown }).created_at != null;
-					if (await this.isForeign(ev, stamped)) return void (await this.resetLocal());
+					if (await this.isForeign(ev, stamped, inBatch.get(ev.seqId))) return void (await this.resetLocal());
 					continue; // duplicate from replay overlap
 				}
 				this.lastSeq = ev.seqId;
+				inBatch.set(ev.seqId, ev);
 			}
 			fresh.push(ev);
 		}
@@ -195,9 +227,9 @@ export class SyncClient {
 	}
 
 	/** True when we have a different event stored under this seq_id (or none at all): not a replay duplicate. */
-	private async isForeign(ev: StoredEvent, stamped: boolean): Promise<boolean> {
+	private async isForeign(ev: StoredEvent, stamped: boolean, pending?: StoredEvent): Promise<boolean> {
 		try {
-			const mine = await this.o.db.getEvent(ev.seqId);
+			const mine = pending ?? (await this.o.db.getEvent(ev.seqId));
 			if (!mine) return true;
 			return mine.kind !== ev.kind || mine.threadId !== ev.threadId || (stamped && mine.createdAt !== ev.createdAt);
 		} catch {
@@ -205,8 +237,12 @@ export class SyncClient {
 		}
 	}
 
-	/** The hub's log is behind ours: forget the local log and resync from the start. */
+	/**
+	 * The hub's log is behind ours: forget the local log and resync from the start. Queued frames
+	 * and the events of this batch are dropped with it (the full replay brings them again).
+	 */
 	private async resetLocal(): Promise<void> {
+		this.queue = [];
 		if (this.resetting) return;
 		this.resetting = true;
 		this.lastSeq = 0;

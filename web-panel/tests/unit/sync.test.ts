@@ -124,6 +124,17 @@ describe('SyncClient replay and dedupe', () => {
 		expect((await db.loadAll()).map((e) => e.seqId)).toEqual([1, 2, 3]);
 	});
 
+	it('handles a burst of single-event frames (the replay) in a few batches, in order', async () => {
+		const { ws, got, db } = await setup();
+		ws.open();
+		for (let i = 1; i <= 1200; i++) ws.push(ev(i));
+		for (let k = 0; k < 10; k++) await flush();
+		const seqs = got.flat().map((e) => e.seqId);
+		expect(seqs).toEqual(Array.from({ length: 1200 }, (_, i) => i + 1));
+		expect(got.length).toBeLessThanOrEqual(5); // not one hand-off per frame
+		expect(await db.getLastSeqId()).toBe(1200);
+	});
+
 	it('does not emit anything for a frame that is entirely duplicates', async () => {
 		const { ws, got } = await setup();
 		ws.open();
