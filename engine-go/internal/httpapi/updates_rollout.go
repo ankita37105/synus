@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/synus/hub/internal/updates"
@@ -70,6 +72,39 @@ func (s *server) handleAdminRolloutSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rollout": s.updates.Rollout()})
+}
+
+// pruneDeletedCanaries drops flagged canaries that are no longer stored servers. Servers deleted
+// before ForgetNode existed (or while the hub was down) would otherwise hold every release at the
+// canary stage until an admin re-saved the rollout settings. Runs once at boot; it only acts when
+// the full server list is known.
+func (s *server) pruneDeletedCanaries(ctx context.Context) int {
+	if s.updates == nil {
+		return 0
+	}
+	flagged := s.updates.Rollout().CanaryNodes
+	if len(flagged) == 0 {
+		return 0
+	}
+	nodes, _, truncated, err := s.fleetStoredNodes(ctx)
+	if err != nil || truncated || s.acct == nil {
+		return 0
+	}
+	exists := map[string]bool{}
+	for _, n := range nodes {
+		exists[n.ID] = true
+	}
+	dropped := 0
+	for _, id := range flagged {
+		if !exists[id] {
+			s.updates.ForgetNode(id)
+			dropped++
+		}
+	}
+	if dropped > 0 {
+		log.Printf("updates: dropped %d deleted server(s) from the rollout canaries", dropped)
+	}
+	return dropped
 }
 
 // POST /api/admin/releases/rollout/resume: retry the canaries (or the failing servers of the wave) of a paused release.

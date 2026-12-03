@@ -94,6 +94,7 @@
 
 	/** set once the call is shut down or the component is destroyed: late async results are dropped */
 	let down = false;
+	// svelte-ignore state_referenced_locally -- the mic env is fixed for the life of a call (tests inject one)
 	const env = micEnv ?? browserEnv();
 	const recorder = new Recorder({
 		env,

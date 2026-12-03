@@ -114,6 +114,7 @@
 		>
 	</svelte:element>
 {:else}
+	<!-- svelte-ignore a11y_no_static_element_interactions -- rendered as <a> or <button>; the div variant has no click handler -->
 	<svelte:element
 		this={tag}
 		href={tag === 'a' ? href : undefined}
@@ -144,6 +145,7 @@
 						onblur={() => finish(true)}
 					/>
 				{:else}
+					<!-- svelte-ignore a11y_no_static_element_interactions -- double-click rename is a shortcut; the bot menu has Rename -->
 					<span
 						class="truncate text-sm {unread ? 'font-semibold text-fg' : 'font-medium text-fg'}"
 						data-testid="bot-row-name"

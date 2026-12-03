@@ -236,6 +236,16 @@ func New(deps Deps) http.Handler {
 		}
 		if rs, ok := deps.Store.(updates.RolloutStore); ok {
 			s.updates.SetRolloutStore(rs) // staged rollout: canary first (rollout.go)
+			go func() { // a canary that was deleted can never get healthy; drop it (updates_rollout.go)
+				select {
+				case <-time.After(15 * time.Second):
+				case <-deps.Link.Done():
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				s.pruneDeletedCanaries(ctx)
+			}()
 		}
 		deps.Link.SetHelloHook(s.gatewayBotsHello(busy.hello(s.updates.Hello)))
 		go func() {

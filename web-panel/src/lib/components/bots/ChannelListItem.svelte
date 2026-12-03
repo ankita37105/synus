@@ -53,6 +53,7 @@
 		>
 	</svelte:element>
 {:else}
+	<!-- svelte-ignore a11y_no_static_element_interactions -- rendered as <a> or <button> -->
 	<svelte:element
 		this={tag}
 		{href}

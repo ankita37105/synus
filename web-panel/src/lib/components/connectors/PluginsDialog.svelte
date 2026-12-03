@@ -72,7 +72,7 @@ export interface BuiltinItem {
 <Modal {open} title="Plugins" description="Add services your bots can use. You can add several accounts of the same service." width="max-w-3xl" {onclose}>
 	<div class="flex flex-col gap-4" data-testid="plugins-dialog">
 		<div class="flex flex-wrap items-center gap-3">
-			<div role="tablist" aria-label="Plugins" class="inline-flex gap-0.5 rounded-full border border-border p-0.5" onkeydown={tabKeys}>
+			<div role="tablist" tabindex="-1" aria-label="Plugins" class="inline-flex gap-0.5 rounded-full border border-border p-0.5" onkeydown={tabKeys}>
 				{#each tabs as t (t.id)}
 					<button
 						type="button"
