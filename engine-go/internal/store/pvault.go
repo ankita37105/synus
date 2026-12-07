@@ -13,7 +13,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/synus/hub/internal/contracts"
@@ -33,7 +35,7 @@ CREATE TABLE IF NOT EXISTS pv_state(
 CREATE TABLE IF NOT EXISTS pv_keywraps(
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('passphrase','passkey','recovery','node')),
+  kind TEXT NOT NULL CHECK (kind IN ('passphrase','passkey','recovery','node','hub')),
   label TEXT NOT NULL DEFAULT '', params TEXT NOT NULL DEFAULT '{}', wrapped_uvk TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, id));
@@ -144,8 +146,47 @@ func (s *Store) pvx(ctx context.Context) (*pvsql.X, error) {
 			return nil, fmt.Errorf("store: apply vault schema: %w", err)
 		}
 	}
+	if err := upgradeKeywrapKinds(ctx, db); err != nil {
+		return nil, err
+	}
 	st.x = pvsql.New(db, false)
 	return st.x, nil
+}
+
+// upgradeKeywrapKinds rebuilds pv_keywraps when it was created before the "hub"
+// kind existed (SQLite cannot alter a CHECK constraint). Idempotent; nothing
+// else has a foreign key to pv_keywraps.
+func upgradeKeywrapKinds(ctx context.Context, db *sql.DB) error {
+	var ddl string
+	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name='pv_keywraps'`).Scan(&ddl); err != nil {
+		return fmt.Errorf("store: read pv_keywraps schema: %w", err)
+	}
+	if strings.Contains(ddl, "'hub'") {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`ALTER TABLE pv_keywraps RENAME TO pv_keywraps_old`,
+		`CREATE TABLE pv_keywraps(
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('passphrase','passkey','recovery','node','hub')),
+  label TEXT NOT NULL DEFAULT '', params TEXT NOT NULL DEFAULT '{}', wrapped_uvk TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id))`,
+		`INSERT INTO pv_keywraps(user_id, id, kind, label, params, wrapped_uvk, created_at)
+  SELECT user_id, id, kind, label, params, wrapped_uvk, created_at FROM pv_keywraps_old`,
+		`DROP TABLE pv_keywraps_old`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("store: add hub key wrap kind: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 // PVault implements contracts.PVaultProvider.

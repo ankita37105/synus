@@ -261,7 +261,11 @@ func TestRunInstructionsWithoutPhase3FieldsUnchanged(t *testing.T) {
 	if runInstructionsAt(d, "n1", nil, "") != base {
 		t.Fatal("empty roster / empty bot message changed the instructions")
 	}
-	if strings.Contains(base, "Bots in this chat") || strings.Contains(base, "message_bot") {
-		t.Fatalf("phase 3 text without phase 3 fields:\n%s", base)
+	if strings.Contains(base, "Bots in this chat") || strings.Contains(base, "The user's other bots") {
+		t.Fatalf("roster text without a roster:\n%s", base)
+	}
+	// The bots-vs-helpers note is always there, also with no other bot.
+	if !strings.Contains(base, "create_bot") || !strings.Contains(base, "never use helpers when the owner asked for bots") {
+		t.Fatalf("no bots-vs-helpers note:\n%s", base)
 	}
 }

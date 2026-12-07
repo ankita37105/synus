@@ -88,6 +88,9 @@ func (a *Agent) conversation(ctx context.Context, r *run) ([]llm.Message, error)
 	if hasBot {
 		sb.WriteString(jobSection(bot))
 	}
+	if a.cfg.BotMsg != nil {
+		sb.WriteString(botsVsHelpersNote)
+	}
 	sb.WriteString(htmlGuidance)
 	sb.WriteString(skillsSection(r.in.SkillHints))
 	fleetSec := a.fleetSection(ctx, t.UserID)

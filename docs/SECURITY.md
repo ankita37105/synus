@@ -259,6 +259,7 @@ From `deploy/node/install.sh` on `main`:
 | No device signature on `run`, `respond`, `push_secret`, `update` | A hub can drive the agent and answer its approvals | Deferred |
 | Fingerprint pins live in one browser | A new browser trusts the hub's key on first use | Confirm the fingerprint on the server |
 | Hub-stored keys and connector tokens are decryptable by the hub | An operator with the environment can read them | By design. Use locked keys for zero knowledge. |
+| The Private Vault opens for any signed-in browser (no passphrase, no lock) | The hub holds each user's vault key sealed under `SYNUS_MASTER_KEY` (PVAULT-API section 14). Anyone with the database and the master key, or a stolen login session, can read the vault (logins, env values, notes, saved sessions, private connector keys) | Owner decision (2026-12-07). Protect the master key, use 2FA on the account, and keep secrets you need to be zero-knowledge as **Locked to my server** values. |
 | Chat text and files are plain text | The operator can read chats | Gap |
 | Account sign-up is not rate limited | Mass sign-ups | Gap |
 | Rate limits reset on restart without Valkey | A restart clears the counters | Set `VALKEY_URL` for shared limits |

@@ -239,8 +239,8 @@ func TestPVaultReverifyWithEmailAndTOTP(t *testing.T) {
 	p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", map[string]any{"purpose": "reverify", "email_code": code}), http.StatusBadRequest, "invalid_request")
 	// A wrong TOTP does not unlock, and does not burn the (still valid) email code.
 	p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", map[string]any{"purpose": "reverify", "email_code": code, "totp_code": "000000"}), http.StatusForbidden, "invalid_code")
-	if st := p.state(fresh); st["lock_state"] != "reverify" {
-		t.Fatalf("unlocked by a wrong TOTP: %v", st)
+	if got := p.dbLock(); got != "reverify" {
+		t.Fatalf("unlocked by a wrong TOTP: %q", got)
 	}
 	totp, _ := accountsec.TOTPCode(secret, accountsec.TOTPStep(time.Now())+1) // a step newer than the one used to confirm
 	m := p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", map[string]any{"purpose": "reverify", "email_code": code, "totp_code": totp}), http.StatusOK, "")
@@ -248,11 +248,9 @@ func TestPVaultReverifyWithEmailAndTOTP(t *testing.T) {
 		t.Fatalf("verify %v", m)
 	}
 	st = p.state(fresh)
-	if st["lock_state"] != "ok" || st["open_until"] != nil {
-		t.Fatalf("after reverify the session must be unlocked but not open: %v", st)
+	if st["lock_state"] != "ok" || st["open_until"] == nil || p.dbLock() != "ok" {
+		t.Fatalf("after reverify the stored lock must be clear: %v", st)
 	}
-	p.want(p.call(fresh, "GET", "/api/pvault/items", nil), http.StatusForbidden, "vault_closed")
-	p.want(p.handshake(fresh), http.StatusOK, "")
 	p.want(p.call(fresh, "GET", "/api/pvault/items", nil), http.StatusOK, "")
 	// The code is single use.
 	p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", map[string]any{"purpose": "reverify", "email_code": code, "totp_code": totp}), http.StatusGone, "code_expired")
@@ -278,13 +276,13 @@ func TestPVaultReverifyEmailCodeDiesAfterFiveTries(t *testing.T) {
 	p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", body(wrong)), http.StatusTooManyRequests, "code_locked")
 	// The right code no longer works...
 	p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", body(good)), http.StatusTooManyRequests, "code_locked")
-	if st := p.state(fresh); st["lock_state"] != "reverify" {
+	if p.dbLock() != "reverify" {
 		t.Fatal("unlocked with a dead code")
 	}
 	// ...a fresh one does (the 10-per-10-minutes verify limiter has room left).
 	p.want(p.call(fresh, "POST", "/api/pvault/reverify/send", map[string]any{"purpose": "reverify", "method": "email"}), http.StatusAccepted, "")
 	p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", body(p.mail.lastCode(t))), http.StatusOK, "")
-	if st := p.state(fresh); st["lock_state"] != "ok" {
+	if p.dbLock() != "ok" {
 		t.Fatal("still locked")
 	}
 }
@@ -320,16 +318,11 @@ func TestPVaultStepupWhenNoFactors(t *testing.T) {
 	fresh := p.lockedOut(tok, func(b map[string]any) map[string]any {
 		return map[string]any{"handshake_id": b["handshake_id"], "device_id": p.devID, "sig": "AAAA"}
 	})
-	// With no email and no 2FA, a fresh session may read the passphrase wraps (only those kinds), even while locked.
+	// Every signed-in session reads all wraps now (the vault is open for it).
 	p.addRecoveryWrapDirect()
 	kws := p.want(p.call(fresh, "GET", "/api/pvault/keywraps", nil), http.StatusOK, "")["keywraps"].([]any)
-	if len(kws) != 2 {
-		t.Fatalf("step-up keywraps %v", kws)
-	}
-	for _, k := range kws {
-		if kind := k.(map[string]any)["kind"]; kind != "passphrase" && kind != "recovery" {
-			t.Fatalf("step-up mode leaked a %v wrap", kind)
-		}
+	if len(kws) != 3 {
+		t.Fatalf("keywraps %v", kws)
 	}
 	// Reverify without a proof is refused; a wrong signature too.
 	p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", map[string]any{"purpose": "enroll"}), http.StatusBadRequest, "invalid_request")
@@ -353,7 +346,7 @@ func TestPVaultStepupWhenNoFactors(t *testing.T) {
 	}
 	// The nonce is single use.
 	p.want(p.call(fresh, "POST", "/api/pvault/reverify/verify", map[string]any{"purpose": "enroll", "stepup_sig": good}), http.StatusGone, "code_expired")
-	// Enroll scope: keywraps (filtered) and device registration work; items stay closed.
+	// Step-up enroll scope still filters the wraps to the knowledge-based kinds.
 	kws = p.want(p.call(fresh, "GET", "/api/pvault/keywraps", nil), http.StatusOK, "")["keywraps"].([]any)
 	if len(kws) != 2 {
 		t.Fatalf("keywraps in step-up enroll scope: %v", kws)
@@ -361,9 +354,9 @@ func TestPVaultStepupWhenNoFactors(t *testing.T) {
 	newDev, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	ndID := pvault.RandomID()
 	p.want(p.call(fresh, "POST", "/api/pvault/devices", map[string]any{"id": ndID, "name": "New laptop", "pub_spki": spki(&newDev.PublicKey)}), http.StatusCreated, "")
-	p.want(p.call(fresh, "GET", "/api/pvault/items", nil), http.StatusForbidden, "vault_closed")
-	p.want(p.call(fresh, "GET", "/api/pvault/devices", nil), http.StatusForbidden, "vault_closed")
-	// The new device can now open the vault.
+	p.want(p.call(fresh, "GET", "/api/pvault/items", nil), http.StatusOK, "")
+	p.want(p.call(fresh, "GET", "/api/pvault/devices", nil), http.StatusOK, "")
+	// The new device can still run a handshake.
 	b := p.want(p.call(fresh, "POST", "/api/pvault/handshake/begin", map[string]any{"device_id": ndID}), http.StatusOK, "")
 	p.want(p.call(fresh, "POST", "/api/pvault/handshake/complete", map[string]any{"handshake_id": b["handshake_id"], "device_id": ndID, "sig": pvSignRaw(newDev, b["challenge"].(string))}), http.StatusOK, "")
 	p.want(p.call(fresh, "GET", "/api/pvault/items", nil), http.StatusOK, "")
@@ -387,9 +380,11 @@ func TestPVaultStepupNotAllowedWithFactorsAndKeywrapsGated(t *testing.T) {
 	p.setup()
 	tok := p.verifyEmail() // a verified email + working mailer is a usable factor
 	p.want(p.call(tok, "POST", "/api/pvault/reverify/send", map[string]any{"purpose": "enroll", "method": "stepup"}), http.StatusConflict, "stepup_not_allowed")
-	// With a factor, a closed session gets no wraps at all.
-	p.want(p.call(tok, "GET", "/api/pvault/keywraps", nil), http.StatusForbidden, "vault_closed")
-	// An open session sees everything including node wraps.
+	// A signed-in session sees the wraps without any proof; the hub wrap itself is never listed.
+	if kws := p.want(p.call(tok, "GET", "/api/pvault/keywraps", nil), http.StatusOK, "")["keywraps"].([]any); len(kws) != 1 {
+		t.Fatalf("keywraps %v", kws)
+	}
+	// Everything including node wraps.
 	p.addRecoveryWrapDirect()
 	open := p.open()
 	kws := p.want(p.call(open, "GET", "/api/pvault/keywraps", nil), http.StatusOK, "")["keywraps"].([]any)
@@ -407,14 +402,12 @@ func TestPVaultEnrollWithEmailCode(t *testing.T) {
 	if m["enroll_until"] == nil {
 		t.Fatalf("%v", m)
 	}
-	if st := p.state(tok); st["enroll_until"] == nil || st["open_until"] != nil {
+	if st := p.state(tok); st["enroll_until"] == nil || st["open_until"] == nil {
 		t.Fatalf("state %v", st)
 	}
-	// Enroll scope: keywraps and devices only.
 	p.want(p.call(tok, "GET", "/api/pvault/keywraps", nil), http.StatusOK, "")
-	p.want(p.call(tok, "GET", "/api/pvault/items", nil), http.StatusForbidden, "vault_closed")
-	p.want(p.call(tok, "PUT", "/api/pvault/items/"+pvault.RandomID(), map[string]any{}), http.StatusForbidden, "vault_closed")
-	p.want(p.call(tok, "GET", "/api/pvault/inbox", nil), http.StatusForbidden, "vault_closed")
+	p.want(p.call(tok, "GET", "/api/pvault/items", nil), http.StatusOK, "")
+	p.want(p.call(tok, "GET", "/api/pvault/inbox", nil), http.StatusOK, "")
 	// A reverify code does not work as an enroll proof and vice versa.
 	p.want(p.call(tok, "POST", "/api/pvault/reverify/send", map[string]any{"purpose": "reverify", "method": "email"}), http.StatusAccepted, "")
 	rc := p.mail.lastCode(t)
@@ -768,7 +761,7 @@ func TestPVaultRecoveryEndpoints(t *testing.T) {
 	// The PIN route needs the vault open, a real server and a sealed box.
 	p.want(p.call(tok, "POST", "/api/pvault/recovery/pin", map[string]any{"node_id": node.ID, "sealed_request": "AAAA"}), http.StatusBadRequest, "invalid_request")
 	p.want(p.call(tok, "POST", "/api/pvault/recovery/pin", map[string]any{"node_id": "nope", "sealed_request": body["sealed_request"]}), http.StatusNotFound, "node_not_found")
-	p.want(p.call(p.session(), "POST", "/api/pvault/recovery/pin", body), http.StatusForbidden, "vault_closed")
+	p.want(p.call(p.session(), "POST", "/api/pvault/recovery/pin", body), http.StatusServiceUnavailable, "unavailable") // any session: no open window
 	p.want(p.call(tok, "POST", "/api/pvault/recovery/pin", body), http.StatusServiceUnavailable, "unavailable") // no link hub in this harness
 
 	// Cancel by session and by emailed token.
@@ -816,19 +809,19 @@ func TestPVaultStatusWhileLockedAndRecoveryExempt(t *testing.T) {
 	fresh := p.lockedOut(tok, func(b map[string]any) map[string]any {
 		return map[string]any{"handshake_id": b["handshake_id"], "device_id": p.devID, "sig": "AAAA"}
 	})
-	// Recovery status and state work while locked.
+	// The stored lock is recorded, but state reports the vault open and recovery status works.
 	p.want(p.call(fresh, "GET", "/api/pvault/recovery/status", nil), http.StatusOK, "")
 	st := p.state(fresh)
 	b, _ := json.Marshal(st)
-	if !strings.Contains(string(b), `"lock_state":"reverify"`) {
+	if !strings.Contains(string(b), `"lock_state":"ok"`) || p.dbLock() != "reverify" {
 		t.Fatal(string(b))
 	}
 }
 
-func TestPVaultRequiresOpenForWrites(t *testing.T) {
+func TestPVaultNeedsNoOpenWindowForWrites(t *testing.T) {
 	p := newPVH(t, false)
 	p.setup()
-	tok := p.session() // not open
+	tok := p.session() // never ran a handshake
 	id := pvault.RandomID()
 	for _, r := range []struct {
 		m, path string
@@ -846,8 +839,8 @@ func TestPVaultRequiresOpenForWrites(t *testing.T) {
 		{"DELETE", "/api/pvault/inbox/" + id, nil},
 	} {
 		rec := p.call(tok, r.m, r.path, r.body)
-		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "vault_closed") {
-			t.Errorf("%s %s on a closed vault: %d %s", r.m, r.path, rec.Code, rec.Body)
+		if rec.Code == http.StatusLocked || strings.Contains(rec.Body.String(), "vault_closed") || strings.Contains(rec.Body.String(), "vault_locked") {
+			t.Errorf("%s %s gated by the old open window: %d %s", r.m, r.path, rec.Code, rec.Body)
 		}
 	}
 }

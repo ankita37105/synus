@@ -214,11 +214,45 @@ type BotInfo struct {
 	Lead      bool   `json:"lead"`
 }
 
-// BotMessenger is what the cloud agent's message_bot / list_bots tools call.
-// Errors are *BotMsgError for refusals.
+// Codes of create_bot refusals (BotMsgError.Code); field errors use the
+// BotFieldError codes (invalid_name, invalid_label, invalid_instructions).
+const (
+	GuardBotLimit  = "too_many_bots" // the user's 200-bot cap
+	GuardRunBotCap = "run_bot_cap"   // MaxBotCreatesPerRun in one run
+)
+
+// MaxBotCreatesPerRun caps the bots one agent run may create.
+const MaxBotCreatesPerRun = 8
+
+// BotCreateIn is one create_bot call.
+type BotCreateIn struct {
+	UserID string
+	// SenderTask is the run asking for the bot: its node places the new bot, its
+	// chat's Bypass setting is inherited, and its id scopes idempotency and the cap.
+	SenderTask   Task
+	Name         string
+	Label        string // role chip
+	Instructions string
+	Task         string // optional first task, sent with message_bot semantics (reply expected)
+	RequestID    string
+}
+
+// BotCreateOut is the result of create_bot.
+type BotCreateOut struct {
+	Bot       Bot
+	Duplicate bool   // the same request_id already created this bot
+	Delivered bool   // the first task was sent
+	TaskID    string // the new bot's task, when delivered
+	// TaskErr is why the first task could not be sent (the bot exists anyway).
+	TaskErr string
+}
+
+// BotMessenger is what the cloud agent's message_bot / list_bots / create_bot
+// tools call. Errors are *BotMsgError for refusals.
 type BotMessenger interface {
 	MessageBot(ctx context.Context, in BotMessageIn) (BotMessageOut, error)
 	ListBotsFor(ctx context.Context, userID string, sender Task) ([]BotInfo, error)
+	CreateBotFor(ctx context.Context, in BotCreateIn) (BotCreateOut, error)
 }
 
 // BotMsgError is a refusal of MessageBot with a stable code (see the Guard* constants).

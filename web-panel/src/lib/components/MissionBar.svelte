@@ -58,45 +58,55 @@
 		return parts.filter(Boolean).join(' · ');
 	});
 	let open = $state(false);
-	// the plan is one small chip in the bar; its steps open below on demand
+	// the plan chip opens the steps on their own; the chevron opens everything
 	let planOpen = $state(false);
 	/** the mission plan as PlanCard steps (the note is the grey "why" line) */
 	const planSteps = $derived<PlanStep[]>((m?.plan ?? []).map((s, i) => ({ id: `p${i}`, title: s.title, state: s.state, why: s.note })));
+	const planDone = $derived(planSteps.filter((s) => s.state === 'done').length);
+	/** open needs: amber when the mission is blocked on them, a quiet note while it keeps working */
+	const needs = $derived(m && m.state !== 'done' ? (m.needs ?? []) : []);
+	const blocked = $derived(m?.state === 'blocked');
+	const firstNeed = $derived(needs[0] ?? '');
 
 	const btn =
 		'pressable inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-50';
+	const action = 'pressable shrink-0 rounded-md px-2 py-0.5 text-sm text-accent hover:bg-hover coarse:min-h-11';
 </script>
 
 {#if m}
-	<div class="shrink-0 border-b border-border px-5 md:px-6" data-testid="mission-bar" data-state={m.state}>
+	<div class="relative shrink-0 border-b border-border px-5 md:px-6" data-testid="mission-bar" data-state={m.state}>
 		<div class="mx-auto flex w-full max-w-col flex-wrap items-center gap-x-3 gap-y-1 py-2">
 			<span class="inline-flex shrink-0 items-center gap-2 text-sm">
 				<Dot state={dot} size={7} pulse={m.state === 'active'} />
 				<span class="text-fg" role="status">{MISSION_LABEL[m.state]}</span>
 			</span>
-			<button
-				type="button"
-				class="min-w-0 flex-1 basis-full truncate text-left text-sm text-muted enabled:hover:text-fg md:basis-auto"
-				title={m.goal}
-				disabled={!m.last_report}
-				aria-expanded={m.last_report ? open : undefined}
-				onclick={() => (open = !open)}
-				data-testid="mission-goal"
-			>
-				{m.goal || 'Keep working'}
-			</button>
+			{#if firstNeed}
+				<span class="flex min-w-0 flex-1 basis-full items-center gap-2 md:basis-auto" data-testid="mission-needs">
+					<span class="min-w-0 flex-1 truncate text-sm {blocked ? 'text-fg' : 'text-muted'}" title={firstNeed}>{blocked ? '' : 'Optional: '}{firstNeed}</span>
+					{#if needConnector(firstNeed)}
+						<a href="/connectors" class={action}>Connect</a>
+					{:else if onreply}
+						<button type="button" class={action} onclick={onreply}>Reply</button>
+					{/if}
+				</span>
+			{:else}
+				<span class="min-w-0 flex-1 basis-full truncate text-sm text-muted md:basis-auto" title={m.goal} data-testid="mission-summary">{m.goal || 'Keep working'}</span>
+			{/if}
 			{#if meta}<span class="shrink-0 text-xs text-subtle tabular-nums" data-testid="mission-meta">{meta}</span>{/if}
 			{#if planSteps.length}
 				<button
 					type="button"
 					class="pressable inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted hover:bg-hover hover:text-fg coarse:min-h-11"
-					aria-expanded={planOpen}
+					title={planSummary(planSteps)}
+					aria-label="Plan, {planSummary(planSteps)}"
+					aria-expanded={planOpen || open}
 					onclick={() => (planOpen = !planOpen)}
 					data-testid="mission-plan-chip"
 				>
-					Plan · {planSummary(planSteps)}<Icon name="chevron-right" size={11} class="transition-transform {planOpen ? 'rotate-90' : ''}" />
+					Plan {planDone}/{planSteps.length}
 				</button>
 			{/if}
+			<TeamNotes board={threadId} compact />
 			<span class="inline-flex shrink-0 items-center gap-0.5">
 				{#if m.state === 'active'}
 					<button type="button" class={btn} disabled={busy} onclick={() => missions.pause(threadId)} data-testid="mission-pause">Pause</button>
@@ -108,33 +118,47 @@
 				{#if m.state !== 'done'}
 					<button type="button" class={btn} disabled={busy} onclick={() => missions.finish(threadId)} data-testid="mission-stop">Stop</button>
 				{/if}
+				<button
+					type="button"
+					class="pressable inline-flex h-7 w-7 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg coarse:h-11 coarse:w-11"
+					aria-label={open ? 'Hide mission details' : 'Show mission details'}
+					aria-expanded={open}
+					onclick={() => (open = !open)}
+					data-testid="mission-expand"
+				>
+					<Icon name="chevron-down" size={14} class="transition-transform {open ? 'rotate-180' : ''}" />
+				</button>
 			</span>
 		</div>
-		{#if m.state === 'blocked' && m.needs.length}
-			<ul class="mx-auto w-full max-w-col space-y-1 pb-2" data-testid="mission-needs">
-				{#each m.needs as need, i (i)}
-					<li class="flex items-center gap-2 rounded-lg bg-waiting-soft px-3 py-1.5 text-sm">
-						<Icon name="alert" size={13} />
-						<span class="min-w-0 flex-1 truncate text-fg" title={need}>{need}</span>
-						{#if needConnector(need)}
-							<a href="/connectors" class="pressable shrink-0 rounded-md px-2 py-0.5 text-accent hover:bg-hover">Connect</a>
-						{:else if onreply}
-							<button type="button" class="pressable shrink-0 rounded-md px-2 py-0.5 text-accent hover:bg-hover" onclick={onreply}>Reply</button>
-						{/if}
-					</li>
-				{/each}
-			</ul>
+		{#if open}
+			<div class="mx-auto w-full max-w-col space-y-2 pb-2 text-sm" data-testid="mission-details">
+				<p class="whitespace-pre-line text-muted" data-testid="mission-goal">{m.goal || 'Keep working'}</p>
+				{#if m.last_report}
+					<p class="whitespace-pre-line text-muted" data-testid="mission-report">
+						<span class="text-subtle">Last report:</span> {m.last_report.length > 600 ? `${m.last_report.slice(0, 599)}…` : m.last_report}
+					</p>
+				{/if}
+				{#if needs.length > 1}
+					<ul class="space-y-1" data-testid="mission-needs-more">
+						{#each needs.slice(1) as need, i (i)}
+							<li class="flex items-center gap-2 rounded-lg px-3 py-1.5 {blocked ? 'bg-waiting-soft' : 'bg-raised'}">
+								<Icon name="alert" size={13} />
+								<span class="min-w-0 flex-1 truncate text-fg" title={need}>{need}</span>
+								{#if needConnector(need)}
+									<a href="/connectors" class={action}>Connect</a>
+								{:else if onreply}
+									<button type="button" class={action} onclick={onreply}>Reply</button>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
 		{/if}
-		{#if planSteps.length && planOpen}
+		{#if planSteps.length && (planOpen || open)}
 			<div class="mx-auto w-full max-w-col pb-2" data-testid="mission-plan">
 				<PlanCard title="Plan" steps={planSteps} />
 			</div>
-		{/if}
-		<TeamNotes board={threadId} />
-		{#if open && m.last_report}
-			<p class="mx-auto w-full max-w-col whitespace-pre-line pb-2 text-sm text-muted" data-testid="mission-report">
-				<span class="text-subtle">Last report:</span> {m.last_report.length > 600 ? `${m.last_report.slice(0, 599)}…` : m.last_report}
-			</p>
 		{/if}
 	</div>
 {/if}

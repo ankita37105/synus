@@ -46,6 +46,7 @@ func (s *server) registerChannels(mux *http.ServeMux) {
 
 	mux.Handle("POST /api/node/bots/message", s.botNodeAuth(s.handleNodeBotMessage))
 	mux.Handle("GET /api/node/bots/list", s.botNodeAuth(s.handleNodeBotList))
+	mux.Handle("POST /api/node/bots/create", s.botNodeAuth(s.handleNodeBotCreate))
 }
 
 func (s *server) botMsgStore() (contracts.BotMsgStore, bool) {
@@ -895,6 +896,47 @@ func (s *server) handleNodeBotMessage(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": out.Status, "link_id": out.LinkID, "task_id": out.TaskID})
+}
+
+// POST /api/node/bots/create {name, role?, instructions?, task?, request_id?}
+// Creates a persistent bot for the owner (see orch.CreateBotFor).
+func (s *server) handleNodeBotCreate(w http.ResponseWriter, r *http.Request, c botCaller) {
+	var in struct {
+		Name         string `json:"name"`
+		Role         string `json:"role"`
+		Label        string `json:"label"`
+		Instructions string `json:"instructions"`
+		Task         string `json:"task"`
+		RequestID    string `json:"request_id"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err := dec.Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "invalid_request", "error": "invalid JSON body"})
+		return
+	}
+	if in.Role == "" {
+		in.Role = in.Label
+	}
+	out, err := s.orch.CreateBotFor(r.Context(), contracts.BotCreateIn{
+		UserID: c.node.UserID, SenderTask: c.task, Name: in.Name, Label: in.Role, Instructions: in.Instructions,
+		Task: in.Task, RequestID: in.RequestID,
+	})
+	if err != nil {
+		nodeBotErr(w, err)
+		return
+	}
+	resp := map[string]any{
+		"ok":        true,
+		"bot":       map[string]any{"id": out.Bot.ID, "handle": out.Bot.Handle, "name": out.Bot.Name, "label": out.Bot.Label},
+		"delivered": out.Delivered, "duplicate": out.Duplicate,
+	}
+	if out.TaskID != "" {
+		resp["task_id"] = out.TaskID
+	}
+	if out.TaskErr != "" {
+		resp["task_error"] = out.TaskErr
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // GET /api/node/bots/list

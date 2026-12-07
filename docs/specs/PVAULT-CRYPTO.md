@@ -40,9 +40,11 @@ blob = 0x01 (version, 1 byte) || nonce (24 bytes) || ciphertext||tag
 
 ## 2. Key hierarchy
 
+> **Amendment 2026-12-07.** UVK is still generated in the browser and every item is still encrypted in the browser, but the hub now also keeps UVK sealed under a key derived from its master key (the `hub` wrap, PVAULT-API section 14). That ends zero knowledge towards whoever holds both the database and `SYNUS_MASTER_KEY`. The other wraps below are unchanged and remain the way to open the vault without the hub.
+
 ```
 UVK (32 random bytes, browser only)
- |- wrapped by: passphrase | passkey PRF | recovery code | device key | node seal (recovery only)
+ |- wrapped by: passphrase | passkey PRF | recovery code | device key | node seal (recovery only) | hub wrap (server-side AES-GCM under the master key)
  |- IK_i (32 random bytes per item) --XChaCha(UVK, AAD ik)--> wrapped_ik (stored at hub)
  |      '-- payload JSON --XChaCha(IK_i, AAD item)--> ct (stored at hub)
  |      '-- crypto_box_seal(IK_i, node_pub) --> sealed_ik (per granted node)

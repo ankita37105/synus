@@ -72,7 +72,10 @@ type pvH struct {
 	uid      string
 }
 
-func newPVH(t *testing.T, withMailer bool) *pvH {
+func newPVH(t *testing.T, withMailer bool) *pvH { return newPVHKey(t, withMailer, nil) }
+
+// newPVHKey is newPVH with a master key for the hub key wrap (nil: none configured).
+func newPVHKey(t *testing.T, withMailer bool, masterKey []byte) *pvH {
 	t.Helper()
 	cs, err := store.New(t.TempDir(), []byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
@@ -84,7 +87,7 @@ func newPVH(t *testing.T, withMailer bool) *pvH {
 		t.Fatal(err)
 	}
 	p := &pvH{t: t, cs: cs, pv: pv, mail: &capMail{}, email: "owner@example.com"}
-	deps := Deps{Store: cs, TokenSecret: []byte("0123456789abcdef0123456789abcdef")}
+	deps := Deps{Store: cs, TokenSecret: []byte("0123456789abcdef0123456789abcdef"), PVaultMasterKey: masterKey}
 	if withMailer {
 		deps.Mailer = p.mail
 	}
@@ -264,7 +267,7 @@ func TestPVaultSetupAndState(t *testing.T) {
 	p := newPVH(t, false)
 	tok := p.session()
 	st := p.state(tok)
-	if st["initialized"] != false || st["lock_state"] != "ok" || st["idle_lock_s"].(float64) != 900 || st["mailer"] != false {
+	if st["initialized"] != false || st["lock_state"] != "ok" || st["idle_lock_s"].(float64) != 0 || st["mailer"] != false {
 		t.Fatalf("pre-setup state %v", st)
 	}
 	p.want(p.call(tok, "GET", "/api/pvault/items", nil), http.StatusNotFound, "not_initialized")
@@ -279,10 +282,10 @@ func TestPVaultSetupAndState(t *testing.T) {
 	p.want(p.call(tok, "GET", "/api/pvault/items", nil), http.StatusOK, "")
 	// Second setup is refused.
 	p.want(p.call(tok, "POST", "/api/pvault/setup", p.setupBody()), http.StatusConflict, "already_initialized")
-	// Another session is not open.
+	// Owner decision: any signed-in session is open, with no handshake and no window.
 	tok2 := p.session()
-	p.want(p.call(tok2, "GET", "/api/pvault/items", nil), http.StatusForbidden, "vault_closed")
-	if st := p.state(tok2); st["open_until"] != nil || st["initialized"] != true {
+	p.want(p.call(tok2, "GET", "/api/pvault/items", nil), http.StatusOK, "")
+	if st := p.state(tok2); st["open_until"] == nil || st["initialized"] != true || st["lock_state"] != "ok" || st["idle_lock_s"].(float64) != 0 {
 		t.Fatalf("other session state %v", st)
 	}
 }
@@ -347,11 +350,11 @@ func TestPVaultRefusesBearerTokensAndEnforcesCSRF(t *testing.T) {
 	}
 }
 
-func TestPVaultHandshakeOpensAndLockCloses(t *testing.T) {
+func TestPVaultHandshakeStillWorksAndLockClosesNothing(t *testing.T) {
 	p := newPVH(t, false)
 	p.setup()
 	tok := p.session()
-	p.want(p.call(tok, "GET", "/api/pvault/items", nil), http.StatusForbidden, "vault_closed")
+	p.want(p.call(tok, "GET", "/api/pvault/items", nil), http.StatusOK, "")
 	// begin: documented shape, bound to this origin and session.
 	b := p.want(p.call(tok, "POST", "/api/pvault/handshake/begin", map[string]any{"device_id": p.devID}), http.StatusOK, "")
 	if b["strict"] != false || b["passkey_request"] != nil || len(b["handshake_id"].(string)) != 22 {
@@ -380,17 +383,17 @@ func TestPVaultHandshakeOpensAndLockCloses(t *testing.T) {
 		t.Fatalf("retry opened a new window: %v vs %v", again, first)
 	}
 	p.want(p.call(tok, "GET", "/api/pvault/items", nil), http.StatusOK, "")
-	if st := p.state(tok); st["open_until"] != first["open_until"] || st["lock_state"] != "ok" {
+	if st := p.state(tok); st["open_until"] == nil || st["lock_state"] != "ok" {
 		t.Fatalf("state %v", st)
 	}
 	devs := p.want(p.call(tok, "GET", "/api/pvault/devices", nil), http.StatusOK, "")
 	if devs["current_device_id"] != p.devID {
 		t.Fatalf("devices %v", devs)
 	}
-	// Lock closes only this session.
+	// The old lock endpoint is harmless: a signed-in session stays open.
 	other := p.open()
 	p.want(p.call(tok, "POST", "/api/pvault/lock", nil), http.StatusOK, "")
-	p.want(p.call(tok, "GET", "/api/pvault/items", nil), http.StatusForbidden, "vault_closed")
+	p.want(p.call(tok, "GET", "/api/pvault/items", nil), http.StatusOK, "")
 	p.want(p.call(other, "GET", "/api/pvault/items", nil), http.StatusOK, "")
 }
 
@@ -404,19 +407,22 @@ func (p *pvH) lockedOut(tok string, forge func(begin map[string]any) map[string]
 	// Every session of the user was revoked.
 	p.want(p.call(tok, "GET", "/api/pvault/state", nil), http.StatusUnauthorized, "")
 	fresh := p.session()
+	// The failure is still recorded and alerted, but it no longer gates anything:
+	// the stored lock is not reported and a signed-in session stays open.
+	if got := p.dbLock(); got != "reverify" {
+		p.t.Fatalf("stored lock_state after lockout = %q", got)
+	}
 	st := p.state(fresh)
-	if st["lock_state"] != "reverify" || st["open_until"] != nil {
+	if st["lock_state"] != "ok" || st["open_until"] == nil {
 		p.t.Fatalf("state after lockout %v", st)
 	}
-	// The vault is closed to everything except state/reverify/recovery.
 	for _, r := range []struct{ m, path string }{
 		{"GET", "/api/pvault/items"}, {"GET", "/api/pvault/devices"}, {"GET", "/api/pvault/node-keys"},
-		{"GET", "/api/pvault/roster"}, {"GET", "/api/pvault/inbox"}, {"POST", "/api/pvault/handshake/begin"},
-		{"POST", "/api/pvault/handshake/complete"}, {"POST", "/api/pvault/lock"}, {"GET", "/api/pvault/node-grants"},
+		{"GET", "/api/pvault/roster"}, {"GET", "/api/pvault/inbox"}, {"GET", "/api/pvault/node-grants"},
 	} {
-		rec := p.call(fresh, r.m, r.path, map[string]any{"device_id": p.devID})
-		if rec.Code != http.StatusLocked {
-			p.t.Errorf("%s %s while locked: %d %s", r.m, r.path, rec.Code, rec.Body)
+		rec := p.call(fresh, r.m, r.path, nil)
+		if rec.Code != http.StatusOK && rec.Code != http.StatusNotFound { // roster: 404 "no roster yet" is fine
+			p.t.Errorf("%s %s after a hard failure: %d %s", r.m, r.path, rec.Code, rec.Body)
 		}
 	}
 	return fresh
@@ -476,9 +482,19 @@ func (p *pvH) lockedOutAfter(tok string, f func() *httptest.ResponseRecorder) {
 	p.t.Helper()
 	p.want(f(), http.StatusLocked, "vault_locked")
 	p.want(p.call(tok, "GET", "/api/pvault/state", nil), http.StatusUnauthorized, "")
-	if st := p.state(p.session()); st["lock_state"] != "reverify" {
-		p.t.Fatalf("state %v", st)
+	if got := p.dbLock(); got != "reverify" {
+		p.t.Fatalf("stored lock_state %q", got)
 	}
+}
+
+// dbLock is the stored lock state (the API no longer reports or enforces it).
+func (p *pvH) dbLock() string {
+	p.t.Helper()
+	s, err := p.pv.PVGetState(context.Background(), p.uid)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return s.LockState
 }
 
 func TestPVaultWrongSessionLocks(t *testing.T) {
@@ -491,8 +507,8 @@ func TestPVaultWrongSessionLocks(t *testing.T) {
 	rec := p.call(b, "POST", "/api/pvault/handshake/complete", map[string]any{"handshake_id": begin["handshake_id"], "device_id": p.devID, "sig": sig})
 	p.want(rec, http.StatusLocked, "vault_locked")
 	p.want(p.call(a, "GET", "/api/pvault/state", nil), http.StatusUnauthorized, "")
-	if st := p.state(p.session()); st["lock_state"] != "reverify" {
-		t.Fatalf("state %v", st)
+	if got := p.dbLock(); got != "reverify" {
+		t.Fatalf("stored lock_state %q", got)
 	}
 	if s, _ := p.pv.PVGetState(context.Background(), p.uid); s.LockReason != pvault.ReasonSessionMismatch {
 		t.Fatalf("reason %q", s.LockReason)

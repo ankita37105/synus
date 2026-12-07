@@ -342,6 +342,32 @@ func (s *Store) DueMissions(ctx context.Context, nowMs int64, limit int) ([]cont
 	return out, rows.Err()
 }
 
+// BlockedMissions lists blocked missions (the optional orch self-heal reads it).
+func (s *Store) BlockedMissions(ctx context.Context, limit int) ([]contracts.Mission, error) {
+	db, err := s.mdb(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := db.QueryContext(ctx,
+		`SELECT `+missionCols+` FROM thread_missions WHERE state = 'blocked' ORDER BY updated_at LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: blocked missions: %w", err)
+	}
+	defer rows.Close()
+	out := []contracts.Mission{}
+	for rows.Next() {
+		m, err := scanMission(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: blocked missions: %w", err)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // GetThreadSettings returns the zero value (ids filled) when none saved.
 func (s *Store) GetThreadSettings(ctx context.Context, userID, threadID string) (contracts.ThreadSettings, error) {
 	ts := contracts.ThreadSettings{ThreadID: threadID, UserID: userID}

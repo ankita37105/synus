@@ -100,8 +100,8 @@ func (x *X) PVListKeywraps(ctx context.Context, userID string) ([]contracts.PVKe
 func (x *X) PVPutKeywrap(ctx context.Context, userID string, kw contracts.PVKeywrap) error {
 	return x.tx(ctx, func(t *sql.Tx) error {
 		switch kw.Kind {
-		case "recovery":
-			if _, err := x.exec(ctx, t, `DELETE FROM pv_keywraps WHERE user_id = ? AND kind = 'recovery'`, userID); err != nil {
+		case "recovery", "hub": // one of each; a new one replaces the old
+			if _, err := x.exec(ctx, t, `DELETE FROM pv_keywraps WHERE user_id = ? AND kind = ?`, userID, kw.Kind); err != nil {
 				return err
 			}
 		case "node":

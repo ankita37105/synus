@@ -470,7 +470,7 @@ func (h *Handler) emitClarify(t *taskState, ev hermes.Event) {
 		h.sendOrQueue(TypeEvent, event(t, KindClarify, p))
 		h.send(TypeEvent, h.taskEvent(t, "waiting", ""))
 	}
-	if autonomous(t) && req.Form == "" {
+	if (autonomous(t) && req.Form == "") || skipsLoginCard(t, req.Form) {
 		// Bypass / Keep working: answer it here (clarifyauto.go), off the event loop; the user only
 		// sees the question if that fails.
 		go func() {

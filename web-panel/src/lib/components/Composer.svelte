@@ -84,6 +84,8 @@
 	});
 	const missionOn = $derived(!!threadId && missions.isOn(threadId));
 	const keepOn = $derived(keepWorking || missionOn);
+	// the chip shows a manual Keep working only: a running mission already shows in the mission bar
+	const keepChip = $derived(keepWorking && !missionOn);
 	/** new chat (no thread yet): Bypass is kept here and sent with the first message */
 	let bypassNew = $state(false);
 	const bypassOn = $derived(threadId ? threadSettings.isBypass(threadId) : bypassNew);
@@ -520,7 +522,7 @@
 				<MentionMenu bind:this={mentionMenu} bind:activeId={mentionActive} id={mentionListId} query={mention.query} bots={mentionBots} onselect={pickMention} onclose={() => (mentionDismissed = mention?.start ?? null)} />
 			</div>
 		{/if}
-		{#if prefs.mode !== 'fast' || bypassOn || keepOn || !auto || chipServer || chipProject || pinnedNode || (projectLocked && project)}
+		{#if pinnedNode || (projectLocked && project) || (!optionsOpen && (prefs.mode !== 'fast' || bypassOn || keepChip || !auto || chipServer || chipProject))}
 			<div class="flex flex-wrap gap-1.5 px-2.5 pt-1.5" data-testid="composer-chips" aria-label="Options in use" role="group">
 				{#if projectLocked && project}
 					<span class="inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted" title="This chat belongs to this project" data-testid="project-chip">
@@ -535,12 +537,13 @@
 						{#if pinnedState !== 'ready'}<span class="rounded-full border border-border px-1.5 text-xs text-subtle" data-testid="server-badge">{READINESS_LABEL[pinnedState]}</span>{/if}
 					</span>
 				{/if}
+				{#if !optionsOpen}
 				{#if bypassOn}
 					<button type="button" data-testid="chip-bypass" aria-label="Bypass on, turn off" title="Runs every command without asking. Click to turn off." disabled={bypassBusy} class="pressable inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full border border-waiting bg-waiting-soft px-2.5 text-xs text-fg" onclick={() => { toggleBypass(); afterChip(); }}>
 						<Icon name="shield" size={13} class="text-waiting" /> Bypass on <Icon name="x" size={12} class="text-muted" />
 					</button>
 				{/if}
-				{#if keepOn}
+				{#if keepChip}
 					<button type="button" data-testid="chip-keep" aria-label="Keep working, on. Turn off" title="Keeps going on its own until done or paused. Click to turn off." class="pressable inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full border border-waiting bg-waiting-soft px-2.5 text-xs text-fg" onclick={() => { toggleKeep(); afterChip(); }}>
 						<Icon name="retry" size={13} class="text-waiting" /> Keep working <Icon name="x" size={12} class="text-muted" />
 					</button>
@@ -564,6 +567,7 @@
 					<button type="button" data-testid="chip-project" aria-label="{chipProject}, remove" title="Click for a quick chat with no project" class="pressable inline-flex h-7 coarse:h-11 items-center gap-1.5 rounded-full border border-border bg-raised px-2.5 text-xs text-fg hover:bg-hover" onclick={() => { projectSel = ''; afterChip(); }}>
 						<Icon name="folder" size={13} class="text-muted" /> <span class="max-w-[10rem] truncate">{chipProject}</span> <Icon name="x" size={12} class="text-muted" />
 					</button>
+				{/if}
 				{/if}
 			</div>
 		{/if}

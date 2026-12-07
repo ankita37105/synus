@@ -44,6 +44,35 @@ func TestSteerAnswersOpenClarify(t *testing.T) {
 	e.hub.waitFor(t, "done", taskDone("t1"))
 }
 
+// A login card in a Bypass mission cycle is skipped by the link; the run does not wait for it.
+func TestBypassMissionSkipsLoginCard(t *testing.T) {
+	e, ra := newReplayEnv(t)
+	c := e.start(t)
+	e.hub.waitFor(t, "hello", func(f Frame) bool { return f.Type == TypeHello })
+	d := runData("t1", "thr", userMsg("work"))
+	d.Approvals = ApprovalsBypass
+	d.Mission = &RunMission{Goal: "keep making backlinks", Cycle: 1}
+	e.hub.send(t, c, TypeRun, d)
+	s := ra.waitStart(t, 1)
+	ra.emit(s.RunID, map[string]any{"event": "clarify.request", "prompt_id": "q7", "execution_generation": 1,
+		"question": "I need a login.", "form": "vault_login", "origin": "https://proton.me/", "suggested_label": "Proton"})
+	call := ra.waitCall(t, "clarify")
+	if call.Body["request_id"] != "q7" || !strings.Contains(call.Body["answer"].(string), "skipped: the owner is away") {
+		t.Fatalf("clarify call: %+v", call)
+	}
+	seen := e.hub.waitFor(t, "skip step", func(f Frame) bool {
+		return f.Type == TypeEvent && strings.Contains(string(f.Data), "skipped a login request")
+	})
+	for _, f := range seen {
+		if f.Type == TypeEvent && strings.Contains(string(f.Data), "clarify_id") {
+			t.Fatalf("the login card reached the hub: %s", f.Data)
+		}
+	}
+	ra.emit(s.RunID, map[string]any{"event": "run.completed", "output": "done"})
+	ra.closeRun(s.RunID)
+	e.hub.waitFor(t, "done", taskDone("t1"))
+}
+
 // With Bypass on, the agent's question is answered by the link and never reaches the user.
 func TestBypassAnswersClarifyItself(t *testing.T) {
 	e, ra := newReplayEnv(t)

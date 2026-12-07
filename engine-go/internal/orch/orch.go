@@ -166,6 +166,8 @@ type Orch struct {
 	botReplyBusy map[string]struct{} // link ids whose answer is being delivered (guarded by mu)
 	cloudStart   CloudBotStarter
 	cloudInject  CloudInjector
+	botCreateMu  sync.Mutex // create_bot: per-run cap and idempotency (botcreate.go)
+	botCreates   map[string]*botCreateState
 
 	mu         sync.Mutex
 	runOpts    map[string]RunOptions  // task id -> extras for its run frame (guarded by mu)

@@ -89,7 +89,7 @@ test.describe('shared memory', () => {
 		const notes = page.getByTestId('mission-bar').getByTestId('team-notes');
 		await expect(notes).toBeVisible();
 		const toggle = notes.getByTestId('team-notes-toggle');
-		await expect(toggle).toHaveText(/Team notes \(\d+\)/);
+		await expect(toggle).toHaveText(/Notes \d+/);
 		await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 		await toggle.click();
 		await expect(toggle).toHaveAttribute('aria-expanded', 'true');

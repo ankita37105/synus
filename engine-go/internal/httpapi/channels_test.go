@@ -496,3 +496,65 @@ func TestMentionsMember(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeBotCreate(t *testing.T) {
+	c := newChanEnv(t)
+	taskID, run := c.runningTask(t, c.alice)
+
+	body := map[string]any{"name": "Researcher", "role": "Research", "instructions": "find sources", "request_id": "c1"}
+	if code, _ := c.post("/api/node/bots/create", "", body); code != 401 {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, _ := c.post("/api/node/bots/create", c.node.token, body); code != 401 {
+		t.Fatalf("the node token must not work: %d", code)
+	}
+	if code, _ := c.post("/api/node/bots/create", run+"x", body); code != 401 {
+		t.Fatalf("tampered token: %d", code)
+	}
+	if code, m := c.post("/api/node/bots/create", run, map[string]any{"name": " "}); code != 400 || m["ok"] != false || m["code"] != "invalid_name" {
+		t.Fatalf("empty name: %d %v", code, m)
+	}
+
+	code, m := c.post("/api/node/bots/create", run, body)
+	bot, _ := m["bot"].(map[string]any)
+	if code != 200 || m["ok"] != true || bot["id"] == "" || bot["handle"] != "researcher" || bot["name"] != "Researcher" || bot["label"] != "Research" || m["delivered"] != false {
+		t.Fatalf("create: %d %v", code, m)
+	}
+	stored, err := c.st.(contracts.BotStore).GetBot(context.Background(), c.uid, bot["id"].(string))
+	if err != nil || stored.NodeID != c.node.id || stored.Instructions != "find sources" {
+		t.Fatalf("stored = %+v %v", stored, err)
+	}
+	// Idempotent per run + request_id.
+	if code, m2 := c.post("/api/node/bots/create", run, body); code != 200 || m2["duplicate"] != true || m2["bot"].(map[string]any)["id"] != bot["id"] {
+		t.Fatalf("duplicate: %d %v", code, m2)
+	}
+
+	// With a first task the new bot starts working on the node.
+	code, m3 := c.post("/api/node/bots/create", run, map[string]any{"name": "Writer", "task": "draft the intro"})
+	if code != 200 || m3["delivered"] != true || m3["task_id"] == "" {
+		t.Fatalf("create with task: %d %v", code, m3)
+	}
+	var rd wire.RunData
+	if fr := c.node.expect(wire.FrameRun); json.Unmarshal(fr.Data, &rd) != nil || rd.TaskID != m3["task_id"] {
+		t.Fatalf("run = %+v", rd)
+	}
+
+	// 8 creations per run: 2 done, 6 more fit, the next is refused.
+	for i := 0; i < 6; i++ {
+		if code, m := c.post("/api/node/bots/create", run, map[string]any{"name": "Extra " + string(rune('A'+i))}); code != 200 {
+			t.Fatalf("extra %d: %d %v", i, code, m)
+		}
+	}
+	if code, m := c.post("/api/node/bots/create", run, map[string]any{"name": "Too many"}); code != 429 || m["code"] != contracts.GuardRunBotCap {
+		t.Fatalf("cap: %d %v", code, m)
+	}
+
+	done := contracts.TaskDone
+	now := time.Now().UTC()
+	if _, err := c.st.UpdateTask(context.Background(), c.uid, taskID, contracts.TaskPatch{Status: &done, FinishedAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := c.post("/api/node/bots/create", run, body); code != 403 {
+		t.Fatalf("finished task: %d", code)
+	}
+}

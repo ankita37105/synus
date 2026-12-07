@@ -10,8 +10,10 @@
 		board: string;
 		/** refresh while open (ms); 0 = only on open */
 		refreshMs?: number;
+		/** one inline chip "Notes N" (the list opens as a small popover) instead of the full-width row */
+		compact?: boolean;
 	}
-	let { board, refreshMs = 15_000 }: Props = $props();
+	let { board, refreshMs = 15_000, compact = false }: Props = $props();
 
 	let notes = $state<Note[]>([]);
 	let open = $state(false);
@@ -47,7 +49,31 @@
 	}
 </script>
 
-{#if notes.length}
+{#if notes.length && compact}
+	<span class="relative inline-flex shrink-0" data-testid="team-notes">
+		<button
+			type="button"
+			class="pressable inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted hover:bg-hover hover:text-fg coarse:min-h-11"
+			title="Notes the helpers left for the team"
+			aria-expanded={open}
+			onclick={toggle}
+			data-testid="team-notes-toggle"
+		>
+			<Icon name="users" size={11} />
+			Notes {notes.length}
+		</button>
+		{#if open}
+			<ol class="absolute right-0 top-full z-popover mt-1 max-h-60 w-72 max-w-[80vw] space-y-1.5 overflow-y-auto rounded-xl border border-border bg-surface p-3 shadow-lg" data-testid="team-notes-list">
+				{#each notes as n (n.id)}
+					<li class="text-sm">
+						<span class="meta">{n.author} · {ago(n.created_at)}</span>
+						<p class="text-fg-2">{n.text}</p>
+					</li>
+				{/each}
+			</ol>
+		{/if}
+	</span>
+{:else if notes.length}
 	<div class="mx-auto w-full max-w-col pb-2" data-testid="team-notes">
 		<button
 			type="button"

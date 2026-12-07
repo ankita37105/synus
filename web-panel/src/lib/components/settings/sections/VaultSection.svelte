@@ -5,7 +5,6 @@
 	import Button from '../../Button.svelte';
 	import Spinner from '../../Spinner.svelte';
 	import HonestCopy from '../../vault/HonestCopy.svelte';
-	import ReverifyCard from '../../vault/ReverifyCard.svelte';
 	import SetupWizard from '../../vault/SetupWizard.svelte';
 	import InboxWaitingBanner from '../../vault/InboxWaitingBanner.svelte';
 	import UnlockCard from '../../vault/UnlockCard.svelte';
@@ -32,8 +31,6 @@
 		<div class="mt-3"><Button size="sm" onclick={() => vault.refresh()}>Try again</Button></div>
 	{:else if vault.wizard || vault.status === 'not_setup'}
 		<SetupWizard />
-	{:else if vault.status === 'reverify'}
-		<ReverifyCard />
 	{:else if vault.status === 'open'}
 		<VaultOpen />
 		<div class="mt-8 border-t border-border pt-8"><HonestCopy /></div>

@@ -33,17 +33,18 @@ const h = vi.hoisted(() => ({
 	forgeNext: false,
 	weaken: false,
 	cancelCalls: [] as unknown[][],
-	cancelFails: false
+	cancelFails: false,
+	hubUvk: null as null | string,
+	hubAvailable: true,
+	putCalls: 0,
+	hubFails: false
 }));
 
 vi.mock('$lib/api/pvault', async () => {
 	const { ApiError } = await import('$lib/api/client');
 	const { b64d: dec, b64e: enc, canonicalJson: canon, utf8: u8 } = await import('$lib/vault/encoding');
-	const closed = () => new ApiError(403, 'vault_closed', 'closed');
-	const need = () => {
-		if (h.state?.lock_state === 'reverify') throw new ApiError(423, 'vault_locked', 'locked');
-		if (!h.open) throw closed();
-	};
+	// a signed-in session is an open session: the hub no longer answers 423 vault_locked or 403 vault_closed
+	const need = () => {};
 	return {
 		setVaultHooks: () => {},
 		accountSecurity: {},
@@ -53,18 +54,31 @@ vi.mock('$lib/api/pvault', async () => {
 				if (h.cancelFails) throw new ApiError(403, 'invalid_token', 'that cancel link is not valid');
 				return { status: 'cancelled' };
 			},
+			hubWrap: async () => {
+				if (!h.hubAvailable) throw new ApiError(503, 'hub_wrap_unavailable', 'no master key');
+				if (h.hubFails || !h.hubUvk) throw new ApiError(404, 'no_hub_wrap', 'none');
+				return { uvk: h.hubUvk };
+			},
+			putHubWrap: async (uvk: string) => {
+				if (!h.hubAvailable) throw new ApiError(503, 'hub_wrap_unavailable', 'no master key');
+				h.putCalls++;
+				h.hubUvk = uvk;
+				return { ok: true };
+			},
 			state: async () => ({
 				initialized: !!h.state,
-				lock_state: h.state?.lock_state ?? 'ok',
+				lock_state: 'ok',
 				strict: false,
-				open_until: h.open ? (h.state?.open_until ?? null) : null,
+				open_until: h.state ? 4102444800 : null,
+				has_hub_wrap: !!h.hubUvk,
+				hub_wrap_available: h.hubAvailable,
 				has_email: false,
 				has_2fa: false,
 				devices: h.device ? 1 : 0,
 				keywraps: h.wraps.length,
 				mailer: false,
 				recovery_pending: false,
-				idle_lock_s: 900,
+				idle_lock_s: 0,
 				enroll_until: null,
 				sign_pub: h.state?.sign_pub ?? null,
 				inbox_pub: h.state?.inbox_pub ?? null
@@ -148,13 +162,17 @@ beforeEach(async () => {
 	h.open = false;
 	h.forgeNext = false;
 	h.weaken = false;
-	await vault.lock(false);
+	h.hubUvk = null;
+	h.hubAvailable = true;
+	h.putCalls = 0;
+	h.hubFails = false;
+	await vault.lock();
 	await forgetDevice('u_test');
 	vault.status = 'loading';
 });
 
 describe('vault store', () => {
-	it('sets up (device + passphrase wrap + one-time recovery code), locks, opens silently, and survives a "reload"', async () => {
+	it('sets up (device + passphrase wrap + hub wrap + one-time recovery code), and a "reload" reopens silently with no prompt', async () => {
 		await vault.refresh();
 		expect(vault.status).toBe('not_setup');
 		const { recoveryCode } = await vault.setup(PASS);
@@ -162,54 +180,110 @@ describe('vault store', () => {
 		expect(vault.status).toBe('open');
 		expect(vault.wizard).toBe(true);
 		expect(h.wraps.map((w) => w.kind).sort()).toEqual(['passphrase', 'recovery']);
-		// the hub never gets the UVK, the passphrase or the recovery code
+		// setup hands the hub the key so every signed-in browser opens by itself
+		expect(h.hubUvk).toBeTruthy();
+		expect(h.putCalls).toBe(1);
+		// the passphrase and the recovery code never reach the hub
 		expect(JSON.stringify(h.wraps)).not.toContain(PASS);
+		expect(h.hubUvk).not.toContain(PASS);
 		vault.finishWizard();
 		const item = await vault.save({ type: 'note', payload: { v: 1, title: 'Wifi', body: 'hunter2' } });
 		expect(item.version).toBe(1);
-		await vault.lock(true);
-		expect(vault.status).toBe('locked');
+		await vault.lock(); // what a fresh tab looks like: no keys in memory
 		expect(hasRing()).toBe(false);
 		expect(vault.items).toEqual([]);
-		// "reload": status resets, device key survives in IndexedDB
+		vault.status = 'loading';
+		await vault.refresh();
+		expect(vault.status).toBe('open');
+		expect(vault.items.map((i) => i.label)).toEqual(['Wifi']);
+	}, 60000);
+
+	it('silent hub-wrap open: a browser with no device wrap and no prompt opens from the hub', async () => {
+		await vault.setup(PASS);
+		vault.finishWizard();
+		await vault.save({ type: 'note', payload: { v: 1, title: 'Other browser', body: 'x' } });
+		// a different browser: no device key at all, only the signed-in session
+		await vault.lock();
+		await forgetDevice('u_test');
+		vault.status = 'loading';
+		await vault.refresh();
+		expect(vault.trusted).toBe(false);
+		expect(vault.status).toBe('open');
+		expect(vault.items.map((i) => i.label)).toEqual(['Other browser']);
+		expect(vault.error).toBe('');
+	}, 60000);
+
+	it('a browser that opened the vault another way deposits the hub wrap once, then stops', async () => {
+		await vault.setup(PASS);
+		vault.finishWizard();
+		h.hubUvk = null; // an account from before the hub wrap existed
+		h.putCalls = 0;
+		await vault.lock();
+		vault.status = 'loading';
+		await vault.refresh(); // the device wrap opens it, and the hub gets the key
+		expect(vault.status).toBe('open');
+		await vi.waitFor(() => expect(h.putCalls).toBe(1));
+		expect(h.hubUvk).toBeTruthy();
+		await vault.lock();
+		vault.status = 'loading';
+		await vault.refresh(); // now the hub wrap opens it: no second deposit
+		expect(vault.status).toBe('open');
+		expect(h.putCalls).toBe(1);
+	}, 60000);
+
+	it('with no hub wrap and no device wrap the one-time card shows, and the passphrase on any browser opens and deposits', async () => {
+		await vault.setup(PASS);
+		vault.finishWizard();
+		h.hubUvk = null;
+		h.putCalls = 0;
+		await vault.lock();
+		await forgetDevice('u_test');
 		vault.status = 'loading';
 		await vault.refresh();
 		expect(vault.status).toBe('locked');
-		expect(vault.trusted).toBe(true);
-		await vault.openTrusted();
-		expect(vault.status).toBe('open');
-		expect(vault.items.map((i) => i.label)).toEqual(['Wifi']);
-		await vault.lock(true);
-	}, 60000);
-
-	it('opens a trusted browser with the passphrase or recovery code; wrong passphrase fails; weakened hub params are refused', async () => {
-		const { recoveryCode } = await vault.setup(PASS);
-		vault.finishWizard();
-		await vault.lock(true);
+		expect(hasRing()).toBe(false);
 		await expect(vault.openWithPassphrase('wrong wrong wrong wrong')).rejects.toThrow(/not right/);
 		expect(vault.status).toBe('locked');
-		expect(hasRing()).toBe(false);
-		await vault.openWithPassphrase(PASS);
+		await vault.openWithPassphrase(PASS); // no trusted device, no handshake, no email proof
 		expect(vault.status).toBe('open');
-		await vault.lock(true);
+		await vi.waitFor(() => expect(h.putCalls).toBe(1));
+	}, 60000);
+
+	it('opens with the recovery code; weakened hub params are refused', async () => {
+		const { recoveryCode } = await vault.setup(PASS);
+		vault.finishWizard();
+		h.hubUvk = null;
+		await vault.lock();
 		await vault.openWithRecoveryCode(recoveryCode.toLowerCase());
 		expect(vault.status).toBe('open');
-		await vault.lock(true);
+		await vault.lock();
 		h.weaken = true;
 		await expect(vault.openWithPassphrase(PASS)).rejects.toThrow(/too weak/);
 		expect(hasRing()).toBe(false);
 		expect(parseRecoveryCode(recoveryCode).length).toBe(20);
 	}, 60000);
 
-	it('a rejected handshake locks the vault for re-verification (423) and drops all keys', async () => {
+	it('a hub without a master key (503) falls back to the per-browser flow and never errors the user', async () => {
+		h.hubAvailable = false;
 		await vault.setup(PASS);
 		vault.finishWizard();
-		await vault.lock(true);
-		h.forgeNext = true;
-		await expect(vault.openTrusted()).rejects.toThrow();
-		expect(vault.status).toBe('reverify');
-		expect(hasRing()).toBe(false);
+		expect(h.hubUvk).toBeNull();
+		await vault.lock();
+		vault.status = 'loading';
+		await vault.refresh(); // the device wrap still opens it
+		expect(vault.status).toBe('open');
+		await vault.lock();
+		await forgetDevice('u_test');
+		vault.status = 'loading';
+		await vault.refresh();
+		expect(vault.status).toBe('locked');
+		expect(vault.error).toBe('');
 	}, 60000);
+
+	it('has no idle lock and no user-facing lock', () => {
+		expect((vault as unknown as { idleSeconds?: number }).idleSeconds).toBeUndefined();
+		expect((vault as unknown as { setIdle?: unknown }).setIdle).toBeUndefined();
+	});
 
 	it('never writes plaintext or keys to web storage', async () => {
 		const store: Record<string, string> = {};
@@ -220,7 +294,6 @@ describe('vault store', () => {
 		expect(JSON.stringify(store)).not.toContain(PASS);
 		delete (globalThis as unknown as { localStorage?: unknown }).localStorage;
 		vault.finishWizard();
-		await vault.lock(true);
 		void b64d;
 		void b64e;
 		void canonicalJson;

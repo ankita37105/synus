@@ -264,7 +264,11 @@ func (h *Handler) emitMissionReport(t *taskState) {
 	t.mu.Lock()
 	steps, commands := t.stepsDone, t.commands
 	t.mu.Unlock()
-	p := map[string]any{"kind": rep.Kind, "text": scrubEchoText(rep.Text, steps, commands)}
+	kind := rep.Kind
+	if kind == "block" && t.bypass {
+		kind = "report" // Bypass never pauses a mission (older hubs would block it); the needs stay as notes
+	}
+	p := map[string]any{"kind": kind, "text": scrubEchoText(rep.Text, steps, commands)}
 	if len(rep.Needs) > 0 {
 		p["needs"] = rep.Needs
 	}

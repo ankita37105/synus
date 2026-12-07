@@ -34,10 +34,40 @@ describe('mission plan', () => {
 			t1: normMission({ ...base, plan: [{ title: 'Scaffold', state: 'done' }, { title: 'Tests', state: 'running', note: 'half way' }] }, 't1')
 		};
 		render(MissionBar, { threadId: 't1' });
-		expect(screen.getByTestId('mission-plan-chip').textContent).toContain('1 of 2 done');
+		expect(screen.getByTestId('mission-plan-chip').textContent).toContain('Plan 1/2');
+		expect(screen.getByTestId('mission-plan-chip').getAttribute('title')).toContain('1 of 2 done');
 		expect(screen.queryByTestId('mission-plan')).toBeNull();
 		await fireEvent.click(screen.getByTestId('mission-plan-chip'));
 		expect(screen.getAllByTestId('plan-step')).toHaveLength(2);
 		expect(screen.getByText('half way')).toBeTruthy();
+	});
+});
+
+describe('mission needs', () => {
+	it('blocked: the first need is the one line with a Connect action; the goal moves to the details', async () => {
+		missions.byThread = { t1: normMission({ ...base, state: 'blocked', needs: ['Connect Gmail', 'Share the invoice'] }, 't1') };
+		render(MissionBar, { threadId: 't1' });
+		const needs = screen.getByTestId('mission-needs');
+		expect(needs.textContent).toContain('Connect Gmail');
+		expect(needs.textContent).not.toContain('Optional');
+		expect(needs.querySelector('a')?.getAttribute('href')).toBe('/connectors');
+		expect(screen.queryByTestId('mission-goal')).toBeNull();
+		await fireEvent.click(screen.getByTestId('mission-expand'));
+		expect(screen.getByTestId('mission-goal').textContent).toContain('Ship it');
+		expect(screen.getByTestId('mission-needs-more').textContent).toContain('Share the invoice');
+	});
+
+	it('active with needs: a quiet "Optional:" note, no Needs you label', () => {
+		missions.byThread = { t1: normMission({ ...base, needs: ['Connect Gmail'] }, 't1') };
+		render(MissionBar, { threadId: 't1' });
+		expect(screen.getByTestId('mission-needs').textContent).toContain('Optional: Connect Gmail');
+		expect(screen.getByTestId('mission-bar').textContent).not.toContain('Needs you');
+		expect(screen.getByTestId('mission-bar').textContent).toContain('Working');
+	});
+
+	it('a finished mission shows no needs', () => {
+		missions.byThread = { t1: normMission({ ...base, state: 'done', needs: ['Connect Gmail'] }, 't1') };
+		render(MissionBar, { threadId: 't1' });
+		expect(screen.queryByTestId('mission-needs')).toBeNull();
 	});
 });

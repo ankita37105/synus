@@ -1,9 +1,6 @@
 // REST client for the Private Vault and account security endpoints (docs/specs/PVAULT-API.md).
-// Reuses the shared request helper. Two vault-specific behaviours live here:
-//  - 423 vault_locked: the hub locked the vault (lock_state=reverify). The registered hook switches the UI
-//    to the "Vault locked for your safety" screen.
-//  - 403 vault_closed: the session is not open. The registered hook tries a silent device-key handshake once
-//    and the request is retried.
+// Reuses the shared request helper. A valid login session opens the vault: the hub no longer answers
+// 423 vault_locked or 403 vault_closed, so there are no lock/reopen hooks any more.
 import { ApiError, request, type RequestOpts } from './client';
 
 export interface PvState {
@@ -20,7 +17,12 @@ export interface PvState {
 	has_2fa: boolean;
 	mailer: boolean;
 	recovery_pending: boolean;
+	/** always 0: there is no idle lock */
 	idle_lock_s: number;
+	/** the hub holds this account's vault key sealed under its master key: any signed-in browser opens by itself */
+	has_hub_wrap?: boolean;
+	/** false when the hub has no master key; the browser then keeps the per-browser unlock flow */
+	hub_wrap_available?: boolean;
 }
 
 export interface PvKeywrap {
@@ -120,29 +122,7 @@ export interface PvRecoveryStatus {
 	sealed_uvk?: string;
 }
 
-type Hooks = {
-	onLocked?: () => void;
-	/** returns true when the session is open again and the call may be retried */
-	reopen?: () => Promise<boolean>;
-};
-const hooks: Hooks = {};
-export function setVaultHooks(h: Hooks) {
-	Object.assign(hooks, h);
-}
-
-async function pv<T>(path: string, opts: RequestOpts = {}, retry = true): Promise<T> {
-	try {
-		return await request<T>(path, opts);
-	} catch (e) {
-		if (e instanceof ApiError) {
-			if (e.status === 423 && e.code === 'vault_locked') hooks.onLocked?.();
-			if (e.status === 403 && e.code === 'vault_closed' && retry && hooks.reopen) {
-				if (await hooks.reopen()) return pv<T>(path, opts, false);
-			}
-		}
-		throw e;
-	}
-}
+const pv = <T>(path: string, opts: RequestOpts = {}): Promise<T> => request<T>(path, opts);
 const q = (o: Record<string, string | number | undefined>) => {
 	const p = new URLSearchParams();
 	for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== '') p.set(k, String(v));
@@ -155,7 +135,10 @@ export const pvault = {
 	state: () => pv<PvState>('/api/pvault/state'),
 	setup: (body: unknown) => pv<{ device_id: string; keywrap_id: string }>('/api/pvault/setup', { method: 'POST', body }),
 	setStrict: (strict: boolean) => pv<PvState>('/api/pvault/state', { method: 'PUT', body: { strict } }),
-	lock: () => pv<void>('/api/pvault/lock', { method: 'POST', body: {} }),
+	/** the vault key, unsealed by the hub for this signed-in session (404 no_hub_wrap, 503 hub_wrap_unavailable) */
+	hubWrap: () => pv<{ uvk: string }>('/api/pvault/hub-wrap'),
+	/** hand the hub the vault key (URL-safe base64) so it can open the vault for every signed-in browser */
+	putHubWrap: (uvk: string) => pv<{ ok: boolean }>('/api/pvault/hub-wrap', { method: 'PUT', body: { uvk } }),
 
 	// key wraps
 	keywraps: () => pv<{ keywraps: PvKeywrap[] }>('/api/pvault/keywraps').then((r) => r.keywraps ?? []),

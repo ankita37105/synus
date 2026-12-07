@@ -27,9 +27,7 @@
 </script>
 
 <div class="mb-6 flex flex-wrap items-center gap-3">
-	<span class="inline-flex items-center gap-2 text-sm text-muted"><Icon name="lock" size={14} /> Vault is open</span>
-	<span class="flex-1"></span>
-	<Button size="sm" onclick={() => vault.lock(true)}><Icon name="lock" size={14} /> Lock vault</Button>
+	<span class="inline-flex items-center gap-2 text-sm text-muted"><Icon name="lock" size={14} /> Vault is open whenever you're signed in</span>
 </div>
 
 <div class="mb-8">

@@ -25,13 +25,18 @@ import (
 	"github.com/synus/hub/internal/pvault"
 )
 
-// pvIdleLockSeconds is state.idle_lock_s (client-side auto-lock).
-const pvIdleLockSeconds = 900
+// pvIdleLockSeconds is state.idle_lock_s: 0 = no idle lock. A valid login session
+// opens the vault on any browser (owner decision, docs/specs/PVAULT-API.md "Hub wrap").
+const pvIdleLockSeconds = 0
+
+// pvOpenForever is the open_until a session reports: the window no longer exists.
+const pvOpenForever = int64(4102444800) // 2100-01-01
 
 // pvRuntime is the per-server vault state (limiters, handshake service).
 type pvRuntime struct {
-	s   *server
-	svc *pvault.Service
+	s    *server
+	svc  *pvault.Service
+	hubW *pvault.HubWrapper // nil: no master key, hub wrap routes answer 503
 
 	general     Limiter // 60 / min per user
 	itemWrite   Limiter // 120 / min per user
@@ -89,6 +94,7 @@ func (s *server) registerPVault(mux *http.ServeMux) {
 		recPin:      s.pvLimiter("pv_recovery_pin", 10, time.Hour),
 	}
 	rt.svc = &pvault.Service{OnHardFail: s.pvOnHardFail}
+	rt.hubW = pvault.NewHubWrapper(s.deps.PVaultMasterKey)
 	if st := s.pvStore(context.Background()); st != nil {
 		rt.svc.St = st // set once here: handlers only read it
 	}
@@ -98,6 +104,9 @@ func (s *server) registerPVault(mux *http.ServeMux) {
 	mux.Handle("GET /api/pvault/state", rt.gate(gExempt, rt.handleState))
 	mux.Handle("POST /api/pvault/setup", rt.gate(gAny, rt.handleSetup))
 	mux.Handle("PUT /api/pvault/state", rt.gate(gOpen, rt.handlePutState))
+	// hub wrap: the hub-sealed UVK that opens the vault for every signed-in browser
+	mux.Handle("PUT /api/pvault/hub-wrap", rt.gate(gInit, rt.handlePutHubWrap))
+	mux.Handle("GET /api/pvault/hub-wrap", rt.gate(gInit, rt.handleGetHubWrap))
 	// key wraps
 	mux.Handle("GET /api/pvault/keywraps", rt.gate(gExemptInit, rt.handleListKeywraps))
 	mux.Handle("POST /api/pvault/keywraps", rt.gate(gOpen, rt.handlePostKeywrap))
@@ -180,8 +189,13 @@ type pvCtx struct {
 	sid   string
 	st    contracts.PVaultStore
 	state *contracts.PVState // nil until /setup
-	open  *contracts.PVOpen  // the session's live open/enroll row, or nil
-	now   int64
+	// open is always set once the vault exists: a valid session is an open
+	// session. It carries the device id of a real open row when there is one.
+	open *contracts.PVOpen
+	// raw is the session's real open/enroll row (only the recovery enroll proof
+	// still looks at it), or nil.
+	raw *contracts.PVOpen
+	now int64
 }
 
 type pvHandler func(w http.ResponseWriter, r *http.Request, c *pvCtx)
@@ -203,27 +217,12 @@ func (rt *pvRuntime) gate(g pvGate, h pvHandler) http.Handler {
 				writeErrCode(w, http.StatusNotFound, "not_initialized", "the Private Vault is not set up yet")
 				return
 			}
-			if c.state.LockState == contracts.PVLockReverify && g != gExemptInit && g != gExemptEnroll {
-				writeErrCode(w, http.StatusLocked, "vault_locked", "the vault is locked; sign in again and verify your identity")
-				return
-			}
+			// Owner decision: a valid login session opens the vault. No lock_state
+			// (423 vault_locked) and no open window (403 vault_closed) gate remain.
 		}
-		switch g {
-		case gOpen:
-			if c.open == nil || c.open.Scope != contracts.PVScopeOpen {
-				writeErrCode(w, http.StatusForbidden, "vault_closed", "open the vault first")
-				return
-			}
-		case gOpenOrEnroll:
-			if c.open == nil {
-				writeErrCode(w, http.StatusForbidden, "vault_closed", "open the vault first")
-				return
-			}
-		case gExemptEnroll:
-			if c.open == nil || c.open.Scope != contracts.PVScopeEnroll {
-				writeErrCode(w, http.StatusForbidden, "vault_closed", "verify your identity first (reverify, purpose enroll)")
-				return
-			}
+		if g == gExemptEnroll && (c.raw == nil || c.raw.Scope != contracts.PVScopeEnroll) {
+			writeErrCode(w, http.StatusForbidden, "vault_closed", "verify your identity first (reverify, purpose enroll)")
+			return
 		}
 		if g != gExempt && !rt.general.Allow("pv:"+c.uid) {
 			pvRateLimited(w, time.Minute)
@@ -254,10 +253,17 @@ func (rt *pvRuntime) context(w http.ResponseWriter, r *http.Request) (*pvCtx, bo
 	}
 	o, err := st.PVGetOpen(r.Context(), c.sid)
 	if err == nil && o.UserID == c.uid && o.OpenUntil > c.now {
-		c.open = &o
+		c.raw = &o
 	} else if err != nil && !errors.Is(err, contracts.ErrNotFound) {
 		writeErr(w, http.StatusInternalServerError, "could not load vault state")
 		return nil, false
+	}
+	if c.state != nil {
+		open := contracts.PVOpen{SessionID: c.sid, UserID: c.uid, Scope: contracts.PVScopeOpen, OpenUntil: pvOpenForever}
+		if c.raw != nil {
+			open.DeviceID = c.raw.DeviceID
+		}
+		c.open = &open
 	}
 	return c, true
 }
@@ -329,7 +335,7 @@ func nullIfZero(n int64) any {
 func (rt *pvRuntime) stateJSON(ctx context.Context, c *pvCtx) (map[string]any, error) {
 	out := map[string]any{
 		"initialized": c.state != nil, "lock_state": contracts.PVLockOK, "strict": false,
-		"open_until": nil, "enroll_until": nil, "sign_pub": nil, "inbox_pub": nil,
+		"has_hub_wrap": false, "hub_wrap_available": rt.hubW != nil, "open_until": nil, "enroll_until": nil, "sign_pub": nil, "inbox_pub": nil,
 		"devices": 0, "keywraps": 0, "has_email": false, "has_2fa": false,
 		"mailer": false, "recovery_pending": false, "idle_lock_s": pvIdleLockSeconds,
 	}
@@ -348,16 +354,14 @@ func (rt *pvRuntime) stateJSON(ctx context.Context, c *pvCtx) (map[string]any, e
 	if c.state == nil {
 		return out, nil
 	}
-	out["lock_state"] = c.state.LockState
+	// lock_state is stored but gates nothing: always report ok. strict is reported as stored
+	// (only a handshake still looks at it; the web panel no longer offers it).
 	out["strict"] = c.state.Strict
 	out["sign_pub"] = c.state.SignPub
 	out["inbox_pub"] = c.state.InboxPub
-	if c.open != nil {
-		if c.open.Scope == contracts.PVScopeOpen {
-			out["open_until"] = c.open.OpenUntil
-		} else {
-			out["enroll_until"] = c.open.OpenUntil
-		}
+	out["open_until"] = pvOpenForever
+	if c.raw != nil && c.raw.Scope == contracts.PVScopeEnroll {
+		out["enroll_until"] = c.raw.OpenUntil
 	}
 	devs, err := c.st.PVListDevices(ctx, c.uid)
 	if err != nil {
@@ -374,7 +378,15 @@ func (rt *pvRuntime) stateJSON(ctx context.Context, c *pvCtx) (map[string]any, e
 	if err != nil {
 		return nil, err
 	}
-	out["keywraps"] = len(kws)
+	n := 0
+	for _, k := range kws {
+		if k.Kind == pvHubKind {
+			out["has_hub_wrap"] = true
+			continue
+		}
+		n++
+	}
+	out["keywraps"] = n
 	if rec, err := c.st.PVLatestRecovery(ctx, c.uid); err == nil {
 		out["recovery_pending"] = rec.Status == contracts.PVRecPending || rec.Status == contracts.PVRecReady
 	}
@@ -571,38 +583,9 @@ func (rt *pvRuntime) handleListKeywraps(w http.ResponseWriter, r *http.Request, 
 		pvRateLimited(w, time.Minute)
 		return
 	}
-	locked := c.state.LockState == contracts.PVLockReverify
-	onlyUnlockWraps := false
-	switch {
-	case c.open != nil && !locked:
-		// Open (or enroll) scope: everything, except that a step-up enrollment
-		// only ever sees the wraps a person can open by knowledge alone.
-		onlyUnlockWraps = c.open.Scope == contracts.PVScopeEnroll && c.open.DeviceID == pvStepupMarker
-	default:
-		// Step-up mode: an account without any usable second factor (no verified
-		// email the hub can reach, no authenticator) reads the passphrase and
-		// recovery wraps with a fresh session, so the browser can derive the vault
-		// key and sign the step-up proof. Works while locked; rate limited above.
-		as := rt.s.accountSec()
-		if as == nil {
-			writeErrCode(w, http.StatusServiceUnavailable, "unavailable", "account security is not available on this hub")
-			return
-		}
-		f, err := rt.factors(r.Context(), as, c.uid)
-		if err != nil {
-			pvInternal(w, "check account factors", err)
-			return
-		}
-		if f.email || f.totp {
-			if locked {
-				writeErrCode(w, http.StatusLocked, "vault_locked", "the vault is locked; sign in again and verify your identity")
-			} else {
-				writeErrCode(w, http.StatusForbidden, "vault_closed", "open the vault first")
-			}
-			return
-		}
-		onlyUnlockWraps = true
-	}
+	// Every signed-in session sees every wrap (the vault is open for it). A
+	// step-up enrollment still only sees the wraps a person can open by knowledge.
+	onlyUnlockWraps := c.raw != nil && c.raw.Scope == contracts.PVScopeEnroll && c.raw.DeviceID == pvStepupMarker
 	kws, err := c.st.PVListKeywraps(r.Context(), c.uid)
 	if err != nil {
 		pvInternal(w, "list key wraps", err)
@@ -610,12 +593,86 @@ func (rt *pvRuntime) handleListKeywraps(w http.ResponseWriter, r *http.Request, 
 	}
 	out := make([]map[string]any, 0, len(kws))
 	for _, k := range kws {
+		if k.Kind == pvHubKind {
+			continue // fetched through GET /hub-wrap, never listed
+		}
 		if onlyUnlockWraps && k.Kind != "passphrase" && k.Kind != "recovery" {
 			continue
 		}
 		out = append(out, pvKeywrapJSON(k))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"keywraps": out})
+}
+
+// pvHubKind is the key wrap kind of the hub-sealed UVK.
+const pvHubKind = "hub"
+
+// handlePutHubWrap stores the UVK sealed under the master-key-derived key. The
+// browser sends the raw UVK (over the authenticated session) once it has opened
+// the vault by any other means; later PUTs replace the wrap.
+func (rt *pvRuntime) handlePutHubWrap(w http.ResponseWriter, r *http.Request, c *pvCtx) {
+	if rt.hubW == nil {
+		writeErrCode(w, http.StatusServiceUnavailable, "hub_wrap_unavailable", "this hub has no master key, so the vault cannot open automatically")
+		return
+	}
+	var in struct {
+		UVK string `json:"uvk"`
+	}
+	if !pvDecode(w, r, &in, 4<<10) {
+		return
+	}
+	uvk, err := pvault.DecodeB64Len(in.UVK, 32)
+	if err != nil {
+		pvBad(w, "uvk must be 32 bytes (URL-safe base64)")
+		return
+	}
+	defer clear(uvk)
+	if !pvault.UVKMatchesSignPub(uvk, c.state.SignPub) {
+		pvBad(w, "uvk does not belong to this vault")
+		return
+	}
+	sealed, err := rt.hubW.Seal(c.uid, uvk)
+	if err != nil {
+		pvInternal(w, "seal the vault key", err)
+		return
+	}
+	row := contracts.PVKeywrap{ID: pvault.RandomID(), Kind: pvHubKind, Label: "", Params: "{}", WrappedUVK: sealed, CreatedAt: c.now}
+	if err := c.st.PVPutKeywrap(r.Context(), c.uid, row); err != nil {
+		pvInternal(w, "store the vault key", err)
+		return
+	}
+	log.Printf("audit: pvault hub_wrap_set user=%s", c.uid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleGetHubWrap returns the plain UVK to the owner's own session.
+func (rt *pvRuntime) handleGetHubWrap(w http.ResponseWriter, r *http.Request, c *pvCtx) {
+	if rt.hubW == nil {
+		writeErrCode(w, http.StatusServiceUnavailable, "hub_wrap_unavailable", "this hub has no master key, so the vault cannot open automatically")
+		return
+	}
+	kws, err := c.st.PVListKeywraps(r.Context(), c.uid)
+	if err != nil {
+		pvInternal(w, "load the vault key", err)
+		return
+	}
+	for _, k := range kws {
+		if k.Kind != pvHubKind {
+			continue
+		}
+		uvk, err := rt.hubW.Open(c.uid, k.WrappedUVK)
+		if err != nil {
+			// master key changed or row damaged: the browser falls back to its own unlock
+			log.Printf("httpapi: vault hub wrap of %s does not open: %v", c.uid, err)
+			writeErrCode(w, http.StatusNotFound, "no_hub_wrap", "the stored vault key can no longer be opened; open the vault with your passphrase once")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"uvk": pvault.B64.EncodeToString(uvk)})
+		clear(uvk)
+		return
+	}
+	writeErrCode(w, http.StatusNotFound, "no_hub_wrap", "the vault has not been opened on this account yet")
 }
 
 func (rt *pvRuntime) handlePostKeywrap(w http.ResponseWriter, r *http.Request, c *pvCtx) {

@@ -22,6 +22,15 @@ const autoClarifyAnswer = "The user turned on Bypass / Keep working: they want y
 	"say in one short line what you chose, and keep going. Anything that truly needs the user (a CAPTCHA, a phone or SMS check, a payment, " +
 	"their own login) goes into your final report as a short to-do list for them; work around it meanwhile."
 
+// autoLoginSkipAnswer is what a Bypass mission cycle gets when it asked for a login card.
+const autoLoginSkipAnswer = "skipped: the owner is away; note it in your report and continue with other work"
+
+// skipsLoginCard reports whether a login form card of this run is auto-skipped: only a Keep working
+// cycle with Bypass on (nobody is there to fill it, and the run would wait forever).
+func skipsLoginCard(t *taskState, form string) bool {
+	return form != "" && t.bypass && t.reportKey != ""
+}
+
 // autonomous reports whether the run must not stop for questions.
 func autonomous(t *taskState) bool { return t.bypass || t.reportKey != "" || t.routineKey != "" }
 
@@ -56,8 +65,15 @@ func othersOpen(t *taskState) bool {
 // autoAnswerClarify answers a clarify of an autonomous run. It reports false when it did not (the
 // caller then shows the question to the user as before).
 func (h *Handler) autoAnswerClarify(t *taskState, id, form string) bool {
-	if !autonomous(t) || form != "" {
+	skip := skipsLoginCard(t, form)
+	if !skip && (!autonomous(t) || form != "") {
 		return false
+	}
+	answer, title, detail := autoClarifyAnswer, "Bypass is on: decided on its own instead of asking you",
+		"The agent had a question; it was told to pick the best option it can do itself and keep going."
+	if skip {
+		answer, title = autoLoginSkipAnswer, "Bypass is on: skipped a login request and moved on"
+		detail = "The agent asked for a login; it was told you are away and to continue with other work."
 	}
 	pc, runID, ok := claimClarify(t, id)
 	if !ok {
@@ -69,14 +85,14 @@ func (h *Handler) autoAnswerClarify(t *taskState, id, form string) bool {
 	}
 	ctx, cancel := context.WithTimeout(h.base(), 15*time.Second)
 	defer cancel()
-	if err := h.Agent.Clarify(ctx, runID, pc.reqID, pc.generation, autoClarifyAnswer); err != nil {
+	if err := h.Agent.Clarify(ctx, runID, pc.reqID, pc.generation, answer); err != nil {
 		h.Log.Warn("auto-answer of a question failed; asking the user", "task_id", t.taskID, "error", err)
 		releaseClarify(t, id, pc)
 		return false
 	}
 	p := map[string]any{
-		"step_id": "auto-" + id, "title": "Bypass is on: decided on its own instead of asking you", "state": "done", "tool": "",
-		"detail": "The agent had a question; it was told to pick the best option it can do itself and keep going.", "elapsed_ms": 0,
+		"step_id": "auto-" + id, "title": title, "state": "done", "tool": "",
+		"detail": detail, "elapsed_ms": 0,
 	}
 	if pc.agentID != "" {
 		p["agent_id"] = pc.agentID

@@ -554,6 +554,138 @@ func TestMission_ThreadApprovals(t *testing.T) {
 	}
 }
 
+func TestMissionInputBypassNeverBlocks(t *testing.T) {
+	in := missionInput(contracts.Mission{Goal: "keep making backlinks", Cycle: 2, LastReport: "x"}, "task-42", true)
+	for _, want := range []string{"never run synus-mission block", "[blocked]", "--need", "never report done"} {
+		if !strings.Contains(in, want) {
+			t.Fatalf("missing %q in:\n%s", want, in)
+		}
+	}
+	if strings.Contains(in, "cannot make progress, run synus-mission block") {
+		t.Fatalf("bypass input offers block:\n%s", in)
+	}
+}
+
+func (e *env) bypassOn(thread string) {
+	e.t.Helper()
+	if err := e.st.PutThreadSettings(e.ctx, contracts.ThreadSettings{UserID: e.user, ThreadID: thread, Bypass: true}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// With Bypass a block report is a note: the mission stays active and wakes after the backoff.
+func TestMission_BypassBlockStaysActive(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	e.bypassOn(th.ID)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "keep making backlinks"); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(e.cycleTasks(th.ID)[0].ID, contracts.TaskDone,
+		&wire.MissionReport{Kind: "block", Text: "need a login", Needs: []string{"ONE working credential"}})
+	eventually(t, "needs kept", func() bool { return len(e.mission(th.ID).Needs) == 1 })
+	m := e.mission(th.ID)
+	if m.State != contracts.MissionActive || m.Idle != 1 || m.LastReport != "need a login" ||
+		m.NextWakeAt != now.Add(MissionBackoff(1)).UnixMilli() {
+		t.Fatalf("after bypass block: %+v", m)
+	}
+}
+
+// With Bypass a done that lists needs does not end the mission; a plain done still does.
+func TestMission_BypassDoneWithNeedsStaysActive(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	e.bypassOn(th.ID)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "keep making backlinks"); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(e.cycleTasks(th.ID)[0].ID, contracts.TaskDone,
+		&wire.MissionReport{Kind: "done", Text: "nothing left", Needs: []string{"a login"}})
+	eventually(t, "needs kept", func() bool { return len(e.mission(th.ID).Needs) == 1 })
+	m := e.mission(th.ID)
+	if m.State != contracts.MissionActive || m.NextWakeAt != now.Add(MissionBackoff(m.Idle)).UnixMilli() || m.NextWakeAt <= 0 {
+		t.Fatalf("after bypass done with needs: %+v", m)
+	}
+}
+
+// A late block report under Bypass is a note too.
+func TestMission_BypassLateBlockStaysActive(t *testing.T) {
+	e := newEnv(t)
+	missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	e.bypassOn(th.ID)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	c1 := e.task(e.cycleTasks(th.ID)[0].ID)
+	e.finishMission(c1.ID, contracts.TaskDone, nil)
+	eventually(t, "finish applied", func() bool { return e.mission(th.ID).Idle == 1 })
+	raw, _ := json.Marshal(wire.MissionReport{Kind: "block", Text: "need a token", Needs: []string{"GitHub token"}})
+	e.o.MissionReport(e.ctx, e.user, c1, raw)
+	eventually(t, "late needs", func() bool { return len(e.mission(th.ID).Needs) == 1 })
+	if m := e.mission(th.ID); m.State != contracts.MissionActive || m.NextWakeAt <= 0 {
+		t.Fatalf("after late bypass block: %+v", m)
+	}
+}
+
+// A blocked mission whose chat has Bypass on is resumed by the ticker; a server-missing block is not.
+func TestMission_BypassSelfHeal(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{})
+	th := e.missionThread(n)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	e.finishMission(e.cycleTasks(th.ID)[0].ID, contracts.TaskDone,
+		&wire.MissionReport{Kind: "block", Text: "need", Needs: []string{"login"}})
+	eventually(t, "blocked", func() bool { return e.mission(th.ID).State == contracts.MissionBlocked })
+	// No Bypass: the tick leaves it blocked.
+	e.o.missionTickOnce()
+	if m := e.mission(th.ID); m.State != contracts.MissionBlocked {
+		t.Fatalf("no bypass: %+v", m)
+	}
+	e.bypassOn(th.ID)
+	*now = now.Add(time.Second)
+	e.o.missionTickOnce()
+	m := e.mission(th.ID)
+	if m.State != contracts.MissionActive || m.NextWakeAt <= 0 {
+		t.Fatalf("after self-heal: %+v", m)
+	}
+}
+
+func TestMission_BypassResumeKeepsServerBlock(t *testing.T) {
+	e := newEnv(t)
+	now := missionClock(t, time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	n := e.node("a", nodeOpt{offline: true})
+	th := e.missionThread(n)
+	e.bypassOn(th.ID)
+	if _, err := e.o.StartMission(e.ctx, e.user, th.ID, "", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteNode(e.ctx, e.user, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(time.Second)
+	e.o.missionTickOnce()
+	if m := e.mission(th.ID); m.State != contracts.MissionBlocked || m.Needs[0] != MissionNeedServer {
+		t.Fatalf("server block: %+v", m)
+	}
+	*now = now.Add(time.Second)
+	e.o.missionTickOnce()
+	if e.o.ResumeBypassMission(e.ctx, e.user, th.ID) {
+		t.Fatal("resumed a server-missing block")
+	}
+	if m := e.mission(th.ID); m.State != contracts.MissionBlocked {
+		t.Fatalf("server block lost: %+v", m)
+	}
+}
+
 func TestMissionBackoff(t *testing.T) {
 	for idle, want := range map[int]time.Duration{0: 2 * time.Minute, 1: 4 * time.Minute, 3: 16 * time.Minute, 4: 30 * time.Minute, 50: 30 * time.Minute} {
 		if got := MissionBackoff(idle); got != want {
@@ -563,7 +695,7 @@ func TestMissionBackoff(t *testing.T) {
 }
 
 func TestMissionInputNamesFolderRules(t *testing.T) {
-	in := missionInput(contracts.Mission{Goal: "append lines to mission-test.csv in the project folder", Cycle: 2, LastReport: "x"}, "task-42")
+	in := missionInput(contracts.Mission{Goal: "append lines to mission-test.csv in the project folder", Cycle: 2, LastReport: "x"}, "task-42", false)
 	for _, want := range []string{"absolute working folder named in your run instructions", `"the project folder" in the goal means that folder`,
 		"TRACKER.md", "with your tools now", "Do not search the filesystem", "~/.synus", "cannot make progress, run synus-mission block",
 		"their --task value is this run's report key, not the task id"} {

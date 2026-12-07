@@ -85,12 +85,22 @@ func TestPVSessionsRoutesNeedVaultAndOpen(t *testing.T) {
 	closed := p.session()
 	p.want(p.call(closed, "GET", "/api/pvault/sessions", nil), http.StatusNotFound, "not_initialized")
 	p.setup()
-	closed = p.session() // a new browser that has not opened the vault
+	closed = p.session() // a new browser that has not run any handshake: still open
 	p.want(p.call(closed, "GET", "/api/pvault/sessions", nil), http.StatusOK, "")
 	p.want(p.call(closed, "GET", "/api/pvault/sites", nil), http.StatusOK, "")
-	p.want(p.call(closed, "DELETE", "/api/pvault/sessions/"+site, nil), http.StatusForbidden, "vault_closed")
-	p.want(p.call(closed, "PUT", "/api/pvault/sites/"+site, map[string]any{"single_session": false}), http.StatusForbidden, "vault_closed")
-	p.want(p.call(closed, "POST", "/api/pvault/sessions/refresh", map[string]any{}), http.StatusForbidden, "vault_closed")
+	for _, r := range []struct {
+		m, path string
+		body	any
+	}{
+		{"DELETE", "/api/pvault/sessions/" + site, nil},
+		{"PUT", "/api/pvault/sites/" + site, map[string]any{"single_session": false}},
+		{"POST", "/api/pvault/sessions/refresh", map[string]any{}},
+	} {
+		// whatever else they answer, they no longer demand an open window
+		if rec := p.call(closed, r.m, r.path, r.body); rec.Code == http.StatusForbidden || rec.Code == http.StatusLocked {
+			t.Errorf("%s %s: %d %s", r.m, r.path, rec.Code, rec.Body)
+		}
+	}
 	// API tokens are refused like everywhere else in the vault.
 	p.want(p.do("", "GET", "/api/pvault/sessions", nil, false), http.StatusUnauthorized, "")
 }

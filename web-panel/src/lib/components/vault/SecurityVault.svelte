@@ -1,18 +1,18 @@
 <script lang="ts">
-	// Vault protection settings: unlock methods, trusted devices, recovery servers, auto-lock.
+	// Vault protection settings: unlock methods, trusted devices, recovery servers. The vault itself opens by itself
+	// whenever the account is signed in (the hub keeps its key), so there is no lock or idle timer to set.
 	import { onMount } from 'svelte';
 	import { accountSecurity, pvault, type PvDevice, type PvKeywrap } from '$lib/api/pvault';
 	import { ApiError, errMessage } from '$lib/api/client';
 	import { toast } from '$lib/state/toast.svelte';
 	import { ago } from '$lib/util/time';
-	import { IDLE_CHOICES, vault } from '$lib/vault/vault.svelte';
+	import { vault } from '$lib/vault/vault.svelte';
 	import { passkeysSupported } from '$lib/vault/passkey';
 	import { MIN_PASSPHRASE } from '$lib/vault/crypto';
 	import Button from '../Button.svelte';
 	import ConfirmModal from '../ConfirmModal.svelte';
 	import Input from '../Input.svelte';
 	import Modal from '../Modal.svelte';
-	import Select from '../Select.svelte';
 	import HonestCopy from './HonestCopy.svelte';
 	import RecoveryCodeBox from './RecoveryCodeBox.svelte';
 	import RecoveryServers from './RecoveryServers.svelte';
@@ -45,8 +45,6 @@
 
 	const passkeys = $derived(wraps.filter((w) => w.kind === 'passkey'));
 	const hasRecovery = $derived(wraps.some((w) => w.kind === 'recovery'));
-	const idleOptions = IDLE_CHOICES.map((s) => ({ value: String(s), label: `${s / 60} minutes` }));
-	let idle = $state(String(vault.idleSeconds));
 
 	async function load() {
 		loadErr = '';
@@ -141,14 +139,6 @@
 			toast.err(errMessage(e));
 		}
 	}
-	async function toggleStrict() {
-		try {
-			await pvault.setStrict(!vault.hub?.strict);
-			await vault.refreshHub();
-		} catch (e) {
-			toast.err(errMessage(e));
-		}
-	}
 	async function revoke() {
 		const d = revoking;
 		if (!d) return;
@@ -164,13 +154,13 @@
 	async function forget() {
 		forgetting = false;
 		await vault.forgetThisDevice();
-		toast.ok('This browser was forgotten. The vault is locked.');
+		toast.ok('This browser was forgotten. Your vault still opens here while you are signed in.');
 	}
 </script>
 
 <section aria-labelledby="sec-vault-h" data-testid="security-vault">
 	<h3 id="sec-vault-h" class="mb-1 text-label">Vault protection</h3>
-	<p class="mb-4 max-w-xl text-sm text-muted">How your private vault can be opened, which browsers it trusts, and when it locks itself.</p>
+	<p class="mb-4 max-w-xl text-sm text-muted">How your private vault can be opened, and which browsers it trusts. The vault opens by itself whenever you are signed in.</p>
 
 	{#if vault.status === 'loading'}
 		<p class="text-sm text-subtle">Loading…</p>
@@ -182,7 +172,7 @@
 			{#if vault.status === 'locked' && vault.trusted}
 				<div class="mt-3"><Button variant="primary" loading={opening} onclick={openNow}>Open vault</Button></div>
 			{:else}
-				<p class="mt-1 text-sm text-subtle">Go to Vault to unlock it first.</p>
+				<p class="mt-1 text-sm text-subtle">Go to Vault and open it once on this account.</p>
 			{/if}
 			{#if openErr}<p class="mt-2 text-sm text-danger" role="alert">{openErr}</p>{/if}
 		</div>
@@ -216,13 +206,6 @@
 			{#if passkeyMsg}<p class="-mt-5 mb-6 text-sm text-muted" role="status">{passkeyMsg}</p>{/if}
 		{/if}
 
-		{#if passkeys.length}
-			<label class="mb-8 flex max-w-xl cursor-pointer items-start gap-3">
-				<input type="checkbox" class="mt-1 h-4 w-4 accent-[var(--accent)]" checked={!!vault.hub?.strict} onchange={toggleStrict} />
-				<span class="text-sm"><span class="text-label">Strict mode</span><br /><span class="text-muted">Opening the vault also needs a passkey tap, even on a trusted browser.</span></span>
-			</label>
-		{/if}
-
 		<h4 class="text-sm font-medium text-fg">Trusted devices</h4>
 		<ul class="mb-3 mt-2 divide-y divide-border border-y border-border" data-testid="devices">
 			{#each devices.filter((d) => !d.revoked_at) as d (d.id)}
@@ -238,15 +221,11 @@
 			{/each}
 		</ul>
 		{#if vault.trusted}
-			<p class="mb-8 text-sm text-subtle">Forgetting this browser deletes its local key: <button type="button" class="underline underline-offset-2 hover:text-fg" onclick={() => (forgetting = true)}>Forget this browser</button></p>
+			<p class="mb-8 text-sm text-subtle">Forgetting this browser deletes its local key (the vault keeps opening here while you are signed in): <button type="button" class="underline underline-offset-2 hover:text-fg" onclick={() => (forgetting = true)}>Forget this browser</button></p>
 		{/if}
 
 		<h4 class="text-sm font-medium text-fg">Recovery servers</h4>
 		<div class="mb-8 mt-2"><RecoveryServers onchange={load} /></div>
-
-		<div class="mb-8 max-w-xs">
-			<Select label="Lock the vault after inactivity" bind:value={idle} options={idleOptions} onchange={(v) => vault.setIdle(Number(v))} hint="Also locks when you press Lock. Takes effect right away." />
-		</div>
 
 		<HonestCopy />
 	{/if}

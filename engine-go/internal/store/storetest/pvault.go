@@ -227,6 +227,27 @@ func RunPVault(t *testing.T, st contracts.Store) {
 		if len(wraps) != 2 {
 			t.Fatalf("recovery wrap not replaced: %d wraps", len(wraps))
 		}
+		// The hub wrap (kind "hub"): one per user, a new one replaces the old, and it is never
+		// counted as a way to unlock when the last passphrase/passkey/recovery wrap is deleted.
+		h1, h2 := id(), id()
+		for _, h := range []string{h1, h2} {
+			if err := pv.PVPutKeywrap(ctx, uid, contracts.PVKeywrap{ID: h, Kind: "hub", Params: "{}", WrappedUVK: "sealed-" + h, CreatedAt: now}); err != nil {
+				t.Fatalf("hub wrap: %v", err)
+			}
+		}
+		wraps, _ = pv.PVListKeywraps(ctx, uid)
+		hubs := 0
+		for _, w := range wraps {
+			if w.Kind == "hub" {
+				hubs++
+				if w.ID != h2 || w.WrappedUVK != "sealed-"+h2 {
+					t.Fatalf("hub wrap not replaced: %+v", w)
+				}
+			}
+		}
+		if hubs != 1 || len(wraps) != 3 {
+			t.Fatalf("hub wrap count %d, wraps %d", hubs, len(wraps))
+		}
 		for i := 0; i < contracts.PVMaxNodeWraps; i++ {
 			if err := pv.PVPutKeywrap(ctx, uid, contracts.PVKeywrap{ID: id(), Kind: "node", Params: "{}", WrappedUVK: "n", CreatedAt: now}); err != nil {
 				t.Fatal(err)

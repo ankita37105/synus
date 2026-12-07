@@ -21,13 +21,10 @@ import (
 // one they answer 501 not_implemented.
 
 const (
-	maxBotNameLen         = 40
-	maxBotLabelLen        = 24
-	maxBotInstructionsLen = 8000
-	maxBotFolderNameLen   = 40
-	maxBotModelLen        = 200
-	maxBotsPerUser        = 200
-	maxBotFoldersPerUser  = 50
+	maxBotFolderNameLen  = 40
+	maxBotModelLen       = 200
+	maxBotsPerUser       = contracts.MaxBotsPerUser // shared with the agent create_bot path
+	maxBotFoldersPerUser = 50
 
 	// Sync event kinds (user scoped, thread_id empty).
 	kindBotUpdate       = "bot_update"
@@ -248,26 +245,27 @@ func (s *server) checkBotProject(w http.ResponseWriter, r *http.Request, userID,
 }
 
 func validateBotText(w http.ResponseWriter, name, label, instructions *string) bool {
+	fail := func(e *contracts.BotFieldError) bool {
+		writeErrCode(w, http.StatusBadRequest, e.Code, e.Message)
+		return false
+	}
 	if name != nil {
-		n := strings.TrimSpace(*name)
-		if n == "" || utf8.RuneCountInString(n) > maxBotNameLen {
-			writeErrCode(w, http.StatusBadRequest, "invalid_name", "name must be 1-40 characters")
-			return false
+		n, e := contracts.CleanBotName(*name)
+		if e != nil {
+			return fail(e)
 		}
 		*name = n
 	}
 	if label != nil {
-		l := strings.TrimSpace(*label)
-		if utf8.RuneCountInString(l) > maxBotLabelLen {
-			writeErrCode(w, http.StatusBadRequest, "invalid_label", "label must be at most 24 characters")
-			return false
+		l, e := contracts.CleanBotLabel(*label)
+		if e != nil {
+			return fail(e)
 		}
 		*label = l
 	}
 	if instructions != nil {
-		if utf8.RuneCountInString(*instructions) > maxBotInstructionsLen {
-			writeErrCode(w, http.StatusBadRequest, "invalid_instructions", "instructions must be at most 8000 characters")
-			return false
+		if e := contracts.CheckBotInstructions(*instructions); e != nil {
+			return fail(e)
 		}
 	}
 	return true

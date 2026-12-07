@@ -115,6 +115,11 @@ type Deps struct {
 	// HMACs of OTP and backup-code hashes. cmd/synus-hub passes the master key.
 	// Optional: derived from TokenSecret when empty.
 	HubKey []byte
+	// PVaultMasterKey is the master key (SYNUS_MASTER_KEY) the "hub" Private Vault
+	// key wrap is derived from (docs/specs/PVAULT-API.md "Hub wrap"). Empty: the
+	// /api/pvault/hub-wrap routes answer 503 and the browser falls back to the
+	// per-browser unlock flow. cmd/synus-hub copies it before keyd takes the key.
+	PVaultMasterKey []byte
 	// Keyd is the key custodian (synus-keyd): isolation report, private-connector
 	// leases and the "used by" log. Nil: those routes answer 503 keyd_unavailable.
 	Keyd KeydService

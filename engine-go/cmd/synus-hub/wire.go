@@ -192,6 +192,9 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 			return nil, nil, fmt.Errorf("wire: connectors: %w", err)
 		}
 	}
+	// The Private Vault "hub" key wrap (every signed-in browser opens the vault)
+	// is sealed under this key, so the hub keeps a copy for that one purpose.
+	pvaultMaster := append([]byte(nil), masterKey...)
 	// Everything that needed the master key is built: wipe it from this process.
 	kd.Handoff(masterKey)
 	var connSvc connectors.Service // stays a nil interface when connectors are off
@@ -226,6 +229,7 @@ func buildRouter(ctx context.Context, cfg Config) (http.Handler, func(), error) 
 		NodeTokens:        tokens,
 		Files:             fileStore(opened, cfg),
 		HubKey:            localKey,
+		PVaultMasterKey:   pvaultMaster,
 		Keyd:              kd,
 		Mailer:            mail,
 	})

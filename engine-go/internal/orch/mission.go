@@ -255,6 +255,7 @@ func (o *Orch) missionTickOnce() {
 	ctx, cancel := context.WithTimeout(o.ctx, asyncTimeout)
 	defer cancel()
 	now := missionNow()
+	o.healBlockedMissions(ctx)
 	due, err := o.st.DueMissions(ctx, now.UnixMilli(), missionDueBatch)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -268,6 +269,60 @@ func (o *Orch) missionTickOnce() {
 		}
 		o.runDueMission(ctx, m, now)
 	}
+}
+
+// blockedLister is implemented by the stores that can list blocked missions.
+type blockedLister interface {
+	BlockedMissions(ctx context.Context, limit int) ([]contracts.Mission, error)
+}
+
+// healBlockedMissions resumes every blocked mission whose chat has Bypass on
+// (the owner rule: Keep working + Bypass never waits for the owner).
+func (o *Orch) healBlockedMissions(ctx context.Context) {
+	bl, ok := o.st.(blockedLister)
+	if !ok {
+		return
+	}
+	ms, err := bl.BlockedMissions(ctx, missionDueBatch)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("orch: blocked missions: %v", err)
+		}
+		return
+	}
+	for _, m := range ms {
+		if ctx.Err() != nil {
+			return
+		}
+		o.ResumeBypassMission(ctx, m.UserID, m.ThreadID)
+	}
+}
+
+// ResumeBypassMission turns a blocked mission active and due now when its chat
+// has Bypass on. A server-missing block stays (it needs the owner to pick one).
+func (o *Orch) ResumeBypassMission(ctx context.Context, userID, threadID string) bool {
+	if o.ThreadApprovals(ctx, userID, threadID) != wire.ApprovalsBypass {
+		return false
+	}
+	rt := o.mrt()
+	rt.launchMu.Lock()
+	defer rt.launchMu.Unlock()
+	_, saved := o.updateMission(ctx, userID, threadID, func(m *contracts.Mission) bool {
+		if m.State != contracts.MissionBlocked {
+			return false
+		}
+		for _, n := range m.Needs {
+			if n == MissionNeedServer {
+				return false
+			}
+		}
+		m.State, m.NextWakeAt = contracts.MissionActive, missionNow().UnixMilli()
+		return true
+	})
+	if saved {
+		log.Printf("orch: mission %s was blocked with Bypass on: resumed", threadID)
+	}
+	return saved
 }
 
 // runDueMission launches the next cycle of a due mission, or pushes it back
@@ -455,7 +510,7 @@ func (o *Orch) launchCycleLocked(ctx context.Context, m contracts.Mission, now t
 		ID: id, UserID: m.UserID, ThreadID: m.ThreadID, NodeID: m.NodeID,
 		Title:  fmt.Sprintf("%s%d", MissionTitlePrefix, m.Cycle),
 		Status: contracts.TaskQueued, Mode: mode, Model: model, ModelSecretID: secretID,
-		ProjectID: thread.ProjectID, Prompt: missionInput(m, id),
+		ProjectID: thread.ProjectID, Prompt: missionInput(m, id, o.ThreadApprovals(ctx, m.UserID, m.ThreadID) == wire.ApprovalsBypass),
 		BotID: thread.BotID, Origin: contracts.OriginRoutine, // a hub-scheduled cycle of the thread's bot
 	})
 	if err != nil {
@@ -526,7 +581,7 @@ func (o *Orch) lastThreadTask(ctx context.Context, userID, threadID, nodeID stri
 // The last report is NOT pasted here: it is agent-written (it may carry text
 // from web pages) and this is a user turn. It travels in RunData.Mission,
 // which the node shows in the run instructions as the agent's own notes.
-func missionInput(m contracts.Mission, taskID string) string {
+func missionInput(m contracts.Mission, taskID string, bypass bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Keep working on this goal (mission cycle %d):\n%s\n\n", m.Cycle, m.Goal)
 	if strings.TrimSpace(m.LastReport) == "" {
@@ -544,6 +599,10 @@ func missionInput(m contracts.Mission, taskID string) string {
 	_ = taskID
 	b.WriteString("Use the exact synus-mission commands from the mission block of your run instructions: their --task value is this run's report key, not the task id.\n")
 	b.WriteString("Keep a short plan (at most 12 steps). Preferred: write it to a file and run synus-mission report --plan-file <file> (one line per step, \"- [pending|running|done|blocked] title | short note\"). Otherwise end the report text with a fenced block ```plan with one line per step, \"- [pending|running|done|blocked] title | short note\", and update it each cycle.\n")
+	if bypass {
+		b.WriteString("The owner is away (Bypass is on): never run synus-mission block. Anything only the owner can give (a login, a CAPTCHA, a payment, a phone check) is a note, not a stop: mark that plan step [blocked], list it with --need on a normal synus-mission report, and move on to other work toward the goal in this same cycle (other sites, other methods, a different approach). If the goal is open-ended (e.g. keep making backlinks), never report done: when the current approaches are exhausted, find new ones. Only run synus-mission done when a finite goal is fully complete. End every cycle with synus-mission report.")
+		return b.String()
+	}
 	b.WriteString("If only the user can unblock you, or this cycle cannot make progress, run synus-mission block with the reason; never end silently. If the whole goal is done, run synus-mission done. Otherwise end with synus-mission report.")
 	return b.String()
 }
@@ -958,6 +1017,8 @@ func (o *Orch) applyFinish(ctx context.Context, userID string, t contracts.Task,
 		text = clip(cur.Summary, wire.MaxMissionReportChars)
 	}
 	worked := kind != wire.MissionReportReport || o.cycleDidWork(ctx, userID, t)
+	// With Bypass the owner is away: a block (or a done that lists needs) never pauses the mission.
+	bypass := o.ThreadApprovals(ctx, userID, t.ThreadID) == wire.ApprovalsBypass
 	// Failure bookkeeping (failures.go): quota waits for the reset, a streak of provider failures backs off.
 	streak := o.noteCycleOutcome(t)
 	noAlt := t.Status == contracts.TaskFailed && quotaFailure(t.Error) && !o.otherKeyUsable(ctx, userID, t)
@@ -973,6 +1034,15 @@ func (o *Orch) applyFinish(ctx context.Context, userID string, t contracts.Task,
 			m.Plan = rep.Plan
 		}
 		switch {
+		case bypass && (kind == wire.MissionReportBlock || (kind == wire.MissionReportDone && rep != nil && len(rep.Needs) > 0)):
+			if rep != nil {
+				m.Needs = rep.Needs
+			}
+			if text != "" {
+				m.LastReport = text
+			}
+			m.Idle++
+			m.NextWakeAt = now.Add(MissionBackoff(m.Idle)).UnixMilli()
 		case kind == wire.MissionReportBlock:
 			m.State, m.NextWakeAt = contracts.MissionBlocked, 0
 			if rep != nil {
@@ -997,6 +1067,9 @@ func (o *Orch) applyFinish(ctx context.Context, userID string, t contracts.Task,
 			}
 			if t.Status == contracts.TaskDone && text != "" {
 				m.LastReport = text
+			}
+			if rep != nil && t.Status == contracts.TaskDone {
+				m.Needs = rep.Needs // non-blocking notes for the owner (empty clears)
 			}
 			wake := now.Add(MissionBackoff(m.Idle))
 			notice = ""
@@ -1101,6 +1174,7 @@ func (o *Orch) applyLateReport(ctx context.Context, userID string, t contracts.T
 	rt.launchMu.Lock()
 	defer rt.launchMu.Unlock()
 	worked := rep.Kind != wire.MissionReportReport || o.cycleDidWork(ctx, userID, t)
+	bypass := o.ThreadApprovals(ctx, userID, t.ThreadID) == wire.ApprovalsBypass
 	o.updateMission(ctx, userID, t.ThreadID, func(m *contracts.Mission) bool {
 		if m.State != contracts.MissionActive {
 			return false
@@ -1109,10 +1183,18 @@ func (o *Orch) applyLateReport(ctx context.Context, userID string, t contracts.T
 			m.Plan = rep.Plan
 		}
 		switch rep.Kind {
-		case wire.MissionReportBlock:
+		case wire.MissionReportBlock, wire.MissionReportDone:
+			if bypass && (rep.Kind == wire.MissionReportBlock || len(rep.Needs) > 0) {
+				m.Needs = rep.Needs
+				m.Idle++
+				m.NextWakeAt = missionNow().Add(MissionBackoff(m.Idle)).UnixMilli()
+				break
+			}
+			if rep.Kind == wire.MissionReportDone {
+				m.State, m.NextWakeAt = contracts.MissionDone, 0
+				break
+			}
 			m.State, m.NextWakeAt, m.Needs = contracts.MissionBlocked, 0, rep.Needs
-		case wire.MissionReportDone:
-			m.State, m.NextWakeAt = contracts.MissionDone, 0
 		default:
 			if (rep.Text == "" || rep.Text == m.LastReport) && rep.Plan == nil {
 				return false

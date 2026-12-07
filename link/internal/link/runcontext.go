@@ -198,6 +198,7 @@ func runInstructionsAt(d RunData, nodeID string, roster []rosterModel, agentHome
 	var sb strings.Builder
 	addBotBlock(&sb, d.Bot, d.FreshSession)
 	addBotsRosterBlock(&sb, d)
+	addBotsVsHelpersNote(&sb)
 	addBotMessageBlock(&sb, d.BotMessage)
 	if base := runInstructions(d.Mode, d.TaskID, nodeID, d.Context); base != "" {
 		if sb.Len() > 0 {
@@ -209,7 +210,7 @@ func runInstructionsAt(d RunData, nodeID string, roster []rosterModel, agentHome
 	addWorkFolderLine(&sb, dir, isProject)
 	addIDLines(&sb, d.ThreadID, d.TaskID)
 	addRosterBlock(&sb, roster)
-	addMissionBlock(&sb, d.Mission, firstNonEmpty(d.reportKey, d.TaskID), dir)
+	addMissionBlock(&sb, d.Mission, firstNonEmpty(d.reportKey, d.TaskID), dir, bypassOn(d))
 	addRoutineBlock(&sb, d.Routine, d.routineKey)
 	addFollowUpBlock(&sb, d.FollowUp)
 	addAutonomyBlock(&sb, d)
@@ -273,6 +274,10 @@ func addAutonomyBlock(sb *strings.Builder, d RunData) {
 	sb.WriteString("Work on your own: the user turned on Bypass / Keep working and does not want to be asked. Do not use clarify to ask questions or offer choices; " +
 		"decide yourself, take the best path you can carry out, and keep going. Only a CAPTCHA, a phone or SMS check, a payment or the user's own login needs them: " +
 		"skip that part, work around it, and list it at the end of your report.")
+	if d.Mission != nil && bypassOn(d) {
+		sb.WriteString(" In a mission cycle never run synus-mission block: mark that plan step [blocked], add it as --need on a normal synus-mission report, " +
+			"and move on to other work toward the goal this same cycle. For an open-ended goal never report done; keep finding new approaches.")
+	}
 }
 
 // addIDLines writes "Thread id: <id>" and "Task id: <id>", each on its own line (the agent's cron
@@ -328,7 +333,7 @@ func cleanTracker(p string) string {
 // addMissionBlock tells a mission cycle what it is working towards and how to report back.
 // taskID is the run's report key (task id plus nonce) the agent must pass as --task.
 // dir is the run's absolute working folder ("" when unknown).
-func addMissionBlock(sb *strings.Builder, m *RunMission, taskID, dir string) {
+func addMissionBlock(sb *strings.Builder, m *RunMission, taskID, dir string, bypass bool) {
 	if m == nil {
 		return
 	}
@@ -364,6 +369,13 @@ func addMissionBlock(sb *strings.Builder, m *RunMission, taskID, dir string) {
 		fmt.Fprintf(sb, "Tracker: %s in the working folder. Read it first (create it if missing); keep it current (done, next, blocked).\n", tracker)
 	}
 	sb.WriteString("Do the next batch of real work with your tools now; do not stop at a plan. Do not search the filesystem for the folder, and never look in ~/.synus for mission files: the report goes only through synus-mission.\n")
+	if bypass {
+		sb.WriteString("Bypass is on, so the owner is away: NEVER run synus-mission block. Anything only the owner can give (a login, a CAPTCHA, a payment, a phone check) is a note, not a stop: mark that plan step [blocked], pass it as --need on a normal report, and move on to other work toward the goal in this same cycle (other sites, other methods, a different approach). " +
+			"If the goal is open-ended (for example \"keep making backlinks\"), never report done: when your current approaches are exhausted, find new ones. Use done only when a finite goal is fully met. End the cycle with:\n")
+		fmt.Fprintf(sb, "- `synus-mission report --task %s \"<what got done, with numbers and file names>\" [--need \"<what only the owner can give>\"]`\n", task)
+		fmt.Fprintf(sb, "- `synus-mission done --task %s \"<final result>\"` only when a finite goal is fully met\n", task)
+		return
+	}
 	sb.WriteString("If this cycle cannot make progress, run synus-mission block with the reason instead of ending silently. End the cycle with exactly one of:\n")
 	fmt.Fprintf(sb, "- `synus-mission report --task %s \"<what got done, with numbers and file names>\"`\n", task)
 	fmt.Fprintf(sb, "- `synus-mission block --task %s \"<why you are stuck>\" --need \"<what the user must do>\"` when only the user can unblock you\n", task)
@@ -415,8 +427,19 @@ const (
 	maxRosterBots      = 12
 	maxBotMessageText  = 8000
 	maxBotHandle       = 64
-	botMessageToolNote = "To ask one of them something, call message_bot with its handle (list_bots shows them all). Its answer arrives later as a \"Message from @handle\" turn. Message a bot only when you need it; do not ping-pong or thank, Synus stops bots that message each other too often."
+	botMessageToolNote = "To ask one of them something, call message_bot with its handle (list_bots shows them all; create_bot makes a new one). Its answer arrives later as a \"Message from @handle\" turn. Message a bot only when you need it; do not ping-pong or thank, Synus stops bots that message each other too often."
+	// botsVsHelpersNote is always in the run instructions, also with no other bot yet: it is what
+	// stops an agent asked for "bots" from spawning temporary helpers instead.
+	botsVsHelpersNote = "When the owner asks for bots (e.g. 'create bots', 'a team of bots', 'bots that share the work'), first list_bots and reuse fitting ones, then create the missing ones with create_bot (name, role, instructions, first task) and hand them work with message_bot; split the work so each bot owns a distinct part and reports back. Bots are permanent teammates in the sidebar. delegate_task helpers are only for short sub-steps inside your own task — never use helpers when the owner asked for bots."
 )
+
+// addBotsVsHelpersNote tells the agent when to create bots (create_bot) and when helpers are right.
+func addBotsVsHelpersNote(sb *strings.Builder) {
+	if sb.Len() > 0 {
+		sb.WriteString("\n")
+	}
+	sb.WriteString(botsVsHelpersNote + "\n")
+}
 
 // botHandleRe is a handle the run may show and @mention (hub handles are lower-case slugs).
 var botHandleRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)

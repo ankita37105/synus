@@ -817,3 +817,160 @@ func TestEnsureBotDM_IsIdempotent(t *testing.T) {
 		t.Fatalf("after delete = %+v %v", th, err)
 	}
 }
+
+// ---- create_bot ----
+
+func TestCreateBotFor_CreatesAndStartsTheFirstTask(t *testing.T) {
+	b := newBMEnv(t, wire.CapSteer, wire.CapChannels)
+	from := b.running(b.alice, b.nodeA, 0)
+
+	out, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: from, Name: "  Researcher ", Label: "Research",
+		Instructions: "find sources", Task: "look up the market size", RequestID: "r1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nb := out.Bot
+	if nb.ID == "" || nb.Handle == "" || nb.Name != "Researcher" || nb.Label != "Research" || nb.NodeID != b.nodeA.ID || nb.IsDefault || out.Duplicate || !out.Delivered || out.TaskID == "" {
+		t.Fatalf("out = %+v", out)
+	}
+	if got, _ := b.bs.GetBot(b.ctx, b.user, nb.ID); got.Instructions != "find sources" || got.DMThreadID == "" {
+		t.Fatalf("stored bot = %+v", got)
+	}
+	// The first task started in the new bot's chat and the answer comes back to the sender.
+	task := b.task(out.TaskID)
+	if task.BotID != nb.ID || task.Origin != contracts.OriginBot {
+		t.Fatalf("first task = %+v", task)
+	}
+	eventually(t, "run frame to a", func() bool { return len(b.runsTo(b.nodeA)) == 1 })
+	l, err := b.ms.FindBotLinkByKey(b.ctx, b.user, b.user+"\x1f"+from.ID+"\x1fr1:task")
+	if err != nil || !l.ExpectReply || l.FromBotID != b.alice.ID || l.ToBotID != nb.ID {
+		t.Fatalf("link = %+v err=%v", l, err)
+	}
+	// The sender chat has the plain note; the sidebar got a user-scoped bot_update.
+	ms, _ := b.st.ListMessages(b.ctx, b.user, from.ThreadID)
+	noted := false
+	for _, m := range ms {
+		if m.Role == "system" && m.Content == "Created bot @"+nb.Handle {
+			noted = true
+		}
+	}
+	if !noted {
+		t.Fatalf("no created note in the sender chat: %+v", ms)
+	}
+	b.link.mu.Lock()
+	updates := 0
+	for _, ev := range b.link.events {
+		if ev.typ == kindBotUpdate && ev.node == "" {
+			updates++
+		}
+	}
+	b.link.mu.Unlock()
+	if updates != 1 {
+		t.Fatalf("bot_update events = %d", updates)
+	}
+}
+
+func TestCreateBotFor_NoTaskAndIdempotent(t *testing.T) {
+	b := newBMEnv(t, wire.CapSteer)
+	from := b.running(b.alice, b.nodeA, 0)
+	in := contracts.BotCreateIn{UserID: b.user, SenderTask: from, Name: "Writer", RequestID: "same"}
+	first, err := b.o.CreateBotFor(b.ctx, in)
+	if err != nil || first.Delivered || first.Duplicate {
+		t.Fatalf("first = %+v err=%v", first, err)
+	}
+	again, err := b.o.CreateBotFor(b.ctx, in)
+	if err != nil || !again.Duplicate || again.Bot.ID != first.Bot.ID {
+		t.Fatalf("again = %+v err=%v", again, err)
+	}
+	all, _ := b.bs.ListBots(b.ctx, b.user, true)
+	n := 0
+	for _, x := range all {
+		if x.Name == "Writer" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d Writer bots", n)
+	}
+	// Another run may reuse the request id.
+	other := b.running(b.bob, b.nodeB, 0)
+	if o2, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: other, Name: "Writer", RequestID: "same"}); err != nil || o2.Duplicate || o2.Bot.ID == first.Bot.ID {
+		t.Fatalf("other run = %+v err=%v", o2, err)
+	}
+}
+
+func TestCreateBotFor_Caps(t *testing.T) {
+	b := newBMEnv(t, wire.CapSteer)
+	from := b.running(b.alice, b.nodeA, 0)
+	for i := 0; i < contracts.MaxBotCreatesPerRun; i++ {
+		if _, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: from, Name: fmt.Sprintf("Bot %d", i)}); err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+	}
+	_, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: from, Name: "One too many"})
+	var be *contracts.BotMsgError
+	if !errors.As(err, &be) || be.Code != contracts.GuardRunBotCap || be.Status != 429 {
+		t.Fatalf("err = %v", err)
+	}
+	// A different run has its own budget.
+	if _, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: b.running(b.bob, b.nodeB, 0), Name: "Fine"}); err != nil {
+		t.Fatal(err)
+	}
+	// Field validation.
+	for _, in := range []contracts.BotCreateIn{
+		{Name: " "}, {Name: strings.Repeat("n", 41)}, {Name: "ok", Label: strings.Repeat("l", 25)}, {Name: "ok", Instructions: strings.Repeat("i", 8001)},
+	} {
+		in.UserID, in.SenderTask = b.user, b.running(b.bob, b.nodeB, 0)
+		if _, err := b.o.CreateBotFor(b.ctx, in); !errors.As(err, &be) || be.Status != 400 {
+			t.Fatalf("%+v: err = %v", in, err)
+		}
+	}
+}
+
+func TestCreateBotFor_BotLimit(t *testing.T) {
+	b := newBMEnv(t, wire.CapSteer)
+	from := b.running(b.alice, b.nodeA, 0)
+	all, _ := b.bs.ListBots(b.ctx, b.user, true)
+	for i := len(all); i < contracts.MaxBotsPerUser; i++ {
+		if _, err := b.bs.CreateBot(b.ctx, contracts.Bot{UserID: b.user, Name: fmt.Sprintf("filler %d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: from, Name: "Over"})
+	var be *contracts.BotMsgError
+	if !errors.As(err, &be) || be.Code != contracts.GuardBotLimit {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCreateBotFor_InheritsBypassInItsMainChat(t *testing.T) {
+	b := newBMEnv(t, wire.CapSteer, wire.CapChannels)
+	from := b.running(b.alice, b.nodeA, 0)
+	if err := b.st.PutThreadSettings(b.ctx, contracts.ThreadSettings{ThreadID: from.ThreadID, UserID: b.user, Bypass: true}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: from, Name: "Builder", Task: "build it"})
+	if err != nil || !out.Delivered {
+		t.Fatalf("out = %+v err=%v", out, err)
+	}
+	dm := b.task(out.TaskID).ThreadID
+	if got := b.o.ThreadApprovals(b.ctx, b.user, dm); got != wire.ApprovalsBypass {
+		t.Fatalf("new bot's chat approvals = %q, want bypass", got)
+	}
+	eventually(t, "run frame to a", func() bool { return len(b.runsTo(b.nodeA)) == 1 })
+	if run := b.runsTo(b.nodeA)[0]; run.TaskID != out.TaskID || run.Approvals != wire.ApprovalsBypass {
+		t.Fatalf("run approvals = %q", run.Approvals)
+	}
+
+	// Without Bypass on the sender chat the new bot's chat stays normal.
+	plain := b.running(b.bob, b.nodeB, 0)
+	o2, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: plain, Name: "Plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o2.Bot.DMThreadID != "" {
+		if got := b.o.ThreadApprovals(b.ctx, b.user, o2.Bot.DMThreadID); got == wire.ApprovalsBypass {
+			t.Fatal("bypass leaked to a bot made from a normal chat")
+		}
+	}
+}

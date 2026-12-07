@@ -2,7 +2,9 @@
 
 The Private Vault keeps your website logins safe. The agent uses them to sign in for you. Find your logins in **Settings → Vault**.
 
-Synus never sees your passwords. They are encrypted in your browser. Only your own servers can unlock them. The agent can see a login's name, website and username. It cannot read the password. It can use the login to sign in.
+Your passwords are encrypted in your browser before they are saved. The agent can see a login's name, website and username. It cannot read the password. It can use the login to sign in.
+
+**Your vault opens by itself whenever you are signed in.** There is no unlock step, no passphrase prompt and no Lock button. The same is true on every browser you sign in from. To make that possible, Synus keeps your vault key on the hub, sealed under the hub's master key, so the vault is no longer hidden from the people who run the hub. Anyone who is signed in as you can open it, so protect your account with a strong password and two-factor sign-in.
 
 ## When the agent asks for a login
 
@@ -19,7 +21,7 @@ Then choose:
 - **Save to vault.** Your login is saved. The agent carries on.
 - **Skip.** Nothing is saved. The agent tells you it cannot finish that step.
 
-If the vault is locked, the card shows an **Unlock vault** button. Unlock first, then fill in the form.
+The vault is already open when you are signed in, so you can fill in the form straight away. The one exception is an account that has not opened its vault since this change: the card then asks for your vault passphrase (or recovery code) once. After that it never asks again.
 
 You only fill this in once. Next time the agent reuses the saved login.
 
@@ -57,15 +59,15 @@ Go to **Settings → Vault**. Logins are grouped by website. Each account shows 
 
 ### Other servers
 
-The new login works straight away on the server that made it. To use it on your other servers, unlock your vault once in the browser. Your passwords are encrypted in your browser first, so Synus itself never sees them.
+The new login works straight away on the server that made it. To use it on your other servers, open Synus in your browser. The vault opens by itself and your browser shares the login with your other servers, encrypted for each one.
 
 ### Several accounts on one website
 
 Ask the agent for another account, and it creates one with a different email or username. You can also add one yourself (see above).
 
-### Logins waiting while the vault is locked
+### Logins waiting
 
-If the vault is locked and your servers have saved new logins, a banner says: "N new logins from your servers are waiting. Unlock to save them to your vault." Unlock the vault and they are saved. The banner only counts them. It does not show them.
+When your servers have saved new logins, your browser picks them up the next time the vault opens. If your account has not opened its vault since this change, a banner says: "N new logins from your servers are waiting." Open your vault once and they are saved. The banner only counts them. It does not show them.
 
 ### Stop the agent from creating accounts
 
@@ -105,7 +107,7 @@ The login is saved but has not reached the server doing the work. Usually the se
 3. Ask the agent to try again.
 
 **The Save button is greyed out.**
-The vault is locked. Click **Unlock vault** on the card.
+Your account has not opened its vault since this change. Enter your vault passphrase (or recovery code) once on the card. After that the vault opens by itself, also on your other browsers. If it keeps asking, the hub has no master key configured; ask whoever runs your hub.
 
 **The agent keeps asking for a login I saved.**
 Check the website in the saved login. It must match the site the agent is using. Check that the server is trusted.

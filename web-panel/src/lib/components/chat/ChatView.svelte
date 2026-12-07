@@ -329,6 +329,9 @@
 	// one line each; failures older than an hour are cleared from the chat ----
 	let openEarlier = $state(false);
 	let openCycles = $state<Set<string>>(new Set());
+	// daily briefs render as one folded line; the ids opened by the user
+	let openBriefs = $state<Set<string>>(new Set());
+	const isBrief = (m: { content: string }) => m.content.startsWith('**Your daily brief**');
 	$effect(() => {
 		void id;
 		untrack(() => {
@@ -731,7 +734,7 @@
 	}
 
 	// header floats over the conversation unless a banner/mission bar sits under it
-	const floatTop = $derived(!bypass && !mission);
+	const floatTop = $derived(!mission);
 	const runsOn = $derived(onCloud ? 'Synus cloud' : (node?.name ?? ''));
 	const headQuiet =
 		'pressable inline-flex h-8 coarse:h-11 coarse:min-w-11 items-center justify-center gap-1.5 rounded-full px-2 text-xs text-subtle hover:bg-hover hover:text-fg';
@@ -794,15 +797,6 @@
 			<h1 class="min-w-0 truncate text-label text-muted {bot ? 'sr-only' : ''}">{thread?.kind === 'dm' ? (bot ? '' : thread?.title) : thread?.title || 'Chat'}<span class="sr-only">{thread?.kind === 'dm' && bot ? `Chat with ${bot.name}` : ''}</span></h1>
 		</div>
 		<span class="inline-flex shrink-0 items-center gap-1.5 text-xs text-subtle">
-			{#if project}<span class="hidden items-center gap-1.5 px-1 xl:inline-flex"><Icon name="folder" size={12} /> {project.name}</span>{/if}
-			{#if onCloud}
-				<span class="hidden items-center gap-1.5 px-1 xl:inline-flex"><Icon name="globe" size={12} /> Synus cloud</span>
-			{:else if node}
-				<span class="hidden items-center gap-1.5 px-1 sm:inline-flex">
-					<Dot state={node.status === 'online' ? 'done' : 'idle'} size={6} label={node.status === 'online' ? 'Server online:' : 'Server offline:'} />
-					{node.name}
-				</span>
-			{/if}
 			<button
 				type="button"
 				class={headBtn}
@@ -836,12 +830,6 @@
 		{#key id}
 			<CallWidget botName={bot.name} look={botLook(bot)} {messages} {running} send={sendSpoken} onend={endCall} onopenchat={jumpToNew} />
 		{/key}
-	{/if}
-	{#if bypass}
-		<div class="flex shrink-0 items-center justify-between gap-3 border-b border-waiting bg-waiting-soft px-5 py-1 text-xs md:px-6" role="status" data-testid="bypass-banner">
-			<span class="inline-flex min-w-0 items-start gap-2 text-fg"><Icon name="shield" size={12} class="mt-[2px] shrink-0" /><span class="min-w-0 break-words">Bypass is on: commands run without asking</span></span>
-			<button type="button" class="pressable shrink-0 rounded-full px-2 py-0.5 coarse:min-h-11 coarse:min-w-11 text-fg underline-offset-2 hover:underline disabled:opacity-50" disabled={!!threadSettings.busy[id]} onclick={() => threadSettings.setBypass(id, false)} data-testid="bypass-off">Turn off</button>
-		</div>
 	{/if}
 	{#if mission}<MissionBar threadId={id} {running} onreply={() => composer?.focus()} />{/if}
 
@@ -940,6 +928,11 @@
 							{/if}
 						{/if}
 					{:else}
+						{#if isBrief(m) && !openBriefs.has(m.id)}
+							<button type="button" class="pressable -ml-1 inline-flex items-center gap-2 rounded-full py-1 pl-1 pr-3 text-sm text-subtle hover:text-fg coarse:min-h-11" aria-expanded="false" data-testid="daily-brief" onclick={() => (openBriefs = new Set([...openBriefs, m.id]))}>
+								<Icon name="chevron-right" size={13} class="shrink-0" />Daily brief · {shortWhen(ms(m.created_at))}
+							</button>
+						{:else}
 						<MessageBubble
 							message={m}
 							hideError={!!m.task_id && clearedIds.has(m.task_id)}
@@ -947,6 +940,7 @@
 							onretry={retry}
 							onquote={(q) => composer?.quote(q)}
 						/>
+						{/if}
 						{#if m.task_id && lastReplyOfTask.get(m.task_id) === m.id && (live.files[m.task_id]?.length ?? 0) > 0}
 							<div class="space-y-2" data-testid="file-cards">
 								{@render fileStack(live.files[m.task_id] ?? [])}

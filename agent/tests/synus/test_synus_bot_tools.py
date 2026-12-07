@@ -29,6 +29,7 @@ class FakeHub:
         self.requests: list[dict] = []
         self.reply: tuple[int, dict] = (200, {"ok": True, "status": "sent", "link_id": "bl_1", "task_id": "tk_2"})
         self.bots: list[dict] = []
+        self.create_reply: tuple[int, dict] = (200, {"ok": True, "bot": {"id": "b_9", "handle": "researcher", "name": "Researcher", "label": "Research"}, "delivered": True, "duplicate": False, "task_id": "tk_7"})
         hub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -52,6 +53,8 @@ class FakeHub:
                     return self._send(403, {"ok": False, "error": "forbidden"})
                 if method == "POST" and self.path == "/api/node/bots/message":
                     return self._send(*hub.reply)
+                if method == "POST" and self.path == "/api/node/bots/create":
+                    return self._send(*hub.create_reply)
                 if method == "GET" and self.path == "/api/node/bots/list":
                     return self._send(200, {"bots": hub.bots})
                 return self._send(404, {"error": "not found"})
@@ -182,9 +185,59 @@ def test_register_adds_provider_and_bot_tools(plugin):
     plugin.register(ctx)
     assert len(calls["provider"]) == 1 and calls["provider"][0].name == "synus"
     by_name = {kw["name"]: kw for kw in calls["tools"]}
-    assert {"message_bot", "list_bots"} <= set(by_name)  # plus the board tools (Phase 6)
-    for kw in by_name.values():
+    assert {"message_bot", "list_bots", "create_bot"} <= set(by_name)  # plus the board tools (Phase 6)
+    for kw in (by_name[n] for n in ("message_bot", "list_bots", "create_bot")):
         assert kw["toolset"] == "synus_bots" and kw["schema"]["name"] == kw["name"] and callable(kw["check_fn"])
     desc = by_name["message_bot"]["schema"]["description"]
     assert "Message from @handle" in desc and "ping-pong" in desc and "loops" in desc
     assert by_name["message_bot"]["schema"]["parameters"]["required"] == ["to", "text"]
+
+
+def test_create_bot_posts_with_the_run_token(hub, plugin):
+    with bind_subagent_parent(_agent(hub)):
+        out = json.loads(plugin._handle_create_bot({"name": " Researcher ", "role": "Research", "instructions": "Find sources.",
+                                                    "task": "Look up the market size", "request_id": "mk-1"}))
+    assert out["delivered"] is True and out["bot"]["handle"] == "@researcher" and out["bot"]["id"] == "b_9"
+    assert "Message from @researcher" in out["result"]
+    [req] = hub.requests
+    assert (req["method"], req["path"], req["auth"]) == ("POST", "/api/node/bots/create", "Bearer " + TOKEN)
+    assert req["body"] == {"name": "Researcher", "role": "Research", "instructions": "Find sources.",
+                           "task": "Look up the market size", "request_id": "mk-1"}
+
+
+def test_create_bot_without_task_and_duplicate(hub, plugin):
+    hub.create_reply = (200, {"ok": True, "bot": {"id": "b_9", "handle": "writer", "name": "Writer", "label": ""},
+                              "delivered": False, "duplicate": False})
+    with bind_subagent_parent(_agent(hub)):
+        out = json.loads(plugin._handle_create_bot({"name": "Writer"}))
+    assert out["delivered"] is False and "message_bot" in out["result"]
+    assert hub.requests[0]["body"] == {"name": "Writer"}
+    hub.create_reply = (200, {"ok": True, "bot": {"id": "b_9", "handle": "writer", "name": "Writer", "label": ""},
+                              "delivered": False, "duplicate": True})
+    with bind_subagent_parent(_agent(hub)):
+        assert "not created twice" in json.loads(plugin._handle_create_bot({"name": "Writer", "request_id": "a"}))["result"]
+
+
+@pytest.mark.parametrize("status,code", [(429, "run_bot_cap"), (409, "too_many_bots"), (400, "invalid_name")])
+def test_create_bot_surfaces_hub_refusals(hub, plugin, status, code):
+    hub.create_reply = (status, {"ok": False, "code": code, "error": "refused"})
+    with bind_subagent_parent(_agent(hub)):
+        out = json.loads(plugin._handle_create_bot({"name": "X"}))
+    assert out["code"] == code and out["error"]
+
+
+def test_create_bot_validates_and_is_primary_only(hub, plugin):
+    with bind_subagent_parent(_agent(hub)):
+        assert "name is required" in json.loads(plugin._handle_create_bot({"name": "  "}))["error"]
+        assert "request_id" in json.loads(plugin._handle_create_bot({"name": "X", "request_id": "bad id/"}))["error"]
+    assert hub.requests == []
+    # A helper (an agent with a delegation parent) never creates bots.
+    parent = _agent(hub)
+    child = _agent(hub)
+    child._delegate_parent_ref = lambda: parent
+    with bind_subagent_parent(child):
+        assert "main agent" in json.loads(plugin._handle_create_bot({"name": "X"}))["error"]
+        assert plugin._is_helper() is True
+    with bind_subagent_parent(parent):
+        assert plugin._is_helper() is False
+    assert hub.requests == []

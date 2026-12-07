@@ -966,6 +966,7 @@ Loop guard: new hop <= 4; at most 6 links per bot pair (either direction) per 10
 | Method | Path | Body | Result |
 |---|---|---|---|
 | POST | /api/node/bots/message | `{to:"<handle\|id>", text, expect_reply?:true, request_id?}` | `200 {ok:true, status:"sent"\|"duplicate", link_id, task_id}`; `4xx {ok:false, code, error}` with `code` one of `bot_not_found` 404, `self_message` 400, `invalid_request` 400, `hop_limit` 409, `pair_rate` 429, `hourly_budget` 429, `bot_unreachable` 409 |
+| POST | /api/node/bots/create | `{name, role?, instructions?, task?, request_id?}` | `200 {ok:true, bot:{id, handle, name, label}, delivered, duplicate, task_id?, task_error?}`; creates a persistent bot (runs on the sender's server, Auto when the sender runs in the cloud; its main chat inherits the sender chat's Bypass); with `task` it starts at once and its answer returns to the sender. Idempotent per run + `request_id`; at most 8 creations per run (`429 run_bot_cap`), 200 bots per user (`409 too_many_bots`); `400 invalid_name`/`invalid_label`/`invalid_instructions`/`invalid_request`. Emits `bot_update`; the sender chat gets a "Created bot @handle" note |
 | GET | /api/node/bots/list | – | `{bots:[{id, handle, name, label, self, in_channel, lead}]}` |
 
 The sender is always the run token's task's bot. The cloud agent has the same two functions as native tools

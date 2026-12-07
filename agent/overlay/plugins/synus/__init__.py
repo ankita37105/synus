@@ -496,6 +496,78 @@ def _handle_list_bots(args: dict, **_kw) -> str:
                       ensure_ascii=False)
 
 
+_HUB_CODES_CREATE = {
+    "too_many_bots": "The user has reached the limit of 200 bots; reuse an existing bot (list_bots, message_bot).",
+    "run_bot_cap": "You already created 8 bots in this run. Reuse them with list_bots and message_bot instead of "
+                   "creating more.",
+    "invalid_name": "The bot name must be 1-40 characters.",
+    "invalid_label": "The role must be at most 24 characters.",
+    "invalid_instructions": "The instructions must be at most 8000 characters.",
+}
+
+
+def _is_helper() -> bool:
+    """True inside a delegate_task helper (its agent has a delegation parent): helpers never create bots."""
+    try:
+        return len(_client().agent_chain()) > 1
+    except Exception:
+        return False
+
+
+def _handle_create_bot(args: dict, **_kw) -> str:
+    args = args or {}
+    if _is_helper():
+        return _bots_fail("Only the main agent of a chat can create bots; tell it what bot you need instead.")
+    name = _clean(args.get("name"))
+    if not name:
+        return _bots_fail("name is required (1-40 characters)")
+    body: dict[str, Any] = {"name": name}
+    role = _clean(args.get("role"))
+    if role:
+        body["role"] = role
+    instructions = str(args.get("instructions") or "").strip()
+    if instructions:
+        body["instructions"] = instructions[:8000]
+    task = str(args.get("task") or "").strip()
+    if task:
+        body["task"] = task[:MAX_BOT_MESSAGE]
+    request_id = str(args.get("request_id") or "").strip()
+    if request_id:
+        if not _BOT_REF.match(request_id):
+            return _bots_fail("request_id may only use letters, digits and _ . : - (up to 128)")
+        body["request_id"] = request_id
+    auth = _client().resolve_auth()
+    if auth is None:
+        return _bots_fail(BOTS_UNAVAILABLE)
+    status, reply = _bots_request(auth, "POST", "/api/node/bots/create", body)
+    if status == 0:
+        return _bots_fail(BOTS_UNAVAILABLE)
+    if status >= 400 or reply is None or reply.get("ok") is False:
+        code = _clean((reply or {}).get("code"))[:64]
+        if code in _HUB_CODES_CREATE:
+            return _bots_fail(_HUB_CODES_CREATE[code], code)
+        return _hub_error(status, reply)
+    bot = reply.get("bot") if isinstance(reply.get("bot"), dict) else {}
+    handle = _bot_ref(bot.get("handle"))
+    label = "@" + handle if handle else "the new bot"
+    delivered = bool(reply.get("delivered"))
+    if reply.get("duplicate"):
+        result = f"{label} was already created (same request_id); not created twice."
+    elif delivered:
+        result = (f"Created {label} and sent it the first task. Its answer arrives later as a \"Message from "
+                  f"{label}\" turn; do not wait or poll for it. Give it more work with message_bot.")
+    else:
+        result = f"Created {label}. Hand it work with message_bot (to: \"{label}\")."
+    out: dict[str, Any] = {"result": result, "delivered": delivered,
+                           "bot": {"id": _bot_ref(bot.get("id")), "handle": label if handle else "",
+                                   "name": _clean(bot.get("name"))[:80], "label": _clean(bot.get("label"))[:80]}}
+    task_error = _clean(reply.get("task_error"))[:300]
+    if task_error:
+        out["task_error"] = task_error
+        out["result"] += " The first task could not be sent: " + task_error
+    return json.dumps(out, ensure_ascii=False)
+
+
 MESSAGE_BOT_SCHEMA = {
     "name": "message_bot",
     "description": (
@@ -513,6 +585,25 @@ MESSAGE_BOT_SCHEMA = {
         "request_id": {"type": "string",
                        "description": "Optional idempotency key: a message with the same id is never sent twice."},
     }, "required": ["to", "text"]},
+}
+CREATE_BOT_SCHEMA = {
+    "name": "create_bot",
+    "description": (
+        "Create a new persistent bot (a permanent teammate in the owner's sidebar with its own chat and memory) "
+        "and optionally give it a first task. Use when the owner asks for bots or a team; reuse existing bots "
+        "(list_bots) first. With a task the bot starts working at once and its answer comes back to you later as "
+        "a \"Message from @handle\" turn (do not wait or poll for it). Give it more work with message_bot. At most "
+        "8 bots per run."),
+    "parameters": {"type": "object", "properties": {
+        "name": {"type": "string", "description": "The bot's name (1-40 characters)."},
+        "role": {"type": "string", "description": "Short role label shown as a chip (up to 24 characters)."},
+        "instructions": {"type": "string",
+                         "description": "The bot's standing job description: what it owns and how it works."},
+        "task": {"type": "string",
+                 "description": "Optional first task, self-contained; the bot starts on it immediately."},
+        "request_id": {"type": "string",
+                       "description": "Optional idempotency key: the same id never creates the bot twice."},
+    }, "required": ["name"]},
 }
 LIST_BOTS_SCHEMA = {
     "name": "list_bots",
@@ -532,9 +623,11 @@ def register_bot_tools(ctx) -> None:
     from tools.registry import no_cache_check_fn
 
     check = no_cache_check_fn(_bots_available)
-    for schema, handler in ((MESSAGE_BOT_SCHEMA, _handle_message_bot), (LIST_BOTS_SCHEMA, _handle_list_bots)):
+    primary_check = no_cache_check_fn(lambda: _bots_available() and not _is_helper())  # helpers never create bots
+    for schema, handler, fn in ((MESSAGE_BOT_SCHEMA, _handle_message_bot, check), (LIST_BOTS_SCHEMA, _handle_list_bots, check),
+                                (CREATE_BOT_SCHEMA, _handle_create_bot, primary_check)):
         ctx.register_tool(name=schema["name"], toolset=BOTS_TOOLSET, schema=schema, handler=handler,
-                          check_fn=check, description=schema["description"], emoji="\U0001f4ac")
+                          check_fn=fn, description=schema["description"], emoji="\U0001f4ac")
 def _review_hook_module():
     """review_hook.py next to this file, whether this plugin was loaded as a package or a bare module."""
     try:

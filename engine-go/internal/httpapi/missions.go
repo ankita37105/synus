@@ -125,5 +125,9 @@ func (s *server) handlePutThreadSettings(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, "could not save chat settings")
 		return
 	}
+	if *in.Bypass && s.orch != nil {
+		// Keep working + Bypass never waits for the owner: resume a blocked mission.
+		s.orch.ResumeBypassMission(r.Context(), userID, th.ID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"settings": map[string]any{"bypass": *in.Bypass}})
 }

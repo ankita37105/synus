@@ -35,3 +35,4 @@ SQLite: each feature creates its own tables lazily in its own store file
 - 041 message search trigram index (`pg_trgm` extension + GIN `messages_content_trgm_idx` on `messages(content)`; `-- +goose NO TRANSACTION`, idempotent, non-fatal: privilege errors become NOTICEs, invalid leftover dropped, built in a DO block when messages < 256 MB else skipped with a NOTICE giving the manual CONCURRENTLY statement; SQLite unaffected)
 - 042 bots in projects (`bots.project_id`, '' = none; DeleteProject clears it; SQLite adds the column in store/bots.go)
 - 043 dismissed helper tasks (`task_dismissed`: tasks the user cleared from the sidebar agents tree; SQLite creates it lazily in store/taskdismiss.go)
+- 044 Private Vault hub key wrap (`pv_keywraps.kind` CHECK gains 'hub'; SQLite rebuilds the table in store/pvault.go upgradeKeywrapKinds)

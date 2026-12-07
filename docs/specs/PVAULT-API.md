@@ -1,5 +1,7 @@
 # Private Vault + account security: hub REST spec (frozen v1)
 
+> **Amendment 2026-12-07 (owner decision): a valid login session opens the vault.** Sections 4.2 to 5 describe the original zero-knowledge gate (open window, idle lock, lockout, re-verification). That gate is **removed**: there is no unlock step, no passphrase prompt, no idle lock, no 10 minute window and no Lock button, on any browser. The hub keeps each user's vault key sealed under its master key (section 14, "Hub wrap") and hands it to that user's own signed-in browser. Consequences, stated plainly: the vault is **no longer zero-knowledge towards the hub operator** (anyone holding the database and `SYNUS_MASTER_KEY` can open a user's vault; items are still encrypted at rest and per item). What still applies: `cookie_required`, CSRF, `not_initialized`, rate limits and the per-user isolation of every route. `403 vault_closed` and `423 vault_locked` are never returned by the hub any more (except `vault_closed` on `POST /recovery/start`, which still needs a fresh enroll proof). `GET /state` always reports `lock_state:"ok"`, `open_until` far in the future (year 2100) and `idle_lock_s:0`; `strict` is stored but ignored. The handshake, reverify and lock endpoints stay for compatibility; a failed handshake still revokes the user's sessions and emails an alert, but no longer blocks anything afterwards. The sections below are kept as the history of the wire formats.
+
 Hub builders implement; browser builders consume. Crypto byte formats are in `PVAULT-CRYPTO.md` (all binary fields below are URL-safe base64, no padding, called `B64`).
 
 ## 0. Conventions (match the existing API, `engine-go/internal/httpapi/api.go`, `docs/SYNUS-API.md`)
@@ -8,7 +10,7 @@ Hub builders implement; browser builders consume. Crypto byte formats are in `PV
 * Auth: existing `s.auth` middleware (HttpOnly `synus_session` cookie, or `Authorization: Bearer` for scripts). **Cookie-authenticated state-changing requests (POST/PUT/PATCH/DELETE) must carry `X-Synus-CSRF: 1`**, no `Sec-Fetch-Site: cross-site|same-site`, and `Origin` (if sent) equal to `Host`; otherwise `403 csrf_rejected` (done by `s.auth`; pvault routes just register behind it). Pvault endpoints refuse Bearer tokens with `403 cookie_required` (vault must only be driven by a browser session: handshake binds to the session id).
 * Errors, same shape as everywhere: `{"error":{"code":"snake_case","message":"human text"}}` plus the matching HTTP status; extra machine fields may sit inside `error` (e.g. `current_version`). Use `writeErrCode`.
 * Registration: `registerPVault(mux)` in `httpapi/pvault.go`, `registerAccountSecurity(mux)` in `httpapi/account_security.go`; stores behind `contracts/store_pvault.go` interfaces (SQLite lazily-created, Postgres migrations 013/014).
-* Gating terms: **open** = the session has a valid `pv_session_open` row with `scope='open'` and `open_until > now`. **locked** = `pv_state.lock_state='reverify'`.
+* Gating terms (historic, see the amendment above): **open** used to mean a valid `pv_session_open` row; now every valid cookie session of an initialised vault is open. **locked** (`pv_state.lock_state='reverify'`) is still recorded after a failed handshake but gates nothing.
 
 ### Common errors
 
@@ -434,3 +436,15 @@ CREATE TABLE pv_refresh (user_id text NOT NULL REFERENCES users(id) ON DELETE CA
 Item payload additions (browser-encrypted, plaintext only inside the vault): login `keep_alive` (bool, default true), login/session `single_session` (bool) and `owner_node` (string).
 
 Fleet claims: a lane that works on a saved login declares `resources:["site-label:<vault login label>"]` (case and spacing are normalised; the hub cannot map labels to origin hashes, so the claim key is the label). The background refresh holds the same key while it runs, so lanes and refreshes of one site never overlap.
+
+## 14. Hub wrap: the hub-sealed vault key (migration 044)
+
+Added 2026-12-07 with the owner decision "a logged-in user can open the vault". A new key wrap kind **`hub`** in `pv_keywraps` (CHECK widened by migration `044_pvault_hub_wrap.sql`; SQLite rebuilds the table once in `store/pvault.go`). One per user, a new one replaces the old; it does not count as a way to unlock when the last passphrase, passkey or recovery wrap is deleted, is never listed by `GET /keywraps`, and cannot be posted there.
+
+* **Seal.** `wrapped_uvk = B64(0x01 || nonce(12) || AES-256-GCM(key, nonce, UVK, AAD = user_id))`, `key = HKDF-SHA256(ikm = master key, salt = none, info = "synus-pvault-hub-wrap-v1|" + user_id)`. `master key` is `SYNUS_MASTER_KEY` (or the key derived from `SYNUS_TOKEN_SECRET` when it is unset, as for the other hub secrets); `cmd/synus-hub` hands it to the vault routes as `Deps.PVaultMasterKey` before keyd takes the rest. Code: `internal/pvault/hubwrap.go`.
+* **`PUT /api/pvault/hub-wrap`** (session, cookie, CSRF, initialised) body `{"uvk":B64 32 B}`. The browser sends the raw UVK over the authenticated session once it has opened the vault by any other means (device wrap, passphrase, recovery code, passkey) and the state shows `has_hub_wrap:false`, and at setup. The hub checks that the key derives this vault's `sign_pub` (`HKDF(UVK,"pv-sign-v1")` -> Ed25519), so a wrong or garbled key can never replace a good wrap (`400 invalid_request`). `200 {"ok":true}`.
+* **`GET /api/pvault/hub-wrap`** (same gate) -> `200 {"uvk":B64}` with `Cache-Control: no-store`; `404 no_hub_wrap` (none yet, or it no longer opens, e.g. the master key changed: the browser falls back to its own unlock once and re-deposits).
+* **No master key** on the hub (`Deps.PVaultMasterKey` empty): both routes answer `503 hub_wrap_unavailable` and `GET /state` has `hub_wrap_available:false`; the browser keeps the old per-browser unlock flow.
+* **State** gains `has_hub_wrap:bool` and `hub_wrap_available:bool`; `keywraps` counts the wraps a person can unlock with and excludes the hub wrap.
+* **Migration of existing accounts.** Nothing happens server-side. The first browser that opens the vault the old way (a trusted browser opens silently from its device wrap; any other browser asks for the passphrase, recovery code or passkey once) deposits the wrap; from then on every signed-in browser opens with no prompt.
+* **Rotating `SYNUS_MASTER_KEY`** makes every stored hub wrap unreadable (`404 no_hub_wrap`). Users then open the vault once with a passphrase or recovery code and the browser re-deposits.

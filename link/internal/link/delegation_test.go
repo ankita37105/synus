@@ -106,7 +106,7 @@ func TestRunContextHostileValuesAreNeutralised(t *testing.T) {
 		t.Errorf("project name must be single-line: %q", ins)
 	}
 	// 2 KB snippet + task/tools lines + the untrusted fence (warning, delimiters, indent).
-	if strings.Count(ins, "AAAA") > maxSnippetBytes/4 || len(ins) > 3<<10+512+len(memoryToolsLine) {
+	if strings.Count(ins, "AAAA") > maxSnippetBytes/4 || len(ins) > 3<<10+512+len(memoryToolsLine)+len(botsVsHelpersNote) {
 		t.Errorf("a snippet must be capped, got %d bytes", len(ins))
 	}
 	if dirExists(filepath.Join(root, "..", "..", "etc")) && dirExists(filepath.Join(root, "etc")) {

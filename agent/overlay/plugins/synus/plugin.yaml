@@ -1,9 +1,10 @@
 name: synus
 version: 1.0.0
 kind: exclusive
-description: "Synus shared memory (one memory across all the user's servers and agents, kept on the Synus hub) and bot messaging tools (message_bot, list_bots)."
+description: "Synus shared memory (one memory across all the user's servers and agents, kept on the Synus hub) and bot messaging tools (message_bot, list_bots, create_bot)."
 config_keys:
   - memory.synus
 provides_tools:
   - message_bot
   - list_bots
+  - create_bot

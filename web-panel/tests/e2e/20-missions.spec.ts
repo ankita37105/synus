@@ -53,7 +53,7 @@ test.describe('missions (Keep working)', () => {
 		await expect(bar(page)).toBeVisible();
 		await expect(bar(page)).toHaveAttribute('data-state', 'active');
 		await expect(bar(page)).toContainText('Working');
-		await expect(bar(page).getByTestId('mission-goal')).toContainText(goal);
+		await expect(bar(page).getByTestId('mission-summary')).toContainText(goal);
 		await expect(bar(page).getByTestId('mission-pause')).toBeVisible();
 		await expect(bar(page).getByTestId('mission-resume')).toHaveCount(0);
 		await openComposerOptions(page);
@@ -65,10 +65,11 @@ test.describe('missions (Keep working)', () => {
 		// each finished cycle is one line in the transcript with its short report
 		await expect(page.getByTestId('mission-cycle').filter({ hasText: 'Mission · cycle 1' })).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByTestId('mission-cycle').first().getByTestId('mission-report')).toContainText(/^Cycle \d+:/);
-		// the goal row opens the last report
-		await bar(page).getByTestId('mission-goal').click();
+		// the chevron opens the full goal and the last report
+		await bar(page).getByTestId('mission-expand').click();
+		await expect(bar(page).getByTestId('mission-goal')).toContainText(goal);
 		await expect(bar(page).getByTestId('mission-report')).toContainText('Last report:');
-		await bar(page).getByTestId('mission-goal').click();
+		await bar(page).getByTestId('mission-expand').click();
 
 		// Pause: the state flips, the next-run text goes, and no new cycle starts
 		await bar(page).getByTestId('mission-pause').click();

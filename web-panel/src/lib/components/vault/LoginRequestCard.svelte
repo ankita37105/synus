@@ -16,7 +16,6 @@
 	import Button from '../Button.svelte';
 	import Input from '../Input.svelte';
 	import PasswordField from './PasswordField.svelte';
-	import ReverifyCard from './ReverifyCard.svelte';
 	import UnlockCard from './UnlockCard.svelte';
 
 	interface Props {
@@ -144,11 +143,8 @@
 				<p class="mt-1.5 text-sm text-danger" role="alert" data-testid="login-request-lookalike">Warning: this address uses special characters and may be imitating another website. Check it carefully before you save anything.</p>
 			{/if}
 		</div>
-		{#if vault.status === 'reverify'}
-			<div class="mt-3"><ReverifyCard /></div>
-			<div class="mt-3"><Button variant="ghost" size="sm" disabled={busy !== null} loading={busy === 'skip'} onclick={skip}>Skip</Button></div>
-		{:else if vault.status === 'locked' || vault.status === 'opening'}
-			<p class="mt-3 text-sm text-muted">Unlock your vault to save this login. It is encrypted in this browser.</p>
+		{#if vault.status === 'locked' || vault.status === 'opening'}
+			<p class="mt-3 text-sm text-muted">Open your vault once to save this login. It is encrypted in this browser.</p>
 			<div class="mt-3" data-testid="login-request-unlock"><UnlockCard /></div>
 			<div class="mt-3"><Button variant="ghost" size="sm" disabled={busy !== null} loading={busy === 'skip'} onclick={skip}>Skip</Button></div>
 		{:else if !unlocked}

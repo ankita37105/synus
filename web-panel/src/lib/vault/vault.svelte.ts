@@ -1,14 +1,17 @@
 // Private Vault session store. Keys live only in ./session (memory); this holds UI state and orchestrates
-// unlock, handshake, items, sharing and the idle timer. Nothing secret is written to any web storage.
+// opening, items and sharing. Nothing secret is written to any web storage.
+//
+// A valid login session opens the vault on any browser (owner decision): the hub keeps the vault key sealed under
+// its master key (the "hub wrap"). refresh() fetches it and opens silently. A browser that can open the vault some
+// other way (device wrap, passphrase, recovery code, passkey) while no hub wrap exists yet deposits it once, so every
+// signed-in browser opens after that. There is no idle lock, no 10 minute window and no Lock button.
 import { ApiError, errMessage } from '$lib/api/client';
-import { accountSecurity, pvault, setVaultHooks, type PvDevice, type PvKeywrap, type PvNodeKey, type PvState } from '$lib/api/pvault';
+import { accountSecurity, pvault, type PvDevice, type PvKeywrap, type PvNodeKey, type PvState } from '$lib/api/pvault';
 import { app } from '$lib/state/app.svelte';
 import { toast } from '$lib/state/toast.svelte';
 import {
 	createPasskeyWrap,
 	buildRecoveryFrame,
-	deriveKeys,
-	zeroKeys,
 	createPassphraseWrap,
 	createRecoveryWrap,
 	formatRecoveryCode,
@@ -16,7 +19,6 @@ import {
 	newUvk,
 	parseRecoveryCode,
 	sealUvkToNode,
-	stepupSig,
 	unwrapPasskey,
 	unwrapPassphrase,
 	unwrapRecovery,
@@ -26,8 +28,7 @@ import {
 	type Keywrap
 } from './crypto';
 import { b64d, b64e, utf8 } from './encoding';
-import { createDevice, forgetDevice, hasDevice, loadDeviceUvk, saveDeviceWrap, signWithDevice, deviceMeta } from './device';
-import { runHandshake } from './handshake';
+import { createDevice, forgetDevice, hasDevice, loadDeviceUvk, saveDeviceWrap, deviceMeta } from './device';
 import { evalPrf, assertPasskey, registerPasskey } from './passkey';
 import { loadSodium, sodiumNow } from './sodium';
 import { clearRing, getRing, hasRing, setRing } from './session';
@@ -41,20 +42,6 @@ import { parseCancelParams, stripCancelParams } from './recovery-link';
 
 export type VaultStatus = 'loading' | 'not_setup' | 'locked' | 'opening' | 'open' | 'reverify' | 'enroll' | 'error';
 
-export const IDLE_KEY = 'synus.vault.idle_s';
-export const IDLE_CHOICES = [300, 900, 1800, 3600];
-const DEFAULT_IDLE = 900;
-
-function loadIdle(): number {
-	try {
-		const n = Number(localStorage.getItem(IDLE_KEY));
-		return IDLE_CHOICES.includes(n) ? n : DEFAULT_IDLE;
-	} catch {
-		return DEFAULT_IDLE;
-	}
-}
-
-const nowS = () => Math.floor(Date.now() / 1000);
 const userId = () => {
 	const id = app.user?.id;
 	if (!id) throw new VaultError('no_user', 'Sign in first.');
@@ -72,10 +59,7 @@ class VaultStore {
 	wizard = $state(false);
 	trusted = $state(false);
 	openUntil = $state(0);
-	idleSeconds = $state(loadIdle());
 	nodeInfo = $state<NodeVaultInfo[]>([]);
-	/** the last re-verification context: why the screen is showing */
-	lockReason = $state('');
 	sharing = $state(false);
 	/** setup wizard progress (memory only, so the recovery code can be shown again if the panel re-renders) */
 	wizardStep = $state<'recovery' | 'passkey' | 'servers'>('recovery');
@@ -84,17 +68,8 @@ class VaultStore {
 	cancelBanner = $state<{ kind: 'ok' | 'err'; text: string } | null>(null);
 	private cancelRan = false;
 
-	private timer: ReturnType<typeof setInterval> | null = null;
-	private lastActivity = Date.now();
-	private handlersOn = false;
+	private leaseTimer: ReturnType<typeof setInterval> | null = null;
 	private openingPromise: Promise<void> | null = null;
-
-	constructor() {
-		setVaultHooks({
-			onLocked: () => this.markReverify('hub'),
-			reopen: () => this.silentReopen()
-		});
-	}
 
 	get isOpen() {
 		return this.status === 'open';
@@ -114,47 +89,37 @@ class VaultStore {
 				return;
 			}
 			this.trusted = await hasDevice(userId());
-			if (hub.lock_state === 'reverify') {
-				this.markReverify('hub');
-				return;
-			}
-			if (hasRing() && (hub.open_until ?? 0) > nowS()) {
+			if (hasRing()) {
 				this.status = 'open';
 				this.openUntil = hub.open_until ?? 0;
+				this.afterAlreadyOpen();
 				return;
 			}
-			if (hasRing()) void this.lock(false);
-			this.status = 'locked';
+			// A signed-in session is enough: open silently from the hub wrap, or from this browser's own device wrap.
+			await this.openSilently().catch(() => {});
+			this.error = '';
+			if (!hasRing()) this.status = 'locked';
 		} catch (e) {
 			this.error = errMessage(e);
 			if (this.status === 'loading') this.status = 'error';
 		}
 	}
 
-	private markReverify(reason: string) {
-		this.lockReason = reason;
-		this.dropKeys();
-		this.status = 'reverify';
-	}
-
-	private dropKeys() {
-		clearRing();
-		this.items = [];
-		this.broken = [];
-		this.stopTimer();
-	}
-
-	// ---------- opening ----------
-
-	/** Silent device-key handshake. UVK comes from the local device wrap (never from the hub). */
-	async openTrusted(): Promise<void> {
+	/** Open without asking: hub wrap first, else this browser's device wrap. Throws when neither works. */
+	private openSilently(): Promise<void> {
 		return this.guardOpen(async () => {
 			const uid = userId();
 			await loadSodium();
+			if (this.hub?.has_hub_wrap) {
+				const uvk = await this.fetchHubUvk();
+				if (uvk) {
+					await this.finishOpen(uvk);
+					return;
+				}
+			}
 			const uvk = await loadDeviceUvk(uid);
-			if (!uvk) throw new VaultError('no_device_wrap', 'This browser does not have a saved key. Use your passphrase instead.');
+			if (!uvk) throw new VaultError('no_wrap', 'Open your vault once on this account.');
 			try {
-				await this.handshake();
 				await this.finishOpen(uvk);
 			} catch (e) {
 				clearRing();
@@ -164,39 +129,52 @@ class VaultStore {
 		});
 	}
 
-	/** Runs the handshake with this browser's device key. */
-	async handshake(): Promise<void> {
-		const uid = userId();
-		const meta = await deviceMeta(uid);
-		if (!meta) throw new VaultError('no_device', 'This browser is not registered yet.');
+	/** The hub-sealed vault key for this session, or null when the hub has none (or cannot open it). */
+	private async fetchHubUvk(): Promise<Uint8Array | null> {
 		try {
-			const r = await runHandshake(meta.device_id, {
-				origin: location.origin,
-				userId: uid,
-				begin: (id) => pvault.handshakeBegin(id),
-				complete: (b) => pvault.handshakeComplete(b),
-				sign: (data) => signWithDevice(uid, data),
-				passkey: async (req, challenge) => {
-					const rq = req as { allowCredentials?: unknown[] } | null;
-					return assertPasskey(rq, challenge);
-				}
-			});
-			this.openUntil = r.open_until;
-		} catch (e) {
-			if (e instanceof ApiError && e.status === 423) this.markReverify('handshake');
-			throw e;
+			const r = await pvault.hubWrap();
+			const raw = b64d(r.uvk);
+			return raw.length === 32 ? raw : null;
+		} catch {
+			return null;
 		}
 	}
 
-	/** Used by the API layer on 403 vault_closed and by the 60 second renewal timer. */
-	async silentReopen(): Promise<boolean> {
-		if (!hasRing() || !this.trusted) return false;
+	/** Give the hub the vault key (sealed there under its master key) so every signed-in browser opens without a prompt. */
+	private async depositHubWrap(uvk: Uint8Array): Promise<void> {
+		if (!this.hub || this.hub.has_hub_wrap || this.hub.hub_wrap_available === false) return;
 		try {
-			await this.handshake();
-			return true;
+			await pvault.putHubWrap(b64e(uvk));
+			this.hub = { ...this.hub, has_hub_wrap: true };
 		} catch {
-			return false;
+			/* 503 (no master key on this hub) or a transient error: the per-browser unlock keeps working */
 		}
+	}
+
+	private dropKeys() {
+		clearRing();
+		this.items = [];
+		this.broken = [];
+		this.stopLeaseTimer();
+	}
+
+	// ---------- opening ----------
+
+	/** Opens from this browser's device wrap (no hub round trip for the key). */
+	async openTrusted(): Promise<void> {
+		return this.guardOpen(async () => {
+			const uid = userId();
+			await loadSodium();
+			const uvk = await loadDeviceUvk(uid);
+			if (!uvk) throw new VaultError('no_device_wrap', 'This browser does not have a saved key. Use your passphrase instead.');
+			try {
+				await this.finishOpen(uvk);
+			} catch (e) {
+				clearRing();
+				zero(uvk);
+				throw e;
+			}
+		});
 	}
 
 	private guardOpen(fn: () => Promise<void>): Promise<void> {
@@ -221,15 +199,21 @@ class VaultStore {
 	private async finishOpen(uvk: Uint8Array): Promise<void> {
 		const uid = userId();
 		setRing(uid, uvk);
-		// make sure this browser keeps a local wrap so the next open is silent
+		// make sure this browser keeps a local wrap so the next open is silent even without the hub wrap
 		if (this.trusted) await saveDeviceWrap(uid, uvk).catch(() => {});
 		const { items, broken } = await loadItems();
 		this.items = items;
 		this.broken = broken;
 		this.status = 'open';
-		this.touch();
-		this.startTimer();
+		this.openUntil = this.hub?.open_until ?? 0;
+		void this.depositHubWrap(uvk);
+		this.startLeaseTimer();
 		void this.afterOpen();
+	}
+
+	/** The vault was already open in this tab (a second component called refresh): make sure the hub holds the wrap. */
+	private afterAlreadyOpen() {
+		if (this.hub && !this.hub.has_hub_wrap && hasRing()) void this.depositHubWrap(getRing().uvk);
 	}
 
 	/** Inbox + sharing run in the background after every open. They never block the UI. */
@@ -248,13 +232,11 @@ class VaultStore {
 		await this.share().catch(() => {});
 	}
 
-	/** Passphrase unlock on a trusted browser: handshake first (no UVK needed), then unwrap the passphrase wrap. */
+	/** Open with the vault passphrase. Works on any browser: the signed-in session is the only gate. */
 	async openWithPassphrase(passphrase: string): Promise<void> {
 		return this.guardOpen(async () => {
 			const uid = userId();
 			await loadSodium();
-			if (!(await hasDevice(uid))) throw new VaultError('not_trusted', 'This browser is new to your vault. Verify it first.');
-			await this.handshake();
 			const uvk = await this.unwrapFromHub((w) => (w.kind === 'passphrase' ? unwrapPassphrase(uid, w as Keywrap, passphrase) : null));
 			await this.finishOpen(uvk);
 		});
@@ -263,9 +245,7 @@ class VaultStore {
 		return this.guardOpen(async () => {
 			const uid = userId();
 			await loadSodium();
-			if (!(await hasDevice(uid))) throw new VaultError('not_trusted', 'This browser is new to your vault. Verify it first.');
 			const raw = parseRecoveryCode(code);
-			await this.handshake();
 			const uvk = await this.unwrapFromHub((w) => (w.kind === 'recovery' ? unwrapRecovery(uid, w as Keywrap, raw) : null));
 			await this.finishOpen(uvk);
 		});
@@ -274,8 +254,6 @@ class VaultStore {
 		return this.guardOpen(async () => {
 			const uid = userId();
 			await loadSodium();
-			if (!(await hasDevice(uid))) throw new VaultError('not_trusted', 'This browser is new to your vault. Verify it first.');
-			await this.handshake();
 			const uvk = await this.unwrapPasskeyFromHub(uid);
 			await this.finishOpen(uvk);
 		});
@@ -310,87 +288,6 @@ class VaultStore {
 		return unwrapPasskey(uid, w as Keywrap, output);
 	}
 
-	// ---------- new browser (enrolment) ----------
-
-	/** Send the second proof for a NEW browser (or for a locked account). */
-	async sendProof(purpose: 'reverify' | 'enroll', method: 'email' | 'totp'): Promise<void> {
-		await pvault.reverifySend(purpose, method);
-	}
-	async verifyProof(
-		purpose: 'reverify' | 'enroll',
-		codes: { email_code?: string; totp_code?: string; backup_code?: string; stepup_sig?: string }
-	): Promise<void> {
-		const r = await pvault.reverifyVerify({ purpose, ...codes });
-		if (purpose === 'reverify') {
-			this.lockReason = '';
-			await this.refresh();
-			if (this.status === 'reverify' && r.lock_state === 'ok') this.status = 'locked';
-		}
-	}
-
-	/** After an enroll proof: unwrap the UVK with what the user knows, register this browser, handshake, open. */
-	async enrollWith(how: { passphrase?: string; recoveryCode?: string; passkey?: boolean }): Promise<void> {
-		return this.guardOpen(async () => {
-			const uid = userId();
-			await loadSodium();
-			let uvk: Uint8Array;
-			if (how.passkey) uvk = await this.unwrapPasskeyFromHub(uid);
-			else if (how.recoveryCode) {
-				const raw = parseRecoveryCode(how.recoveryCode);
-				uvk = await this.unwrapFromHub((w) => (w.kind === 'recovery' ? unwrapRecovery(uid, w as Keywrap, raw) : null));
-			} else {
-				const pw = how.passphrase ?? '';
-				uvk = await this.unwrapFromHub((w) => (w.kind === 'passphrase' ? unwrapPassphrase(uid, w as Keywrap, pw) : null));
-			}
-			try {
-				const dev = await createDevice(uid);
-				await pvault.addDevice({ id: dev.device_id, name: describeDevice(), pub_spki: dev.pub_spki });
-				this.trusted = true;
-				await saveDeviceWrap(uid, uvk);
-				await this.handshake();
-				await this.finishOpen(uvk);
-			} catch (e) {
-				zero(uvk);
-				if (!hasRing()) {
-					await forgetDevice(uid);
-					this.trusted = false;
-				}
-				throw e;
-			}
-		});
-	}
-
-	/** Stepup (account without verified email or 2FA): prove knowledge of the passphrase/recovery code. */
-	async stepupVerify(purpose: 'reverify' | 'enroll', how: { passphrase?: string; recoveryCode?: string }): Promise<void> {
-		const uid = userId();
-		await loadSodium();
-		const wraps = await pvault.keywraps().catch((e) => {
-			if (e instanceof ApiError && (e.status === 403 || e.status === 423))
-				throw new VaultError('stepup_unavailable', 'This account has no verified email or authenticator, so a new browser cannot be added from here. Open the vault in a browser you already trust and add one in Security.');
-			throw e;
-		});
-		let uvk: Uint8Array;
-		if (how.recoveryCode) {
-			const raw = parseRecoveryCode(how.recoveryCode);
-			const w = wraps.find((x) => x.kind === 'recovery');
-			if (!w) throw new VaultError('no_wrap', 'No recovery code is set up.');
-			uvk = unwrapRecovery(uid, w as Keywrap, raw);
-		} else {
-			const w = wraps.find((x) => x.kind === 'passphrase');
-			if (!w) throw new VaultError('no_wrap', 'No passphrase is set up.');
-			uvk = await unwrapPassphrase(uid, w as Keywrap, how.passphrase ?? '');
-		}
-		const keys = deriveKeys(uvk);
-		try {
-			const { nonce } = await pvault.reverifySend(purpose, 'stepup');
-			if (!nonce) throw new VaultError('stepup_unavailable', 'The server did not send a challenge.');
-			await this.verifyProof(purpose, { stepup_sig: stepupSig(nonce, keys.signSecret) });
-		} finally {
-			zeroKeys(keys);
-			zero(uvk);
-		}
-	}
-
 	// ---------- setup ----------
 
 	async setup(passphrase: string): Promise<{ recoveryCode: string }> {
@@ -414,6 +311,9 @@ class VaultStore {
 				keywrap: { id: wrap.id, kind: wrap.kind, params: wrap.params, wrapped_uvk: wrap.wrapped_uvk }
 			});
 			this.trusted = true;
+			// the hub keeps the key sealed under its master key so every signed-in browser opens by itself
+			this.hub = await pvault.state().catch(() => this.hub);
+			await this.depositHubWrap(uvk);
 			// recovery code: shown once, only the wrap is stored
 			const raw = newRecoveryRaw();
 			const rw = createRecoveryWrap(uid, uvk, raw);
@@ -423,11 +323,9 @@ class VaultStore {
 			this.wizard = true;
 			this.wizardStep = 'recovery';
 			this.pendingRecovery = code;
-			this.openUntil = nowS() + 600;
+			this.openUntil = this.hub?.open_until ?? 0;
 			this.status = 'open';
 			this.items = [];
-			this.touch();
-			this.startTimer();
 			await this.refreshHub();
 			return { recoveryCode: code };
 		} catch (e) {
@@ -485,7 +383,6 @@ class VaultStore {
 	// ---------- items ----------
 
 	async save(o: Omit<SaveOpts, 'all'>): Promise<VaultItem> {
-		this.touch();
 		const prevId = o.existing?.id;
 		let r;
 		try {
@@ -500,7 +397,6 @@ class VaultStore {
 		return item;
 	}
 	async remove(item: VaultItem): Promise<void> {
-		this.touch();
 		await removeItem(item);
 		this.items = this.items.filter((i) => i.id !== item.id);
 	}
@@ -636,73 +532,44 @@ class VaultStore {
 		if (meta?.device_id === id) {
 			await forgetDevice(userId());
 			this.trusted = false;
-			await this.lock(false);
-			await this.refresh();
 		}
 	}
-	/** "Forget this device": delete local keys. The vault locks and this browser must be verified again. */
+	/** "Forget this device": delete the local device key. The vault stays open (the hub wrap opens it). */
 	async forgetThisDevice(): Promise<void> {
 		await forgetDevice(userId());
 		this.trusted = false;
-		await this.lock(true);
 	}
 
-	// ---------- lock + idle ----------
+	// ---------- close in this tab + private connector leases ----------
 
-	async lock(tellHub = true): Promise<void> {
-		const wasOpen = this.status === 'open';
+	/** Drops the keys held in this tab (sign-out, tests). There is no user-facing lock: the next refresh() reopens it. */
+	async lock(): Promise<void> {
 		this.pendingRecovery = '';
 		this.dropKeys();
-		if (this.status !== 'reverify' && this.status !== 'not_setup') this.status = 'locked';
+		if (this.status !== 'not_setup') this.status = 'locked';
 		this.wizard = false;
-		if (tellHub && wasOpen) await pvault.lock().catch(() => {});
 	}
 
-	setIdle(seconds: number) {
-		if (!IDLE_CHOICES.includes(seconds)) return;
-		this.idleSeconds = seconds;
+	/**
+	 * Private connectors: a lease keeps the key in the hub's RAM for 15 minutes. While the vault is open in this tab the
+	 * lease is renewed from the stored connector_dek, now and every 5 minutes.
+	 */
+	private startLeaseTimer() {
+		void this.renewLeases();
+		if (this.leaseTimer || typeof setInterval === 'undefined') return;
+		this.leaseTimer = setInterval(() => void this.renewLeases(), 5 * 60 * 1000);
+	}
+	private stopLeaseTimer() {
+		if (this.leaseTimer) clearInterval(this.leaseTimer);
+		this.leaseTimer = null;
+	}
+	private async renewLeases() {
+		if (this.status !== 'open') return;
 		try {
-			localStorage.setItem(IDLE_KEY, String(seconds));
+			const { renewPrivateConnectors } = await import('./leases');
+			await renewPrivateConnectors(this.items);
 		} catch {
-			/* not persisted */
-		}
-	}
-
-	touch() {
-		this.lastActivity = Date.now();
-	}
-
-	private onActivity = () => {
-		this.lastActivity = Date.now();
-	};
-
-	private startTimer() {
-		if (typeof window === 'undefined') return;
-		if (!this.handlersOn) {
-			for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.addEventListener(ev, this.onActivity, { passive: true });
-			this.handlersOn = true;
-		}
-		if (this.timer) return;
-		this.timer = setInterval(() => void this.tick(), 5000);
-	}
-	private stopTimer() {
-		if (this.timer) clearInterval(this.timer);
-		this.timer = null;
-		if (this.handlersOn && typeof window !== 'undefined') {
-			for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.removeEventListener(ev, this.onActivity);
-			this.handlersOn = false;
-		}
-	}
-	private async tick() {
-		if (this.status !== 'open' || this.wizard) return;
-		if (Date.now() - this.lastActivity > this.idleSeconds * 1000) {
-			await this.lock(true);
-			toast.info('Vault locked after a period of inactivity.');
-			return;
-		}
-		// the 10 minute window is fixed: renew silently while the tab is in use and has <60 s left
-		if (this.openUntil - nowS() < 60 && typeof document !== 'undefined' && document.visibilityState === 'visible') {
-			if (!(await this.silentReopen())) this.openUntil = 0;
+			/* best effort: the connector modal still unlocks by hand */
 		}
 	}
 }

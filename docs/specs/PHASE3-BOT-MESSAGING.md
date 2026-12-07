@@ -71,6 +71,26 @@ GET  /api/node/bots/list
 ```
 The sender bot is the run token's task's `bot_id` (never a field of the body).
 
+### 4.1 create_bot
+
+```
+POST /api/node/bots/create {name, role?, instructions?, task?, request_id?}
+  -> 200 {ok:true, bot:{id, handle, name, label}, delivered:bool, duplicate:bool, task_id?, task_error?}
+  -> 4xx {ok:false, code:"invalid_name"|"invalid_label"|"invalid_instructions"|"invalid_request"|"too_many_bots"|"run_bot_cap", error}
+```
+Why: owners say "create bots that share the work"; without a tool an agent can only spawn temporary
+`delegate_task` helpers. `orch.CreateBotFor` (shared by this route and the cloud agent tool) creates the bot with
+the same limits as `POST /api/bots` (`contracts.CleanBotName/Label`, `CheckBotInstructions`, `MaxBotsPerUser`
+= 200): node = the sender task's server (Auto when the sender runs in the cloud), idempotent per sender task +
+`request_id`, at most `contracts.MaxBotCreatesPerRun` (8) creations per sender task, an audit log line, a
+user-scoped `bot_update` event (sidebar updates live) and a plain system note "Created bot @handle" in the
+sender's chat. The new bot's main chat inherits the sender chat's Bypass (so a team made by a Bypass bot does
+not stall on approvals). With `task` the hub sends it through `MessageBot` (`expect_reply`, request key
+`<request_id>:task`): the bot starts at once and its answer returns to the sender; a refused first task leaves
+the bot in place and is reported as `task_error`. Prompts (link `botsVsHelpersNote`, cloud
+`botsVsHelpersNote`) always tell the agent to `list_bots`, reuse, `create_bot`, then `message_bot`, and never to
+use helpers when the owner asked for bots. The Hermes tool is primary agent only (helpers are refused).
+
 The target's new task: thread = target bot's DM (`DefaultBot`/`dm_thread_id`, created on demand), Origin `bot`,
 hop = sender hop + 1, an authored message in that DM with `author_kind=bot`, `author_bot_id=<sender>`,
 `meta={"line":"message_from",…}` content = the text. The sender's thread gets a `messaged` line.

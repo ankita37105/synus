@@ -124,10 +124,6 @@
 					has already trusted.
 				</td>
 			</tr>
-			<tr>
-				<td><code>synus.vault.idle_s</code></td>
-				<td>How long your Private Vault stays unlocked while you are inactive.</td>
-			</tr>
 		</tbody>
 	</table>
 

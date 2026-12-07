@@ -144,6 +144,20 @@ func TestRunInstructionsForAutonomyBlocks(t *testing.T) {
 			t.Fatalf("missing %q in:\n%s", want, got)
 		}
 	}
+	// With Bypass a mission cycle is told never to block and to keep finding new approaches.
+	if strings.Contains(got, "NEVER run synus-mission block") {
+		t.Fatal("block ban without Bypass")
+	}
+	d.Approvals = ApprovalsBypass
+	gotB := runInstructionsFor(d, "node-1", nil)
+	for _, want := range []string{"NEVER run synus-mission block", "[blocked]", "--need", "never report done", "synus-mission report --task task-9", "never run synus-mission block"} {
+		if !strings.Contains(gotB, want) {
+			t.Fatalf("bypass: missing %q in:\n%s", want, gotB)
+		}
+	}
+	if strings.Contains(gotB, "synus-mission block --task task-9") || strings.Contains(gotB, "run synus-mission block with the reason") {
+		t.Fatalf("bypass still offers block:\n%s", gotB)
+	}
 	// Nothing extra for an ordinary run, but the id lines are always there.
 	plain := runInstructionsFor(RunData{TaskID: "task-1", ThreadID: "thr-1"}, "node-1", nil)
 	if strings.Contains(plain, "Mission") || strings.Contains(plain, "Follow-up") || strings.Contains(plain, "Models for helpers") ||
@@ -268,7 +282,8 @@ func TestMissionRunReportsAtRunEnd(t *testing.T) {
 	for i, ev := range events(t, seen) {
 		if ev.Kind == KindMissionReport {
 			repAt = i
-			if ev.Payload["kind"] != "block" || ev.Payload["text"] != "Need a login." || ev.Payload["task_id"] != "task-m" {
+			// Bypass is on: a block is sent as a plain report (the needs stay as notes).
+			if ev.Payload["kind"] != "report" || ev.Payload["text"] != "Need a login." || ev.Payload["task_id"] != "task-m" {
 				t.Fatalf("%v", ev.Payload)
 			}
 			if n, _ := ev.Payload["needs"].([]any); len(n) != 1 || n[0] != "Connect Gmail" {
