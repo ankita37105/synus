@@ -301,6 +301,26 @@
 	}
 	// "Delete bot": it leaves the sidebar and stops answering, like clearing a helper. The hub keeps
 	// it archived (its chats and memory stay) so Settings > Bots can still bring it back.
+	// ---- delete a chat (the trash button on a Chats row) ----
+	let deleteChatFor = $state<Thread | null>(null);
+	let deleteChatBusy = $state(false);
+	async function confirmDeleteChat() {
+		const t = deleteChatFor;
+		if (!t || deleteChatBusy) return;
+		deleteChatBusy = true;
+		try {
+			await api.deleteThread(t.id);
+			app.threads = app.threads.filter((x) => x.id !== t.id);
+			live.removeThread(t.id);
+			deleteChatFor = null;
+			if (page.params.id === t.id) void goto(mainBot ? `${botHref(mainBot)}/new` : '/');
+		} catch (e) {
+			toast.err(e);
+		} finally {
+			deleteChatBusy = false;
+		}
+	}
+
 	let deleteBotFor = $state<Bot | null>(null);
 	let deleteBotBusy = $state(false);
 	// deleting the main bot first needs a new main bot: the hub refuses to archive the default (409)
@@ -885,17 +905,27 @@
 					<ul id="sb-chats" role="list" class="flex flex-col gap-px" data-testid="main-bot-chats">
 						{#each shownMain as t (t.id)}
 							{@const n = unread.count(t.id)}
-							<li>
+							<li class="group/chat relative">
 								<a
 									href={threadHref(mainBot.id, t.id)}
 									onclick={onnavigate}
 									aria-current={page.params.id === t.id ? 'page' : undefined}
-									class="sb-row pressable flex min-h-8 items-center gap-2 rounded-ctl px-2.5 text-[13px] [@media(pointer:coarse)]:min-h-11 {page.params.id === t.id ? 'is-on text-fg' : 'text-muted hover:text-fg'}"
+									class="sb-row pressable flex min-h-8 items-center gap-2 rounded-ctl pl-2.5 pr-8 text-[13px] [@media(pointer:coarse)]:min-h-11 {page.params.id === t.id ? 'is-on text-fg' : 'text-muted hover:text-fg'}"
 									data-testid="main-bot-chat"
 								>
 									<span class="min-w-0 flex-1 truncate">{plainPreview(t.title) || 'New chat'}</span>
 									{#if n > 0}<span class="rounded-full bg-accent px-1.5 text-[10px] font-semibold text-on-accent">{n > 9 ? '9+' : n}<span class="sr-only"> unread</span></span>{/if}
 								</a>
+								<button
+									type="button"
+									class="pressable absolute right-1 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded-md text-subtle opacity-0 hover:bg-hover hover:text-danger focus-visible:opacity-100 group-hover/chat:opacity-100 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9 [@media(pointer:coarse)]:opacity-100"
+									aria-label="Delete chat: {plainPreview(t.title) || 'New chat'}"
+									title="Delete chat"
+									onclick={() => (deleteChatFor = t)}
+									data-testid="main-bot-chat-delete"
+								>
+									<Icon name="trash" size={13} />
+								</button>
 							</li>
 						{/each}
 					</ul>
@@ -1130,6 +1160,16 @@
 	{#snippet footer()}
 		<Button variant="ghost" onclick={() => (deleteBotFor = null)}>Cancel</Button>
 		<Button variant="danger" loading={deleteBotBusy} disabled={!!deleteBotFor?.is_default && !successorId} onclick={confirmDeleteBot}>Delete bot</Button>
+	{/snippet}
+</Modal>
+
+<Modal open={!!deleteChatFor} title="Delete this chat?" width="max-w-sm" onclose={() => (deleteChatFor = null)}>
+	<p class="text-sm text-muted" data-testid="chat-delete-text">
+		“{plainPreview(deleteChatFor?.title) || 'New chat'}” and its messages are deleted for good. The bot and its memory stay.
+	</p>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (deleteChatFor = null)}>Cancel</Button>
+		<Button variant="danger" loading={deleteChatBusy} onclick={confirmDeleteChat}>Delete chat</Button>
 	{/snippet}
 </Modal>
 

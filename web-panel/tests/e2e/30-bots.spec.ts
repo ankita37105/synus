@@ -87,6 +87,24 @@ test('a new thread lives under its bot; the old /chat/<id> link redirects', asyn
 	await expect(page).toHaveURL(url.pathname);
 });
 
+test('a chat can be deleted from the sidebar Chats list', async ({ page }) => {
+	await page.goto('/chat/new');
+	const title = `Delete me ${Date.now() % 100000}`;
+	await page.getByLabel('Message').fill(title);
+	await page.getByRole('button', { name: 'Send' }).click();
+	await expect(page).toHaveURL(/\/b\/[^/]+\/t\/[^/]+$/);
+	const chat = sidebar(page).getByTestId('main-bot-chat').filter({ hasText: title });
+	await expect(chat).toBeVisible();
+	await chat.hover();
+	await sidebar(page).getByRole('button', { name: `Delete chat: ${title}` }).click();
+	const dlg = page.getByRole('dialog', { name: 'Delete this chat?' });
+	await expect(dlg).toContainText(title);
+	await dlg.getByRole('button', { name: 'Delete chat' }).click();
+	await expect(dlg).toHaveCount(0);
+	await expect(chat).toHaveCount(0);
+	await expect(page).toHaveURL(/\/b\/[^/]+\/new$/);
+});
+
 test('mobile: the bot list is the root, a chat is pushed with a back button', async ({ page }) => {
 	await page.setViewportSize({ width: 375, height: 812 });
 	await page.goto('/bots');
