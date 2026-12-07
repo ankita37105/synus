@@ -64,7 +64,7 @@ What it starts (all on 127.0.0.1, ephemeral ports, temp dir under `%TEMP%`):
    (`mkdir -p ~/synus/projects/demo && echo hello > .../hello.txt`), then a final answer. Logs every request.
 2. `synus-hub` (built fresh, SQLite in temp, `SYNUS_ALLOW_PRIVATE_HOSTS=1`, random `SYNUS_TOKEN_SECRET`).
 3. `install_overlay.sh` into a temp `SYNUS_HOME`, `synus-link register --insecure-dev` + `run` (built fresh),
-   real `synus gateway run` (agent venv `<dev>\.venvs\synus-agent`, HOME pointed at a temp dir so `~/synus` is temp).
+   real `synus gateway run` (agent venv `$E2E_AGENT_VENV` (default `agent/.venv`), HOME pointed at a temp dir so `~/synus` is temp).
 4. `driver.py` plays the browser (PyNaCl sealed box, `/api/sync` websocket) and systemd (performs the agent restarts
    synus-link requests through `link/ctl/restart-agent`).
 

@@ -284,10 +284,10 @@ A success is a `delegate_ack {task_id, child_task_id, node_id, ref_id, ok:true}`
 
 ## Updates v3 (supersedes "Signed releases" above)
 
-Owner decision (2026-11-11): no release signing keys. **Push to `main` → Coolify rebuilds the hub image → the
+Design decision (2026-11-11): no release signing keys. **Push to `main` → the deploy pipeline rebuilds the hub image → the
 image builds the agent package and synus-link binaries itself → every connected server updates automatically.**
 Trust model: the hub (over HTTPS) is the source of updates; integrity is a sha256 checked against what the hub
-announces. A compromised hub could push code to nodes — accepted trade-off; protect the hub/Coolify/GitHub accounts.
+announces. A compromised hub could push code to nodes — accepted trade-off; protect the hub/deploy/GitHub accounts.
 
 - **Build:** the hub Dockerfile builds `synus-agent-<version>.tar.gz` (from `agent/` via
   `agent/scripts/synus/build_bundle.sh`) and `synus-link-linux-{amd64,arm64}` and writes `/app/releases/manifest.json`
@@ -309,7 +309,7 @@ announces. A compromised hub could push code to nodes — accepted trade-off; pr
 
 ## Cloud mode: use your own model keys without a server (v3.1)
 
-Owner decision (2026-11-11): users can add model keys and use Synus **without any server**. Those keys are stored
+Design decision (2026-11-11): users can add model keys and use Synus **without any server**. Those keys are stored
 **encrypted on the hub** and the hub runs a built-in agent. (Keys added "for my server" keep the sealed,
 server-only path above.) Honest copy for users: "Stored encrypted on Synus so it can run your requests. Prefer
 that only your own server can unlock it? Connect a server and choose 'Locked to my server'."
@@ -531,7 +531,7 @@ A server can run on the user's **Use on Synus** keys without the key ever leavin
 
 `POST /api/node/llm-token` (node-token auth, `Authorization: Bearer <node token>`) returns `{token, expires_at}`: an `snl_` token derived from `SYNUS_TOKEN_SECRET` that is good for the model routes only. The model routes (`/api/node/llm/*`) accept only that token; a node token gets `401` there. Send it as `Authorization: Bearer <snl_ token>`; `x-api-key` is accepted as well, on all four routes.
 
-Optional headers: `X-Synus-Secret-Id` picks a hub-stored key. Without it the run's key is used, else the owner's first hub-stored key (`404 no_hub_key` when there is none). `X-Synus-Task-Id` names the run; it must be an active (running or waiting) task of the calling server (`403 task_not_active`).
+Optional headers: `X-Synus-Secret-Id` picks a hub-stored key. Without it the run's key is used, else the user's first hub-stored key (`404 no_hub_key` when there is none). `X-Synus-Task-Id` names the run; it must be an active (running or waiting) task of the calling server (`403 task_not_active`).
 
 When the key's provider speaks the requested wire style, the request is forwarded unchanged (streaming passes straight through). Otherwise chat and messages are translated. Errors from the provider are returned with the key redacted.
 
@@ -600,7 +600,7 @@ Server runs: choosing an alias resolves to a hub-stored member's key with `model
 
 The run frame carries `llm_token`, a per-task token `snl_s.<claims>.<sig>` (HMAC, same key family as the node LLM token). Claims: user, task, node, exactly one of one key id or one pool id, expiry (24 hours). The link writes a per-task provider (`tk_<task_id>`, header `X-Synus-Secret-Id: tk_<task_id>`) with that token and removes it when the task ends. The proxy accepts it only while the task is running or waiting on that node and refuses any key outside the claims (`403 secret_not_allowed`), another task id in `X-Synus-Task-Id` (`403 task_not_allowed`), and bad, expired or foreign tokens (`401`). A pool alias is resolved only for the pool in the claims; any other alias is treated as a plain model name on the key.
 
-Compatibility for one release: the older node-wide token (`snl_<hash>.<sig>`) still works but is limited to what the node could be using: the owner's default hub key, plus the keys and pools of tasks that ran on that node (`403 secret_not_allowed` otherwise). `SYNUS_NODE_LLM_LEGACY_OPEN=1` restores the old owner-wide access. Links that predate scoped tokens keep using the node-wide token; a hub older than the link simply sends no `llm_token`.
+Compatibility for one release: the older node-wide token (`snl_<hash>.<sig>`) still works but is limited to what the node could be using: the user's default hub key, plus the keys and pools of tasks that ran on that node (`403 secret_not_allowed` otherwise). `SYNUS_NODE_LLM_LEGACY_OPEN=1` restores the old owner-wide access. Links that predate scoped tokens keep using the node-wide token; a hub older than the link simply sends no `llm_token`.
 
 ## Private Vault and account security
 

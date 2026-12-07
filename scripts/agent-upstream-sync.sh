@@ -26,7 +26,7 @@
 # Env:
 #   UPSTREAM_URL         default https://github.com/NousResearch/hermes-agent.git
 #   SYNUS_AGENT_PYTHON   run pytest with this interpreter instead of `uv sync` + `uv run`
-#                        (e.g. <dev>/.venvs/synus-agent/Scripts/python on the dev PC)
+#                        (e.g. /path/to/venv/bin/python)
 #   PYTHON_VERSION       uv python version (default 3.14)
 set -euo pipefail
 

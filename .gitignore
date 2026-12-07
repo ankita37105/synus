@@ -54,3 +54,21 @@ engine-go/internal/httpapi/webdist/*
 tests/load/synload.exe
 tests/load/.bin/
 tests/load/results/
+
+# --- secrets hardening (public repo) ---
+.scratch/
+.claude/
+!.env.example
+.env.local
+*.pem
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+secrets/
+*.timestamp-*.mjs
+*.log
+*.sqlite3
+credentials.json
+service-account*.json
+.synus-release/

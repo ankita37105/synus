@@ -8,12 +8,27 @@ Target: one Coolify server runs the hub container, with a volume for data, plus 
 
 - A server with Coolify installed. Ubuntu 24.04, 4 vCPU, 8 GB RAM, 80 GB or more. Coolify uses about 1 GB itself. The hub is light.
 - A domain, for example `synus.example.com`, with an A record pointing at the server. An `sslip.io` name works for testing.
-- The repo `ankita37105/synus` (branch `main`), connected to Coolify.
+- The public repo <https://github.com/ankita37105/synus> (branch `main`), or your own fork of it. No GitHub App is needed: Coolify's **Public repository** option works.
 - A Postgres 17 or 18 database in Coolify (recommended). The `pgvector/pgvector:pg18` image adds semantic chat search; the plain image gives full-text search only.
 - A test VPS (step 8).
 - Optional: Valkey, only for several hub replicas or rate limits that survive restarts.
 - Optional: an Uptime Kuma service, and an S3-compatible bucket (Cloudflare R2 or Backblaze B2) for backups.
 - Two-factor login on your GitHub and Coolify accounts. A push to `main` reaches every connected server (step 6).
+
+## Alternative: plain Docker Compose (no Coolify)
+
+Any Linux host with Docker and a TLS reverse proxy (Caddy, nginx, Traefik) can run Synus from the repo's `docker-compose.yml`.
+
+```sh
+git clone https://github.com/ankita37105/synus && cd synus
+printf 'SYNUS_TOKEN_SECRET=%s
+SYNUS_MASTER_KEY=%s
+' "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" > .env
+docker compose up -d --build
+curl -s http://127.0.0.1:8642/api/health
+```
+
+The hub listens on `127.0.0.1:8642` only. Point your proxy at it and serve it over HTTPS on your domain. Back up `.env` (see step 1 for why the master key matters). For Postgres, uncomment the `postgres` service in `docker-compose.yml`, add `POSTGRES_PASSWORD` and `DATABASE_URL` to `.env`. The steps below describe the Coolify route; the environment variables are the same.
 
 ## Step 1: Make two secrets (on your PC)
 
@@ -30,7 +45,7 @@ Both must decode to at least 32 bytes, or the hub refuses to start. Never commit
 
 ## Step 2: Create the app
 
-1. In Coolify, open your project. Choose **New resource**, then **Application**, then **Private repository (GitHub App)**. Pick `ankita37105/synus` and branch `main`.
+1. In Coolify, open your project. Choose **New resource**, then **Application**, then **Public repository**. Enter `https://github.com/ankita37105/synus` (or your fork's URL) and branch `main`. For a private fork, use **Private repository (GitHub App)** instead.
 2. Build pack: **Dockerfile**. Base directory: `/`. Dockerfile location: `/Dockerfile`.
 3. Ports exposes: `8642`. Leave **Ports mappings** empty, so traffic only enters through Coolify's proxy.
 4. Domain: `https://synus.example.com`. Coolify's proxy issues and renews the certificate.
@@ -242,9 +257,9 @@ Two ways to connect it:
 
 **Diagnostics from the panel.** A server detail page shows the agent and link versions (and whether they lag behind the hub), agent health, the last install error and the result of the last update. **Load logs** fetches redacted service logs, preflight results, release files, disk and memory in one go. **Restart agent** waits for running work to finish. The panel does not offer an immediate restart yet; the API accepts `force`.
 
-## What to give the developer
+## If someone else sets this up for you
 
-Send these through a password manager or an env file on your PC. Do not paste them in chat. Rotate each one after setup.
+Share these through a password manager or an env file, never in chat, and rotate each one afterwards.
 
 - [ ] Coolify URL and an API token (Keys & Tokens in Coolify settings).
 - [ ] The domain name, and confirmation that its A record points at the server.

@@ -240,7 +240,7 @@ class Agent:
         e.update({
             "SYNUS_HOME": str(SYNUS_HOME), "HOME": str(USER_HOME), "USERPROFILE": str(USER_HOME),
             "PYTHONUTF8": "1", "NO_PROXY": "127.0.0.1,localhost",
-            # the venv's editable install may point at an old checkout (<repo>-agent was moved to
+            # the venv's editable install may point at an old checkout (an older standalone checkout was moved to
             # agent/ in this repo): make the agent tree under test importable regardless
             "PYTHONPATH": os.pathsep.join(filter(None, [str(AGENT_REPO), e.get("PYTHONPATH", "")])),
         })

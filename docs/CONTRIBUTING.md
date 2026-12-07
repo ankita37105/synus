@@ -9,7 +9,7 @@ New here? Read [ONBOARDING.md](ONBOARDING.md) first. It covers the repo map and 
 ## Ground rules
 
 1. **Keep it light.** Do not add new infrastructure (no Redis, no new database server, no queue system) without agreeing it first.
-2. **Postgres and Valkey are not live.** Do not add calls to them to the running code until the owner says the server is ready. Their migrations are in `engine-go/internal/store/pg/migrations/`, and they are not run yet.
+2. **Postgres is optional, SQLite stays supported.** Keep both stores working. Postgres migrations are in `engine-go/internal/store/pg/migrations/`. Do not add new services (Valkey, queues) without agreeing it first.
 3. **Secrets never go in git, logs, events or error messages.** The `.gitignore` covers `.env`, `.env.*`, `*.key`, `*.db`, `*.secret` and `.dev-data/`. Check that a secret is not in a file before you commit.
 4. **Sealed means sealed.** Do not add code that reads plain-text user secrets on the hub.
 5. **The contract is SYNUS-API.md.** Change it in the same pull request as the code that changes behavior.
@@ -108,6 +108,6 @@ Report vulnerabilities privately to the project owner. Do not open a public issu
 - [SYNUS-API.md](SYNUS-API.md): the API contract
 - [API.md](API.md): quick rules and how to run the hub
 - [SECURITY.md](SECURITY.md): controls, limits, planned fixes
-- [DEPLOY.md](DEPLOY.md): Coolify setup and agent releases
+- [DEPLOY.md](DEPLOY.md): deployment and agent releases
 - [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md): tokens and components
 - [ONBOARDING.md](ONBOARDING.md): repo map and local setup

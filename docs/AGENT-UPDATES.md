@@ -41,7 +41,7 @@ Every edit to an upstream file carries a `# SYNUS:` comment and is listed in
 5. **Staging (recommended, not automated).** There is no staging hub in the pipeline. If you have
    one, deploy the branch there and point one test server at it. If you don't, the canary stage
    below is your staging.
-6. **Push `main`.** Merge the PR. Coolify rebuilds the image, and the hub serves the new manifest
+6. **Push `main`.** Merge the PR. the deploy pipeline rebuilds the image, and the hub serves the new manifest
    from `/app/releases`. Check it with `curl -fsS https://<hub>/api/node/release` (node token)
    or in **Admin → Releases**.
 7. **Canary.** Before the release goes out, flag at least one of your own servers as a canary in
@@ -68,7 +68,7 @@ Every edit to an upstream file carries a `# SYNUS:` comment and is listed in
 
 ### Build (hub image)
 
-`Dockerfile` builds everything on each Coolify deploy:
+`Dockerfile` builds everything on each deploy:
 
 - **Agent bundle:** `agent/scripts/synus/build_bundle.sh` makes `synus-agent-<version>.tar.gz`.
   The version is `<agent/SYNUS_VERSION>+<id>`, where `id` comes from `build_bundle.sh --id`: sha256
@@ -158,7 +158,7 @@ packages, and the link binary. It reaches servers like this:
   - The hub grants a run (`{"allowed":true,"sha256":X}`, 60-minute timeout) only when all of these
     hold:
     - The served `/install.sh` sha differs from the node's `host_sha`.
-    - The owner's auto-update setting is on.
+    - The user's auto-update setting is on.
     - No pin is active.
     - The rollout allows the node.
     - That sha has not failed on this node before.

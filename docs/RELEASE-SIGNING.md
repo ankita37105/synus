@@ -30,7 +30,7 @@ match the sha256 the hub announces.
 ## Making a key (once, offline)
 
 ```sh
-go run scripts/release/sign_manifest.go keygen -out ~/synus-release-key
+go run scripts/release/sign_manifest.go keygen -out ~/.synus-release
 # -> release.key (0600, keep offline / in a secret store), release.pub, and the ldflags line
 ```
 
@@ -44,12 +44,12 @@ can also set `SYNUS_RELEASE_PUBLIC_KEY` (base64, or the path of `release.pub`). 
 checks the new signature against it and fails if the wrong key was used.
 
 ```sh
-SYNUS_RELEASE_SIGNING_KEY=~/synus-release-key/release.key \
-SYNUS_RELEASE_PUBLIC_KEY=~/synus-release-key/release.pub \
+SYNUS_RELEASE_SIGNING_KEY=~/.synus-release/release.key \
+SYNUS_RELEASE_PUBLIC_KEY=~/.synus-release/release.pub \
   sh scripts/release/build_local.sh
 # or, for an already written manifest:
 SYNUS_RELEASE_SIGNING_KEY=... sh scripts/release/sign_manifest.sh dist/manifest.json
-go run scripts/release/sign_manifest.go verify dist/manifest.json ~/synus-release-key/release.pub
+go run scripts/release/sign_manifest.go verify dist/manifest.json ~/.synus-release/release.pub
 ```
 
 If the key is not set, the manifest is unsigned, as before. Any old `manifest.json.sig` is deleted

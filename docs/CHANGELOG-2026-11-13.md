@@ -1,6 +1,6 @@
 # What is new: 13 November 2026
 
-Plain-language release notes for the owner.
+Plain-language release notes.
 
 ## What users can now do
 
@@ -57,7 +57,7 @@ No other new settings are required. Details are in `docs/DEPLOY.md`.
 - **Server-to-server work** can be switched off per server on the server's page ("Accept work from my other servers").
 - **Admins can roll back or pin a release** from the new Releases section of the admin page.
 - **Real VPS install not yet proven.** It passes the local end-to-end harness (290 checks), but the full install on a fresh real server has not been run yet; try one VPS first.
-- **A server's agent can use any of the owner's Synus-stored model keys** (within the per-server rate limit and the daily budget), not only the key chosen for that chat.
+- **A server's agent can use any of the user's Synus-stored model keys** (within the per-server rate limit and the daily budget), not only the key chosen for that chat.
 - **Rate limits reset on hub restart** unless Valkey is set up.
 - **Telegram and Discord:** anyone who can message the bot may reach the agent unless the pairing steps are followed. Tell users to complete pairing.
 - **Local models over plain http** on a server are only accepted on loopback addresses.

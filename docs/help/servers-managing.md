@@ -78,7 +78,7 @@ Each server card shows whether it is online, plus CPU, memory and disk use.
 On the server page you can also:
 
 - see the agent and link versions, whether the agent is healthy, and the result of the last update;
-- fetch diagnostics: recent logs and checks from the server, with one click. Passwords and keys are removed before they leave the server. Add them to a support request if you need help;
+- fetch diagnostics: recent logs and checks from the server, with one click. Passwords and keys are removed before they leave the server. Add them to a support request or issue report if you need help;
 - click **Restart agent**. If the agent is working on a task, the restart waits until the task ends. The panel does not offer an immediate restart yet.
 
 On the server itself you can use `sudo synus status`, `sudo synus logs`, `sudo synus restart` and `sudo synus doctor` (host checks, agent health and recent errors). `synus logs install` shows the install log.

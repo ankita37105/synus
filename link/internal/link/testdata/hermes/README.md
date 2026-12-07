@@ -7,7 +7,8 @@ run to run), `<name>.json` is the request/response log plus the parsed events.
 
 Regenerate (a busy PC needs minutes for the first turn; the driver waits for warm-up):
 
-    <dev>\.venvs\synus-agent\Scripts\python link/internal/link/testdata/hermes/capture/capture.py
+    # SYNUS_AGENT_VENV defaults to agent/.venv (the venv with agent/ installed)
+    python link/internal/link/testdata/hermes/capture/capture.py
     # subset:  CAPTURE_ONLY=run_tool,cron      clarify needs: CAPTURE_CLARIFY=1   cron wait: CAPTURE_CRON_WAIT=90
 
 Run ids, timestamps and session ids differ per capture. Fixtures were assembled from several runs (run_clarify,

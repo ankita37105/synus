@@ -44,6 +44,8 @@ env:
 
 jobs:
   sync:
+    # Never run (or touch secrets) in forks.
+    if: github.event.repository.fork == false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

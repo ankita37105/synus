@@ -2,3 +2,12 @@ test-results/
 playwright-report/
 tests/e2e/.auth/
 vite*.config.*.timestamp-*
+
+.env
+.env.*
+!.env.example
+!.env.mock
+*.timestamp-*.mjs
+node_modules/
+.svelte-kit/
+build/

@@ -1,27 +1,27 @@
 # Synus architecture
 
-Status: current as of 2026-11-11. Items marked **coming** are not built yet.
+Status: top section revised 2026-12. Detailed sections below may lag the code; the code and SYNUS-API.md are the source of truth.
 
 ## In one minute
 
-Synus is a web app plus a small hub. Each user connects one or more VPS servers. On each server we install two things:
+Synus is a SvelteKit web app plus a Go hub. Each user connects one or more VPS servers (nodes). On each server we install two things:
 
 - **synus-link**: a small program that keeps a secure connection to the hub.
 - **synus-agent**: the AI agent (our fork of Hermes Agent). It does the work on that server.
 
-The hub never runs an AI model. It never sees your model keys or website logins in plain text. The browser encrypts them, and only the target VPS can open them.
+The hub does not run the agent. It can proxy model calls for keys a user chooses to store on the hub (envelope-encrypted); keys saved to a server stay sealed to that server. It never sees your model keys or website logins in plain text. The browser encrypts them, and only the target VPS can open them.
 
 ## Components
 
 | Part | What it does | Where it runs | Code |
 | --- | --- | --- | --- |
-| Hub | Sign-up and login, chats, node registry, relay for commands and events, install script, bundle server | One container on the Coolify server | `engine-go/` (binary `synus-hub`) |
+| Hub | Sign-up and login, chats, node registry, relay for commands and events, install script, bundle server | One container, run with Docker or any container host | `engine-go/` (binary `synus-hub`) |
 | Web app | Chat, onboarding, servers, settings | In the browser. The hub serves the files. | `web-panel/` (SvelteKit) |
 | synus-link | Connects a VPS to the hub, writes keys, passes runs to the agent, handles updates | User's VPS, systemd service `synus-link` | `link/` (Go) |
 | synus-agent | The AI agent: runs tasks, tools, approvals, schedules | User's VPS, systemd service `synus-agent`, API on `127.0.0.1:8650` | `agent/` (Python, git subtree of Hermes Agent) |
 | Installer | Sets up a VPS in one run: user, dependencies, both services, sudo rules | Served by the hub at `/install.sh` | `deploy/node/install.sh`, `uninstall.sh` |
 | Landing page | Static marketing page | Static hosting | `landing/` |
-| Android app | Frozen. Not built. | Not used | `archive/` |
+| Archive | Retired experiments. Not built. | Not used | `archive/` |
 
 ## Big picture
 
@@ -37,7 +37,7 @@ The hub never runs an AI model. It never sees your model keys or website logins 
 |  REST API         live sync (with replay)      |
 |  node link hub    installer + bundle server    |
 |                                                |
-|  SQLite: control.db + vaults/<user_id>.db      |
+|  Store: Postgres, or SQLite for local/dev      |
 +------------------------------------------------+
         ^                               ^
         | WSS, opened BY the VPS        | SSH, only during setup,
@@ -120,7 +120,7 @@ After install, synus-link registers with the hub. The hub returns a node ID and 
 
 ### 6. Agent updates
 
-1. A push to `main` makes Coolify rebuild the hub image. The image builds the agent bundle and the synus-link binaries, and writes their manifest (`/app/releases/manifest.json`).
+1. A push to `main` makes the deploy pipeline rebuild the hub image. The image builds the agent bundle and the synus-link binaries, and writes their manifest (`/app/releases/manifest.json`).
 2. When a server connects (`hello`), or the hub starts with a new version, the hub compares the server's agent and synus-link versions with the manifest. If they differ, it sends `update {component, version, sha256}`. An operator can also start one with `POST /api/nodes/{id}/update`. At most 5 servers update at once.
 3. synus-link downloads the file with its node token and checks the sha256 against the value the hub sent. The hub chose that value, so this is an integrity check, not proof of origin.
 4. The agent is unpacked into `~/.synus/versions/<version>`, the `current` link is switched, and the agent restarts. synus-link writes its new binary to its state folder and asks a root-owned systemd path unit to swap `/usr/local/bin/synus-link` and restart.
@@ -173,7 +173,7 @@ Details, refusal codes and the socket paths are in [SYNUS-API.md](SYNUS-API.md) 
 
 ### Hub today (SQLite)
 
-Files live in `SYNUS_DATA_DIR` (default `/data`, which is a Coolify volume).
+Files live in `SYNUS_DATA_DIR` (default `/data`, which should be a persistent volume).
 
 | File | Holds |
 | --- | --- |
@@ -202,34 +202,28 @@ The agent works in `/home/synus/synus`, with `projects/`, `logs/` and `bin/` ins
 
 Today both synus-link and synus-agent run as the `synus` user. A separate `synus-link` user is specified but not built. See SECURITY.md section 5.
 
-### Coming: Postgres, Valkey, River (currently SQLite)
+### Postgres (production) and SQLite (local/dev)
 
-The plan is to move the hub to:
-
-- **Postgres 17 with pgvector** for users, threads, messages, events, nodes, secrets, tasks and memory chunks.
-- **Valkey** for live fan-out between hub instances and for rate limits.
-- **River** for background jobs such as installs and health checks.
-
-Status: the SQL migrations exist in `engine-go/internal/store/pg/migrations/` (001 to 004). The Go Postgres store is a stub (`pg/doc.go`). `go.mod` has no Postgres driver. Nothing connects to Postgres or Valkey yet. Local development and tests use SQLite only.
+The hub supports a Postgres store (pgx, migrations in `engine-go/internal/store/pg/migrations/`) for production and SQLite for local development and tests. Valkey and River are not required. Check `engine-go/cmd/synus-hub/backend.go` for how the store is selected.
 
 ## Ports
 
 | Where | Port | Used by | Reachable from |
 | --- | --- | --- | --- |
-| Hub container | 8642 (`SYNUS_ADDR`) | Coolify proxy | Only through the proxy (public HTTPS on 443) |
-| Dev web app | 5173 | Browser | Your PC only |
-| Dev hub | 8642 | Web app dev proxy | Your PC only |
+| Hub container | 8642 (`SYNUS_ADDR`) | Reverse proxy | Only through the proxy (public HTTPS on 443) |
+| Dev web app | 5173 | Browser | Developer machine only |
+| Dev hub | 8642 | Web app dev proxy | Developer machine only |
 | Agent API on VPS | 127.0.0.1:8650 | synus-link | Loopback only, never public |
 | VPS to hub | outbound 443 | synus-link | Outbound only. No inbound ports on the VPS. |
 | Hub to VPS (setup) | 22, or 1024 to 65535 | Installer over SSH | Outbound from the hub, setup only |
-| Postgres, Valkey (coming) | 5432, 6379 | Hub | Internal network only |
+| Postgres | 5432 | Hub | Internal network only |
 
 ## Design choices
 
 | Choice | Why | Revisit when |
 | --- | --- | --- |
 | One Go binary for the hub | Cheap, easy to run and deploy | You need more than one hub instance (then Postgres and Valkey) |
-| SQLite for now | No database server to run | Multiple hub instances or heavy write load |
+| SQLite for dev, Postgres for production | No database server needed locally | Never |
 | Agent runs on the user's VPS | Keys stay with the user. Hub has no model costs. | Never, this is the product design |
 | synus-link opens the connection | No open ports on the user's VPS | Never |
 | Fork Hermes Agent (MIT) | Keep upstream fixes, rebrand the rest | Upstream changes break our overlay too often |

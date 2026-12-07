@@ -1,7 +1,5 @@
 # Onboarding: working on Synus
 
-Status: current as of 2026-11-11.
-
 This guide is for a new developer. It assumes Windows 11 and no Docker. Docker is only used on the server (see DEPLOY.md).
 
 ## 1. What Synus is
@@ -22,7 +20,7 @@ Read these in order:
 ## 2. Repo map
 
 ```
-Synus/
+<repo>/
   engine-go/            the hub (Go). Entry point: cmd/synus-hub
     cmd/synus-hub/      main.go reads config from env. wire.go builds the modules.
     internal/
@@ -75,7 +73,7 @@ Notes:
 
 ## 4. Run the hub on Windows
 
-Open PowerShell. Create a secret once, in Git Bash, and copy the output:
+Open PowerShell. `<repo>` below means your checkout folder. Create a secret once, in Git Bash, and copy the output:
 
 ```sh
 openssl rand -base64 32
@@ -128,7 +126,7 @@ With the hub running, from Git Bash:
 SYNUS_API=http://localhost:8642 sh scripts/seed.sh
 ```
 
-This creates `demo@synus.local` with password `demo-password-123`, names the agent, and adds a sample thread. The script defaults to port 8080, so `SYNUS_API` is needed.
+This creates a local demo user (the credentials are in `scripts/seed.sh`), names the agent, and adds a sample thread. The script defaults to port 8080, so `SYNUS_API` is needed.
 
 ### The web app inside the hub
 
@@ -148,7 +146,7 @@ The hub serves the built web app at `/` only if you copy a build into `engine-go
 
 ## 7. Work on the agent (`agent/`)
 
-- Do agent work in WSL (Ubuntu), not in Windows Python. Use `<repo>/agent`, or a clone of this repo in the WSL home folder for speed. Commands below run inside `agent/`.
+- Do agent work in WSL (Ubuntu), not in Windows Python. Use a clone of this repo in the WSL home folder (faster than `/mnt/c`), or the Windows checkout under `/mnt/c/`. Commands below run inside `agent/`.
 - Run the Synus tests:
 
   ```sh

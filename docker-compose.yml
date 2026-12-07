@@ -26,6 +26,7 @@ services:
         required: false   # Coolify injects env vars itself
     environment:
       # Safe defaults; .env may override. SYNUS_DATA_DIR must stay on the volume.
+      SYNUS_TOKEN_SECRET: ${SYNUS_TOKEN_SECRET:?set SYNUS_TOKEN_SECRET in .env}
       SYNUS_ADDR: ":8642"
       SYNUS_DATA_DIR: "/data"
       # Optional sqlite-vec (vector search). Drop a Linux vec0.so into the

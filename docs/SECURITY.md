@@ -8,13 +8,13 @@ Status: checked against the code on 2026-11-13. Each control is tagged:
 - **Gap**: a known weakness with no fix in progress.
 - **Deferred**: the owner decided not to build it now.
 
-Report vulnerabilities privately to the project owner. Do not open a public issue.
+Report vulnerabilities privately through GitHub Security Advisories (see the root `SECURITY.md`). Do not open a public issue.
 
 ## 1. Honest limits (read this first)
 
 1. **Users are root on their own VPS.** A user, or anyone with root there, can read everything installed: the agent code, its config and the files that hold keys. We rebrand names, paths, services and the UI. We do not hide or obfuscate the code.
 2. **The hub serves the web app.** The web JavaScript comes from the hub. A hub that changes it could read what a user types before it is sealed. There is no signed or pinned web build. Residual risk.
-3. **The hub is the update source.** Servers take agent and synus-link updates from the hub over HTTPS and check only the sha256 the hub announces. There are no release signing keys (owner decision, 2026-11-11). A compromised hub, Coolify account or GitHub account can push code to every server. Protect those accounts with two-factor login.
+3. **The hub is the update source.** Servers take agent and synus-link updates from the hub over HTTPS and check only the sha256 the hub announces. Release signing is optional and off by default (see [RELEASE-SIGNING.md](RELEASE-SIGNING.md)); without a configured public key, a compromised hub, Coolify account or GitHub account can push code to every server. Protect those accounts with two-factor login.
 4. **Keys used on Synus cloud live on the hub.** A model key set to **Use on Synus** is stored on the hub, encrypted with the hub master key. The hub decrypts it in memory for each call. This is a different trust model from **Locked to my server** keys (section 2).
 5. **The agent is a fork of Hermes Agent (MIT).** The upstream `LICENSE` stays in the install folder, and our `NOTICE` ships with it. The bundle build fails if `LICENSE` changes. We do not use Nous or Hermes trademarks.
 6. **SSH passwords are used once, in memory.** They are dropped after setup. Give Synus a dedicated password or key and rotate it after setup. The one-line command gives Synus no SSH access at all.
@@ -255,7 +255,7 @@ From `deploy/node/install.sh` on `main`:
 | Gap | Risk | Status |
 | --- | --- | --- |
 | Web JavaScript is not signed or pinned | A hub can change the UI and catch secrets before sealing | Gap |
-| No release signing; updates trust the hub's sha256 | A compromised hub, Coolify or GitHub account can push code to every server | Accepted. Two-factor login on GitHub and Coolify. |
+| Release signing is optional and off by default; without it updates trust the hub's sha256 | A compromised hub, Coolify or GitHub account can push code to every server | Accepted. Two-factor login on GitHub and Coolify. |
 | No device signature on `run`, `respond`, `push_secret`, `update` | A hub can drive the agent and answer its approvals | Deferred |
 | Fingerprint pins live in one browser | A new browser trusts the hub's key on first use | Confirm the fingerprint on the server |
 | Hub-stored keys and connector tokens are decryptable by the hub | An operator with the environment can read them | By design. Use locked keys for zero knowledge. |

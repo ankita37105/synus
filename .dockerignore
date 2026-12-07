@@ -60,3 +60,11 @@ Thumbs.db
 
 # Skills are copied into the image (Dockerfile stage "skills"); compiled caches are not.
 **/*.pyc
+
+# Extra secret/local-state exclusions
+.secrets
+.scratch
+.claude
+*.pem
+*.p12
+*.pfx

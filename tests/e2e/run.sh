@@ -11,14 +11,14 @@
 #   E2E_CONNECTORS=1    also run the connectors scenario (fake remote MCP server + approvals); =only runs just that
 #   E2E_MEDIA=1         also run the media scenario (image input, pptx, skills, read_file); =only runs just that
 #   E2E_AGENT_REPO      default agent/ in this repo
-#   E2E_AGENT_VENV      default <dev>/.venvs/synus-agent
+#   E2E_AGENT_VENV      default $REPO/agent/.venv
 # Logs of the last run are copied to tests/e2e/.last-run/ (git-ignored).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 AGENT_REPO="${E2E_AGENT_REPO:-$REPO/agent}"
-AGENT_VENV="${E2E_AGENT_VENV:-<dev>/.venvs/synus-agent}"
+AGENT_VENV="${E2E_AGENT_VENV:-$REPO/agent/.venv}"
 PY="$AGENT_VENV/Scripts/python.exe"
 [ -x "$PY" ] || PY="$AGENT_VENV/bin/python"
 [ -x "$PY" ] || { echo "e2e: agent venv python not found under $AGENT_VENV" >&2; exit 2; }

@@ -2,6 +2,8 @@
 
 You need two things to start: an account and a model key from an AI provider. You do not need a server.
 
+> These guides say "Synus" for the instance you sign in to. That may be a hosted Synus or your own self-hosted hub. Where a page mentions Synus cloud, it means the built-in runner of that instance.
+
 ## 1. Sign up
 
 Create an account with your email, a name and a password of 8 characters or more. You stay signed in for 30 days on that browser.

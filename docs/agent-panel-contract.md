@@ -418,7 +418,7 @@ Called at the top of `_pre_tool_block_message` with `effective_task_id` (childre
 non-subagent task id. Paused time does not count toward the child timeout if that is cheap to do;
 otherwise note it.
 
-Tests: `<dev>\.venvs\synus-agent\Scripts\python -m pytest -q tests/gateway/test_api_server_subagents.py tests/tools/test_delegate_tool_pause.py` in `agent/`.
+Tests: `python -m pytest -q tests/gateway/test_api_server_subagents.py tests/tools/test_delegate_tool_pause.py` (run inside `agent/` with its venv active).
 
 ---
 

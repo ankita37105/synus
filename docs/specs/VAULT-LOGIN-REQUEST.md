@@ -4,7 +4,7 @@ Status: contract for the 2026-11-18 build. Owners: agent (Python, `agent/`), lin
 web (Svelte, `web-panel/`). The hub relays clarify payloads unchanged (`linkhub.relayEvent`), so it needs no
 code change; `docs/SYNUS-API.md` documents the new optional fields.
 
-## Goals (from the owner)
+## Goals
 
 1. When the agent needs an account for a website and the vault has none, it asks the user **in the chat**
    with a login form card (website, name, username/email, password, optional 2FA secret). The user fills it

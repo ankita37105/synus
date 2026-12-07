@@ -5,7 +5,7 @@ Starts capture_stub.py (the e2e stub LLM with scenario decisions) and a real `sy
 SYNUS_HOME whose API server listens on loopback, then drives /v1/runs scenarios and the admin/cron endpoints,
 saving raw SSE bytes (<name>.sse) and the request/response log plus parsed events (<name>.json) into ../.
 
-  <dev>\\.venvs\\synus-agent\\Scripts\\python link/internal/link/testdata/hermes/capture/capture.py
+  python link/internal/link/testdata/hermes/capture/capture.py
 """
 import json
 import os
@@ -25,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 OUT = HERE.parent
 REPO = HERE.parents[5]
 AGENT = REPO / "agent"
-VENV = Path(os.environ.get("SYNUS_AGENT_VENV", r"<dev>\.venvs\synus-agent"))
+VENV = Path(os.environ.get("SYNUS_AGENT_VENV", str(AGENT / ".venv")))
 PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 KEY = "capture-" + "k" * 40  # throwaway loopback key (startup guard wants >=16 chars)
 SESSION_KEY = "thread_capture_0001"

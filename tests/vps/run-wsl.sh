@@ -25,8 +25,8 @@ DISTRO="${VPS_DISTRO:-Ubuntu-24.04}"
 NODE2_DISTRO="SynusVPS-Node2"
 NODE2="${VPS_NODE2:-distro}"
 STAGE="${VPS_STAGE:-full}"
-WIN_REPO="$(cygpath -m "$REPO")"                       # <repo>
-WSL_REPO="/mnt/$(printf '%s' "${WIN_REPO:0:1}" | tr 'A-Z' 'a-z')${WIN_REPO:2}"   # <repo>
+WIN_REPO="$(cygpath -m "$REPO")"                       # e.g. C:/path/to/Synus
+WSL_REPO="/mnt/$(printf '%s' "${WIN_REPO:0:1}" | tr 'A-Z' 'a-z')${WIN_REPO:2}"   # e.g. /mnt/c/path/to/Synus
 STORE="$(cygpath -m "${LOCALAPPDATA:-$HOME/AppData/Local}")/synus-vps"
 OUT="$HERE/.last-run"
 mkdir -p "$OUT"

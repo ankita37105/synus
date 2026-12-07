@@ -35,7 +35,7 @@ asset directory to mount.
 
 ```sh
 # create .env with the variables listed in docs/DEPLOY.md
-# edit .env: set SYNUS_TOKEN_SECRET
+# .env must contain SYNUS_TOKEN_SECRET (compose refuses to start without it)
 docker compose up -d --build
 curl -s http://localhost:8642/api/health
 ```

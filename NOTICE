@@ -1,0 +1,34 @@
+Synus
+Copyright (c) 2026 Synus contributors, licensed under the MIT License (see LICENSE).
+
+This repository includes third-party material that remains under its own license.
+
+1. agent/ - fork of Hermes Agent
+   The agent/ directory is a fork of Hermes Agent, Copyright (c) 2025 Nous Research,
+   distributed under the MIT License. The original license text is kept in
+   agent/LICENSE and must be preserved with any copy of that code.
+
+2. Community skills - agent/overlay/skills/community/
+   Each skill collection keeps its own license, found in its own directory.
+   Do not assume these are covered by the root LICENSE.
+
+   MIT License:
+   - agent-skills (Addy Osmani, 2025)
+   - agentic-awesome-skills (Antigravity User, 2026); original non-code content is
+     separately under CC BY 4.0, see its LICENSE-CONTENT
+   - claude-scientific-skills (K-Dense Inc., 2025)
+   - claude-seo (AgriciDaniel, 2026)
+   - claude-skills (Alireza Rezvani, 2025)
+   - humanizer (Siqi Chen, 2025)
+   - marketingskills (Corey Haines, 2025)
+   - mattpocock-skills (Matt Pocock, 2026)
+   - scientific-agent-skills (K-Dense Inc., 2025)
+   - superpowers (Jesse Vincent, 2025)
+
+   Apache License 2.0:
+   - anthropics-skills (its LICENSE; individual skills such as docx, pdf, pptx,
+     xlsx carry their own LICENSE.txt, which govern those skills)
+   - huggingface-skills
+   - openai-skills (individual skills carry their own LICENSE.txt)
+
+   See each directory's LICENSE / LICENSE.txt files for the exact terms.

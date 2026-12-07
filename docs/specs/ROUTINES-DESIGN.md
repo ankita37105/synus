@@ -1,6 +1,4 @@
-# Phase 2 routines + triggers — shared design (session p2-routines, branch claude/p2-routines-f935f1)
-
-Worktree: <repo>\.claude\worktrees\p2-routines-f935f1
+# Phase 2 routines + triggers — shared design
 
 ## Contract (already written, compile-checked)
 - `engine-go/internal/contracts/routines.go` — Routine, RoutineRun, Trigger, TriggerEvent, BotUsageDay,

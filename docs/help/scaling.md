@@ -30,7 +30,7 @@ Open **Fleet** to see every task and helper that is working, waiting or needs yo
 
 ## Daily model limit with Synus's key
 
-If your servers use the model key provided through Synus (not your own key), there is a limit of 50,000 model calls per day per account. The count is kept across restarts and resets each day (UTC). With your own model keys this limit does not apply; your provider's own limits do.
+If your servers use a model key provided by the Synus operator (not your own key), the hosted service may apply a limit (50,000 model calls per day per account on the default setup). Operators can change this. The count is kept across restarts and resets each day (UTC). With your own model keys this limit does not apply; your provider's own limits do.
 
 ## For self-hosters
 
