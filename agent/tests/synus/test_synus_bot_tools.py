@@ -187,7 +187,7 @@ def test_register_adds_provider_and_bot_tools(plugin):
     by_name = {kw["name"]: kw for kw in calls["tools"]}
     assert {"message_bot", "list_bots", "create_bot"} <= set(by_name)  # plus the board tools (Phase 6)
     for kw in (by_name[n] for n in ("message_bot", "list_bots", "create_bot")):
-        assert kw["toolset"] == "synus_bots" and kw["schema"]["name"] == kw["name"] and callable(kw["check_fn"])
+        assert kw["toolset"] == "synus_memory" and kw["schema"]["name"] == kw["name"] and callable(kw["check_fn"])
     desc = by_name["message_bot"]["schema"]["description"]
     assert "Message from @handle" in desc and "ping-pong" in desc and "loops" in desc
     assert by_name["message_bot"]["schema"]["parameters"]["required"] == ["to", "text"]

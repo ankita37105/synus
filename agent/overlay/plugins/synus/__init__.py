@@ -350,7 +350,7 @@ class SynusMemoryProvider(MemoryProvider):
 
 # --------------------------------------------------------------------------- bot messaging tools
 
-BOTS_TOOLSET = "synus_bots"
+BOTS_TOOLSET = "synus_memory"  # rides the synus_memory toolset: every api_server config already enables it
 BOTS_TIMEOUT_SECONDS = 10.0
 MAX_BOT_MESSAGE = 8000
 MAX_LISTED_BOTS = 50

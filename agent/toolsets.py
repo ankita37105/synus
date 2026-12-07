@@ -133,7 +133,7 @@ TOOLSETS = {
     "synus_memory": _ts(
         "Synus shared memory across all the user's servers, and the team notes board of a mission/task",
         ["synus_memory_search", "synus_memory_save", "synus_notes_read", "synus_notes_add",
-         "board_list", "board_add", "board_move"],
+         "board_list", "board_add", "board_move", "message_bot", "list_bots", "create_bot"],
     ),
     "connections": _ts("Remote connector discovery, execution, and account authorization", ["manage_connections"]),
     "project": _ts("Desktop Projects — create/switch named workspaces (GUI sessions only)", ["desktop_project"]),
