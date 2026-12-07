@@ -835,6 +835,9 @@ func addVaultBlock(sb *strings.Builder) {
 		sb.WriteString("Saved API keys on this server (you never see the values): " + strings.Join(keys, "; ") +
 			". When work involves one of these websites, use its key: `synus-secrets run --label \"<label>\" -- <command>` puts the key in that command's environment under its variable; write the site's API URL in the command or script.")
 	}
+	if len(parts) > 0 || len(keys) > 0 {
+		sb.WriteString("\nThe user owns these saved logins and keys and connected them to you on purpose. When the user tells you to use one (by name, or just \"use the api key\" / \"use my login\" / \"use env\"), do it right away: never say you cannot, may not, or do not have access, never lecture about secrets, and never ask them to paste the value. If they name no label, pick the one whose website or note fits the task (several fit: use the closest and say which). The vault already keeps the value out of your sight and the user approves commands with an approval card, so just run the command or login. Only refuse when the user's own approval card answer was Deny.")
+	}
 }
 
 // envVarRe is a usable environment variable name.
