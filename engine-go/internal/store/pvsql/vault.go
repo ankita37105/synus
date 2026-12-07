@@ -72,6 +72,23 @@ func (x *X) PVLockVault(ctx context.Context, userID, reason string, now int64) e
 	})
 }
 
+func (x *X) PVResetVault(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := x.tx(ctx, func(t *sql.Tx) error {
+		if err := x.row(ctx, t, `SELECT COUNT(*) FROM pv_items WHERE user_id = ? AND UNSET(deleted_at)`, userID).Scan(&n); err != nil {
+			return mapErr(err)
+		}
+		// pv_sites and pv_node_grants go with their items (ON DELETE CASCADE).
+		for _, tbl := range []string{"pv_items", "pv_keywraps", "pv_devices", "pv_inbox", "pv_session_open", "pv_handshakes", "pv_recoveries", "pv_state"} {
+			if _, err := x.exec(ctx, t, `DELETE FROM `+tbl+` WHERE user_id = ?`, userID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return n, err
+}
+
 func (x *X) PVUnlockVault(ctx context.Context, userID string, now int64) error {
 	return notFoundIfZero(x.exec(ctx, x.db,
 		`UPDATE pv_state SET lock_state = 'ok', lock_reason = '', updated_at = @? WHERE user_id = ?`, now, userID))

@@ -42,7 +42,7 @@
 	}
 	let { threadId, running = false, onreply }: Props = $props();
 
-	const m = $derived(missions.get(threadId));
+	const m = $derived(missions.shown(threadId));
 	const busy = $derived(!!missions.busy[threadId]);
 
 

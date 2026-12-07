@@ -58,6 +58,16 @@ class MissionsState {
 	get(threadId: string): Mission | null {
 		return this.byThread[threadId] ?? null;
 	}
+	/** the mission bar is worth showing: a finished mission hides 10 minutes after it ended */
+	shown(threadId: string, now = Date.now()): Mission | null {
+		const m = this.byThread[threadId];
+		if (!m) return null;
+		if (m.state === 'done' && m.updated_at) {
+			const ms = m.updated_at < 1e12 ? m.updated_at * 1000 : m.updated_at;
+			if (now - ms > 10 * 60_000) return null;
+		}
+		return m;
+	}
 	/** the mission keeps working (active), or waits for the user (blocked) */
 	isOn(threadId: string): boolean {
 		const s = this.byThread[threadId]?.state;

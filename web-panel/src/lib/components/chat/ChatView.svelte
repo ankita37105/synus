@@ -658,7 +658,7 @@
 	}
 
 	// ---- mission, Bypass, "while you were away" (docs/autonomy-contract.md section 5) ----
-	const mission = $derived(missions.get(id));
+	const mission = $derived(missions.shown(id));
 	const bypass = $derived(threadSettings.isBypass(id));
 	$effect(() => {
 		const threadId = id;

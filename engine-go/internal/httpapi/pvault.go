@@ -105,6 +105,8 @@ func (s *server) registerPVault(mux *http.ServeMux) {
 	mux.Handle("POST /api/pvault/setup", rt.gate(gAny, rt.handleSetup))
 	mux.Handle("PUT /api/pvault/state", rt.gate(gOpen, rt.handlePutState))
 	// hub wrap: the hub-sealed UVK that opens the vault for every signed-in browser
+	// reset: delete the whole vault so a locked-out account can start a fresh one
+	mux.Handle("POST /api/pvault/reset", rt.gate(gInit, rt.handleReset))
 	mux.Handle("PUT /api/pvault/hub-wrap", rt.gate(gInit, rt.handlePutHubWrap))
 	mux.Handle("GET /api/pvault/hub-wrap", rt.gate(gInit, rt.handleGetHubWrap))
 	// key wraps
@@ -467,6 +469,9 @@ func (rt *pvRuntime) handleSetup(w http.ResponseWriter, r *http.Request, c *pvCt
 			PubSPKI string `json:"pub_spki"`
 		} `json:"device"`
 		Keywrap pvKeywrapIn `json:"keywrap"`
+		// HubUVK is the no-passphrase setup: the raw vault key, sealed by the hub as the
+		// vault's only wrap. Used when no keywrap is sent (needs a master key on the hub).
+		HubUVK string `json:"hub_uvk"`
 	}
 	if !pvDecode(w, r, &in, 64<<10) {
 		return
@@ -491,18 +496,39 @@ func (rt *pvRuntime) handleSetup(w http.ResponseWriter, r *http.Request, c *pvCt
 		pvBad(w, err.Error())
 		return
 	}
-	if in.Keywrap.Kind == "node" {
-		pvBad(w, "the first key wrap must be a passphrase, passkey or recovery wrap")
-		return
-	}
-	if err := in.Keywrap.check(); err != nil {
-		pvBad(w, err.Error())
-		return
+	var first contracts.PVKeywrap
+	if in.Keywrap.ID == "" && in.Keywrap.Kind == "" && in.HubUVK != "" {
+		if rt.hubW == nil {
+			writeErrCode(w, http.StatusServiceUnavailable, "hub_wrap_unavailable", "this hub has no master key, so a vault without a passphrase cannot be created")
+			return
+		}
+		uvk, err := pvault.DecodeB64Len(in.HubUVK, 32)
+		if err != nil || !pvault.UVKMatchesSignPub(uvk, in.SignPub) {
+			pvBad(w, "hub_uvk must be the 32-byte key that derives sign_pub")
+			return
+		}
+		sealed, err := rt.hubW.Seal(c.uid, uvk)
+		clear(uvk)
+		if err != nil {
+			pvInternal(w, "seal the vault key", err)
+			return
+		}
+		first = contracts.PVKeywrap{ID: pvault.RandomID(), Kind: pvHubKind, Params: "{}", WrappedUVK: sealed, CreatedAt: c.now}
+	} else {
+		if in.Keywrap.Kind == "node" {
+			pvBad(w, "the first key wrap must be a passphrase, passkey or recovery wrap")
+			return
+		}
+		if err := in.Keywrap.check(); err != nil {
+			pvBad(w, err.Error())
+			return
+		}
+		first = in.Keywrap.row(c.now)
 	}
 	err := c.st.PVSetupVault(r.Context(), contracts.PVSetup{
 		State:   contracts.PVState{UserID: c.uid, SignPub: in.SignPub, InboxPub: in.InboxPub, CreatedAt: c.now},
 		Device:  contracts.PVDevice{ID: in.Device.ID, Name: in.Device.Name, PubSPKI: in.Device.PubSPKI},
-		Keywrap: in.Keywrap.row(c.now),
+		Keywrap: first,
 	})
 	if errors.Is(err, contracts.ErrConflict) {
 		writeErrCode(w, http.StatusConflict, "already_initialized", "the vault is already set up")
@@ -520,7 +546,7 @@ func (rt *pvRuntime) handleSetup(w http.ResponseWriter, r *http.Request, c *pvCt
 		return
 	}
 	log.Printf("audit: pvault setup user=%s", c.uid)
-	writeJSON(w, http.StatusCreated, map[string]any{"device_id": in.Device.ID, "keywrap_id": in.Keywrap.ID})
+	writeJSON(w, http.StatusCreated, map[string]any{"device_id": in.Device.ID, "keywrap_id": first.ID})
 }
 
 func validSPKI(b64 string) error {
@@ -643,6 +669,29 @@ func (rt *pvRuntime) handlePutHubWrap(w http.ResponseWriter, r *http.Request, c 
 	}
 	log.Printf("audit: pvault hub_wrap_set user=%s", c.uid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleReset deletes the user's vault (items, wraps, devices, state) so setup can run
+// again. Logins already delivered to servers stay on those servers (node-side data and
+// server-reported node keys are untouched). Body {"confirm":true} guards against stray calls.
+func (rt *pvRuntime) handleReset(w http.ResponseWriter, r *http.Request, c *pvCtx) {
+	var in struct {
+		Confirm bool `json:"confirm"`
+	}
+	if !pvDecode(w, r, &in, 1<<10) {
+		return
+	}
+	if !in.Confirm {
+		pvBad(w, "confirm must be true")
+		return
+	}
+	n, err := c.st.PVResetVault(r.Context(), c.uid)
+	if err != nil {
+		pvInternal(w, "reset the vault", err)
+		return
+	}
+	log.Printf("audit: pvault reset user=%s items=%d", c.uid, n)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items_deleted": n})
 }
 
 // handleGetHubWrap returns the plain UVK to the owner's own session.
@@ -831,7 +880,7 @@ func (rt *pvRuntime) handleDeleteDevice(w http.ResponseWriter, r *http.Request, 
 		}
 		ok := false
 		for _, k := range kws {
-			if k.Kind == "passphrase" || k.Kind == "passkey" {
+			if k.Kind == "passphrase" || k.Kind == "passkey" || k.Kind == pvHubKind {
 				ok = true
 			}
 		}

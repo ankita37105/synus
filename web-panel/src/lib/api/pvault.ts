@@ -135,6 +135,8 @@ export const pvault = {
 	state: () => pv<PvState>('/api/pvault/state'),
 	setup: (body: unknown) => pv<{ device_id: string; keywrap_id: string }>('/api/pvault/setup', { method: 'POST', body }),
 	setStrict: (strict: boolean) => pv<PvState>('/api/pvault/state', { method: 'PUT', body: { strict } }),
+	/** delete this account's whole vault (items, wraps, devices) so a fresh one can be created; confirm must be true */
+	reset: () => pv<{ ok: boolean; items_deleted: number }>('/api/pvault/reset', { method: 'POST', body: { confirm: true } }),
 	/** the vault key, unsealed by the hub for this signed-in session (404 no_hub_wrap, 503 hub_wrap_unavailable) */
 	hubWrap: () => pv<{ uvk: string }>('/api/pvault/hub-wrap'),
 	/** hand the hub the vault key (URL-safe base64) so it can open the vault for every signed-in browser */

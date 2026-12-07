@@ -283,7 +283,7 @@
 <ConfirmModal
 	open={forgetting}
 	title="Forget this browser?"
-	body="Its local key is deleted and the vault locks. To open the vault here again you verify with an email or authenticator code and your passphrase."
+	body="Its local key is deleted. The vault keeps opening here while you are signed in."
 	confirmLabel="Forget"
 	danger
 	onconfirm={forget}

@@ -6,6 +6,7 @@
 	import { vault } from '$lib/vault/vault.svelte';
 	import { passkeysSupported } from '$lib/vault/passkey';
 	import Button from '../Button.svelte';
+	import ConfirmModal from '../ConfirmModal.svelte';
 	import Icon from '../Icon.svelte';
 	import Input from '../Input.svelte';
 
@@ -13,6 +14,23 @@
 	let secret = $state('');
 	let error = $state('');
 	let busy = $state(false);
+	let confirmFresh = $state(false);
+	let oldItems = $state(0);
+
+	async function askFresh() {
+		error = '';
+		oldItems = await vault.countOldItems().catch(() => 0);
+		confirmFresh = true;
+	}
+	async function startFresh() {
+		try {
+			await vault.startFreshVault();
+			confirmFresh = false;
+		} catch (e) {
+			confirmFresh = false;
+			error = errMessage(e);
+		}
+	}
 
 	async function unlock(how: 'secret' | 'passkey') {
 		error = '';
@@ -55,4 +73,18 @@
 		</div>
 		{#if error}<p class="text-sm text-danger" role="alert">{error}</p>{/if}
 	</form>
+
+	<p class="mt-6 text-sm text-subtle">
+		No passphrase or recovery code any more?
+		<button type="button" class="underline underline-offset-2 hover:text-fg" data-testid="vault-start-fresh" onclick={askFresh}>Start a fresh vault</button>
+	</p>
+	<ConfirmModal
+		open={confirmFresh}
+		title="Start a fresh vault?"
+		body={`Your old vault items can't be opened without its passphrase. Start a fresh vault that opens whenever you're signed in? The old encrypted items (${oldItems}) are deleted. Logins already given to your servers stay on those servers.`}
+		confirmLabel="Delete old items and start fresh"
+		danger
+		onconfirm={startFresh}
+		onclose={() => (confirmFresh = false)}
+	/>
 </div>

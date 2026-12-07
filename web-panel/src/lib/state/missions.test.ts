@@ -221,3 +221,17 @@ describe('missions mock', () => {
 		expect(mock.keep('u1', 't1', 'Post one tweet a day')).toMatchObject({ state: 'active', goal: 'Post one tweet a day', needs: [] });
 	}, 20000);
 });
+
+describe('missions.shown', () => {
+	it('hides a finished mission 10 minutes after it ended, keeps other states', async () => {
+		const { missions } = await import('./missions.svelte');
+		const now = 1_800_000_000_000;
+		const base = { thread_id: 't-shown', goal: 'g', cycle: 1, cycles_today: 0, daily_cap: 0, next_wake_at: 0, idle: 0, last_report: '', needs: [], plan: [] };
+		missions.byThread['t-shown'] = { ...base, state: 'done', updated_at: now - 11 * 60_000 } as never;
+		expect(missions.shown('t-shown', now)).toBeNull();
+		missions.byThread['t-shown'] = { ...base, state: 'done', updated_at: now - 60_000 } as never;
+		expect(missions.shown('t-shown', now)).not.toBeNull();
+		missions.byThread['t-shown'] = { ...base, state: 'paused', updated_at: now - 99 * 60_000 } as never;
+		expect(missions.shown('t-shown', now)).not.toBeNull();
+	});
+});

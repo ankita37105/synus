@@ -252,6 +252,11 @@ type PVaultStore interface {
 	// PVLockVault sets lock_state=reverify, records the reason and deletes all
 	// the user's open rows (one transaction).
 	PVLockVault(ctx context.Context, userID, reason string, now int64) error
+	// PVResetVault deletes the user's whole vault (state, key wraps, devices, items and
+	// their grants, open rows, handshakes, recoveries, inbox, roster) in one transaction
+	// and returns how many live items went. Server-reported node keys, saved-session
+	// health and site policy are separate bookkeeping and stay.
+	PVResetVault(ctx context.Context, userID string) (items int, err error)
 	// PVUnlockVault sets lock_state=ok.
 	PVUnlockVault(ctx context.Context, userID string, now int64) error
 

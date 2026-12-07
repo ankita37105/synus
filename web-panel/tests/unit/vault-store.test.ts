@@ -37,7 +37,8 @@ const h = vi.hoisted(() => ({
 	hubUvk: null as null | string,
 	hubAvailable: true,
 	putCalls: 0,
-	hubFails: false
+	hubFails: false,
+	resets: 0
 }));
 
 vi.mock('$lib/api/pvault', async () => {
@@ -83,16 +84,28 @@ vi.mock('$lib/api/pvault', async () => {
 				sign_pub: h.state?.sign_pub ?? null,
 				inbox_pub: h.state?.inbox_pub ?? null
 			}),
-			setup: async (b: { sign_pub: string; inbox_pub: string; device: { id: string; pub_spki: string }; keywrap: { id: string; kind: string; params: Record<string, unknown>; wrapped_uvk: string } }) => {
+			setup: async (b: { sign_pub: string; inbox_pub: string; hub_uvk?: string; device: { id: string; pub_spki: string }; keywrap?: { id: string; kind: string; params: Record<string, unknown>; wrapped_uvk: string } }) => {
+				if (!b.keywrap && (!b.hub_uvk || !h.hubAvailable)) throw new ApiError(400, 'invalid_request', 'needs a wrap');
 				if (dec(b.device.pub_spki).length !== 91) throw new ApiError(400, 'invalid_request', 'spki');
 				h.state = { sign_pub: b.sign_pub, inbox_pub: b.inbox_pub, lock_state: 'ok', open_until: Math.floor(Date.now() / 1000) + 600 };
 				h.device = { id: b.device.id, spki: b.device.pub_spki };
-				h.wraps.push(b.keywrap);
+				if (b.keywrap) h.wraps.push(b.keywrap);
+				if (b.hub_uvk) h.hubUvk = b.hub_uvk;
 				h.open = true;
-				return { device_id: b.device.id, keywrap_id: b.keywrap.id };
+				return { device_id: b.device.id, keywrap_id: b.keywrap?.id ?? 'hub' };
 			},
 			lock: async () => {
 				h.open = false;
+			},
+			reset: async () => {
+				h.resets++;
+				const n = h.items.size;
+				h.state = null;
+				h.wraps = [];
+				h.device = null;
+				h.hubUvk = null;
+				h.items.clear();
+				return { ok: true, items_deleted: n };
 			},
 			keywraps: async () => {
 				need();
@@ -166,6 +179,7 @@ beforeEach(async () => {
 	h.hubAvailable = true;
 	h.putCalls = 0;
 	h.hubFails = false;
+	h.resets = 0;
 	await vault.lock();
 	await forgetDevice('u_test');
 	vault.status = 'loading';
@@ -173,8 +187,10 @@ beforeEach(async () => {
 
 describe('vault store', () => {
 	it('sets up (device + passphrase wrap + hub wrap + one-time recovery code), and a "reload" reopens silently with no prompt', async () => {
+		h.hubAvailable = false; // the passphrase wizard is only the fallback for a hub without a master key
 		await vault.refresh();
 		expect(vault.status).toBe('not_setup');
+		h.hubAvailable = true;
 		const { recoveryCode } = await vault.setup(PASS);
 		expect(recoveryCode).toMatch(/^([0-9A-Z]{4}-){7}[0-9A-Z]{4}$/);
 		expect(vault.status).toBe('open');
@@ -278,6 +294,55 @@ describe('vault store', () => {
 		await vault.refresh();
 		expect(vault.status).toBe('locked');
 		expect(vault.error).toBe('');
+	}, 60000);
+
+	it('creates the vault by itself on first need: no passphrase, no recovery code, hub wrap + device wrap, open', async () => {
+		await vault.refresh();
+		expect(vault.status).toBe('open');
+		expect(vault.wizard).toBe(false);
+		expect(vault.trusted).toBe(true);
+		expect(h.wraps).toEqual([]); // no passphrase or recovery wrap
+		expect(h.hubUvk).toBeTruthy();
+		const item = await vault.save({ type: 'note', payload: { v: 1, title: 'First', body: 'x' } });
+		expect(item.version).toBe(1);
+		// another browser (no device wrap) opens it silently
+		await vault.lock();
+		await forgetDevice('u_test');
+		vault.status = 'loading';
+		await vault.refresh();
+		expect(vault.status).toBe('open');
+		expect(vault.items.map((i) => i.label)).toEqual(['First']);
+		expect(h.resets).toBe(0);
+	}, 60000);
+
+	it('without a master key on the hub the setup wizard stays the fallback', async () => {
+		h.hubAvailable = false;
+		await vault.refresh();
+		expect(vault.status).toBe('not_setup');
+		expect(h.state).toBeNull();
+	}, 60000);
+
+	it('fresh-vault reset: a locked-out account deletes the old vault and gets a new no-passphrase one', async () => {
+		await vault.setup(PASS);
+		vault.finishWizard();
+		await vault.save({ type: 'note', payload: { v: 1, title: 'Old', body: 'x' } });
+		// the old-domain case: no hub wrap, no device key
+		h.hubUvk = null;
+		await vault.lock();
+		await forgetDevice('u_test');
+		vault.status = 'loading';
+		h.hubAvailable = true;
+		// locked-out: the first refresh would auto-open nothing, so it stays locked
+		await vault.refresh();
+		expect(vault.status).toBe('locked');
+		expect(await vault.countOldItems()).toBe(1);
+		await vault.startFreshVault();
+		expect(h.resets).toBe(1);
+		expect(vault.status).toBe('open');
+		expect(vault.items).toEqual([]);
+		expect(h.wraps).toEqual([]);
+		expect(h.hubUvk).toBeTruthy();
+		expect(h.items.size).toBe(0);
 	}, 60000);
 
 	it('has no idle lock and no user-facing lock', () => {

@@ -85,6 +85,15 @@ class VaultStore {
 			this.hub = hub;
 			this.error = '';
 			if (!hub.initialized) {
+				// New accounts never see a passphrase: with a master key on the hub the vault is created on first need.
+				if (hub.hub_wrap_available) {
+					try {
+						await this.createWithoutPassphrase();
+						return;
+					} catch {
+						/* fall back to the setup wizard below */
+					}
+				}
 				this.status = 'not_setup';
 				return;
 			}
@@ -103,6 +112,73 @@ class VaultStore {
 			this.error = errMessage(e);
 			if (this.status === 'loading') this.status = 'error';
 		}
+	}
+
+	private creating: Promise<void> | null = null;
+
+	/**
+	 * Creates the vault with no passphrase and no recovery code: fresh keys, a device wrap for this browser, and the
+	 * key handed to the hub (the only wrap). Every signed-in browser opens it afterwards.
+	 */
+	createWithoutPassphrase(): Promise<void> {
+		if (this.creating) return this.creating;
+		this.creating = (async () => {
+			const uid = userId();
+			await loadSodium();
+			let deviceCreated = false;
+			try {
+				const uvk = newUvk();
+				const ring = setRing(uid, uvk);
+				const dev = await createDevice(uid);
+				deviceCreated = true;
+				await saveDeviceWrap(uid, uvk);
+				await pvault.setup({
+					sign_pub: b64e(ring.keys.signPub),
+					inbox_pub: b64e(ring.keys.inboxPub),
+					strict: false,
+					device: { id: dev.device_id, name: describeDevice(), pub_spki: dev.pub_spki },
+					hub_uvk: b64e(uvk)
+				});
+				this.trusted = true;
+				this.hub = await pvault.state();
+				this.items = [];
+				this.broken = [];
+				this.wizard = false;
+				this.error = '';
+				this.status = 'open';
+				this.openUntil = this.hub?.open_until ?? 0;
+				this.startLeaseTimer();
+			} catch (e) {
+				clearRing();
+				if (deviceCreated) await forgetDevice(uid);
+				throw e;
+			}
+		})().finally(() => {
+			this.creating = null;
+		});
+		return this.creating;
+	}
+
+	/** How many saved items a reset would delete (live items only; the hub holds them as ciphertext). */
+	async countOldItems(): Promise<number> {
+		const list = await pvault.items();
+		return list.filter((i) => !i.deleted).length;
+	}
+
+	/**
+	 * Fresh-vault reset for an account that can no longer open its vault (no hub wrap, no device key, no passphrase):
+	 * deletes the old vault at the hub, forgets this browser's device key, then creates a new no-passphrase vault.
+	 */
+	async startFreshVault(): Promise<void> {
+		const uid = userId();
+		await pvault.reset();
+		await forgetDevice(uid);
+		this.trusted = false;
+		this.dropKeys();
+		this.hub = null;
+		this.status = 'loading';
+		await this.refresh();
+		if ((this.status as VaultStatus) !== 'open') throw new VaultError('create_failed', this.error || 'The new vault could not be created. Try again.');
 	}
 
 	/** Open without asking: hub wrap first, else this browser's device wrap. Throws when neither works. */

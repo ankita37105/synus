@@ -6,6 +6,12 @@ Your passwords are encrypted in your browser before they are saved. The agent ca
 
 **Your vault opens by itself whenever you are signed in.** There is no unlock step, no passphrase prompt and no Lock button. The same is true on every browser you sign in from. To make that possible, Synus keeps your vault key on the hub, sealed under the hub's master key, so the vault is no longer hidden from the people who run the hub. Anyone who is signed in as you can open it, so protect your account with a strong password and two-factor sign-in.
 
+**New accounts never set a passphrase.** The first time you need the vault (opening Settings → Vault, a login card, saving a key), Synus creates it for you. There is nothing to type and no recovery code to keep. Signing in is the key. (If your hub has no master key configured, the older passphrase setup is shown instead.)
+
+### Locked out of an old vault
+
+If your vault was created with a passphrase on a browser you no longer have, and you have no passphrase or recovery code, the **Open your vault once** card also offers **Start a fresh vault**. It asks you to confirm, then deletes the old encrypted items (the card shows how many) and creates a new vault that opens whenever you are signed in. Logins that were already given to your servers stay on those servers; only the copies in the old vault are lost.
+
 ## When the agent asks for a login
 
 Say the agent needs to sign in to a website and has no login saved. It shows a **login card** in the chat. The card asks for:
