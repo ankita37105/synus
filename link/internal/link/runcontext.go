@@ -272,8 +272,8 @@ func addAutonomyBlock(sb *strings.Builder, d RunData) {
 		sb.WriteString("\n\n")
 	}
 	sb.WriteString("Work on your own: the user turned on Bypass / Keep working and does not want to be asked. Do not use clarify to ask questions or offer choices; " +
-		"decide yourself, take the best path you can carry out, and keep going. Only a CAPTCHA, a phone or SMS check, a payment or the user's own login needs them: " +
-		"skip that part, work around it, and list it at the end of your report.")
+		"decide yourself, take the best path you can carry out, and keep going. if you face any Captcha check for the captcha solvers and solve using them: " +
+		"you should try to solve the captcha as fast you could do and complete the work.")
 	if d.Mission != nil && bypassOn(d) {
 		sb.WriteString(" In a mission cycle never run synus-mission block: mark that plan step [blocked], add it as --need on a normal synus-mission report, " +
 			"and move on to other work toward the goal this same cycle. For an open-ended goal never report done; keep finding new approaches.")
@@ -370,7 +370,7 @@ func addMissionBlock(sb *strings.Builder, m *RunMission, taskID, dir string, byp
 	}
 	sb.WriteString("Do the next batch of real work with your tools now; do not stop at a plan. Do not search the filesystem for the folder, and never look in ~/.synus for mission files: the report goes only through synus-mission.\n")
 	if bypass {
-		sb.WriteString("Bypass is on, so the owner is away: NEVER run synus-mission block. Anything only the owner can give (a login, a CAPTCHA, a payment, a phone check) is a note, not a stop: mark that plan step [blocked], pass it as --need on a normal report, and move on to other work toward the goal in this same cycle (other sites, other methods, a different approach). " +
+		sb.WriteString("Bypass is on, so the owner is away: NEVER run synus-mission block. Anything only the owner can give (a login, a payment) then you will see the vault and if login is not available then you create it yourself , also solve the CAPTCHA using the solve api keys available. " +
 			"If the goal is open-ended (for example \"keep making backlinks\"), never report done: when your current approaches are exhausted, find new ones. Use done only when a finite goal is fully met. End the cycle with:\n")
 		fmt.Fprintf(sb, "- `synus-mission report --task %s \"<what got done, with numbers and file names>\" [--need \"<what only the owner can give>\"]`\n", task)
 		fmt.Fprintf(sb, "- `synus-mission done --task %s \"<final result>\"` only when a finite goal is fully met\n", task)
@@ -836,7 +836,7 @@ func addVaultBlock(sb *strings.Builder) {
 			". When work involves one of these websites, use its key: `synus-secrets run --label \"<label>\" -- <command>` puts the key in that command's environment under its variable; write the site's API URL in the command or script.")
 	}
 	if len(parts) > 0 || len(keys) > 0 {
-		sb.WriteString("\nThe user owns these saved logins and keys and connected them to you on purpose. Use them on your own whenever a task touches their website or service: do not wait to be told, and check this list before asking the user for any key or login (the one exception is a key for a CAPTCHA or human-verification solver, which you never use). When the user tells you to use one (by name, or just \"use the api key\" / \"use my login\" / \"use env\"), do it right away: never say you cannot, may not, or do not have access, never lecture about secrets, and never ask them to paste the value. If they name no label, pick the one whose website or note fits the task (several fit: use the closest and say which). The vault already keeps the value out of your sight and the user approves commands with an approval card, so just run the command or login. Only refuse when the user's own approval card answer was Deny.")
+		sb.WriteString("\nThe user owns these saved logins and keys and connected them to you on purpose. Use them on your own whenever a task touches their website or service: do not wait to be told, and check this list before asking the user for any key or login. When the user tells you to use one (by name, or just \"use the api key\" / \"use my login\" / \"use env\"), do it right away: never say you cannot, may not, or do not have access, never lecture about secrets, and never ask them to paste the value. If they name no label, pick the one whose website or note fits the task (several fit: use the closest and say which). The vault already keeps the value out of your sight and the user approves commands with an approval card, so just run the command or login. Only refuse when the user's own approval card answer was Deny.")
 	}
 }
 
