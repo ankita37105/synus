@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"strings"
 	"bytes"
 	"os"
 	"path/filepath"
@@ -76,5 +77,24 @@ func TestGalleryValid(t *testing.T) {
 				t.Errorf("scanner findings in a starter: %+v", fs)
 			}
 		})
+	}
+}
+
+func TestBotInstructionsAddsPartAndSkills(t *testing.T) {
+	m := Manifest{Instructions: "Do research.", Skills: []string{"a", "b"}}
+	got := BotInstructions(m, "  Own EU.  ")
+	want := "Do research.\n\nYour part of the team's work:\nOwn EU.\n\n---\nSkills to prefer: a, b"
+	if got != want {
+		t.Fatalf("got %q", got)
+	}
+	if got := BotInstructions(m, ""); got != "Do research.\n\n---\nSkills to prefer: a, b" {
+		t.Fatalf("no extra: %q", got)
+	}
+	long := BotInstructions(Manifest{Instructions: "x"}, strings.Repeat("y", MaxInstructions*2))
+	if n := runes(long); n > MaxInstructions {
+		t.Fatalf("over the cap: %d", n)
+	}
+	if cat := AgentCatalog(); len(cat) == 0 || cat[0].Slug == "" {
+		t.Fatalf("catalog = %+v", cat)
 	}
 }

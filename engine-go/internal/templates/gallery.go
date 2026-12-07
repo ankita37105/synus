@@ -86,6 +86,31 @@ func Gallery() ([]Manifest, error) {
 	return out, nil
 }
 
+// AgentTemplate is one gallery template as list_bots shows it to an agent
+// (create_bot's template argument takes the slug).
+type AgentTemplate struct {
+	Slug        string   `json:"slug"`
+	Name        string   `json:"name"`
+	Label       string   `json:"label"`
+	Category    string   `json:"category"`
+	Description string   `json:"description"`
+	Skills      []string `json:"skills,omitempty"`
+}
+
+// AgentCatalog lists the gallery templates an agent can start a bot from.
+func AgentCatalog() []AgentTemplate {
+	list, err := Gallery()
+	if err != nil {
+		return nil
+	}
+	out := make([]AgentTemplate, 0, len(list))
+	for _, m := range list {
+		out = append(out, AgentTemplate{Slug: m.Slug, Name: m.Name, Label: m.Label, Category: m.Category,
+			Description: m.Description, Skills: append([]string{}, m.Skills...)})
+	}
+	return out
+}
+
 // GalleryTemplate returns one starter by slug.
 func GalleryTemplate(slug string) (Manifest, bool) {
 	list, err := Gallery()

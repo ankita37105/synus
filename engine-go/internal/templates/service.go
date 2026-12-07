@@ -79,6 +79,26 @@ func splitSkillsFooter(instr string) (string, []string) {
 	return strings.TrimRight(instr[:m[0]], "\n "), skills
 }
 
+// BotInstructions is what a bot started from m runs with: the template's
+// instructions, then the caller's own part of the work (extra, may be empty),
+// then the template's skills footer. Over the cap, extra is cut first.
+func BotInstructions(m Manifest, extra string) string {
+	instr := strings.TrimSpace(m.Instructions)
+	if extra = strings.TrimSpace(extra); extra != "" {
+		joined := instr + "\n\nYour part of the team's work:\n" + extra
+		if room := MaxInstructions - runes(joined); room < 0 {
+			r := []rune(extra)
+			if keep := len(r) + room; keep > 0 {
+				joined = instr + "\n\nYour part of the team's work:\n" + string(r[:keep])
+			} else {
+				joined = instr
+			}
+		}
+		instr = joined
+	}
+	return withSkillsFooter(instr, m.Skills)
+}
+
 func withSkillsFooter(instr string, skills []string) string {
 	if len(skills) == 0 {
 		return instr

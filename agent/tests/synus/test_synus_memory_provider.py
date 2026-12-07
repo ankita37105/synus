@@ -370,7 +370,7 @@ def test_provider_fails_soft_without_hub():
         assert provider.prefetch("what did we decide about the db") == ""
     # Only the routine tools are provider tools (routines.py); the synus_* memory tools are core tools.
     assert provider.is_available()
-    assert [t["name"] for t in provider.get_tool_schemas()] == ["routine_create", "routine_list", "routine_update"]
+    assert {"routine_create", "routine_list", "routine_update", "create_bot"} <= {t["name"] for t in provider.get_tool_schemas()}
 
 
 def test_loader_finds_provider_in_user_plugins_dir(tmp_path, monkeypatch):

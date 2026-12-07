@@ -23,6 +23,7 @@ import (
 	"github.com/synus/hub/internal/cloudagent"
 	"github.com/synus/hub/internal/contracts"
 	"github.com/synus/hub/internal/orch"
+	"github.com/synus/hub/internal/templates"
 	"github.com/synus/hub/internal/wire"
 )
 
@@ -908,6 +909,7 @@ func (s *server) handleNodeBotCreate(w http.ResponseWriter, r *http.Request, c b
 		Instructions string `json:"instructions"`
 		Task         string `json:"task"`
 		RequestID    string `json:"request_id"`
+		Template     string `json:"template"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err := dec.Decode(&in); err != nil {
@@ -919,7 +921,7 @@ func (s *server) handleNodeBotCreate(w http.ResponseWriter, r *http.Request, c b
 	}
 	out, err := s.orch.CreateBotFor(r.Context(), contracts.BotCreateIn{
 		UserID: c.node.UserID, SenderTask: c.task, Name: in.Name, Label: in.Role, Instructions: in.Instructions,
-		Task: in.Task, RequestID: in.RequestID,
+		Task: in.Task, RequestID: in.RequestID, Template: in.Template,
 	})
 	if err != nil {
 		nodeBotErr(w, err)
@@ -946,5 +948,5 @@ func (s *server) handleNodeBotList(w http.ResponseWriter, r *http.Request, c bot
 		nodeBotErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bots": list})
+	writeJSON(w, http.StatusOK, map[string]any{"bots": list, "templates": templates.AgentCatalog()})
 }

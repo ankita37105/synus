@@ -235,6 +235,10 @@ type BotCreateIn struct {
 	Instructions string
 	Task         string // optional first task, sent with message_bot semantics (reply expected)
 	RequestID    string
+	// Template is an optional gallery template slug: the bot starts from that
+	// template (its instructions, skills, role and look); Name, Label and
+	// Instructions, when given, override or extend it.
+	Template string
 }
 
 // BotCreateOut is the result of create_bot.

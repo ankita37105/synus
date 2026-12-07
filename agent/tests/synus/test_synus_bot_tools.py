@@ -29,6 +29,7 @@ class FakeHub:
         self.requests: list[dict] = []
         self.reply: tuple[int, dict] = (200, {"ok": True, "status": "sent", "link_id": "bl_1", "task_id": "tk_2"})
         self.bots: list[dict] = []
+        self.templates: list = []
         self.create_reply: tuple[int, dict] = (200, {"ok": True, "bot": {"id": "b_9", "handle": "researcher", "name": "Researcher", "label": "Research"}, "delivered": True, "duplicate": False, "task_id": "tk_7"})
         hub = self
 
@@ -56,7 +57,7 @@ class FakeHub:
                 if method == "POST" and self.path == "/api/node/bots/create":
                     return self._send(*hub.create_reply)
                 if method == "GET" and self.path == "/api/node/bots/list":
-                    return self._send(200, {"bots": hub.bots})
+                    return self._send(200, {"bots": hub.bots, "templates": hub.templates})
                 return self._send(404, {"error": "not found"})
 
             def do_GET(self):
@@ -178,19 +179,64 @@ def test_list_bots_cleans_hub_text(hub, plugin):
         assert "no other bots" in json.loads(plugin._handle_list_bots({}))["result"]
 
 
-def test_register_adds_provider_and_bot_tools(plugin):
+def test_register_adds_provider_and_helper_bot_tools(plugin):
     calls: dict[str, list] = {"provider": [], "tools": []}
     ctx = SimpleNamespace(register_memory_provider=lambda p: calls["provider"].append(p),
                           register_tool=lambda **kw: calls["tools"].append(kw))
     plugin.register(ctx)
     assert len(calls["provider"]) == 1 and calls["provider"][0].name == "synus"
     by_name = {kw["name"]: kw for kw in calls["tools"]}
-    assert {"message_bot", "list_bots", "create_bot"} <= set(by_name)  # plus the board tools (Phase 6)
-    for kw in (by_name[n] for n in ("message_bot", "list_bots", "create_bot")):
+    # Helpers (no provider) message and list bots through the registry; they never create bots.
+    assert {"message_bot", "list_bots"} <= set(by_name) and "create_bot" not in by_name
+    for kw in (by_name[n] for n in ("message_bot", "list_bots")):
         assert kw["toolset"] == "synus_memory" and kw["schema"]["name"] == kw["name"] and callable(kw["check_fn"])
     desc = by_name["message_bot"]["schema"]["description"]
     assert "Message from @handle" in desc and "ping-pong" in desc and "loops" in desc
     assert by_name["message_bot"]["schema"]["parameters"]["required"] == ["to", "text"]
+
+
+def test_provider_serves_bot_tools_to_the_main_agent_only(hub, plugin):
+    """Live 2026-12-07: registry-only bot tools never reached app runs. The provider's own tools always do."""
+    provider = plugin.SynusMemoryProvider()
+    provider.initialize("s1", platform="api_server", agent_context="primary")
+    names = {s["name"] for s in provider.get_tool_schemas()}
+    assert {"create_bot", "message_bot", "list_bots"} <= names
+    with bind_subagent_parent(_agent(hub)):
+        out = json.loads(provider.handle_tool_call("create_bot", {"name": "Scout", "task": "Say OK"}))
+    assert out["bot"]["handle"] == "@researcher" and hub.requests[0]["path"] == "/api/node/bots/create"
+    helper = plugin.SynusMemoryProvider()
+    helper.initialize("s2", platform="api_server", agent_context="subagent")
+    assert not {"create_bot", "message_bot", "list_bots"} & {s["name"] for s in helper.get_tool_schemas()}
+
+
+def test_bot_tool_names_are_not_core_so_the_provider_may_serve_them():
+    from toolsets import _HERMES_CORE_TOOLS
+
+    assert not {"create_bot", "message_bot", "list_bots"} & set(_HERMES_CORE_TOOLS)
+
+
+def test_create_bot_from_a_template(hub, plugin):
+    with bind_subagent_parent(_agent(hub)):
+        out = json.loads(plugin._handle_create_bot({"template": "Research-Desk", "instructions": "Own EU sources.",
+                                                    "task": "Find 5 sources"}))
+    assert out["delivered"] is True
+    assert hub.requests[0]["body"] == {"template": "research-desk", "instructions": "Own EU sources.",
+                                       "task": "Find 5 sources"}
+    hub.create_reply = (400, {"ok": False, "code": "unknown_template", "error": "no"})
+    with bind_subagent_parent(_agent(hub)):
+        assert "list_bots" in json.loads(plugin._handle_create_bot({"template": "nope"}))["error"]
+        assert "template" in json.loads(plugin._handle_create_bot({"template": "a b/"}))["error"]
+
+
+def test_list_bots_shows_templates(hub, plugin):
+    hub.bots = [{"id": "b1", "handle": "nova", "name": "Nova", "label": "", "self": True}]
+    hub.templates = [{"slug": "seo-scout", "name": "SEO Scout", "label": "SEO", "category": "Marketing",
+                      "description": "Finds backlinks", "skills": ["seo-audit", 5]}, {"slug": "bad slug"}, "junk"]
+    with bind_subagent_parent(_agent(hub)):
+        out = json.loads(plugin._handle_list_bots({}))
+    assert out["templates"] == [{"slug": "seo-scout", "name": "SEO Scout", "role": "SEO", "category": "Marketing",
+                                 "description": "Finds backlinks", "skills": ["seo-audit"]}]
+    assert "create_bot(template=" in out["templates_note"]
 
 
 def test_create_bot_posts_with_the_run_token(hub, plugin):

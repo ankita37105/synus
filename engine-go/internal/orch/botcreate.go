@@ -13,11 +13,16 @@ import (
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/templates"
 	"github.com/synus/hub/internal/wire"
 )
 
 // kindBotUpdate is the user-scoped sync event the sidebar listens to.
 const kindBotUpdate = "bot_update"
+
+// GuardUnknownTemplate: create_bot named a template slug the gallery lacks.
+const GuardUnknownTemplate = "unknown_template"
+
 
 // botCreateState remembers, per sender task, how many bots it created and the
 // request ids it used (idempotency). In memory: a run lives in one hub process.
@@ -97,6 +102,22 @@ func (o *Orch) CreateBotFor(ctx context.Context, in contracts.BotCreateIn) (cont
 		return contracts.BotCreateOut{}, botErr(http.StatusNotImplemented, contracts.GuardNotAvailable, "bots are not available on this hub")
 	}
 	bad := func(e *contracts.BotFieldError) error { return botErr(http.StatusBadRequest, e.Code, e.Message) }
+	look := contracts.BotAvatar{Shape: contracts.DefaultBotShape}
+	if slug := strings.TrimSpace(in.Template); slug != "" {
+		tpl, found := templates.GalleryTemplate(slug)
+		if !found {
+			return contracts.BotCreateOut{}, botErr(http.StatusBadRequest, GuardUnknownTemplate,
+				"no template with that slug; list_bots shows the templates")
+		}
+		if strings.TrimSpace(in.Name) == "" {
+			in.Name = tpl.Name
+		}
+		if strings.TrimSpace(in.Label) == "" {
+			in.Label = tpl.Label
+		}
+		in.Instructions = templates.BotInstructions(tpl, in.Instructions)
+		look = contracts.BotAvatar{Shape: tpl.Look.Shape, Color: tpl.Look.Color}
+	}
 	name, ferr := contracts.CleanBotName(in.Name)
 	if ferr != nil {
 		return contracts.BotCreateOut{}, bad(ferr)
@@ -156,9 +177,12 @@ func (o *Orch) CreateBotFor(ctx context.Context, in contracts.BotCreateIn) (cont
 	if nodeID == cloudNodeID {
 		nodeID = ""
 	}
+	if look.Color < 1 || look.Color > 10 {
+		look.Color = len(all)%10 + 1
+	}
 	b, err := bs.CreateBot(ctx, contracts.Bot{
 		UserID: in.UserID, Name: name, Label: label, Instructions: in.Instructions,
-		Avatar: contracts.BotAvatar{Shape: contracts.DefaultBotShape, Color: len(all)%10 + 1},
+		Avatar: look,
 		NodeID: nodeID, Notify: true, MemoryPolicy: contracts.MemorySharedPrivate,
 	})
 	if err != nil {

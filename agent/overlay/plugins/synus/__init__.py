@@ -168,17 +168,21 @@ class SynusMemoryProvider(MemoryProvider):
             self._turn = 0
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
-        # The synus_* memory tools are core registry tools so helpers (no provider) have them too. Only the
-        # routine tools live here: routines belong to the bot, so helpers do not get them.
+        # The synus_* memory tools are core registry tools so helpers (no provider) have them too. The routine
+        # and bot tools live here: they belong to the bot, so helpers do not get them. Provider tools reach every
+        # run of the main agent whatever its toolsets (live 2026-12-07: registry-only bot tools never showed up).
         if self._agent_context != "primary":
             return []
+        schemas = [dict(s) for s in BOT_TOOL_SCHEMAS]
         try:
-            return [dict(s) for s in _routines().SCHEMAS]
+            schemas += [dict(s) for s in _routines().SCHEMAS]
         except Exception:
             logger.debug("synus routines: schemas unavailable", exc_info=True)
-            return []
+        return schemas
 
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs) -> str:
+        if tool_name in BOT_TOOL_HANDLERS:
+            return BOT_TOOL_HANDLERS[tool_name](args or {})
         try:
             routines = _routines()
         except Exception:
@@ -490,10 +494,29 @@ def _handle_list_bots(args: dict, **_kw) -> str:
                      "in_channel": bool(bot.get("in_channel")), "lead": bool(bot.get("lead"))})
         if len(bots) >= MAX_LISTED_BOTS:
             break
+    templates = []
+    for tpl in reply.get("templates") or []:
+        if not isinstance(tpl, dict):
+            continue
+        slug = _bot_ref(tpl.get("slug"))
+        if not slug:
+            continue
+        skills = [_clean(s)[:60] for s in (tpl.get("skills") or []) if isinstance(s, str)][:12]
+        templates.append({"slug": slug, "name": _clean(tpl.get("name"))[:80], "role": _clean(tpl.get("label"))[:80],
+                          "category": _clean(tpl.get("category"))[:40],
+                          "description": _clean(tpl.get("description"))[:240], "skills": skills})
+        if len(templates) >= MAX_LISTED_BOTS:
+            break
+    out: dict[str, Any] = {"bots": bots}
     if not any(not b["self"] for b in bots):
-        return json.dumps({"result": "The user has no other bots to message.", "bots": bots}, ensure_ascii=False)
-    return json.dumps({"bots": bots, "note": "self is you; message the others with message_bot and their handle."},
-                      ensure_ascii=False)
+        out["result"] = "The user has no other bots to message."
+    else:
+        out["note"] = "self is you; message the others with message_bot and their handle."
+    if templates:
+        out["templates"] = templates
+        out["templates_note"] = ("Start a new bot from one of these with create_bot(template=slug, instructions=its "
+                                 "part of the work, task=first task).")
+    return json.dumps(out, ensure_ascii=False)
 
 
 _HUB_CODES_CREATE = {
@@ -503,6 +526,7 @@ _HUB_CODES_CREATE = {
     "invalid_name": "The bot name must be 1-40 characters.",
     "invalid_label": "The role must be at most 24 characters.",
     "invalid_instructions": "The instructions must be at most 8000 characters.",
+    "unknown_template": "No template with that slug. Call list_bots to see the templates.",
 }
 
 
@@ -519,9 +543,16 @@ def _handle_create_bot(args: dict, **_kw) -> str:
     if _is_helper():
         return _bots_fail("Only the main agent of a chat can create bots; tell it what bot you need instead.")
     name = _clean(args.get("name"))
-    if not name:
-        return _bots_fail("name is required (1-40 characters)")
-    body: dict[str, Any] = {"name": name}
+    template = _clean(args.get("template")).lower()
+    if template and not _BOT_REF.match(template):
+        return _bots_fail("template must be a template slug from list_bots")
+    if not name and not template:
+        return _bots_fail("name is required (1-40 characters), or a template slug from list_bots")
+    body: dict[str, Any] = {}
+    if name:
+        body["name"] = name
+    if template:
+        body["template"] = template
     role = _clean(args.get("role"))
     if role:
         body["role"] = role
@@ -592,10 +623,15 @@ CREATE_BOT_SCHEMA = {
         "Create a new persistent bot (a permanent teammate in the owner's sidebar with its own chat and memory) "
         "and optionally give it a first task. Use when the owner asks for bots or a team; reuse existing bots "
         "(list_bots) first. With a task the bot starts working at once and its answer comes back to you later as "
-        "a \"Message from @handle\" turn (do not wait or poll for it). Give it more work with message_bot. At most "
-        "8 bots per run."),
+        "a \"Message from @handle\" turn (do not wait or poll for it). Give it more work with message_bot. Prefer "
+        "a ready template (list_bots shows them). When the owner wants the work done faster or in parallel, create "
+        "more bots and split the work. At most 8 bots per run."),
     "parameters": {"type": "object", "properties": {
-        "name": {"type": "string", "description": "The bot's name (1-40 characters)."},
+        "template": {"type": "string",
+                     "description": "Optional template slug from list_bots: the bot starts with that template's "
+                                    "instructions, skills, role and look; your instructions are added as its part "
+                                    "of the work."},
+        "name": {"type": "string", "description": "The bot's name (1-40 characters); optional with a template."},
         "role": {"type": "string", "description": "Short role label shown as a chip (up to 24 characters)."},
         "instructions": {"type": "string",
                          "description": "The bot's standing job description: what it owns and how it works."},
@@ -603,7 +639,7 @@ CREATE_BOT_SCHEMA = {
                  "description": "Optional first task, self-contained; the bot starts on it immediately."},
         "request_id": {"type": "string",
                        "description": "Optional idempotency key: the same id never creates the bot twice."},
-    }, "required": ["name"]},
+    }, "required": []},
 }
 LIST_BOTS_SCHEMA = {
     "name": "list_bots",
@@ -617,17 +653,19 @@ def _bots_available() -> bool:
     return _client().tools_available()
 
 
-def register_bot_tools(ctx) -> None:
-    """Register message_bot / list_bots (toolset ``synus_bots``); available whenever the shared memory is
-    (a hub route is resolved per call, like the synus_* tools)."""
-    from tools.registry import no_cache_check_fn
+# The main agent gets all three from the memory provider (get_tool_schemas); helpers get message_bot /
+# list_bots from the registry (they have no provider). create_bot is never a registry tool: helpers never create bots.
+BOT_TOOL_SCHEMAS = (CREATE_BOT_SCHEMA, MESSAGE_BOT_SCHEMA, LIST_BOTS_SCHEMA)
+BOT_TOOL_HANDLERS = {"create_bot": _handle_create_bot, "message_bot": _handle_message_bot,
+                     "list_bots": _handle_list_bots}
 
-    check = no_cache_check_fn(_bots_available)
-    primary_check = no_cache_check_fn(lambda: _bots_available() and not _is_helper())  # helpers never create bots
-    for schema, handler, fn in ((MESSAGE_BOT_SCHEMA, _handle_message_bot, check), (LIST_BOTS_SCHEMA, _handle_list_bots, check),
-                                (CREATE_BOT_SCHEMA, _handle_create_bot, primary_check)):
+
+def register_bot_tools(ctx) -> None:
+    """Register message_bot / list_bots in the registry (toolset ``synus_memory``) for helpers; available
+    whenever the shared memory is (a hub route is resolved per call, like the synus_* tools)."""
+    for schema, handler in ((MESSAGE_BOT_SCHEMA, _handle_message_bot), (LIST_BOTS_SCHEMA, _handle_list_bots)):
         ctx.register_tool(name=schema["name"], toolset=BOTS_TOOLSET, schema=schema, handler=handler,
-                          check_fn=fn, description=schema["description"], emoji="\U0001f4ac")
+                          check_fn=_bots_available, description=schema["description"], emoji="\U0001f4ac")
 def _review_hook_module():
     """review_hook.py next to this file, whether this plugin was loaded as a package or a bare module."""
     try:

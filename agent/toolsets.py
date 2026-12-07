@@ -23,8 +23,6 @@ _HERMES_CORE_TOOLS = [
     # Synus shared memory + team notes (hub; available when memory.provider is synus, route resolved per call). Helpers keep them.
     "synus_memory_search", "synus_memory_save", "synus_notes_read", "synus_notes_add",
     "board_list", "board_add", "board_move",  # Synus work board (hub; Phase 6)
-    # Synus bots (plugin toolset synus_bots): kept eager so "create bots" never depends on a tool_search hit.
-    "message_bot", "list_bots", "create_bot",
     "clarify",
     "execute_code", "delegate_task",
     "cronjob_manage",
@@ -133,7 +131,7 @@ TOOLSETS = {
     "synus_memory": _ts(
         "Synus shared memory across all the user's servers, and the team notes board of a mission/task",
         ["synus_memory_search", "synus_memory_save", "synus_notes_read", "synus_notes_add",
-         "board_list", "board_add", "board_move", "message_bot", "list_bots", "create_bot"],
+         "board_list", "board_add", "board_move"],
     ),
     "connections": _ts("Remote connector discovery, execution, and account authorization", ["manage_connections"]),
     "project": _ts("Desktop Projects — create/switch named workspaces (GUI sessions only)", ["desktop_project"]),

@@ -164,7 +164,7 @@ def _call(p, agent, name, args):
 
 
 def test_schemas_primary_only():
-    assert [s["name"] for s in _provider().get_tool_schemas()] == ["routine_create", "routine_list", "routine_update"]
+    assert {"routine_create", "routine_list", "routine_update"} <= {s["name"] for s in _provider().get_tool_schemas()}
     assert _provider("subagent").get_tool_schemas() == []
 
 

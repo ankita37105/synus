@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/synus/hub/internal/contracts"
+	"github.com/synus/hub/internal/templates"
 	"github.com/synus/hub/internal/linkhub"
 	"github.com/synus/hub/internal/wire"
 )
@@ -896,6 +897,39 @@ func TestCreateBotFor_NoTaskAndIdempotent(t *testing.T) {
 	other := b.running(b.bob, b.nodeB, 0)
 	if o2, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: other, Name: "Writer", RequestID: "same"}); err != nil || o2.Duplicate || o2.Bot.ID == first.Bot.ID {
 		t.Fatalf("other run = %+v err=%v", o2, err)
+	}
+}
+
+func TestCreateBotFor_FromATemplate(t *testing.T) {
+	b := newBMEnv(t, wire.CapSteer)
+	from := b.running(b.alice, b.nodeA, 0)
+	tpl, ok := templates.GalleryTemplate("research-desk")
+	if !ok {
+		t.Fatal("gallery lacks research-desk")
+	}
+	out, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: from, Template: " Research-Desk ",
+		Instructions: "Own the EU sources."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.Bot
+	if got.Name != tpl.Name || got.Label != tpl.Label || got.Avatar.Shape != tpl.Look.Shape || got.Avatar.Color != tpl.Look.Color {
+		t.Fatalf("bot = %+v, template %s/%s/%+v", got, tpl.Name, tpl.Label, tpl.Look)
+	}
+	for _, want := range []string{strings.TrimSpace(tpl.Instructions)[:40], "Your part of the team's work:\nOwn the EU sources.", "Skills to prefer: " + tpl.Skills[0]} {
+		if !strings.Contains(got.Instructions, want) {
+			t.Fatalf("instructions lack %q:\n%s", want, got.Instructions)
+		}
+	}
+	// A name overrides the template's.
+	named, err := b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: from, Template: "research-desk", Name: "EU Desk"})
+	if err != nil || named.Bot.Name != "EU Desk" || named.Bot.Label != tpl.Label {
+		t.Fatalf("named = %+v err=%v", named.Bot, err)
+	}
+	_, err = b.o.CreateBotFor(b.ctx, contracts.BotCreateIn{UserID: b.user, SenderTask: from, Template: "no-such-template"})
+	var be *contracts.BotMsgError
+	if !errors.As(err, &be) || be.Code != GuardUnknownTemplate {
+		t.Fatalf("unknown template err = %v", err)
 	}
 }
 

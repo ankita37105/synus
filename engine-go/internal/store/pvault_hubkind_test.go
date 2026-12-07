@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"testing"
 
@@ -54,7 +55,8 @@ func TestPVaultOldKeywrapSchemaUpgrades(t *testing.T) {
 	for _, w := range wraps {
 		kinds = append(kinds, w.Kind)
 	}
-	if got := strings.Join(kinds, ","); got != "passphrase,hub" {
+	sort.Strings(kinds) // same created_at: the list order between them is not fixed
+	if got := strings.Join(kinds, ","); got != "hub,passphrase" {
 		t.Fatalf("wraps after upgrade: %s", got)
 	}
 	// Running the upgrade again changes nothing.
