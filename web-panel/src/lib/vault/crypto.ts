@@ -320,6 +320,8 @@ export interface EnvPayload extends BasePayload {
 	value: string;
 	allowed_hosts: string[];
 	notes: string;
+	/** The website this key belongs to (a host name), so bots know which key to use where. */
+	site?: string;
 }
 export interface LoginPayload extends BasePayload {
 	label: string;
@@ -385,6 +387,22 @@ export function normHost(input: string): string {
 	if (t.includes('/') || t.includes(':') || t.includes(' ') || !HOST_RE.test(t)) throw new VaultError('bad_host', `“${input}” is not a valid host name.`);
 	if (/^\*\.\d+(\.\d+)*$/.test(t)) throw new VaultError('bad_host', 'Wildcards cannot be used with IP addresses.');
 	return t;
+}
+
+/** The host of a website the user typed ("higgsfield.ai", "https://www.higgsfield.ai/docs"); '' when empty. */
+export function siteHost(input: string): string {
+	let t = input.trim();
+	if (!t) return '';
+	if (!/^[a-z]+:\/\//i.test(t)) t = `https://${t}`;
+	let host: string;
+	try {
+		host = new URL(t).hostname;
+	} catch {
+		throw new VaultError('bad_host', `“${input.trim()}” is not a website address.`);
+	}
+	host = normHost(host.replace(/^www\./, ''));
+	if (!host.includes('.') || host.startsWith('*.')) throw new VaultError('bad_host', `“${input.trim()}” is not a website address.`);
+	return host;
 }
 
 export function parseHosts(text: string): string[] {

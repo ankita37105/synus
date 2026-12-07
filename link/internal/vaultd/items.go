@@ -444,6 +444,14 @@ func opList(_ context.Context, d *Daemon, _ Peer, args json.RawMessage, _ *audit
 			// An account identifier, not a secret; password, TOTP and notes are never listed.
 			entry["username"] = ps(it.P, "username")
 		}
+		if it.Type == "env" {
+			// The variable name and the website the key belongs to: how a bot picks the right key. Never the value.
+			entry["variable"] = ps(it.P, "name")
+			entry["site"] = ps(it.P, "site")
+			if n := []rune(strings.TrimSpace(ps(it.P, "notes"))); len(n) > 0 {
+				entry["note"] = string(n[:min(len(n), 200)]) // "Note for your bots": written for them, never a secret field
+			}
+		}
 		items = append(items, entry)
 	}
 	sort.Slice(items, func(i, j int) bool {

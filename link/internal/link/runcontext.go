@@ -745,6 +745,10 @@ type vaultLabel struct {
 	Label  string
 	Type   string
 	Fields []string
+	// API keys only: the environment variable and the website the key is for.
+	Variable string
+	Site     string
+	Note     string
 }
 
 // vaultLabelsFn lists the vault's items (labels and field names). Tests replace it.
@@ -758,9 +762,12 @@ func defaultVaultLabels(ctx context.Context) []vaultLabel {
 	c.Timeout = 2 * time.Second
 	var res struct {
 		Items []struct {
-			Label  string   `json:"label"`
-			Type   string   `json:"type"`
-			Fields []string `json:"fields"`
+			Label    string   `json:"label"`
+			Type     string   `json:"type"`
+			Fields   []string `json:"fields"`
+			Variable string   `json:"variable"`
+			Site     string   `json:"site"`
+			Note     string   `json:"note"`
 		} `json:"items"`
 	}
 	if err := c.Do(ctx, "list", map[string]any{}, &res); err != nil {
@@ -768,7 +775,7 @@ func defaultVaultLabels(ctx context.Context) []vaultLabel {
 	}
 	out := make([]vaultLabel, 0, len(res.Items))
 	for _, it := range res.Items {
-		out = append(out, vaultLabel{Label: it.Label, Type: it.Type, Fields: it.Fields})
+		out = append(out, vaultLabel{Label: it.Label, Type: it.Type, Fields: it.Fields, Variable: it.Variable, Site: it.Site, Note: it.Note})
 	}
 	return out
 }
@@ -784,7 +791,7 @@ func addVaultBlock(sb *strings.Builder) {
 	if len(items) == 0 {
 		return
 	}
-	var parts []string
+	var parts, keys []string
 	for i, it := range items {
 		if i >= maxVaultLabels {
 			parts = append(parts, fmt.Sprintf("and %d more", len(items)-maxVaultLabels))
@@ -792,6 +799,12 @@ func addVaultBlock(sb *strings.Builder) {
 		}
 		label := cleanLine(it.Label, 60)
 		if label == "" {
+			continue
+		}
+		if it.Type == "env" {
+			if k := apiKeyLine(label, it.Variable, it.Site, it.Note); k != "" {
+				keys = append(keys, k)
+			}
 			continue
 		}
 		var fields []string
@@ -809,11 +822,41 @@ func addVaultBlock(sb *strings.Builder) {
 		}
 		parts = append(parts, p)
 	}
-	if len(parts) == 0 {
-		return
+	if len(parts) > 0 {
+		if sb.Len() > 0 {
+			sb.WriteString("\n")
+		}
+		sb.WriteString("Saved logins on this server (labels and field names only; use them by label with the vault tools, you never see the values): " + strings.Join(parts, "; ") + ".")
 	}
-	if sb.Len() > 0 {
-		sb.WriteString("\n")
+	if len(keys) > 0 {
+		if sb.Len() > 0 {
+			sb.WriteString("\n")
+		}
+		sb.WriteString("Saved API keys on this server (you never see the values): " + strings.Join(keys, "; ") +
+			". When work involves one of these websites, use its key: `synus-secrets run --label \"<label>\" -- <command>` puts the key in that command's environment under its variable; write the site's API URL in the command or script.")
 	}
-	sb.WriteString("Saved logins on this server (labels and field names only; use them by label with the vault tools, you never see the values): " + strings.Join(parts, "; ") + ".")
+}
+
+// envVarRe is a usable environment variable name.
+var envVarRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+
+// siteRe is a plain host name (what the vault stores as an API key's website).
+var siteRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// apiKeyLine is one API key for the run prompt: label ($VARIABLE, for site).
+func apiKeyLine(label, variable, site, note string) string {
+	var meta []string
+	if envVarRe.MatchString(variable) {
+		meta = append(meta, "$"+variable)
+	}
+	if site = strings.ToLower(strings.TrimSpace(site)); siteRe.MatchString(site) && len(site) <= 120 {
+		meta = append(meta, "for "+site)
+	}
+	if note = cleanLine(note, 120); note != "" {
+		meta = append(meta, "note: "+note)
+	}
+	if len(meta) == 0 {
+		return label
+	}
+	return label + " (" + strings.Join(meta, ", ") + ")"
 }

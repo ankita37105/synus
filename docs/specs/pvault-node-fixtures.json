@@ -122,7 +122,9 @@
               "label": "Shop API",
               "node_pending": false,
               "origins": [],
-              "type": "env"
+              "site": "",
+              "type": "env",
+              "variable": "SHOP_API_KEY"
             }
           ]
         }
@@ -157,7 +159,9 @@
               "label": "Shop API",
               "node_pending": false,
               "origins": [],
-              "type": "env"
+              "site": "",
+              "type": "env",
+              "variable": "SHOP_API_KEY"
             }
           ]
         }

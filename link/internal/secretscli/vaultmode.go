@@ -73,6 +73,8 @@ func vaultList(out io.Writer, stderr io.Writer) int {
 			Fields   []string `json:"fields"`
 			Origin   []string `json:"origins"`
 			Username string   `json:"username"`
+			Variable string   `json:"variable"`
+			Site     string   `json:"site"`
 		} `json:"items"`
 	}
 	if err := vaultd.DefaultClient().Do(context.Background(), "list", map[string]any{}, &res); err != nil {
@@ -86,7 +88,14 @@ func vaultList(out io.Writer, stderr io.Writer) int {
 	fmt.Fprintf(out, "%-24s %-8s %-30s %s\n", "LABEL", "TYPE", "FIELDS", "SITE")
 	for _, it := range res.Items {
 		site := strings.Join(it.Origin, ",")
-		fmt.Fprintf(out, "%-24s %-8s %-30s %s\n", it.Label, it.Type, strings.Join(it.Fields, ","), site)
+		fields := strings.Join(it.Fields, ",")
+		if it.Type == "env" {
+			site = it.Site
+			if it.Variable != "" {
+				fields = "$" + it.Variable
+			}
+		}
+		fmt.Fprintf(out, "%-24s %-8s %-30s %s\n", it.Label, it.Type, fields, site)
 	}
 	return 0
 }

@@ -170,3 +170,22 @@ func TestRunInstructions_SharedMemoryCaps(t *testing.T) {
 		t.Fatalf("memory block not capped: %d bytes", len(fence))
 	}
 }
+
+func TestRunInstructions_APIKeysNameTheirWebsite(t *testing.T) {
+	withVault(t, []vaultLabel{
+		{Label: "github login", Type: "login", Fields: []string{"username", "password"}},
+		{Label: "higgsfield", Type: "env", Fields: []string{"value"}, Variable: "HIGGSFIELD_API_KEY", Site: "higgsfield.ai", Note: "video only"},
+		{Label: "github labs", Type: "env", Fields: []string{"value"}, Variable: "GH_LABS_KEY", Site: "Labs.GitHub.com"},
+		{Label: "old key", Type: "env", Fields: []string{"value"}, Variable: "bad name!", Site: "not a host"},
+	})
+	got := runInstructions("", "t", "n1", nil)
+	for _, want := range []string{
+		"Saved logins on this server (labels and field names only; use them by label with the vault tools, you never see the values): github login (username, password).",
+		"Saved API keys on this server (you never see the values): higgsfield ($HIGGSFIELD_API_KEY, for higgsfield.ai, note: video only); github labs ($GH_LABS_KEY, for labs.github.com); old key.",
+		"synus-secrets run --label",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("instructions lack %q:\n%s", want, got)
+		}
+	}
+}

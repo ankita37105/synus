@@ -52,6 +52,9 @@ func validatePayload(typ string, m map[string]any) error {
 		if !validAllowedHosts(pstrs(m, "allowed_hosts")) {
 			return bad("allowed_hosts is invalid")
 		}
+		if site := ps(m, "site"); site != "" && (strings.HasPrefix(site, "*.") || !validAllowedHosts([]string{site})) {
+			return bad("site is invalid")
+		}
 	case "login":
 		if !labelRe.MatchString(label) {
 			return bad("login label is invalid")

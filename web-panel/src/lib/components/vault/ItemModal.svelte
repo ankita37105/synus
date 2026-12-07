@@ -5,7 +5,7 @@
 	import { app } from '$lib/state/app.svelte';
 	import { toast } from '$lib/state/toast.svelte';
 	import { ms } from '$lib/util/time';
-	import { originHash, parseHosts, VaultError, type EnvPayload, type LoginPayload, type NotePayload } from '$lib/vault/crypto';
+	import { originHash, parseHosts, siteHost, VaultError, type EnvPayload, type LoginPayload, type NotePayload } from '$lib/vault/crypto';
 	import { originFromInput } from '$lib/vault/encoding';
 	import { scopeOf, type VaultItem } from '$lib/vault/items';
 	import { copyText, parseTotpSecret } from '$lib/vault/util';
@@ -39,6 +39,7 @@
 	let totp = $state('');
 	let name = $state('');
 	let hosts = $state('');
+	let site = $state('');
 	let notes = $state('');
 	let body = $state('');
 	let scope = $state<'all' | string[]>('all');
@@ -62,6 +63,7 @@
 		totp = String(p.totp_secret ?? '');
 		name = String(p.name ?? '');
 		hosts = ((p.allowed_hosts as string[] | undefined) ?? []).join(', ');
+		site = String(p.site ?? '');
 		notes = String(p.notes ?? '');
 		body = String(p.body ?? '');
 		scope = existing ? scopeOf(p) : 'all';
@@ -146,15 +148,21 @@
 				}
 				payload = lp;
 			} else if (type === 'env') {
+				const host = siteHost(site);
+				let allowed = parseHosts(hosts);
+				// No hosts given: the key works on its website and the site's subdomains (api., uploads., ...).
+				if (!allowed.length && host) allowed = [host, `*.${host}`];
 				const ep: EnvPayload = {
 					...(base as EnvPayload),
 					label: label.trim(),
 					name: name.trim(),
 					value: secret,
-					allowed_hosts: parseHosts(hosts),
+					allowed_hosts: allowed,
 					notes: notes.trim(),
 					scope
 				};
+				if (host) ep.site = host;
+				else delete ep.site;
 				payload = ep;
 			} else {
 				const np: NotePayload = { ...(base as NotePayload), title: label.trim(), body };
@@ -238,8 +246,9 @@
 					<Input label="Name" bind:value={label} placeholder="OpenAI" hint="How your bots refer to it." />
 					<Input label="Variable" bind:value={name} placeholder="OPENAI_API_KEY" mono />
 				</div>
+				<Input label="Website" bind:value={site} placeholder="higgsfield.ai" hint="The site this key is for. Your bots see it, so they know which key to use where." />
 				<PasswordField label="Value" bind:value={secret} multiline />
-				<Input label="Allowed hosts" bind:value={hosts} placeholder="api.openai.com" hint="Web requests that use this key are limited to these hosts. Empty means web requests are refused." />
+				<Input label="Allowed hosts" bind:value={hosts} placeholder="api.openai.com" hint="Web requests that use this key are limited to these hosts. Empty uses the website and its subdomains; with no website, web requests are refused." />
 			{:else}
 				<Input label="Title" bind:value={label} placeholder="Wi-Fi at the office" />
 				<Textarea label="Note" bind:value={body} rows={7} />
