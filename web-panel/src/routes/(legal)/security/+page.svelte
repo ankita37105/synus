@@ -13,7 +13,7 @@
 
 <LegalPage
 	title="Security"
-	summary="Synus has two parts: our hub, which runs the web app and stores your account and chats, and the agent on your own server, which does the work. Keys you lock to your server and logins in your Private Vault are encrypted in your browser, so the hub cannot read them. Chats and files on the hub are not end-to-end encrypted, and we say so plainly. Risky actions on your server need your approval, and root actions need it every time. Found a problem? Write to security@synus.example."
+	summary="Synus has two parts: our hub, which runs the web app and stores your account and chats, and the agent on your own server, which does the work. Keys you lock to your server and logins in your Private Vault are encrypted in your browser, so the hub cannot read them. Chats and files on the hub are not end-to-end encrypted, and we say so plainly. Risky actions on your server need your approval, and root actions need it every time. Found a problem? Report it privately through GitHub security advisories on the Synus repository."
 >
 	<p>
 		This page explains how Synus is built to keep your data and your servers safe, where the
@@ -321,9 +321,8 @@
 		open a public issue or post details until we have had a chance to fix it.
 	</p>
 	<h3 id="how-to-report">How to report</h3>
-	<!-- TODO owner: replace contact -->
 	<p>
-		Email <a href="mailto:security@synus.example">security@synus.example</a> with:
+		Open <a href="https://github.com/ankita37105/synus/security/advisories/new">a private security report on GitHub</a> with:
 	</p>
 	<ul>
 		<li>what you found and where (page, API route, component or version)</li>
@@ -369,10 +368,9 @@
 	</p>
 
 	<h2 id="contact">Security contact</h2>
-	<!-- TODO owner: replace contact -->
 	<p>
-		Security reports: <a href="mailto:security@synus.example">security@synus.example</a><br />
-		Privacy questions: <a href="mailto:privacy@synus.example">privacy@synus.example</a>
+		Security reports: <a href="https://github.com/ankita37105/synus/security/advisories/new">a private security report on GitHub</a><br />
+		Privacy questions: <a href="https://github.com/ankita37105/synus/issues">the GitHub issues page</a>
 	</p>
 	<p>
 		For how we handle your personal data, see the <a href="/privacy">Privacy Policy</a> and

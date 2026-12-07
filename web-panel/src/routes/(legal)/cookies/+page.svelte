@@ -236,10 +236,7 @@
 	</p>
 
 	<h2 id="contact">Contact</h2>
-	<!-- TODO owner: replace contact -->
 	<p>
-		Questions about cookies or browser storage: <a href="mailto:privacy@synus.example"
-			>privacy@synus.example</a
-		>.
+		Questions about cookies or browser storage: <a href="https://github.com/ankita37105/synus/issues">the GitHub issues page</a>.
 	</p>
 </LegalPage>

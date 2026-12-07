@@ -451,10 +451,9 @@
 
 	<h2 id="contact">Contact</h2>
 	<p>
-		<!-- TODO owner: replace contact -->
 		For privacy questions or to exercise your rights, email
-		<a href="mailto:privacy@synus.example">privacy@synus.example</a>. To report a security issue,
-		email <a href="mailto:security@synus.example">security@synus.example</a> and please do not post
+		<a href="https://github.com/ankita37105/synus/issues">the GitHub issues page</a>. To report a security issue,
+		open <a href="https://github.com/ankita37105/synus/security/advisories/new">a private security report on GitHub</a> and please do not post
 		it publicly.
 	</p>
 	<p>

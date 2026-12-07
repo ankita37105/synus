@@ -296,7 +296,6 @@
 	<h2 id="contact">Contact</h2>
 	<p>
 		Questions about this list, or about a specific provider, can be sent to
-		<!-- TODO owner: replace contact -->
-		<a href="mailto:privacy@synus.example">privacy@synus.example</a>.
+		<a href="https://github.com/ankita37105/synus/issues">the GitHub issues page</a>.
 	</p>
 </LegalPage>

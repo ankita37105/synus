@@ -224,16 +224,14 @@
 	</p>
 
 	<h2 id="reporting">Reporting abuse and vulnerabilities</h2>
-	<!-- TODO owner: replace contact -->
 	<p>
 		To report abuse of Synus, such as spam or an attack coming from a Synus agent, email
-		<a href="mailto:legal@synus.example">legal@synus.example</a>. Include what happened, when, and
+		<a href="https://github.com/ankita37105/synus/issues">the GitHub issues page</a>. Include what happened, when, and
 		any addresses or links that help us find it.
 	</p>
-	<!-- TODO owner: replace contact -->
 	<p>
-		To report a security vulnerability in Synus, email
-		<a href="mailto:security@synus.example">security@synus.example</a>. Please report it privately
+		To report a security vulnerability in Synus, open
+		<a href="https://github.com/ankita37105/synus/security/advisories/new">a private security report on GitHub</a>. Please report it privately
 		and do not open a public issue until we have had a chance to fix it.
 	</p>
 

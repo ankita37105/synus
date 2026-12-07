@@ -88,7 +88,7 @@
 		<li>
 			If you think someone else has accessed your account, change your password, sign out other
 			sessions in Settings, and tell us at
-			<!-- TODO owner: replace contact --><a href="mailto:security@synus.example">security@synus.example</a>.
+<a href="https://github.com/ankita37105/synus/security/advisories/new">a private security report on GitHub</a>.
 		</li>
 	</ul>
 
@@ -330,13 +330,13 @@
 	</ul>
 
 	<h2 id="contact">Contact</h2>
-	<!-- TODO owner: replace contact and insert legal entity name and address -->
+	<!-- TODO operator: insert legal entity name and address -->
 	<p>
-		Questions about these terms: <a href="mailto:legal@synus.example">legal@synus.example</a>.
+		Questions about these terms: <a href="https://github.com/ankita37105/synus/issues">the GitHub issues page</a>.
 		<br />
-		Security issues: <a href="mailto:security@synus.example">security@synus.example</a>. Please
+		Security issues: <a href="https://github.com/ankita37105/synus/security/advisories/new">a private security report on GitHub</a>. Please
 		report vulnerabilities privately and do not open a public issue.
 		<br />
-		Privacy questions: <a href="mailto:privacy@synus.example">privacy@synus.example</a>.
+		Privacy questions: <a href="https://github.com/ankita37105/synus/issues">the GitHub issues page</a>.
 	</p>
 </LegalPage>

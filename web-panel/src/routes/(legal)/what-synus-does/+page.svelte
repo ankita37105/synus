@@ -255,11 +255,9 @@
 	<h2 id="contact">Questions</h2>
 	<p>
 		If something here is unclear or looks wrong, write to
-		<!-- TODO owner: replace contact -->
-		<a href="mailto:legal@synus.example">legal@synus.example</a>. To report a security problem,
+		<a href="https://github.com/ankita37105/synus/issues">the GitHub issues page</a>. To report a security problem,
 		write to
-		<!-- TODO owner: replace contact -->
-		<a href="mailto:security@synus.example">security@synus.example</a> and do not open a public
+		<a href="https://github.com/ankita37105/synus/security/advisories/new">a private security report on GitHub</a> and do not open a public
 		issue.
 	</p>
 </LegalPage>

@@ -1,25 +1,80 @@
+<div align="center">
+
 # Synus
 
-**Run your own AI agents and bots from your browser, on hardware you control.**
+### Your own team of AI bots. Open source. Any model. Your servers.
 
-Synus is a self-hostable web app for running your own AI agents. Sign in, add a model key from the AI provider you like, and chat with an agent that can search the web, read pages, write files, use the apps you connect, and keep working on long goals by itself. It can run entirely on the Synus hub, or on your own Linux server through a small daemon called `synus-link`.
+**The open, self-hosted alternative to Grok Bots and ChatGPT agents.**
 
-Bring your own model key. Keep your own data. Read every line of code.
+[![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/hub-Go-00ADD8.svg)](engine-go/)
+[![SvelteKit](https://img.shields.io/badge/web-SvelteKit-FF3E00.svg)](web-panel/)
+[![Self-hosted](https://img.shields.io/badge/self--hosted-yes-2ea44f.svg)](#self-host-with-docker-compose)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-blueviolet.svg)](CONTRIBUTING.md)
 
-> Status: in active development. Things move fast, and some docs lag behind the code. Issues and pull requests are welcome.
+[Quick start](#quick-start) · [Features](#what-makes-synus-different) · [Compare](#synus-vs-closed-bot-platforms) · [Docs](#documentation) · [Contribute](#contributing)
 
-## What you can do with it
+</div>
 
-- **Chat with an agent.** It searches the web, reads pages, makes Word, PowerPoint, PDF and Excel files, and works with files and pictures you attach. You see every step and can stop a task at any time.
-- **Build bots.** Give a bot its own rules, memory, connectors, schedule and main chat. Start from a gallery of templates (daily brief, inbox triage, research desk, release watcher and more) or describe the bot you want in chat.
-- **Run missions.** Turn on **Keep working** and give a goal. The agent works in rounds, keeps notes on its progress, and carries on until the goal is done. You can still write to it mid-run.
-- **Let bots work together.** Group channels with `@mentions`, bot-to-bot messages, helpers (subagents) and built-in loop limits.
-- **Schedule routines.** Run a bot on a timer or from a webhook, with run history and test runs.
-- **Connect apps.** Gmail, Google Calendar, Google Drive, GitHub and a catalog of 210 connectors. Actions that change something ask for your approval first.
-- **Use your own server.** Connect a Linux VPS (Ubuntu or Debian) with one command. The agent runs there, keeps project files there, and updates itself with each release.
-- **Keep secrets safe.** Model keys, API keys and website logins live in an encrypted vault. A key can be **Locked to my server**, so it is encrypted in your browser and only your server can open it.
-- **Pick models automatically.** The **Auto** model chooses a good model from your keys for each message and quietly fails over to another one when a provider has trouble.
-- **Self-host the whole thing.** One Go binary, one container, one volume. SQLite by default, Postgres when you need it.
+---
+
+Imagine a group chat where your coworkers are AI bots. One reads your inbox every morning and writes you a brief. One watches your GitHub releases. One researches a market while you sleep and keeps going until the report is done. They message each other, hand work off, and ask you before anything leaves the building.
+
+Closed platforms now sell that dream, but on their terms: their model, their cloud, their prices, your data on their servers.
+
+**Synus gives you the same idea with no strings attached.** It is a complete bot platform you can read, fork and run yourself. Bring a key from any AI provider, plug in your own Linux server if you want, and run as many bots as your hardware can carry.
+
+> **Status:** in active development and moving fast. Star the repo to follow along, and issues and pull requests are very welcome.
+
+## What makes Synus different
+
+### 🤖 Bots that are coworkers, not chat windows
+Every bot has a name, a job description, its own memory, its own connected apps and its own schedule. Start from a gallery of templates (daily brief, inbox triage, research desk, release watcher and more) or just describe the bot you want in chat and Synus builds it.
+
+### 🔁 Missions that don't stop at one answer
+Turn on **Keep working**, give a goal, and walk away. The agent works in rounds, keeps notes on its progress, recovers from errors and carries on until the goal is actually done. You can still drop in mid-run to steer it.
+
+### 👥 Bots that work as a team
+Group channels with `@mentions`, direct bot-to-bot messages, helpers (subagents) that spawn their own helpers, and built-in loop limits so a team never runs away with your budget.
+
+### 🧠 Any model, with automatic failover
+OpenAI, Anthropic, OpenRouter, any OpenAI-compatible endpoint, or your own. The **Auto** model picks a good model from your keys for every message and silently switches to another provider when one is rate-limited or down. You are never locked to one vendor.
+
+### 🖥️ Your own server, with one command
+Connect any Ubuntu or Debian VPS. The agent runs there with a real terminal, browser and files, scales to dozens of parallel tasks per server, and updates itself with automatic rollback. The server dials out to the hub, so no open ports are needed. Add more servers and Synus spreads the work across them.
+
+### 🔐 A vault you can actually trust
+Model keys, API keys and website logins live in an encrypted vault. Mark a key **Locked to my server** and it is encrypted in your browser, so only your server can open it. Not even the hub can read it.
+
+### 🔌 210 connectors and counting
+Gmail, Google Calendar, Drive, GitHub and a catalog of 210 apps and services. Anything that changes something asks for your approval first.
+
+### ⏰ Routines and webhooks
+Run any bot on a timer or trigger it from a webhook, with run history and one-click test runs.
+
+### 📦 One binary, one container
+The whole hub is a single Go binary. SQLite out of the box, Postgres when you grow. Deploy it on a $5 VPS, Coolify, or your laptop.
+
+## Synus vs. closed bot platforms
+
+| | **Synus** | Grok Bots | ChatGPT agents / GPTs |
+| --- | :---: | :---: | :---: |
+| Open source (MIT) | ✅ | ❌ | ❌ |
+| Self-host the whole platform | ✅ | ❌ | ❌ |
+| Choose any model provider (BYOK) | ✅ | ❌ xAI models | ❌ OpenAI models |
+| Automatic failover across providers | ✅ | ❌ | ❌ |
+| Run the agent on your own server | ✅ | ❌ vendor cloud | ❌ vendor cloud |
+| Keys encrypted so only your server can read them | ✅ | ❌ | ❌ |
+| Your data stays in your database | ✅ | ❌ | ❌ |
+| Long-running missions that keep working | ✅ | ✅ | ✅ |
+| Bots that message and hand off to each other | ✅ | ✅ | ⚠️ limited |
+| Scheduled routines and webhooks | ✅ | ✅ | ⚠️ limited |
+| Pay only for the model tokens you use | ✅ | ❌ subscription | ❌ subscription |
+| Read, audit and change every line | ✅ | ❌ | ❌ |
+
+<sub>Based on each product's public information as of December 2026; features change, so check the vendors' own pages. Grok and ChatGPT are trademarks of their owners. Synus is an independent project and is not affiliated with xAI or OpenAI.</sub>
+
+**In short:** the closed platforms rent you a bot. Synus gives you the whole factory.
 
 ## How it fits together
 
